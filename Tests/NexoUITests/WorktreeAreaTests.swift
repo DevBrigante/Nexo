@@ -513,10 +513,10 @@ struct WorktreeAreaTests {
         scene.click(terminal.enlargeButton)
         try #require(canvas.enlarged === terminal)
         let label = try #require(canvas.enlargedLabel), title = label.titleLabel, blue = Tokens.of(theme).blue
-        #expect(label.frame.origin == CGPoint(x: 493, y: 25) && title.frame.minX == 25)
-        #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(14, weight: 600))
-        // A box of 17.5 points that starts at 25.
-        #expect(abs(label.frame.minY + title.baseline - 38.84) <= 0.5, "\(title.baseline)")
+        #expect(label.frame.origin == CGPoint(x: 481, y: 22.5) && title.frame.minX == 36)
+        #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(15, weight: 500))
+        // In the middle of the header.
+        #expect(abs(label.frame.minY + title.baseline - 39.4) <= 0.5, "\(title.baseline)")
         #expect(title.color == blue.ns)
         let image = try scene.screenshot()
         #expect(image.has(blue, in: CGRect(x: 493, y: 25, width: 18, height: 18)))
@@ -539,7 +539,7 @@ struct WorktreeAreaTests {
         }
         let long = "feat/" + String(repeating: "exportar-", count: 20) + "fim"
         try await scene.read(exporting(long), git)
-        for (size, x, end) in [(Metrics.window, 493, 1088), (Metrics.minWindow, 274, 608)] as [(CGSize, CGFloat, CGFloat)] {
+        for (size, x, end) in [(Metrics.window, 481, 1088), (Metrics.minWindow, 238, 622)] as [(CGSize, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
             #expect(label.frame.minX == x && label.frame.maxX == end && !label.frame.intersects(canvas.exitButton.frame))

@@ -8,6 +8,8 @@ final class CreateMenuView: NSView {
         /// Turns on the tool that draws it.
         case element(CanvasElement)
         case wire, worktree
+        /// What the rail has, in a window without it.
+        case search, map
 
         static var terminal: Choice { .element(.terminal) }
     }
@@ -26,6 +28,14 @@ final class CreateMenuView: NSView {
         }
         static var worktree: Entry {
             Entry(choice: .worktree, tool: ElementTool(icon: .worktree, label: "Worktree", help: "Criar uma worktree"))
+        }
+        static var search: Entry {
+            Entry(choice: .search, tool: ElementTool(
+                icon: .find, label: "Buscar", help: "Buscar terminais, worktrees e projetos"
+            ))
+        }
+        static var map: Entry {
+            Entry(choice: .map, tool: ElementTool(icon: .map, label: "Mapa", help: "Mostrar o mapa do projeto"))
         }
     }
 

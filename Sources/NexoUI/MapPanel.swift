@@ -244,10 +244,11 @@ final class MapPanelHostView: NSView {
     /// At the bottom right of the desk, growing with its branch list up to the header.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.Map
-        let bottom = min(area.height - P.margin, end ?? area.height)
-        let width = min(P.width, max(0, area.width - P.margin * 2))
+        let margin = CanvasMetrics.isNarrow(area.width) ? P.narrowMargin : P.margin
+        let bottom = min(area.height - margin, end ?? area.height)
+        let width = min(P.width, max(0, area.width - margin * 2))
         let height = min(model.desiredHeight, max(0, bottom - P.topMargin))
-        return CGRect(x: area.width - P.margin - width, y: bottom - height, width: width, height: height)
+        return CGRect(x: area.width - margin - width, y: bottom - height, width: width, height: height)
     }
 
     func place(in area: CGRect, endingBefore end: CGFloat) {

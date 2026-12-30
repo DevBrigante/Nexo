@@ -38,7 +38,8 @@ struct TextPositionTests {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
-            ("project", scene.canvas.workspaceBar.name, line(25, 13)), ("worktree", scene.canvas.worktreeBar.name, line(25, 13)),
+            ("project", try #require(scene.canvas.workspaceStrip.openTab).name, line(middle: 34, 15)),
+            ("worktree", scene.canvas.worktreeBar.name, line(middle: 34, 15)),
             ("scale", percentage, line(middle: scene.canvas.zoomControls.frame.midY, 15)),
             ("shell", frameView.name, line(middle: frame.minY + 28, 16)),
             // The footer starts 34 points above the end of the frame.
@@ -56,7 +57,8 @@ struct TextPositionTests {
                 isEmpty: false, isHighlighted: true
             ), theme: .light, showsEmptyContent: false
         )
-        #expect(isClose(area.titleLabel.baseline, line(0, 14)))
+        // The icon starts 12 points after the terminals do, and the name after it.
+        #expect(isClose(area.titleLabel.baseline, line(middle: 11.5, 15)) && area.titleLabel.frame.minX == 36)
 
         let empty = AreaView(
             AreaDisplay(
@@ -64,25 +66,27 @@ struct TextPositionTests {
                 isEmpty: true, isHighlighted: true
             ), theme: .light, showsEmptyContent: true
         )
-        // The path is in a box of 21 points, 168 below the dashed line.
-        #expect(isClose(empty.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
+        // Inside the area, with the path a little above its middle.
+        #expect(isClose(empty.titleLabel.baseline, line(middle: CanvasMetrics.areaLabel + 23.5, 15)))
+        #expect(empty.titleLabel.frame.minX == 44)
+        #expect(isClose(empty.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 133, 13, isMono: true)))
     }
 
     @Test func `the tags have the size and the text of the design`() {
         // The right edge of the area is at 700, and its bottom at 400.
         let area = CGRect(x: 200, y: 200, width: 500, height: 200), window = CGRect(origin: .zero, size: Metrics.window)
-        for (text, metrics, expected, middle, isMono) in [
-            ("428 × 405", .size, CGRect(x: 600, y: 414, width: 104, height: 25), 13, true),
-            ("Mínimo · 120 × 110", .minimumSize, CGRect(x: 526, y: 414, width: 178, height: 26), 13, true),
-            ("2 terminais", .count, CGRect(x: 570, y: 409, width: 130, height: 28), 15, false),
-        ] as [(String, Metrics.Tag, CGRect, CGFloat, Bool)] {
-            let tag = TagView(font: isMono ? Fonts.sizeTag : Fonts.lassoCount, theme: .light)
+        for (text, metrics, height, margin) in [
+            ("428 × 405", .size, 28, 13), ("Mínimo · 120 × 110", .size, 28, 13), ("2 terminais", .count, 30, 14),
+        ] as [(String, Metrics.Tag, CGFloat, CGFloat)] {
+            let tag = TagView(theme: .light)
             tag.show(text, as: metrics, below: area, in: window)
             tag.layout()
-            #expect(tag.frame.minY == expected.minY && tag.frame.height == expected.height, "\(text)")
-            // AppKit and the browser do not measure a text exactly the same.
-            #expect(abs(tag.frame.maxX - expected.maxX) <= 1 && abs(tag.frame.width - expected.width) <= 4, "\(tag.frame)")
-            #expect(isClose(tag.text.baseline, line(middle: middle, isMono ? 12 : 13, isMono: isMono)), "\(text)")
+            #expect(tag.frame.minY == 412 && tag.frame.height == height, "\(text)")
+            #expect(tag.frame.width == tag.text.naturalWidth + margin * 2, "\(text)")
+            // The size is in the middle, and the count near the end.
+            let place = height == 28 ? tag.frame.midX - 450 : tag.frame.maxX - 683
+            #expect(abs(place) <= 1, "\(tag.frame)")
+            #expect(isClose(tag.text.baseline, line(middle: height / 2, 13)), "\(text)")
         }
     }
 
@@ -636,10 +640,11 @@ struct TextPositionTests {
                 isPreparing: true
             ), theme: .light, showsEmptyContent: true
         )
-        #expect(isClose(area.titleLabel.baseline, line(0, 14)) && isClose(area.originLabel.baseline, line(1, 13)))
-        #expect(isClose(area.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
-        #expect(isClose(area.statusLabel.baseline, line(middle: CanvasMetrics.areaLabel + 232.5, 14)))
-        #expect(area.statusLabel.frame.minX == 12 && area.statusLabel.frame.width == 536)
+        let top = line(middle: CanvasMetrics.areaLabel + 23.5, 15), middle = CanvasMetrics.areaLabel + 167
+        #expect(isClose(area.titleLabel.baseline, top) && isClose(area.originLabel.baseline, top))
+        #expect(isClose(area.statusLabel.baseline, line(middle: middle + 22, 15)))
+        #expect(isClose(area.pathLabel.baseline, line(middle: middle + 49, 13, isMono: true)))
+        #expect(area.statusLabel.frame.minX == 24 && area.statusLabel.frame.width == 512)
     }
 
     @Test(arguments: [1, 2])

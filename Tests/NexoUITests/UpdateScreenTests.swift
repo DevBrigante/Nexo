@@ -156,7 +156,10 @@ struct UpdateScreenTests {
             (.done("1.2"), "O Nexo foi atualizado para a versão 1.2.", nil, tokens.success),
             (.problem("1.2", installing: false), "Não foi possível preparar o Nexo 1.2.", "Ver detalhes", tokens.error),
         ]
-        for size in [Metrics.window, Metrics.minWindow] {
+        // In the middle of the desk, which has the rail beside it only in a wide window.
+        for (size, middle, end) in [
+            (Metrics.window, 600, 746), (Metrics.minWindow, 320, 456),
+        ] as [(CGSize, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             for (state, text, action, color) in cases {
                 scene.canvas.show(notice: .update(state))
@@ -165,8 +168,8 @@ struct UpdateScreenTests {
                 #expect(view.text.text == text && view.button?.label.text == action)
                 #expect(view.tint == color && view.text.color == tokens.text.ns && view.text.font.pointSize == 15)
                 #expect(view.text.frame.width == view.text.naturalWidth, "\(text) \(view.frame)")
-                #expect(abs(view.frame.midX - size.width / 2) <= 1)
-                #expect(view.frame.height == 52 && view.frame.maxY == size.height - 74)
+                #expect(abs(view.frame.midX - middle) <= 1)
+                #expect(view.frame.height == 52 && view.frame.maxY == end)
             }
             scene.canvas.show(notice: nil)
         }

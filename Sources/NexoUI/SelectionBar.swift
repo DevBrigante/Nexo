@@ -1,34 +1,32 @@
 import AppKit
 
-/// What can be done to the selected terminals, under the toolbar. Shows with two or more.
+/// What can be done to the selected terminals, at the end of the desk. Shows with two or more.
 /// `CanvasView` hands it the clicks, as with the toolbar.
 final class SelectionBar: NSView {
     let count: TextLabel
     let group, align, distribute, undo: ActionButton
-    private var tokens: Tokens
+    private let card: SurfaceView
+    private var buttons: [ActionButton] { [group, align, distribute, undo] }
 
     init(theme: Theme) {
-        tokens = .of(theme)
-        count = TextLabel(font: Fonts.selectionCount, color: tokens.blue.ns)
-        group = ActionButton("Agrupar…", style: .selection, theme: theme)
-        align = ActionButton("Alinhar acima", style: .selection, theme: theme)
-        distribute = ActionButton("Distribuir", style: .selection, theme: theme)
-        undo = ActionButton("Desfazer", style: .selectionUndo, theme: theme)
+        count = TextLabel(font: Fonts.selectionCount, color: Tokens.of(theme).blue.ns)
+        group = ActionButton("Agrupar…", style: .notice, theme: theme)
+        align = ActionButton("Alinhar acima", style: .notice, theme: theme)
+        distribute = ActionButton("Distribuir", style: .notice, theme: theme)
+        undo = ActionButton("Desfazer", style: .notice, theme: theme)
+        card = SurfaceView(.menu, theme: theme)
         super.init(frame: .zero)
         isHidden = true
-        applyShadow(tokens, Metrics.SelectionBar.shadow)
-        for view in [count, group, align, distribute, undo] { addSubview(view) }
+        for view in [card, count] + buttons { addSubview(view) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        count.color = tokens.blue.ns
-        [group, align, distribute, undo].forEach { $0.apply(theme) }
-        applyShadow(tokens, Metrics.SelectionBar.shadow)
-        needsDisplay = true
+        card.theme = theme
+        count.color = Tokens.of(theme).blue.ns
+        buttons.forEach { $0.apply(theme) }
     }
 
     func show(count selected: Int, canUndo: Bool, canGroup: Bool = false) {
@@ -39,26 +37,28 @@ final class SelectionBar: NSView {
         undo.isHidden = !canUndo
     }
 
-    /// As wide as what it shows.
-    func place(in area: CGRect) {
+    /// As wide as what it shows, in the middle. With something beside it, it ends before that if it still fits.
+    func place(
+        in desk: CGRect, bottomInset: CGFloat = Metrics.SelectionBar.bottomInset, endingBefore end: CGFloat? = nil
+    ) {
         typealias B = Metrics.SelectionBar
-        count.place(x: B.margin, midY: B.height / 2, width: count.naturalWidth)
-        var end = count.frame.maxX + B.countSpacing
-        for button in [group, align, distribute, undo] where !button.isHidden {
+        count.place(x: B.padding, midY: B.height / 2, width: count.naturalWidth)
+        let inset = (B.height - Metrics.Button.smallHeight) / 2
+        var x = count.frame.maxX + B.countSpacing
+        for button in buttons where !button.isHidden {
             // The full height, to be easy to hit.
-            button.frame = CGRect(x: end, y: 0, width: button.label.naturalWidth + B.buttonMargin * 2, height: B.height)
-            end = button.frame.maxX
+            button.margins = NSEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+            button.frame = CGRect(
+                x: x, y: 0, width: button.label.naturalWidth + Metrics.Button.smallPadding * 2, height: B.height
+            )
+            x = button.frame.maxX + B.gap
         }
-        let width = end + B.margin
-        frame = CGRect(x: (area.midX - width / 2).rounded(), y: B.y, width: width, height: B.height)
-        needsDisplay = true
+        let width = x - B.gap + B.endPadding
+        var start = desk.midX - width / 2
+        if let end, end - width >= desk.minX + B.mapGap { start = min(start, end - width) }
+        frame = CGRect(x: start.rounded(), y: desk.maxY - bottomInset - B.height, width: width, height: B.height)
+        card.frame = bounds
     }
 
     override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        drawCard(
-            bounds, radius: Metrics.SelectionBar.radius, background: tokens.toolbarBackground.ns, border: tokens.frameBorder.ns
-        )
-    }
 }

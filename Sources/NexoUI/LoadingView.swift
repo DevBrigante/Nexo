@@ -80,7 +80,8 @@ final class LoadingView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         // The desk again, over what is on it.
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        Surface.of(.well, theme, options: .current).draw(in: bounds, radius: Metrics.Desk.radius, context: context)
+        let radius = Metrics.Desk.radius(in: superview?.bounds.width ?? bounds.width)
+        Surface.of(.well, theme, options: .current).draw(in: bounds, radius: radius, context: context)
     }
 }
 

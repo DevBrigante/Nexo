@@ -7,7 +7,7 @@ enum DeskPainting {
     static func draw(in bounds: CGRect, desk: CGRect, rail: CGRect?, _ theme: Theme, _ context: CGContext) {
         drawWindow(in: bounds, desk: desk, theme, context)
         let well = Surface.of(.well, theme, options: .current)
-        well.draw(in: desk, radius: Metrics.Desk.radius, context: context)
+        well.draw(in: desk, radius: Metrics.Desk.radius(in: bounds.width), context: context)
         guard let rail else { return }
         drawLight(under: rail, radius: rail.width / 2, theme, context)
         well.draw(in: rail, radius: rail.width / 2, context: context)
@@ -19,7 +19,7 @@ enum DeskPainting {
         // The edge of the window, and its corners, are of macOS.
         window.edge = nil
         window.draw(in: bounds, radius: 0, context: context)
-        drawLight(under: desk, radius: Metrics.Desk.radius, theme, context)
+        drawLight(under: desk, radius: Metrics.Desk.radius(in: bounds.width), theme, context)
     }
 
     private static func drawLight(under well: CGRect, radius: CGFloat, _ theme: Theme, _ context: CGContext) {
@@ -66,7 +66,7 @@ final class DeskCorner: NSView {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.translateBy(x: -frame.minX, y: -frame.minY)
         context.addRect(frame)
-        context.addPath(Surface.path(desk, radius: Metrics.Desk.radius))
+        context.addPath(Surface.path(desk, radius: Metrics.Desk.radius(in: canvas.width)))
         context.clip(using: .evenOdd)
         DeskPainting.drawWindow(in: canvas, desk: desk, theme, context)
     }

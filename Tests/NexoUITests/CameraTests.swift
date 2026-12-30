@@ -279,7 +279,7 @@ struct ScaledContentTests {
 struct ZoomControlsTests {
     private func press(_ scene: Scene, _ button: NSView) { scene.click(button) }
 
-    @Test(arguments: [(Metrics.window, CGPoint(x: 800, y: 648)), (Metrics.minWindow, CGPoint(x: 320, y: 348))])
+    @Test(arguments: [(Metrics.window, CGPoint(x: 800, y: 648)), (Metrics.minWindow, CGPoint(x: 330, y: 358))])
     func `each control works, whole, around the middle of the desk`(window: CGSize, corner: CGPoint) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -310,7 +310,7 @@ struct ZoomControlsTests {
         #expect(zoom.percentage.text == "\(Int((scene.canvas.camera.scale * 100).rounded()))%")
         #expect(scene.canvas.desk.contains(scene.shownFrame(scene.canvas.frameViews[0])))
         // The map gives the keyboard back.
-        scene.click(scene.canvas.toolbar.mapButton)
+        scene.pressMap()
         #expect(scene.canvas.mapPanel == nil && scene.canvas.frameViews[0].isFocused)
         #expect(scene.service.shells[0].typed.isEmpty)
     }
@@ -444,9 +444,8 @@ struct ShowAllTests {
         try #require(await waitUntil { scene.canvas.showItems != nil })
         let button = try #require(scene.canvas.showItems)
         #expect(button.label.text == "Mostrar os 4 itens do canvas")
-        // As in the design, up to the width of the letters.
-        #expect(isClose(button.frame.midX, 600, 1) && isClose(button.frame.width, 246, 3))
-        #expect(button.frame.minY == 389 && button.frame.height == 32)
+        #expect(isClose(button.frame.midX, 600, 1) && button.frame.width == button.label.naturalWidth + 38)
+        #expect(button.frame.minY == 390 && button.frame.height == 42)
         #expect(!button.acceptsFirstResponder)
 
         // It leaves on its own with a frame in view, and comes back.
@@ -606,7 +605,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 68, y: 25, width: 140, height: 130)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 69, y: 26, width: 140, height: 130)] })
     }
 }
 

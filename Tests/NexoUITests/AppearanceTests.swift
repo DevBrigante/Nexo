@@ -45,6 +45,7 @@ struct ContrastTests {
             return ColorValue(r: mix(top.color.r, bottom.r), g: mix(top.color.g, bottom.g), b: mix(top.color.b, bottom.b))
         }
         let emptyAreaBackground = composite(t.emptyAreaFill, over: t.canvas)
+        let areaInUse = composite(AlphaColor(0x3781FC, 0.08), over: t.canvas), preview = composite(t.previewFill, over: t.canvas)
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame title", t.frameTitle, t.frameHeader),
             ("footer", t.frameFooterText, t.frameFooter),
@@ -67,7 +68,12 @@ struct ContrastTests {
             ("map active terminal", t.mapTerminal, t.mapSurface),
             ("active worktree and selected search row title", t.blue, t.selectedRowBackground),
             ("active diff file", t.blue, t.diffActiveRow),
-            ("worktree being made", t.blue, emptyAreaBackground),
+            ("worktree being made", t.text, areaInUse),
+            ("empty area in use", t.blue, areaInUse),
+            ("path of the empty area in use", t.secondary, areaInUse),
+            ("folder and branch of a stroke", t.secondary, preview),
+            ("added lines of an area", t.success, t.canvas),
+            ("removed lines of an area", t.error, t.canvas),
             ("progress", t.progress, t.dialogBackground),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
@@ -75,7 +81,8 @@ struct ContrastTests {
             ("inactive area label", t.secondary, t.canvas),
             ("detached area label", t.warning, t.canvas),
             ("empty area path", t.secondary, emptyAreaBackground),
-            ("worktree bar", t.text, t.toolbarBackground),
+            ("worktree bar", t.secondary, Surface.solid(.window, theme)),
+            ("name of a project", t.secondary, Surface.solid(.well, theme)),
             ("button", t.buttonText, t.buttonBackground),
             ("primary button", t.primaryButtonText, t.primaryButtonBackground),
             ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
@@ -131,7 +138,8 @@ struct ContrastTests {
             ("shell", t.blue, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
-            ("worktree bar", t.blue, t.toolbarBackground),
+            ("worktree bar", t.secondary, Surface.solid(.window, theme)),
+            ("list of the projects", t.secondary, Surface.solid(.well, theme)),
             ("active area icon", t.blue, t.canvas),
             ("inactive area icon", t.secondary, t.canvas),
             ("dialog close", t.frameIcons, t.dialogBackground),

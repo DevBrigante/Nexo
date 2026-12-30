@@ -597,22 +597,22 @@ struct FrameContentTests {
         }
     }
 
-    @Test func `fitDestination enforces minimums, middle truncation and drop order`() {
-        func check(_ folder: String, _ branch: String?, _ columns: Int, _ expected: (String, String?)?) {
-            let result = fitDestination(folder: folder, branch: branch, columns: columns)
-            #expect(result?.folder == expected?.0 && result?.branch == expected?.1)
+    @Test func `the folder and the branch share a line, and the branch goes first`() throws {
+        let font = Fonts.preview, folder = "~/Projects/nexo", branch = "feature/login"
+        func share(_ folder: String, _ branch: String, keepsBranch: Bool = false, in room: CGFloat) -> [CGFloat]? {
+            shareDestination(folder: folder, branch: branch, keepsBranch: keepsBranch, gap: 10, in: room, font: font)
+                .map { [$0.folder, $0.branch] }
         }
-        let f = "~/Projects/nexo"
-        check(f, "main", 11, ("~/P…xo", "main"))
-        check(f, "feature/login", 11, ("~/…xo", "fe…in"))
-        check(f, "feature/login", 10, ("~/Pro…nexo", nil))
-        check(f, "main", 9, ("~/Pr…nexo", nil))
-        check(f, "main", 5, ("~/…xo", nil))
-        check(f, "main", 4, nil)
-        check("~", "main", 6, ("~", "main"))
-        check("~", "main", 5, ("~", nil))
-        check("~", nil, 1, ("~", nil))
-        check("~", nil, 0, nil)
+        let least = [shortestWidth(folder, font), shortestWidth(branch, font)], room = least[0] + least[1] + 10
+        #expect(share(folder, branch, in: room) == least)
+        #expect(share(folder, branch, in: room - 1) == nil)
+        #expect(share(folder, branch, keepsBranch: true, in: room) == nil)
+        #expect(share("", branch, in: 400) == nil)
+        // Two long ones get the same, and one that needs less leaves the rest to the other.
+        let long = String(repeating: "exportar-", count: 20)
+        #expect(share("~/" + long, long, in: 210) == [100, 100])
+        let short = try #require(share("~", long, in: 210))
+        #expect(short[0] < 20 && short[0] + short[1] == 200)
     }
 
     /// What a label draws at its width is what it would draw with room to spare: nothing cut at the end.
@@ -646,7 +646,7 @@ struct FrameContentTests {
             preview.layout()
             for (place, folderLabel, branchLabel, margin) in [
                 ("footer", footer.folder, footer.branch, Metrics.Footer.rightMargin),
-                ("preview", preview.folder, preview.branch, Metrics.TerminalPreview.rightMargin),
+                ("preview", preview.folder, preview.branch, Metrics.TerminalPreview.margin),
             ] {
                 #expect(try drawsWhole(folderLabel), "\(place), \(width): \(folderLabel.text)")
                 guard !branchLabel.isHidden else { continue }
@@ -715,19 +715,19 @@ struct FrameContentTests {
 
         // Preview sizes from S7 plus zero-axis safety.
         let preview = TerminalPreviewView(theme: .light, folder: "~/Projects/nexo", branch: "feature/login")
-        preview.frame = CGRect(x: 0, y: 0, width: 300, height: 35)
-        preview.layout()
-        #expect(preview.folder.isHidden && preview.branch.isHidden && !preview.showsIcon)
-
-        preview.frame = CGRect(x: 0, y: 0, width: 300, height: 36)
-        preview.layout()
-        #expect(!preview.folder.isHidden && !preview.branch.isHidden && preview.showsIcon)
+        for (height, showsName, showsFolder) in [(51, false, false), (52, true, false), (79, true, false), (80, true, true)] {
+            preview.frame = CGRect(x: 0, y: 0, width: 300, height: height)
+            preview.layout()
+            #expect(preview.showsName == showsName && preview.folder.isHidden != showsFolder, "\(height)")
+            #expect(preview.branch.isHidden != showsFolder, "\(height)")
+        }
+        #expect(preview.bounds.contains(preview.name.frame) && preview.name.frame.maxY <= preview.folder.frame.minY)
         #expect(preview.bounds.contains(preview.folder.frame))
         #expect(preview.bounds.contains(preview.branch.frame))
 
         preview.frame = CGRect(x: 0, y: 0, width: 20, height: 200)
         preview.layout()
-        #expect(preview.folder.isHidden && preview.branch.isHidden && !preview.showsIcon)
+        #expect(preview.folder.isHidden && preview.branch.isHidden && !preview.showsName)
 
         // Zero width or height draws without crashing.
         for size in [CGSize(width: 5, height: 0), CGSize(width: 0, height: 50), .zero] {

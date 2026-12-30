@@ -14,7 +14,7 @@ private let trio = [
     CGRect(x: 100, y: 400, width: 180, height: 120),
 ]
 
-/// Puts this point of the document at (200, 130) of the canvas, under the selection bar.
+/// Puts this point of the document at (200, 130) of the canvas.
 private func camera(_ scale: CGFloat, showing point: CGPoint = trio[0].origin) -> Camera {
     Camera(origin: CGPoint(x: point.x - 200 / scale, y: point.y - 130 / scale), scale: scale)
 }
@@ -95,7 +95,7 @@ struct SelectionTests {
         end = scene.lasso(250, 360, to: 350, 310)
         #expect(scene.count == "2 terminais" && scene.box == nil && scene.actions == nil)
         let tag = scene.canvas.arrange.countTag.frame, lasso = try #require(scene.canvas.arrange.overlay.lasso)
-        #expect(tag.height == 28 && abs(tag.maxX - lasso.maxX) <= 1 && abs(tag.minY - lasso.maxY - 9) <= 1)
+        #expect(tag.height == 30 && abs(tag.maxX - lasso.maxX + 17) <= 1 && abs(tag.minY - lasso.maxY - 12) <= 1)
         scene.release(end)
         #expect(scene.selected == [a.id, b.id] && a.isOutlined && b.isOutlined && !c.isOutlined)
         #expect(scene.canvas.frameViews == [c, b, a] && scene.savedFrames == [trio[2], trio[1], trio[0]])
@@ -347,7 +347,7 @@ struct GroupTests {
         scene.select(a, b)
         #expect(scene.actions == ["Alinhar acima"])
         let bar = scene.bar.frame
-        #expect(bar.minY == 84 && bar.height == 41 && abs(bar.midX - scene.canvas.desk.midX) <= 1)
+        #expect(bar.maxY == scene.canvas.desk.maxY - 18 && bar.height == 52 && abs(bar.midX - scene.canvas.desk.midX) <= 1)
         scene.click(scene.header(c), .shift)
         scene.click(scene.bar.align)
         #expect(origins() == points([100, 600, 1200], [200, 200, 200]) && scene.notice == "Terminais alinhados.")
@@ -389,24 +389,48 @@ struct GroupTests {
         let image = try scene.screenshot(pixelsPerPoint: 2), box = try #require(scene.box)
         for handle in ResizeHandle.allCases {
             let point = try scene.groupHandle(handle), x = Int(point.x * 2), y = Int(point.y * 2)
-            #expect(image.color(x, y).isClose(tokens.toolbarBackground), "\(handle)")
+            #expect(image.color(x, y).isClose(Surface.solid(.raised, theme)), "\(handle)")
             // Nine points wide: the line goes from 2.5 to 4.5 points of the middle.
-            #expect(image.color(x + 7, y).isClose(tokens.blue) && !image.color(x + 11, y + 4).isClose(tokens.blue), "\(handle)")
+            #expect(image.color(x + 7, y).isClose(tokens.accent), "\(handle)")
+            #expect(!image.color(x + 11, y + 4).isClose(tokens.accent), "\(handle)")
         }
-        // Dashes, along the left side.
-        let column = (0..<30).map { image.color(Int(box.minX * 2), Int(box.minY * 2) + 20 + $0) }
-        #expect(Set(column.map { $0.isClose(column[0]) }).count == 2)
-        let bar = CGRect(x: scene.bar.frame.minX * 2, y: scene.bar.frame.minY * 2, width: scene.bar.frame.width * 2, height: 82)
+        // Dashes, along the top, after the round corner.
+        let row = (0..<30).map { image.color(Int(box.minX * 2) + 80 + $0, Int(box.minY * 2)) }
+        #expect(Set(row.map { $0.isClose(row[0]) }).count == 2)
+        let bar = CGRect(x: scene.bar.frame.minX * 2, y: scene.bar.frame.minY * 2, width: scene.bar.frame.width * 2, height: 104)
         #expect(image.has(tokens.blue, in: bar) && image.has(tokens.buttonText, in: bar))
-        #expect(image.color(Int(bar.minX) + 12, Int(bar.midY)).isClose(tokens.toolbarBackground))
+        #expect(Surface.of(.menu, theme).paints(image.color(Int(bar.minX) + 20, Int(bar.midY))))
 
         scene.lasso(250, 360, to: 350, 310)
         let taking = try scene.screenshot(pixelsPerPoint: 2), tag = scene.canvas.arrange.countTag.frame
-        #expect(taking.color(Int(tag.minX * 2) + 8, Int(tag.midY * 2)).isClose(tokens.primaryButtonBackground))
+        #expect(Surface.of(.primary, theme).paints(taking.color(Int(tag.minX * 2) + 14, Int(tag.midY * 2))))
         let lasso = try #require(scene.canvas.arrange.overlay.lasso)
         let inside = taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) - 8)
         #expect(!inside.isClose(taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) + 20)))
         scene.esc()
+    }
+
+    @Test func `the notice and the card of the map leave the bar free`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), canvas = scene.canvas
+        canvas.show(notice: .shellFailedToOpen)
+        let usual = try #require(canvas.notice).frame
+        scene.select(frames[0], frames[1])
+        try #require(!scene.bar.isHidden && canvas.notice != nil)
+        #expect(canvas.notice!.frame.maxY < scene.bar.frame.minY)
+        // The same, whatever has to move.
+        for width in [Metrics.window.width, Metrics.minWindow.width] {
+            scene.window.setContentSize(CGSize(width: width, height: Metrics.window.height))
+            scene.openMap()
+            scene.window.layoutIfNeeded()
+            let map = try #require(canvas.mapPanel).frame
+            #expect(!map.intersects(scene.bar.frame) && canvas.desk.contains(scene.bar.frame), "\(width)")
+            canvas.show(mapPanel: nil)
+            #expect(abs(scene.bar.frame.midX - canvas.desk.midX) <= 1, "\(width)")
+        }
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        canvas.arrange.onSelect?([])
+        #expect(scene.bar.isHidden && canvas.notice?.frame == usual)
     }
 
     @Test func `the bar and the count fit the smallest window`() throws {

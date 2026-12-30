@@ -100,12 +100,12 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openPanel()
         let wsPanel = try #require(scene.canvas.workspacePanel)
         let wsChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildren == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton])
+        #expect(wsChildren == [wsPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton])
 
         scene.canvas.show(notice: .reconnecting)
         let notice = try #require(scene.canvas.notice)
         let wsChildrenWithNotice = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
+        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
 
         // Frame buttons refuse accessibility presses while covered by the panel.
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
@@ -117,7 +117,7 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openWorktreePanel()
         let wtPanel = try #require(scene.canvas.worktreePanel)
         let wtChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wtChildren == [wtPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
+        #expect(wtChildren == [wtPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
         #expect(!frameView.closeButton.accessibilityPerformPress())
         #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
@@ -138,7 +138,7 @@ struct VoiceOverAccessibilityTests {
         #expect(scene.canvas.toolbar.mapButton.isAccessibilityExpanded())
         let mapChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(mapChildren == [
-            mapPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton,
+            mapPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton,
             scene.canvas.zoomControls, scene.canvas.toolbar, scene.canvas.createButton, notice,
         ])
         scene.controller.closeMapPanel()

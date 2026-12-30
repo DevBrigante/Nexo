@@ -83,32 +83,36 @@ final class RailButton: Clickable {
     }
 }
 
-/// The dashed rectangle where the element will appear.
+/// The dashed place of the element that is being drawn, with what it will be and where a terminal starts.
 final class TerminalPreviewView: NSView {
+    let name: TextLabel
     let folder: TextLabel
     let branch: TextLabel
+    private let separator: TextLabel
+    private let icon: DeskIcon
     private var tokens: Tokens
     private var fullFolder: String
     private var fullBranch: String?
     /// Whether what is being drawn starts in a folder.
     private let hasDestination: Bool
-    private(set) var showsIcon = false
-    /// The point where the drawing began, on the corner that stays.
-    private(set) lazy var origin = FaceView { [unowned self] in drawOrigin() }
-    /// Where the drawing began, in the same points as the frame of this view.
-    var start = CGPoint.zero
+    var showsName: Bool { !name.isHidden }
 
-    init(theme: Theme, folder: String = "~", branch: String? = nil, hasDestination: Bool = true) {
+    init(
+        _ tool: ElementTool = CreateMenuView.Entry.terminal.tool, theme: Theme, folder: String = "~", branch: String? = nil,
+        hasDestination: Bool = true
+    ) {
         tokens = .of(theme)
+        icon = tool.icon
         fullFolder = folder
         fullBranch = branch
         self.hasDestination = hasDestination
-        self.folder = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
-        self.branch = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
+        name = TextLabel(tool.label, font: Fonts.frameTitle, color: tokens.text.ns)
+        self.folder = TextLabel(font: Fonts.preview, color: tokens.secondary.ns)
+        self.branch = TextLabel(font: Fonts.preview, color: tokens.secondary.ns)
+        separator = TextLabel("·", font: Fonts.preview, color: tokens.secondary.ns)
+        separator.setAccessibilityElement(false)
         super.init(frame: .zero)
-        addSubview(self.folder)
-        addSubview(self.branch)
-        addSubview(origin)
+        for label in [name, self.folder, separator, self.branch] { addSubview(label) }
     }
 
     @available(*, unavailable)
@@ -122,98 +126,66 @@ final class TerminalPreviewView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        folder.color = tokens.blue.ns
-        branch.color = tokens.blue.ns
-        origin.needsDisplay = true
+        name.color = tokens.text.ns
+        for label in [folder, separator, branch] { label.color = tokens.secondary.ns }
         needsDisplay = true
     }
 
     override var isFlipped: Bool { true }
 
-    private var folderLineY: CGFloat { bounds.height - Metrics.TerminalPreview.textBase + Metrics.TerminalPreview.icon / 2 }
-
     private func placeTexts() {
         typealias P = Metrics.TerminalPreview
-        guard hasDestination, bounds.height >= P.minHeightForText else {
-            hideDestination()
-            return
-        }
-        let charWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
-        let available = bounds.width - P.textX - P.rightMargin
-        let columns = charWidth > 0 ? Int(available / charWidth) : 0
-        guard var fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
-            hideDestination()
-            return
-        }
-        // These are not the name of a branch, and shortened they say nothing.
-        if let label = fullBranch, [WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(label),
-           fitted.branch != label {
-            fitted = (truncateMiddle(fullFolder, to: columns), nil)
-        }
-        if !showsIcon {
-            showsIcon = true
+        let nameX = P.margin + P.icon + P.iconGap, nameWidth = name.naturalWidth
+        let hidesName = bounds.height < P.minHeightForName || bounds.width < nameX + nameWidth + P.margin
+        if name.isHidden != hidesName {
+            name.isHidden = hidesName
             needsDisplay = true
         }
-        folder.isHidden = false
-        folder.text = fitted.folder
-        branch.isHidden = fitted.branch == nil
-        branch.text = fitted.branch ?? ""
-        placeDestination(
-            folder: folder, branch: branch, charWidth: charWidth, midY: folderLineY,
-            from: P.textX, to: bounds.width - P.rightMargin, branchX: bounds.width - P.branchInset
-        )
+        name.place(x: nameX, midY: P.iconY + P.icon / 2, width: nameWidth)
+
+        let hasRoom = hasDestination && bounds.height >= P.minHeightForText
+        let shown = hasRoom ? destination(in: bounds.width - P.margin * 2) : nil
+        folder.isHidden = shown == nil
+        branch.isHidden = shown?.branch == nil
+        separator.isHidden = branch.isHidden
+        if folder.text != shown?.folder ?? "" { folder.text = shown?.folder ?? "" }
+        if branch.text != shown?.branch ?? "" { branch.text = shown?.branch ?? "" }
+        var x = P.margin
+        for label in [folder, separator, branch] where !label.isHidden {
+            label.place(x: x, midY: bounds.height - P.destination, width: label.naturalWidth)
+            x = label.frame.maxX + P.separatorGap
+        }
     }
 
-    private func hideDestination() {
-        folder.text = ""
-        branch.text = ""
-        folder.isHidden = true
-        branch.isHidden = true
-        if showsIcon {
-            showsIcon = false
-            needsDisplay = true
+    /// `nil` when not even the start and the end of the folder fit.
+    private func destination(in room: CGFloat) -> (folder: String, branch: String?)? {
+        let font = folder.font
+        if let fullBranch, !fullBranch.isEmpty {
+            // These are not the name of a branch, and shortened they say nothing.
+            let isWhole = [WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(fullBranch)
+            let gap = separator.naturalWidth + Metrics.TerminalPreview.separatorGap * 2
+            if let share = shareDestination(
+                folder: fullFolder, branch: fullBranch, keepsBranch: isWhole, gap: gap, in: room, font: font
+            ) {
+                return (
+                    fitMiddle(fullFolder, width: share.folder, font: font), fitMiddle(fullBranch, width: share.branch, font: font)
+                )
+            }
         }
+        guard !fullFolder.isEmpty, shortestWidth(fullFolder, font) <= room else { return nil }
+        return (fitMiddle(fullFolder, width: room, font: font), nil)
     }
 
     override func layout() {
         super.layout()
         placeTexts()
-        // A drawing that began out of view has its point on the nearest corner.
-        let side = Metrics.TerminalPreview.origin
-        origin.frame = CGRect(
-            x: (start.x > frame.midX ? bounds.maxX : 0) - side / 2, y: (start.y > frame.midY ? bounds.maxY : 0) - side / 2,
-            width: side, height: side
-        )
-    }
-
-    private func drawOrigin() {
-        let thickness = Metrics.TerminalPreview.thickness
-        let circle = NSBezierPath(ovalIn: origin.bounds.insetBy(dx: thickness / 2, dy: thickness / 2))
-        circle.lineWidth = thickness
-        tokens.toolbarBackground.ns.setFill()
-        circle.fill()
-        tokens.blue.ns.setStroke()
-        circle.stroke()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         typealias P = Metrics.TerminalPreview
-        let insetX = min(P.thickness / 2, bounds.width / 2)
-        let insetY = min(P.thickness / 2, bounds.height / 2)
-        let rect = bounds.insetBy(dx: insetX, dy: insetY)
-        let radius = min(P.radius, min(rect.width, rect.height) / 2)
-        let outline = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        tokens.previewFill.ns.setFill()
-        outline.fill()
-        outline.lineWidth = P.thickness
-        outline.setLineDash(P.dash, count: P.dash.count, phase: 0)
-        tokens.blue.ns.setStroke()
-        outline.stroke()
-        if showsIcon {
-            Icon.folder.draw(
-                in: CGRect(x: P.iconX, y: folderLineY - P.icon / 2, width: P.icon, height: P.icon), color: tokens.blue.ns
-            )
-        }
+        DeskMarks.drawPlace(bounds, tokens)
+        guard showsName else { return }
+        icon.draw(in: CGRect(x: P.margin, y: P.iconY, width: P.icon, height: P.icon), color: tokens.blue.ns)
     }
 }
 

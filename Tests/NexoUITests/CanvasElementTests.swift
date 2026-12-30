@@ -189,7 +189,7 @@ struct CanvasElementTests {
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let preview = try #require(scene.canvas.preview)
         // It starts in no folder, and there is none to tell.
-        #expect(preview.frame == area && preview.folder.isHidden && preview.branch.isHidden && !preview.showsIcon)
+        #expect(preview.frame == area && preview.folder.isHidden && preview.branch.isHidden && !preview.showsName)
         scene.release(end)
 
         let card = try #require(scene.cards.first)

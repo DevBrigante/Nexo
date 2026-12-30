@@ -65,9 +65,7 @@ struct OpenTests {
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, endX, endY)
         #expect(scene.canvas.preview?.frame == previewArea)
-        // The point is where the drawing began, whatever the direction.
-        let preview = try #require(scene.canvas.preview), origin = preview.convert(preview.origin.frame, to: scene.canvas)
-        #expect(abs(origin.midX - x) < 0.01 && abs(origin.midY - y) < 0.01 && origin.width == 7.5, "\(origin)")
+        #expect(scene.canvas.preview?.name.text == "Terminal" && scene.canvas.preview?.showsName == (previewArea.height > 60))
         if previewArea.height >= Metrics.TerminalPreview.minHeightForText && previewArea.width >= 60 {
             #expect(scene.canvas.preview?.folder.text == "~")
         }
@@ -914,7 +912,7 @@ struct DrawingTests {
         #expect(scene.canvas.convert(map.bounds, from: map) == CGRect(x: 22, y: 702, width: 52, height: 52))
         let screenshot = try scene.screenshot()
         #expect(Surface.of(.well, theme).paints(screenshot.color(200, 410)) && Surface.of(.well, theme).paints(screenshot.color(48, 410)))
-        #expect(Surface.of(.window, theme).paints(screenshot.color(560, 15)) && Surface.of(.window, theme).paints(screenshot.color(90, 410)))
+        #expect(Surface.of(.window, theme).paints(screenshot.color(300, 15)) && Surface.of(.window, theme).paints(screenshot.color(90, 410)))
         #expect(Surface.of(.focusedFrame, theme).paints(screenshot.color(500, 288)))
         // From the end of the header on, all of the frame has the color of the terminal.
         for y in [337, 600, 620] { #expect(screenshot.color(600, y).isNear(TerminalPalette.of(theme).background, 1), "\(y)") }
@@ -1039,11 +1037,15 @@ struct DrawingTests {
         for size in [Metrics.window, Metrics.minWindow, CGSize(width: 1400, height: 900)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            for (kind, x) in [(NSWindow.ButtonType.closeButton, 28), (.miniaturizeButton, 48), (.zoomButton, 68)] as [(NSWindow.ButtonType, CGFloat)] {
+            // A narrow window has a lower header.
+            let isNarrow = size == Metrics.minWindow, first: CGFloat = isNarrow ? 24 : 28, middleY: CGFloat = isNarrow ? 30 : 34
+            for (kind, x) in [
+                (NSWindow.ButtonType.closeButton, first), (.miniaturizeButton, first + 20), (.zoomButton, first + 40),
+            ] as [(NSWindow.ButtonType, CGFloat)] {
                 let button = try #require(scene.window.standardWindowButton(kind))
                 let middle = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
                 let center = scene.canvas.convert(middle, from: button)
-                #expect(isClose(center.x, x) && isClose(center.y, 34), "\(center)")
+                #expect(isClose(center.x, x) && isClose(center.y, middleY), "\(center)")
                 // Outside its container a button shows but does not take the click.
                 let windowView = try #require(scene.canvas.superview)
                 #expect(windowView.hitTest(windowView.convert(middle, from: button)) === button)

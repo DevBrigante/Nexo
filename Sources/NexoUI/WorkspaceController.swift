@@ -122,6 +122,7 @@ final class WorkspaceController {
         canvasView.show(tools: environment.elementTypes)
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
+        canvasView.onChooseProject = { [weak self] in self?.choose(project: $0) }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
         canvasView.onToggleWorktreePanel = { [weak self] in self?.toggleWorktreePanel() }
         canvasView.onDismissWorktreePanel = { [weak self] in self?.closeWorktreePanel() }
@@ -574,6 +575,18 @@ final class WorkspaceController {
         canvasView.show(welcome: WelcomeHostView(model: model))
     }
 
+    /// As in the panel of the projects, from the top of the window.
+    private func choose(project id: UUID) {
+        guard canvasView.canSwitchProject else { return }
+        if canvasView.dialog?.allowsProjectSwitch == true { questions.answer(nil) }
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
+        closeAgentConnectionPanel()
+        Task.immediate { [weak self] in await self?.enter(id) }
+    }
+
     func togglePanel() {
         if canvasView.workspacePanel != nil { closePanel() } else { openPanel() }
     }
@@ -974,7 +987,7 @@ final class WorkspaceController {
         canvasView.hasProjects = !list.workspaces.isEmpty
         let activeID = activeWorkspaceID
         if let activeID, let workspace = list.workspace(activeID) {
-            canvasView.workspaceBar.projectName = workspace.name
+            canvasView.workspaceStrip.show(list.workspaces, open: activeID)
             active.syncWorkspace(workspace)
             active.gitLabel = WorkspacePanelModel.branchLabel(of: workspace)
             let gitHint: EmptyCanvasView.GitHint

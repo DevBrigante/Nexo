@@ -450,7 +450,7 @@ struct GuideTests {
         #expect(guides.count == 1)
         let line = try #require(guides.first), left = scene.shown(300, 200), right = scene.shown(1340, 200)
         #expect(abs(line.start.y - left.y) <= 1 && line.start.y == line.end.y)
-        #expect(abs(line.start.x - (left.x - 24)) <= 1 && abs(line.end.x - (right.x + 24)) <= 1)
+        #expect(abs(line.start.x - (left.x - 6)) <= 1 && abs(line.end.x - (right.x + 6)) <= 1)
         for (distance, modifiers) in [(8, []), (5, .command)] as [(CGFloat, NSEvent.ModifierFlags)] {
             scene.shortcut("Desfazer")
             #expect(a.frame == start)
@@ -899,15 +899,15 @@ struct ArrangeDrawingTests {
         let other = CGRect(x: 660, y: 210, width: 400, height: 250)
         let (scene, frames) = try await openScene([other, place], camera(scale))
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        let a = frames[1], tokens = Tokens.of(theme), blue = tokens.blue
+        let a = frames[1], tokens = Tokens.of(theme)
 
         let point = scene.drag(scene.header(a), by: 10, 9)
         let line = try #require(scene.canvas.arrange.overlay.guides.first { $0.start.y == $0.end.y })
         let moving = try scene.screenshot(pixelsPerPoint: 2)
-        // Before the frames start there is only the line, two pixels thick.
+        // Before the frames start there is only the line, three pixels thick.
         let x = Int(line.start.x * 2) + 10, y = Int(line.start.y * 2)
-        let painted = (y - 6...y + 6).filter { abs(Int(moving.color(x, $0).r) - Int(tokens.canvas.r)) > 40 }.count
-        #expect((1...3).contains(painted), "\(painted)")
+        let painted = (y - 6...y + 6).filter { !moving.color(x, $0).isNear(tokens.canvas, 60) }.count
+        #expect((1...4).contains(painted), "\(painted)")
         // The dashes of the previous place are at the left of the frame, which moved 10 points.
         let left = scene.shown(100, 400)
         let column = (0..<40).map { moving.color(Int(left.x * 2), Int(left.y * 2) + $0) }
@@ -919,12 +919,12 @@ struct ArrangeDrawingTests {
         scene.press(corner)
         scene.mouse(.leftMouseDragged, corner.x - 20, corner.y - 20)
         let resizing = try scene.screenshot(pixelsPerPoint: 2), handle = try #require(scene.canvas.arrange.overlay.handle)
-        #expect(resizing.color(Int(handle.x * 2), Int(handle.y * 2)).isClose(tokens.toolbarBackground))
-        #expect(resizing.color(Int(handle.x * 2) + 7, Int(handle.y * 2)).isClose(blue))
+        #expect(resizing.color(Int(handle.x * 2), Int(handle.y * 2)).isClose(Surface.solid(.raised, theme)))
+        #expect(resizing.color(Int(handle.x * 2) + 7, Int(handle.y * 2)).isClose(tokens.accent))
         let tag = scene.canvas.arrange.sizeTag
-        #expect(tag.frame.height == 25 && abs(tag.frame.minY - scene.shownFrame(a).maxY - 14) <= 1)
-        #expect(abs(tag.frame.maxX - scene.shownFrame(a).maxX - 4) <= 1)
-        #expect(resizing.color(Int(tag.frame.minX * 2) + 8, Int(tag.frame.midY * 2)).isClose(tokens.primaryButtonBackground))
+        #expect(tag.frame.height == 28 && abs(tag.frame.minY - scene.shownFrame(a).maxY - 12) <= 1)
+        #expect(abs(tag.frame.midX - scene.shownFrame(a).midX) <= 1)
+        #expect(Surface.of(.primary, theme).paints(resizing.color(Int(tag.frame.minX * 2) + 14, Int(tag.frame.midY * 2))))
         #expect(resizing.has(tokens.primaryButtonText, in: CGRect(
             x: tag.frame.minX * 2, y: tag.frame.minY * 2, width: tag.frame.width * 2, height: tag.frame.height * 2
         )))

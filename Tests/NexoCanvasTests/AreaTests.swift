@@ -91,8 +91,8 @@ private func model(
         let small = CGSize(width: 640, height: 480)
         m.setCamera(Camera(scale: 1.56), viewport: small)
         let far = m.cameraShowing(id, in: small), view = far.toView(rect(840, 48, 560, 366))
-        #expect(abs(far.scale - 480.0 / 560) < 0.0001)
-        #expect(CGRect(x: 120, y: 96, width: 480, height: 344).insetBy(dx: -0.01, dy: -0.01).contains(view))
+        #expect(abs(far.scale - 520.0 / 560) < 0.0001)
+        #expect(CGRect(x: 84, y: 84, width: 520, height: 360).insetBy(dx: -0.01, dy: -0.01).contains(view))
         m.setCamera(far, viewport: small)
         #expect(m.cameraShowing(id, in: small) == far)
     }

@@ -446,14 +446,14 @@ final class CanvasController {
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.canCreate = { [weak self] choice in
             switch choice {
-            case .element: true
+            case .element, .search, .map: true
             case .wire: self?.canConnectTerminal == true
             case .worktree: self?.canCreateWorktree == true
             }
         }
         canvasView.onCreate = { [weak self] choice in
             switch choice {
-            case .element: break
+            case .element, .search, .map: break
             case .wire: self?.connectTerminal()
             case .worktree: self?.creator.open()
             }
