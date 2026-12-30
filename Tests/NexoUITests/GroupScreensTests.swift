@@ -171,7 +171,7 @@ struct GroupCanvasTests {
         let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
         let team = try await Team([.claudeCode, .claudeCode], notes: [note]), scene = team.scene
         let view = try #require(team.canvas.elementView(note.id))
-        func lasso() { scene.dragAndDrop(CGPoint(x: 30, y: 640), by: 1050, -540) }
+        func lasso() { scene.dragAndDrop(CGPoint(x: 100, y: 640), by: 980, -540) }
         lasso()
         #expect(Set(team.canvas.arrange.selectedTerminals) == Set(team.ids) && scene.actions.first == "Agrupar…")
         scene.click(team.canvas.arrange.bar.group)

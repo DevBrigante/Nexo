@@ -693,12 +693,12 @@ struct SearchAndMapTests {
         // The magnifying glass is the second button of the rail.
         #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
 
-        // Recent item row starts at x=298 with width 480.
+        // The search card is 640 wide, in the middle, and starts at y=126. Its rows start 14 from its side.
         scene.click(scene.canvas.searchButton)
         let search = try #require(scene.canvas.searchPanel)
         scene.window.layoutIfNeeded()
-        #expect(search.cardFrame.minX + Metrics.SearchPanel.recentRowLeading == 298)
-        #expect(Metrics.SearchPanel.recentRowWidth == 480)
+        #expect(search.cardFrame.minX == 240 && search.cardFrame.width == 640 && search.cardFrame.minY == 126)
+        #expect(search.model.layout == .regular && search.cardFrame.minX + search.model.layout.padding == 254)
         scene.esc()
 
         // The map card has the small map, the zoom and a row for each branch, 34 from the end of the window.
@@ -1047,46 +1047,55 @@ struct SearchAndMapTests {
 
         typealias P = Metrics.SearchPanel
         let isLow = windowSize == Metrics.minWindow, maxAvailable = windowSize.height - P.minTop - P.bottomMargin
+        let layout = P.layout(windowHeight: windowSize.height)
         let allowed = CGRect(x: P.margin, y: P.minTop, width: windowSize.width - P.margin * 2, height: maxAvailable)
-        if isLow { #expect(search.cardFrame.minY == P.minTop) }
+        #expect(search.model.layout == (isLow ? .compact : .regular))
+        if isLow { #expect(search.cardFrame.minY == P.minTop && search.cardFrame.width == 560) }
 
-        // 0 results ("Nenhum resultado"): stays at minHeight (359).
+        // 0 results: the card is as tall as what it says. First that it looks at the files (251, or 199 at 640x480), and
+        // then that it found nothing (271, or 226), with the notice when a folder could not be read.
         search.model.query = "nao-existe"
-        #expect(search.model.results.isEmpty)
-        #expect(search.cardFrame.height == P.minHeight)
+        #expect(search.model.results.isEmpty && search.model.isLoadingFiles)
+        #expect(search.cardFrame.height == (isLow ? 199 : 251))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
+        try #require(await waitUntil { !search.model.isLoadingFiles })
+        try #require(search.model.results.isEmpty)
+        let notice = search.model.fileNotice == nil ? 0 : layout.noticeHeight
+        #expect(search.cardFrame.height == (isLow ? 226 : 271) + notice)
+        #expect(allowed.contains(search.cardFrame))
 
-        // 3 results: matches the search board height (359).
+        // 3 results: three rows (312, or 250 at 640x480).
         search.model.query = "beta"
         #expect(search.model.results.count == 3)
-        #expect(search.cardFrame.height == P.minHeight)
+        let threeHeight = search.cardFrame.height
+        #expect(threeHeight == (isLow ? 250 : 312))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
 
-        // 4 results: grows beyond 359 (to 419). At 640x480 there is room for three rows and a half.
+        // 4 results: one more row.
         search.model.query = "alpha"
         #expect(search.model.results.count == 4)
         let fourHeight = search.cardFrame.height
-        #expect(fourHeight > P.minHeight && fourHeight <= min(P.maxHeight, maxAvailable))
-        #expect(fourHeight == (isLow ? 382 : P.minHeight + P.rowHeight + P.rowSpacing))
+        #expect(fourHeight > threeHeight && fourHeight <= min(P.maxHeight, maxAvailable))
+        #expect(fourHeight == threeHeight + layout.row)
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
 
-        // Many results (10): below 520 (or window height minus margins), with the last visible row cut in the middle.
+        // Many results (10): below 552 (or window height minus margins), with the last visible row cut in the middle. Six rows
+        // and a half show in both windows.
         search.model.query = "feat"
         #expect(search.model.results.count == 10)
-        #expect(search.cardFrame.height == (isLow ? 382 : 502))
+        #expect(search.cardFrame.height == (isLow ? 418 : 522))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
-        let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
-        let step = P.rowHeight + P.rowSpacing
-        let partialOffset = (listViewport - P.listTop).truncatingRemainder(dividingBy: step)
-        #expect(abs(partialOffset - P.rowHeight / 2) <= 1)
+        let listViewport = search.cardFrame.height - layout.frameHeight
+        #expect(listViewport.truncatingRemainder(dividingBy: layout.row) == layout.row / 2)
 
-        // Click outside uses the current grown card height: inside the grown footer keeps search open, below closes it.
+        // Click outside uses the current grown card height: below the keys of the grown card keeps search open, below the
+        // card closes it.
         if windowSize == Metrics.window {
-            let insideGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY - 12)
-            try #require(insideGrown.y > P.top + P.minHeight && search.cardFrame.contains(insideGrown))
+            let insideGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY - layout.padding / 2)
+            try #require(insideGrown.y > P.top + threeHeight && search.cardFrame.contains(insideGrown))
             scene.click(at: insideGrown)
             #expect(scene.canvas.searchPanel === search)
 
@@ -1100,6 +1109,7 @@ struct SearchAndMapTests {
     @Test(arguments: [Metrics.minWindow, Metrics.window])
     func existingRowsStayPutWhenFilesAndNoticeArrive(size: CGSize) async throws {
         typealias P = Metrics.SearchPanel
+        let layout = P.layout(windowHeight: size.height)
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for index in 0...64 { try Data().write(to: folder.appending(path: "find-\(index).md")) }
@@ -1121,7 +1131,7 @@ struct SearchAndMapTests {
         model.moveSelection(delta: 1)
         func frames() -> [CGRect] {
             func rows(_ view: NSView) -> [CGRect] {
-                if view is ClickArea, view.bounds.height == P.rowHeight {
+                if view is ClickArea, view.bounds.height == layout.row {
                     return [panel.convert(view.bounds, from: view)]
                 }
                 return view.subviews.flatMap { rows($0) }
@@ -1137,7 +1147,7 @@ struct SearchAndMapTests {
         #expect(model.fileNotice?.isWarning == false && model.scroll == scroll)
         #expect(model.selectedTarget == items[1].target && panel.cardFrame.minY == top)
         #expect(Array(frames().prefix(items.count)) == before)
-        let listBottom = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+        let listBottom = panel.cardFrame.maxY - layout.padding - layout.legendHeight - layout.noticeHeight - layout.listBottom
         let cut = try #require(frames().last { $0.minY < listBottom })
         #expect(abs(cut.midY - listBottom) <= 1)
     }
@@ -1162,18 +1172,21 @@ struct SearchAndMapTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
+        // A low window has lower rows.
+        let full = Metrics.SearchPanel.layout(windowHeight: size.height).row
         /// How much of each row shows, from the first one down.
         func rows() -> [CGFloat] {
             func areas(_ view: NSView) -> [ClickArea] {
                 view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
             }
             scene.window.layoutIfNeeded()
-            return areas(panel).filter { $0.bounds.height == Metrics.SearchPanel.rowHeight }
+            return areas(panel).filter { $0.bounds.height == full }
                 .sorted { panel.convert($0.bounds, from: $0).minY < panel.convert($1.bounds, from: $1).minY }
                 .map { $0.bounds.intersection($0.visibleRect).height }
         }
 
         let available = SearchPanelHostView.verticalPlace(in: size.height).available
+        #expect(model.layout == (size.height < Metrics.SearchPanel.lowWindow ? .compact : .regular))
         for query in ["", "feat"] {
             var cut = 0
             for count in 1...10 {
@@ -1181,7 +1194,7 @@ struct SearchAndMapTests {
                 try #require(await waitUntil { rows().count == count })
                 // SwiftUI may still have something to do about the last change.
                 await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
-                let shown = rows(), full = Metrics.SearchPanel.rowHeight, whole = shown.filter { $0 > full - 1 }.count
+                let shown = rows(), whole = shown.filter { $0 > full - 1 }.count
                 #expect(panel.cardFrame.height <= available)
                 if model.desiredHeight <= available {
                     #expect(panel.cardFrame.height == model.desiredHeight && whole == count)
@@ -1197,7 +1210,7 @@ struct SearchAndMapTests {
     }
 
     @Test(arguments: [Metrics.window, Metrics.minWindow])
-    func `the footer has a line above it only while rows are below`(size: CGSize) async throws {
+    func `the end of the list fades only while rows are below`(size: CGSize) async throws {
         typealias P = Metrics.SearchPanel
         func items(_ count: Int) -> [SearchItem] {
             (0..<count).map { index in
@@ -1214,23 +1227,31 @@ struct SearchAndMapTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
-        let line = Tokens.of(.light).frameBorder
-        /// Between the edge of the card and the rows, where nothing else is drawn.
-        func hasLine() throws -> Bool {
-            let screenshot = try scene.screenshot(panel), card = panel.cardFrame
-            let x = Int(card.minX + P.contentHorizontal / 2), y = Int(card.maxY - P.footerHeight)
-            return (y - 3...y + 3).contains { screenshot.color(x, $0).isClose(line) }
+        let layout = P.layout(windowHeight: size.height)
+        /// Where the fade is, while the card has one.
+        func fade() -> CGRect? {
+            func find(_ view: NSView) -> ListFadeView? {
+                (view as? ListFadeView) ?? view.subviews.lazy.compactMap { find($0) }.first
+            }
+            scene.window.layoutIfNeeded()
+            guard let view = find(panel), !view.isHiddenOrHasHiddenAncestor, !view.bounds.isEmpty else { return nil }
+            return panel.convert(view.bounds, from: view)
         }
         model.query = "feat"
-        try #require(await waitUntil { (try? hasLine()) == true })
-        let height = panel.cardFrame.height
+        try #require(await waitUntil { fade() != nil })
+        // Over the end of the rows, from one side of them to the other, and above the keys.
+        let card = panel.cardFrame, over = try #require(fade())
+        let listBottom = card.maxY - layout.padding - layout.legendHeight - layout.listBottom
+        #expect(abs(over.maxY - listBottom) <= 0.5 && abs(over.height - layout.fade) <= 0.5, "\(over)")
+        #expect(abs(over.minX - (card.minX + layout.padding)) <= 0.5 && abs(over.maxX - (card.maxX - layout.padding)) <= 0.5)
+        let height = card.height
         for _ in 1..<10 { model.moveSelection(delta: 1) }
-        try #require(await waitUntil { (try? hasLine()) == false })
+        try #require(await waitUntil { fade() == nil })
         #expect(panel.cardFrame.height == height)
         model.moveSelection(delta: -9)
-        try #require(await waitUntil { (try? hasLine()) == true })
+        try #require(await waitUntil { fade() != nil })
         model.items = items(3)
-        try #require(await waitUntil { (try? hasLine()) == false })
+        try #require(await waitUntil { fade() == nil })
     }
 
     @Test(arguments: [Metrics.window, Metrics.minWindow])
@@ -1245,19 +1266,26 @@ struct SearchAndMapTests {
         scene.canvas.show(searchPanel: panel)
         // The folder does not exist.
         model.fileScope = .init(folder: TestFolder.new().path, name: "app", report: .noRepository)
+        let layout = P.layout(windowHeight: size.height)
         func button() -> CGRect? {
             func areas(_ view: NSView) -> [ClickArea] {
                 view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
             }
             scene.window.layoutIfNeeded()
-            return areas(panel).first { $0.bounds.width == P.clearButtonWidth }.map { panel.convert($0.bounds, from: $0) }
+            let small = areas(panel).first { $0.bounds.height == Metrics.Button.smallHeight }
+            return small.map { panel.convert($0.bounds, from: $0) }
         }
-        for query in ["missing", String(repeating: "missing-", count: 20)] {
+        for (query, lines) in [("missing", 1), (String(repeating: "missing-", count: 20), 2)] {
             model.query = query
             try #require(await waitUntil { !model.isLoadingFiles && button() != nil })
-            #expect(model.fileNotice?.isWarning == true && panel.cardFrame.height == P.minHeight)
-            let noticeTop = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+            // The card is as tall as its texts, and the title may take two lines.
+            #expect(model.fileNotice?.isWarning == true && model.emptyTitleLines == lines)
+            #expect(panel.cardFrame.height == layout.frameHeight + layout.emptyHeight(titleLines: lines) + layout.noticeHeight)
+            let noticeTop = panel.cardFrame.maxY - layout.padding - layout.legendHeight - layout.noticeHeight
             let clear = try #require(button())
+            let textsBottom = panel.cardFrame.minY + layout.padding + layout.field + layout.listTop + layout.emptyTop
+                + CGFloat(lines) * layout.emptyTitleLine + P.emptyTextGap + layout.emptyTextLine
+            #expect(clear.minY >= textsBottom - 0.5, "\(clear) and \(textsBottom)")
             #expect(clear.maxY <= noticeTop, "\(clear) and \(noticeTop)")
         }
     }

@@ -55,6 +55,9 @@ final class SearchPanelModel {
     }
 
     var theme: Theme
+    /// Of the card, which is smaller in a low window, and how wide it is in this one.
+    private(set) var layout = Metrics.SearchPanel.Layout.regular
+    private(set) var cardWidth = Metrics.SearchPanel.Layout.regular.width
     var projectName: String
     var items: [SearchItem] {
         didSet {
@@ -143,7 +146,7 @@ final class SearchPanelModel {
     @ObservationIgnored private var lastResultAnnouncement: String?
     /// Updates the host card frame whenever the desired height changes.
     @ObservationIgnored var onHeightChange: () -> Void = {}
-    @ObservationIgnored private var lastDesiredHeight: CGFloat = Metrics.SearchPanel.minHeight
+    @ObservationIgnored private var lastDesiredHeight: CGFloat = 0
 
     let onOpen: (SearchItem.Action) -> Void
     let onClose: () -> Void
@@ -166,31 +169,35 @@ final class SearchPanelModel {
         lastDesiredHeight = desiredHeight
     }
 
-    /// Of the card around the rows: what is above the first one, and the footer.
-    private var heightAroundRows: CGFloat {
-        typealias P = Metrics.SearchPanel
-        return P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
-            + (isSearching ? P.listTop : P.recentHeaderHeight + P.recentListTop)
-            + (fileNotice == nil ? 0 : P.noticeHeight)
+    /// The host says which card fits the window. Whoever calls it places the card afterwards.
+    func fit(_ layout: Metrics.SearchPanel.Layout, width: CGFloat) {
+        if self.layout != layout { self.layout = layout }
+        if cardWidth != width { cardWidth = width }
+        lastDesiredHeight = desiredHeight
     }
 
-    /// With every row in view.
+    /// Of the card around the rows: the field, the title of the recent ones, the notice and the keys.
+    private var heightAroundRows: CGFloat {
+        layout.frameHeight + (isSearching ? 0 : layout.sectionHeight) + (fileNotice == nil ? 0 : layout.noticeHeight)
+    }
+
+    /// With every row in view. Without rows, the card is as tall as what it says.
     var desiredHeight: CGFloat {
-        typealias P = Metrics.SearchPanel
         let count = CGFloat(displayedItems.count)
-        guard count > 0 else { return P.minHeight }
-        return max(P.minHeight, heightAroundRows + count * P.rowHeight + (count - 1) * P.rowSpacing + P.listBottom)
+        if count > 0 { return heightAroundRows + count * layout.row }
+        if !isSearching { return layout.frameHeight + layout.hintHeight }
+        let said = isLoadingFiles ? layout.loadingHeight : layout.emptyHeight(titleLines: emptyTitleLines)
+        return layout.frameHeight + said + (fileNotice == nil ? 0 : layout.noticeHeight)
     }
 
     /// The most that fits in `available`. When the rows do not, the last one in view is cut in the middle: a whole one would
     /// look like the end of the list.
     func height(fitting available: CGFloat) -> CGFloat {
-        typealias P = Metrics.SearchPanel
-        let available = min(P.maxHeight, available), half = P.rowHeight / 2, pitch = P.rowHeight + P.rowSpacing
+        let available = min(Metrics.SearchPanel.maxHeight, available), half = layout.row / 2
         guard desiredHeight > available, !displayedItems.isEmpty else { return min(desiredHeight, available) }
-        let whole = ((available - heightAroundRows - half) / pitch).rounded(.down)
+        let whole = ((available - heightAroundRows - half) / layout.row).rounded(.down)
         guard whole >= 0 else { return available }
-        return (heightAroundRows + whole * pitch + half).rounded(.down)
+        return heightAroundRows + whole * layout.row + half
     }
 
     private func notifyHeightChange() {
@@ -203,8 +210,16 @@ final class SearchPanelModel {
     var trimmedQuery: String { ProjectSearch.trimmed(query) }
     var isSearching: Bool { !trimmedQuery.isEmpty }
 
+    /// The card shows no title. VoiceOver says this one.
     var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
     var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
+    /// How many lines the title above takes in this card, which is as tall as its texts.
+    var emptyTitleLines: Int {
+        let font = Fonts.searchEmptyTitle(isCompact: layout.isCompact)
+        let width = cardWidth - (layout.padding + layout.emptySide) * 2
+        let needed = NSAttributedString(string: noResultsTitle, attributes: [.font: font]).size().width
+        return needed > width ? Metrics.SearchPanel.emptyTitleLines : 1
+    }
 
     private func matches(in items: [SearchItem]) -> [SearchItem] {
         guard isSearching else { return [] }
@@ -223,9 +238,9 @@ final class SearchPanelModel {
         if case .file? = selectedTarget { return "Mostrar no Finder" }
         return "Abrir"
     }
-    /// The keys of the footer. Without rows there is nothing to go through or to open.
-    var legend: String {
-        displayedItems.isEmpty ? "Esc  Fechar" : "↑ ↓  Navegar       ↵  \(confirmTitle)       Esc  Fechar"
+    /// The keys of the footer, before the one that closes. Without rows there is nothing to go through or to open.
+    var legendKeys: [String] {
+        displayedItems.isEmpty ? [] : ["↑ ↓  Navegar", "↵  \(confirmTitle)"]
     }
 
     func cancelFileSearch() {
@@ -297,8 +312,13 @@ final class SearchPanelModel {
     }
 
     static let closeTitle = "Fechar"
+    /// The last key of the footer, which is also the button that closes.
+    static let closeLegend = "Esc  Fechar"
     static let clearTitle = "Limpar busca"
     static let noResultsHint = "Tente outro nome."
+    static let loadingHint = "Os terminais continuam em execução."
+    static let recentTitle = "Itens recentes"
+    static let recentHint = "Comece pelo nome do arquivo, terminal ou branch."
 
     func moveFocus(step: Int) {
         let stops = focusOrder
@@ -570,11 +590,10 @@ final class SearchPanelHostView: NSView {
     }
 
     private func box(of field: NSTextField) -> CGRect {
-        typealias P = Metrics.SearchPanel
-        let card = cardFrame, middle = convert(field.bounds, from: field).midY
+        let layout = model.layout, card = cardFrame, middle = convert(field.bounds, from: field).midY
         return CGRect(
-            x: card.minX + P.contentHorizontal, y: middle - P.fieldHeight / 2,
-            width: card.width - P.contentHorizontal * 2, height: P.fieldHeight
+            x: card.minX + layout.padding, y: middle - layout.field / 2,
+            width: card.width - layout.padding * 2, height: layout.field
         )
     }
 
@@ -609,7 +628,9 @@ final class SearchPanelHostView: NSView {
 
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
-        let width = min(P.width, max(0, area.width - P.margin * 2))
+        let layout = P.layout(windowHeight: area.height)
+        let width = min(layout.width, max(0, area.width - P.margin * 2))
+        model.fit(layout, width: width)
         let vertical = Self.verticalPlace(in: area.height)
         let x = ((area.width - width) / 2).rounded()
         return CGRect(x: x, y: vertical.top, width: width, height: model.height(fitting: vertical.available))
@@ -653,65 +674,36 @@ private struct SearchPanelView: View {
     let onTab: (Int) -> Void
 
     private var tokens: Tokens { Tokens.of(model.theme) }
+    private var layout: P.Layout { model.layout }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-            PanelDivider(color: tokens.frameBorder)
             searchFieldSection
             bodySection
-            if let notice = model.fileNotice {
-                PanelDivider(color: tokens.frameBorder)
-                    .accessibilityHidden(true)
-                Text(notice.text)
-                    .font(Fonts.searchHint.swiftUI)
-                    .foregroundStyle((notice.isWarning ? tokens.warning : tokens.secondary).swiftUI)
-                    .lineLimit(1)
-                    .frame(height: P.noticeTextHeight)
-                    .padding(.leading, P.footerLeading)
-                    .padding(.trailing, P.contentHorizontal)
-                    .padding(.top, P.noticeTop)
-                    .padding(.bottom, P.noticeBottom)
-            }
+                .padding(.top, layout.listTop)
+                .padding(.bottom, layout.listBottom)
+            if let notice = model.fileNotice { noticeSection(notice) }
             footer
         }
+        .padding(layout.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .clipped()
+        .surface(.menu, radius: layout.radius, theme: model.theme)
+        // The card shows no title, and VoiceOver says it on the way in.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.headerTitle)
         .onChange(of: focusedRow) { _, row in
             if let row { model.choose(row) }
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            Text(model.headerTitle)
-                .font(Fonts.searchPanelTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: model.onClose) {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
-                    .frame(width: P.closeHit, height: P.closeHit)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.clickable)
-            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel(SearchPanelModel.closeTitle)
-        }
-        .padding(.leading, P.headerLeading)
-        .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
-    }
-
     private var searchFieldSection: some View {
         HStack(spacing: P.fieldIconGap) {
-            SwiftUIIcon(icon: .find, size: P.fieldIcon, color: tokens.secondary)
+            SwiftUIIcon(icon: .find, size: layout.fieldIcon, color: tokens.blue)
             SearchField(
                 text: $model.query,
                 theme: model.theme,
+                isCompact: layout.isCompact,
                 onMove: { model.moveSelection(delta: $0) },
                 onConfirm: { model.confirmSelection() },
                 onCancel: { editor in
@@ -728,14 +720,11 @@ private struct SearchPanelView: View {
                 onReady: onFieldReady
             )
         }
-        .padding(.leading, P.fieldIconLeading)
-        .padding(.trailing, P.fieldTrailing)
-        .frame(height: P.fieldHeight)
-        .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
-        .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.blue.swiftUI, lineWidth: Metrics.border))
-        .focusOutline(model.showsFocusRing && model.focus == .field && model.isFieldFocused, radius: P.fieldRadius, tokens: tokens)
-        .padding(.horizontal, P.contentHorizontal)
-        .padding(.top, P.fieldTop)
+        .padding(.horizontal, P.fieldPadding)
+        .frame(height: layout.field)
+        .surface(.field, theme: model.theme)
+        // Around the field for as long as it has the keyboard, as in the forms.
+        .focusOutline(model.focus == .field && model.isFieldFocused, radius: layout.field / 2, tokens: tokens)
     }
 
     private static let listTop = "top"
@@ -746,98 +735,113 @@ private struct SearchPanelView: View {
             recentSection
         } else if model.results.isEmpty {
             if model.isLoadingFiles {
-                emptySection(model.loadingTitle, hint: "Os terminais continuam em execução.")
+                said(model.loadingTitle, lines: 1, text: SearchPanelModel.loadingHint) {
+                    progress
+                        .padding(.top, layout.progressTop)
+                        .padding(.bottom, layout.progressBottom)
+                }
             } else {
-                emptySection(model.noResultsTitle, hint: SearchPanelModel.noResultsHint)
+                said(model.noResultsTitle, lines: model.emptyTitleLines, text: SearchPanelModel.noResultsHint) {
+                    clearButton
+                        .padding(.top, layout.emptyButtonTop)
+                        .padding(.bottom, layout.emptyBottom)
+                }
             }
         } else {
-            resultsList(model.results, topPadding: P.listTop)
-                .overlay(alignment: .topLeading) {
+            resultsList(model.results)
+                .overlay(alignment: .top) {
                     if model.isLoadingFiles {
+                        // Between the field and the first row.
                         progress
-                            .padding(.leading, P.contentHorizontal + P.sectionLeading)
-                            .padding(.top, (P.listTop - Metrics.Opening.barHeight) / 2)
+                            .padding(.horizontal, layout.rowPadding)
+                            .offset(y: -(layout.listTop + Metrics.Opening.barHeight) / 2)
                     }
                 }
         }
     }
 
     private var progress: some View {
-        IndeterminateBar(tokens: tokens, maxWidth: P.progressWidth, segmentRatio: P.progressRatio)
+        IndeterminateBar(tokens: tokens, maxWidth: .infinity, segmentRatio: P.progressRatio)
     }
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Itens recentes")
-                .font(Fonts.searchSectionTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .padding(.leading, P.contentHorizontal + P.sectionLeading)
-                .padding(.trailing, P.contentHorizontal)
-                .padding(.top, P.sectionTop)
-            Text("Comece pelo nome do arquivo, terminal ou branch.")
-                .font(Fonts.searchHint.swiftUI)
+            Text(SearchPanelModel.recentTitle)
+                .font(Fonts.searchSection(isCompact: layout.isCompact).swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
-                .padding(.leading, P.contentHorizontal + P.sectionLeading)
-                .padding(.trailing, P.contentHorizontal)
-                .padding(.top, P.sectionHintGap)
-            if !model.recentItems.isEmpty {
-                resultsList(model.recentItems, topPadding: P.recentListTop, leading: P.recentRowLeading, maxRowWidth: P.recentRowWidth)
+                .lineLimit(1)
+                .frame(height: layout.sectionLine)
+                .padding(.horizontal, layout.rowPadding)
+                .padding(.top, layout.sectionTop)
+                .padding(.bottom, layout.sectionBottom)
+            if model.recentItems.isEmpty {
+                Text(SearchPanelModel.recentHint)
+                    .font(Fonts.searchEmptyText(isCompact: layout.isCompact).swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .frame(height: layout.emptyTextLine)
+                    .padding(.horizontal, layout.rowPadding)
+                    .padding(.bottom, layout.emptyBottom)
             } else {
-                Spacer(minLength: 0)
+                resultsList(model.recentItems)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func emptySection(_ title: String, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    /// What the card says when it has no rows: a title, a text and what goes below them.
+    private func said<Below: View>(_ title: String, lines: Int, text: String, @ViewBuilder below: () -> Below) -> some View {
+        let titleFont = Fonts.searchEmptyTitle(isCompact: layout.isCompact)
+        return VStack(alignment: .leading, spacing: 0) {
             Text(title)
-                .font(Fonts.searchSectionTitle.swiftUI)
+                .font(titleFont.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(P.emptyTitleLines)
+                .lineSpacing(Fonts.lineSpacing(for: titleFont, pitch: layout.emptyTitleLine))
+                .lineLimit(lines)
                 .truncationMode(.middle)
-            Text(hint)
-                .font(Fonts.searchHint.swiftUI)
+                .frame(height: CGFloat(lines) * layout.emptyTitleLine)
+            Text(text)
+                .font(Fonts.searchEmptyText(isCompact: layout.isCompact).swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
-                .padding(.top, P.sectionHintGap)
-            if model.isLoadingFiles {
-                progress.padding(.top, P.progressTop)
-            } else {
-                SwiftUIButton(
-                    title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
-                ) {
-                    model.clearSearch()
-                    onClearFocus()
-                }
-                .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
-                .padding(.top, P.clearButtonTop)
-            }
+                .lineLimit(1)
+                .frame(height: layout.emptyTextLine)
+                .padding(.top, P.emptyTextGap)
+            below()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.leading, P.contentHorizontal + P.sectionLeading)
-        .padding(.trailing, P.contentHorizontal)
-        .padding(.top, P.sectionTop)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.horizontal, layout.emptySide)
+        .padding(.top, layout.emptyTop)
     }
 
-    private func resultsList(
-        _ items: [SearchItem],
-        topPadding: CGFloat,
-        leading: CGFloat = P.contentHorizontal,
-        maxRowWidth: CGFloat? = nil
-    ) -> some View {
+    private var clearButton: some View {
+        Button {
+            model.clearSearch()
+            onClearFocus()
+        } label: {
+            Text(SearchPanelModel.clearTitle)
+                .font(Fonts.searchButton.swiftUI)
+                .foregroundStyle(tokens.buttonText.swiftUI)
+                .lineLimit(1)
+                .padding(.horizontal, Metrics.Button.smallPadding)
+                .frame(height: Metrics.Button.smallHeight)
+        }
+        .buttonStyle(SurfaceButtonStyle(kind: .subtle, theme: model.theme))
+        .focusOutline(
+            model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Button.smallHeight / 2,
+            gap: Metrics.Button.ringGap, tokens: tokens
+        )
+    }
+
+    private func resultsList(_ items: [SearchItem]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: P.rowSpacing) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(items) { item in
-                        searchRow(item, maxWidth: maxRowWidth)
+                        searchRow(item)
                             .id(item.target)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, leading)
-                .padding(.trailing, P.contentHorizontal)
-                .padding(.top, topPadding)
-                .padding(.bottom, P.listBottom)
                 .id(Self.listTop)
             }
             .scrollIndicators(.never)
@@ -850,64 +854,13 @@ private struct SearchPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The notice brings its own line.
-        .modifier(MoreRowsDivider(color: tokens.frameBorder, isOn: model.fileNotice == nil))
+        .modifier(ListEnd(fade: layout.fade, tokens: tokens))
     }
 
-    private func searchRow(_ item: SearchItem, maxWidth: CGFloat? = nil) -> some View {
+    private func searchRow(_ item: SearchItem) -> some View {
         let isSelected = model.selectedTarget == item.target
         return Button(action: { model.open(item) }) {
-            HStack(spacing: 0) {
-                DisplayIconView(
-                    icon: item.icon,
-                    size: P.rowIcon,
-                    color: isSelected ? tokens.blue : tokens.secondary,
-                    theme: model.theme
-                )
-                    .padding(.trailing, P.rowIconGap)
-                    .padding(.bottom, P.rowLift * 2)
-                VStack(alignment: .leading, spacing: P.rowTextGap) {
-                    Text(item.title)
-                        .font(Fonts.rowTitle.swiftUI)
-                        .foregroundStyle((isSelected ? tokens.blue : tokens.text).swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    HStack(spacing: 0) {
-                        if let leading = item.subtitleLeading, !leading.isEmpty {
-                            if item.kind == .terminal || item.kind == .element || item.kind == .file {
-                                Text(leading)
-                                    .truncationMode(.middle)
-                                if !item.subtitleTrailing.isEmpty {
-                                    Text(WorktreePresentation.subtitleSeparator)
-                                        .fixedSize()
-                                }
-                            } else {
-                                Text(item.subtitleTrailing.isEmpty ? leading : leading + WorktreePresentation.subtitleSeparator)
-                                    .fixedSize()
-                            }
-                        }
-                        if !item.subtitleTrailing.isEmpty {
-                            Text(item.subtitleTrailing)
-                                .truncationMode(.middle)
-                        }
-                    }
-                    .font(Fonts.rowSubtitle.swiftUI)
-                    .foregroundStyle(tokens.secondary.swiftUI)
-                    .lineLimit(1)
-                }
-                .padding(.bottom, P.rowLift * 2)
-                .padding(.trailing, P.rowArrowGap)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
-            }
-            .padding(.leading, P.rowLeading)
-            .padding(.trailing, P.rowTrailing)
-            .frame(maxWidth: maxWidth ?? .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: P.rowRadius)
-                    .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
-            )
-            .contentShape(Rectangle())
+            SearchRowFace(item: item, isSelected: isSelected, layout: layout, theme: model.theme)
         }
         .buttonStyle(.clickable)
         .accessibilityLabel(model.spokenName(of: item, in: model.displayedItems))
@@ -916,43 +869,200 @@ private struct SearchPanelView: View {
         .onRowMoved { model.rowMoved(item.target, isInView: $0) }
     }
 
+    private func noticeSection(_ notice: SearchPanelModel.FileNotice) -> some View {
+        let color = notice.isWarning ? tokens.warning : tokens.secondary
+        return VStack(spacing: 0) {
+            PanelDivider(color: tokens.dialogBorder)
+                .accessibilityHidden(true)
+            HStack(spacing: P.noticeIconGap) {
+                // The color is never the only sign of a warning.
+                if notice.isWarning { SwiftUIIcon(icon: .alert, size: layout.noticeIcon, color: color) }
+                Text(notice.text)
+                    .font(Fonts.searchNotice(isCompact: layout.isCompact).swiftUI)
+                    .foregroundStyle(color.swiftUI)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(height: layout.noticeLine)
+            .padding(.horizontal, layout.footerSide)
+            .padding(.top, layout.noticeTop)
+            .padding(.bottom, layout.noticeBottom)
+        }
+        .padding(.top, layout.noticeGap)
+    }
+
     private var footer: some View {
-        Text(model.legend)
-            .font(Fonts.rowSubtitle.swiftUI)
-            .foregroundStyle(tokens.secondary.swiftUI)
-            .lineLimit(1)
-            .padding(.leading, P.footerLeading)
-            .padding(.trailing, P.contentHorizontal)
-            .padding(.top, P.footerTop)
-            .padding(.bottom, P.footerBottom)
-            .accessibilityHidden(true)
+        let font = Fonts.searchLegend(isCompact: layout.isCompact).swiftUI
+        return HStack(spacing: layout.legendGap) {
+            ForEach(model.legendKeys, id: \.self) { key in
+                Text(key)
+                    .font(font)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            closeButton(font)
+            Spacer(minLength: 0)
+        }
+        .frame(height: layout.legendLine)
+        .padding(.horizontal, layout.footerSide)
+        .padding(.top, layout.legendTop)
+        .padding(.bottom, layout.legendBottom)
+    }
+
+    /// The last key of the footer also closes with a click. What takes the click goes beyond the text without moving it.
+    private func closeButton(_ font: Font) -> some View {
+        Button(action: model.onClose) {
+            Text(SearchPanelModel.closeLegend)
+                .font(font)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, P.closePadding)
+                .frame(height: P.closeHit)
+        }
+        .buttonStyle(SurfaceButtonStyle(kind: nil, theme: model.theme))
+        .focusOutline(
+            model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, gap: Metrics.Button.ringGap, tokens: tokens
+        )
+        .padding(.horizontal, -P.closePadding)
+        .padding(.vertical, -(P.closeHit - layout.legendLine) / 2)
+        .accessibilityLabel(SearchPanelModel.closeTitle)
     }
 }
 
-/// A line at the top of the footer while the list goes on below it. It is drawn over the footer, and takes no height.
-struct MoreRowsDivider: ViewModifier {
-    let color: ColorValue
-    let isOn: Bool
-    @State private var hasMore = false
+/// What a row shows. It holds only values, so that SwiftUI draws it again only when one of them changes, or the pointer comes
+/// and goes.
+private struct SearchRowFace: View {
+    let item: SearchItem
+    let isSelected: Bool
+    let layout: Metrics.SearchPanel.Layout
+    let theme: Theme
+    @State private var isHovered = false
 
-    /// `visibleEnd` is how far down the content shows. What is below the last row does not count.
+    private var iconSize: CGFloat {
+        if case .agent = item.icon { return layout.rowAgentIcon }
+        return layout.rowIcon
+    }
+
+    var body: some View {
+        let tokens = Tokens.of(theme)
+        HStack(spacing: layout.rowIconGap) {
+            DisplayIconView(icon: item.icon, size: iconSize, color: isSelected ? tokens.blue : tokens.secondary, theme: theme)
+                // The drawing of an agent is larger, and the texts start at the same place in every row.
+                .frame(width: layout.rowIcon, height: layout.rowIcon)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.title)
+                    .font(Fonts.searchRowTitle(isCompact: layout.isCompact).swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(height: layout.rowTitleLine)
+                detail
+                    .font(Fonts.searchRowDetail(isCompact: layout.isCompact).swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .frame(height: layout.rowDetailLine)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, layout.rowPadding)
+        .frame(maxWidth: .infinity, minHeight: layout.row, maxHeight: layout.row, alignment: .leading)
+        .background {
+            // The chosen row does not add what the pointer does to the others.
+            if isSelected {
+                // Only the room for it: what shows is the piece behind.
+                Rectangle().hidden().surface(.subtle, radius: layout.rowRadius, theme: theme)
+            } else if isHovered, let highlight = Surface.pointer(.hovered, theme) {
+                RoundedRectangle(cornerRadius: layout.rowRadius).fill(highlight.swiftUI)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+    }
+
+    private var detail: some View {
+        HStack(spacing: 0) {
+            if let leading = item.subtitleLeading, !leading.isEmpty {
+                if item.kind == .terminal || item.kind == .element || item.kind == .file {
+                    Text(leading)
+                        .truncationMode(.middle)
+                    if !item.subtitleTrailing.isEmpty {
+                        Text(WorktreePresentation.subtitleSeparator)
+                            .fixedSize()
+                    }
+                } else {
+                    Text(item.subtitleTrailing.isEmpty ? leading : leading + WorktreePresentation.subtitleSeparator)
+                        .fixedSize()
+                }
+            }
+            if !item.subtitleTrailing.isEmpty {
+                Text(item.subtitleTrailing)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+}
+
+/// The end of a list that goes on below fades, and a bar at its side shows how far down it is. Neither takes room or a click.
+struct ListEnd: ViewModifier {
+    /// What of the list shows, as far as these two need to know.
+    struct Place: Equatable, Sendable {
+        var hidesRows = false
+        /// Where the bar starts and how tall it is. `nil` while the whole list shows.
+        var bar: Bar?
+    }
+
+    struct Bar: Equatable, Sendable {
+        let y, height: CGFloat
+    }
+
+    let fade: CGFloat
+    let tokens: Tokens
+    @State private var place = Place()
+
+    /// `visibleEnd` is how far down the content shows.
     nonisolated static func hidesRows(visibleEnd: CGFloat, contentHeight: CGFloat) -> Bool {
-        visibleEnd < contentHeight - Metrics.SearchPanel.listBottom - Metrics.border
+        visibleEnd < contentHeight - Metrics.border
+    }
+
+    /// In whole points, so that it only moves when the eye can tell.
+    nonisolated static func bar(offset: CGFloat, visible: CGFloat, content: CGFloat) -> Bar? {
+        typealias P = Metrics.SearchPanel
+        let room = visible - P.scrollerInset * 2
+        guard content > visible + Metrics.border, room > P.scrollerMinHeight else { return nil }
+        let height = max(P.scrollerMinHeight, (room * visible / content).rounded())
+        let share = min(max(offset / (content - visible), 0), 1)
+        return Bar(y: (P.scrollerInset + share * (room - height)).rounded(), height: height)
     }
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                Self.hidesRows(
-                    visibleEnd: geometry.contentOffset.y + geometry.visibleRect.height, contentHeight: geometry.contentSize.height
+            .onScrollGeometryChange(for: Place.self) { geometry in
+                let offset = geometry.contentOffset.y, visible = geometry.visibleRect.height, all = geometry.contentSize.height
+                return Place(
+                    hidesRows: Self.hidesRows(visibleEnd: offset + visible, contentHeight: all),
+                    bar: Self.bar(offset: offset, visible: visible, content: all)
                 )
-            } action: { _, isMore in
-                hasMore = isMore
+            } action: { _, new in
+                place = new
             }
             .overlay(alignment: .bottom) {
-                if isOn && hasMore {
-                    PanelDivider(color: color)
-                        .offset(y: Metrics.border)
+                if place.hidesRows {
+                    ListFade(color: tokens.listEndFade)
+                        .frame(height: fade)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let bar = place.bar {
+                    Capsule()
+                        .fill(tokens.secondary.swiftUI.opacity(Metrics.SearchPanel.scrollerOpacity))
+                        .frame(width: Metrics.SearchPanel.scroller, height: bar.height)
+                        .offset(y: bar.y)
+                        .padding(.trailing, Metrics.SearchPanel.scrollerInset)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -960,10 +1070,47 @@ struct MoreRowsDivider: ViewModifier {
     }
 }
 
+/// From nothing to the color of the card, downwards. It is drawn once, and again only when its size or color changes.
+final class ListFadeView: NSView {
+    var color: ColorValue { didSet { if color != oldValue { needsDisplay = true } } }
+
+    init(color: ColorValue) {
+        self.color = color
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changes = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changes { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let gradient = SurfaceGradient(180, [(AlphaColor(color: color, alpha: 0), 0), (AlphaColor(color: color, alpha: 1), 1)])
+        Surface(fill: .linear(gradient)).draw(in: bounds, radius: 0, context: context)
+    }
+}
+
+private struct ListFade: NSViewRepresentable {
+    let color: ColorValue
+
+    func makeNSView(context: Context) -> ListFadeView { ListFadeView(color: color) }
+    func updateNSView(_ view: ListFadeView, context: Context) { view.color = color }
+}
+
 /// AppKit text field wrapped for SwiftUI so focus and ↑/↓/Return/Esc work reliably, including in headless windows.
 private struct SearchField: NSViewRepresentable {
     @Binding var text: String
     let theme: Theme
+    let isCompact: Bool
     let onMove: (Int) -> Void
     let onConfirm: () -> Void
     let onCancel: (NSTextView) -> Void
@@ -983,7 +1130,6 @@ private struct SearchField: NSViewRepresentable {
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.font = Fonts.searchField
         field.delegate = context.coordinator
         field.onClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onClick()
@@ -1005,12 +1151,13 @@ private struct SearchField: NSViewRepresentable {
         onReady(field)
     }
 
-    private func applyTheme(to field: NSTextField) {
-        let tokens = Tokens.of(theme)
+    private func applyTheme(to field: FocusTrackingSearchField) {
+        let tokens = Tokens.of(theme), font = Fonts.searchField(isCompact: isCompact)
+        if field.font != font { field.font = font }
         field.textColor = tokens.text.ns
+        field.caretColor = tokens.accent.ns
         field.placeholderAttributedString = NSAttributedString(
-            string: "Buscar no projeto…",
-            attributes: [.font: Fonts.searchField, .foregroundColor: tokens.secondary.ns]
+            string: "Buscar no projeto…", attributes: [.font: font, .foregroundColor: tokens.secondary.ns]
         )
     }
 
@@ -1059,6 +1206,13 @@ private struct SearchField: NSViewRepresentable {
 private final class FocusTrackingSearchField: NSTextField {
     var onClick: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    /// Of the bar that blinks where the text goes on.
+    var caretColor: NSColor? { didSet { showCaretColor() } }
+
+    private func showCaretColor() {
+        guard let caretColor, let editor = currentEditor() as? NSTextView else { return }
+        editor.insertionPointColor = caretColor
+    }
 
     override func mouseDown(with event: NSEvent) {
         onClick?()
@@ -1067,7 +1221,10 @@ private final class FocusTrackingSearchField: NSTextField {
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted { onFocusChange?(true) }
+        if accepted {
+            showCaretColor()
+            onFocusChange?(true)
+        }
         return accepted
     }
 
