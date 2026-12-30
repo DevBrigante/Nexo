@@ -40,13 +40,12 @@ enum ConversationReader {
         var stoppedEarly = false
         var hitReadLimit = false
         var hasOlderUnread = false
-        var fallbackLeaf: (endOffset: Int64, uuid: String)?
-        var resumeAfterOversized: (endOffset: Int64, uuid: String)?
+        var fallbackEnd: Int64?
 
-        func conversation(chainBroken: Bool = false) -> Conversation {
+        func conversation() -> Conversation {
             Conversation(
                 entries: entries, ignoredKinds: ignoredKinds, omittedUncertainCount: omittedUncertain,
-                skippedOversizedLines: skippedOversized, chainBrokenBySkippedLine: chainBroken,
+                skippedOversizedLines: skippedOversized,
                 hasOlderUnread: hasOlderUnread, hitReadByteLimit: hitReadLimit
             )
         }
@@ -62,40 +61,24 @@ enum ConversationReader {
         if opened.fileSize == 0 { return Conversation(entries: []) }
         let budget = max(0, speechBudget)
 
-        var current = try scanClaude(opened: opened, from: opened.fileSize, expectedUUID: nil, allowLastPrompt: true, budget: budget, limits: limits)
+        var current = try scanClaude(opened: opened, from: opened.fileSize, allowLastPrompt: true, budget: budget, limits: limits)
 
         // Bloqueador 2: if `last-prompt` points to a record not yet written, fall back to the latest live leaf.
         if current.usedLastPrompt && current.matchedNodes == 0 {
-            guard let fallback = current.fallbackLeaf else {
+            guard let fallbackEnd = current.fallbackEnd else {
                 return Conversation(
                     entries: [], ignoredKinds: current.ignoredKinds, skippedOversizedLines: current.skippedOversized,
                     hasOlderUnread: current.hitReadLimit, hitReadByteLimit: current.hitReadLimit
                 )
             }
-            let priorOversized = current.skippedOversized
             let priorIgnored = current.ignoredKinds
-            current = try scanClaude(opened: opened, from: fallback.endOffset, expectedUUID: fallback.uuid, allowLastPrompt: false, budget: budget, limits: limits)
-            current.skippedOversized += priorOversized
+            current = try scanClaude(opened: opened, from: fallbackEnd, allowLastPrompt: false, budget: budget, limits: limits)
             current.ignoredKinds.formUnion(priorIgnored)
         }
 
-        // Bloqueador 4: if a skipped oversized line broke the parent chain, continue from the readable point before it.
         if !current.stoppedEarly && current.expectedUUID != nil {
             guard current.skippedOversized > 0 else { throw .truncated }
-            guard let resume = current.resumeAfterOversized, current.speechBytes < budget else {
-                return current.conversation(chainBroken: true)
-            }
-            let older = try scanClaude(opened: opened, from: resume.endOffset, expectedUUID: resume.uuid, allowLastPrompt: false, budget: budget - current.speechBytes, limits: limits)
-            if !older.stoppedEarly && older.expectedUUID != nil && older.skippedOversized == 0 { throw .truncated }
-            return Conversation(
-                entries: older.entries + current.entries,
-                ignoredKinds: current.ignoredKinds.union(older.ignoredKinds),
-                omittedUncertainCount: current.omittedUncertain + older.omittedUncertain,
-                skippedOversizedLines: current.skippedOversized + older.skippedOversized,
-                chainBrokenBySkippedLine: true,
-                hasOlderUnread: older.hasOlderUnread,
-                hitReadByteLimit: current.hitReadLimit || older.hitReadLimit
-            )
+            current.hasOlderUnread = true
         }
 
         return current.conversation()
@@ -104,15 +87,13 @@ enum ConversationReader {
     private static func scanClaude(
         opened: OpenedRegularFile,
         from startOffset: Int64,
-        expectedUUID initialUUID: String?,
         allowLastPrompt: Bool,
         budget: Int,
         limits: HandoffLimits
     ) throws(ConversationFailure) -> ClaudePass {
         var reversed: [ConversationEntry] = []
         var pass = ClaudePass()
-        pass.expectedUUID = initialUUID
-        var locked = (initialUUID != nil)
+        var locked = false
         var visited: Set<String> = []
         var hitBudget = false
         var speechBytes = 0
@@ -137,14 +118,20 @@ enum ConversationReader {
             if !texts.isEmpty { emit(.speech(.agent), texts.joined(separator: "\n\n")) }
         }
 
-        var sawOversizedWhileTracking = false
-
         let summary = try opened.scanBackward(from: startOffset, maxBytesToScan: limits.maxBytesReadPerSource, maxLineBytes: limits.maxLineBytes) { item throws(ConversationFailure) -> ScanControl in
             switch item {
-            case .oversized:
+            case .oversized(let lineStart, let lineEnd):
                 pass.skippedOversized += 1
-                if locked { sawOversizedWhileTracking = true }
-                return .continueScanning
+                guard let link = try opened.oversizedLink(start: lineStart, end: lineEnd, expected: locked ? pass.expectedUUID : nil) else {
+                    return .continueScanning
+                }
+                if pass.fallbackEnd == nil { pass.fallbackEnd = lineEnd }
+                guard link.isExpected else { return .continueScanning }
+                flushGroup()
+                locked = true
+                pass.matchedNodes += 1
+                pass.expectedUUID = link.parent
+                return link.parent == nil ? .stop : .continueScanning
 
             case .line(let data, let lineStart, let lineEnd, let isFinalNoNL):
                 return try withScopedAutoreleasePool { () throws(ConversationFailure) -> ScanControl in
@@ -166,12 +153,10 @@ enum ConversationReader {
 
                     if type == "user" || type == "assistant" {
                         guard let validUUID = uuid, !validUUID.isEmpty else { throw .unknownFormat }
-                        if pass.fallbackLeaf == nil { pass.fallbackLeaf = (lineEnd, validUUID) }
-                        if sawOversizedWhileTracking && pass.resumeAfterOversized == nil { pass.resumeAfterOversized = (lineEnd, validUUID) }
+                        if pass.fallbackEnd == nil { pass.fallbackEnd = lineEnd }
                         if !locked { pass.expectedUUID = validUUID; locked = true }
                     } else if isQueuedAtt, let validUUID = uuid, !validUUID.isEmpty {
-                        if pass.fallbackLeaf == nil { pass.fallbackLeaf = (lineEnd, validUUID) }
-                        if sawOversizedWhileTracking && pass.resumeAfterOversized == nil { pass.resumeAfterOversized = (lineEnd, validUUID) }
+                        if pass.fallbackEnd == nil { pass.fallbackEnd = lineEnd }
                         if !locked { pass.expectedUUID = validUUID; locked = true }
                     } else if !locked {
                         if !claudeKnownIgnoredTypes.contains(type) { pass.ignoredKinds.insert(type) }
@@ -265,7 +250,7 @@ enum ConversationReader {
         flushGroup()
         pass.entries = Array(reversed.reversed())
         pass.speechBytes = speechBytes
-        pass.matchedNodes = visited.count
+        pass.matchedNodes += visited.count
         pass.stoppedEarly = hitBudget || summary.stoppedByByteBudget
         pass.hitReadLimit = summary.stoppedByByteBudget
         pass.hasOlderUnread = pass.stoppedEarly && pass.expectedUUID != nil
@@ -297,9 +282,11 @@ enum ConversationReader {
         else { return }
         guard try parseOriginKind(att["origin"]) == "human" else { omittedUncertain += 1; return }
         let extracted = try extractClaudeBlocks(att["prompt"], knownIgnored: claudeUserIgnoredBlocks, ignoredKinds: &ignoredKinds)
-        let cleaned = formatSpeech(extracted.text, isPerson: true)
+        let cleaned = appendAttachmentNotes(
+            to: formatSpeech(extracted.text, isPerson: true),
+            sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: true
+        )
         if !cleaned.isEmpty { emit(.speech(.person), cleaned) }
-        else if extracted.sawImage { emit(.speech(.person), "[A pessoa enviou uma imagem]") }
     }
 
     private static func handleClaudeUser(
@@ -345,11 +332,13 @@ enum ConversationReader {
         let trimmedRaw = sanitizedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmedRaw.isEmpty {
-            if extracted.sawImage {
+            if extracted.sawImage || extracted.sawDocument {
                 if originKind == "human" || (originKind == nil && (promptSource == "typed" || promptSource == "queued")) {
-                    emit(.speech(.person), "[A pessoa enviou uma imagem]")
+                    let note = appendAttachmentNotes(to: "", sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: true)
+                    if !note.isEmpty { emit(.speech(.person), note) }
                 } else if originKind == nil && promptSource == "sdk" {
-                    emit(.speech(.program), "[Um programa enviou uma imagem]")
+                    let note = appendAttachmentNotes(to: "", sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: false)
+                    if !note.isEmpty { emit(.speech(.program), note) }
                 }
             }
             return
@@ -378,18 +367,33 @@ enum ConversationReader {
                 if let cmd = extractSlashCommand(from: sanitizedRaw, includeNameOnly: originKind == "human") { emit(.speech(.person), cmd) }
                 return
             }
-            let cleaned = formatSpeech(extracted.text, isPerson: true)
+            let cleaned = appendAttachmentNotes(
+                to: formatSpeech(extracted.text, isPerson: true),
+                sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: true
+            )
             if !cleaned.isEmpty { emit(.speech(.person), cleaned) }
             return
         }
 
         if originKind == nil && promptSource == "sdk" {
-            let cleaned = formatSpeech(extracted.text, isPerson: false)
+            let cleaned = appendAttachmentNotes(
+                to: formatSpeech(extracted.text, isPerson: false),
+                sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: false
+            )
             if !cleaned.isEmpty { emit(.speech(.program), cleaned) }
             return
         }
 
         omittedUncertain += 1
+    }
+
+    private static func appendAttachmentNotes(to text: String, sawImage: Bool, sawDocument: Bool, isPerson: Bool) -> String {
+        var notes: [String] = []
+        if sawImage { notes.append(isPerson ? "[A pessoa enviou uma imagem]" : "[Um programa enviou uma imagem]") }
+        if sawDocument { notes.append(isPerson ? "[A pessoa enviou um arquivo]" : "[Um programa enviou um arquivo]") }
+        if notes.isEmpty { return text }
+        let suffix = notes.joined(separator: "\n")
+        return text.isEmpty ? suffix : "\(text)\n\(suffix)"
     }
 
     private static func formatSpeech(_ raw: String, isPerson: Bool) -> String {
@@ -410,31 +414,35 @@ enum ConversationReader {
 
     private static func extractAskUserAnswers(from raw: Any?) -> String? {
         guard let result = raw as? [String: Any],
-              let questions = result["questions"] as? [Any], !questions.isEmpty,
-              let answers = result["answers"] as? [String: Any], !answers.isEmpty
+              let questions = result["questions"] as? [Any], !questions.isEmpty
         else { return nil }
 
-        let annotations = result["annotations"] as? [String: Any]
+        let answers = (result["answers"] as? [String: Any]) ?? [:]
+        let annotations = (result["annotations"] as? [String: Any]) ?? [:]
+        guard !answers.isEmpty || !annotations.isEmpty else { return nil }
+
         var ordered: [String] = []
         for item in questions {
             if let q = (item as? [String: Any])?["question"] as? String, !q.isEmpty, !ordered.contains(q) { ordered.append(q) }
         }
         for k in answers.keys.sorted() where !ordered.contains(k) { ordered.append(k) }
+        for k in annotations.keys.sorted() where !ordered.contains(k) { ordered.append(k) }
 
         var blocks: [String] = []
         for q in ordered {
-            guard let rawA = answers[q] else { continue }
-            let aStr = (rawA as? String) ?? (rawA as? [String])?.joined(separator: ", ")
-            guard let aStr else { continue }
             let cleanQ = TextSanitizer.cleanAndNeutralizeSpeech(q).trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanA = TextSanitizer.cleanAndNeutralizeSpeech(aStr).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanA.isEmpty else { continue }
-            var block = "Pergunta: \(cleanQ)\nResposta: \(cleanA)"
-            if let rawNotes = (annotations?[q] as? [String: Any])?["notes"] as? String {
-                let notes = TextSanitizer.cleanAndNeutralizeSpeech(rawNotes).trimmingCharacters(in: .whitespacesAndNewlines)
+            let aStr = (answers[q] as? String) ?? (answers[q] as? [String])?.joined(separator: ", ")
+            let cleanA = aStr.map { TextSanitizer.cleanAndNeutralizeSpeech($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let rawNotes = (annotations[q] as? [String: Any])?["notes"] as? String
+            let notes = rawNotes.map { TextSanitizer.cleanAndNeutralizeSpeech($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+
+            if !cleanA.isEmpty {
+                var block = "Pergunta: \(cleanQ)\nResposta: \(cleanA)"
                 if !notes.isEmpty { block.append("\nObservação: \(notes)") }
+                blocks.append(block)
+            } else if !notes.isEmpty {
+                blocks.append("Pergunta: \(cleanQ)\nObservação: \(notes)")
             }
-            blocks.append(block)
         }
         return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n")
     }
@@ -462,11 +470,12 @@ enum ConversationReader {
         _ content: Any?,
         knownIgnored: Set<String>,
         ignoredKinds: inout Set<String>
-    ) throws(ConversationFailure) -> (text: String, sawImage: Bool) {
-        if let string = content as? String { return (string, false) }
+    ) throws(ConversationFailure) -> (text: String, sawImage: Bool, sawDocument: Bool) {
+        if let string = content as? String { return (string, false, false) }
         guard let blocks = content as? [Any] else { throw .unknownFormat }
         var parts: [String] = []
         var sawImage = false
+        var sawDocument = false
         for raw in blocks {
             let block = try requireObject(raw)
             guard let t = block["type"] as? String, !t.isEmpty else { throw .unknownFormat }
@@ -476,11 +485,13 @@ enum ConversationReader {
                 parts.append(txt)
             case "image":
                 sawImage = true
+            case "document":
+                sawDocument = true
             default:
                 if !knownIgnored.contains(t) { ignoredKinds.insert(t) }
             }
         }
-        return (parts.joined(separator: "\n\n"), sawImage)
+        return (parts.joined(separator: "\n\n"), sawImage, sawDocument)
     }
 
     // MARK: - Codex (`thread/turns/list` descending page fetcher)
@@ -501,6 +512,7 @@ enum ConversationReader {
         var reversed: [ConversationEntry] = []
         var speechBytes = 0
         var ignoredKinds: Set<String> = []
+        var omittedUncertain = 0
         var seenCursors: Set<String> = []
         var cursor: String?
         var prevStartedAt: Int64?
@@ -559,14 +571,19 @@ enum ConversationReader {
                                 case "text":
                                     guard let txt = inp["text"] as? String else { throw .unknownFormat }
                                     let sanitized = TextSanitizer.sanitizeMultiline(txt)
-                                    if TextSanitizer.isWholeSystemBlock(sanitized, tags: TextSanitizer.codexWholeBlockTags) { continue }
+                                    if TextSanitizer.isWholeSystemBlock(sanitized, tags: TextSanitizer.codexWholeBlockTags) {
+                                        omittedUncertain += 1; continue
+                                    }
                                     let out = TextSanitizer.neutralizeSystemTags(sanitized).trimmingCharacters(in: .whitespacesAndNewlines)
                                     if !out.isEmpty { parts.append(out) }
                                 case "image", "localImage": sawImage = true
                                 default: if !codexKnownIgnoredInputs.contains(t) { ignoredKinds.insert(t) }
                                 }
                             }
-                            let body = parts.isEmpty ? (sawImage ? "[A pessoa enviou uma imagem]" : "") : parts.joined(separator: "\n\n")
+                            let body = appendAttachmentNotes(
+                                to: parts.joined(separator: "\n\n"),
+                                sawImage: sawImage, sawDocument: false, isPerson: true
+                            )
                             if !body.isEmpty {
                                 let c = TextSanitizer.clipSingleSpeech(body, maxBytes: limits.maxSingleSpeechBytes)
                                 turnEntries.append(ConversationEntry(kind: .speech(.person), text: c.text, wasMiddleCut: c.wasCut))
@@ -600,18 +617,21 @@ enum ConversationReader {
             cursor = nextCursor
         }
 
-        return Conversation(entries: Array(reversed.reversed()), ignoredKinds: ignoredKinds, hasOlderUnread: hasOlderUnread)
+        return Conversation(
+            entries: Array(reversed.reversed()),
+            ignoredKinds: ignoredKinds,
+            omittedUncertainCount: omittedUncertain,
+            hasOlderUnread: hasOlderUnread
+        )
     }
 
     // MARK: - Antigravity (`transcript.jsonl`)
 
-    private static let antigravityToolTypes: Set<String> = [
+    private static let antigravityKnownIgnoredTypes: Set<String> = [
         "GENERIC", "COMMAND_STATUS", "RUN_COMMAND", "VIEW_FILE",
         "WRITE_TO_FILE", "REPLACE_FILE_CONTENT", "TOOL_CALL", "TOOL_RESULT",
-    ]
-    private static let antigravityKnownIgnoredTypes: Set<String> = antigravityToolTypes.union([
         "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE", "EPHEMERAL_MESSAGE",
-    ])
+    ]
 
     static func antigravity(
         _ file: URL,
@@ -649,9 +669,9 @@ enum ConversationReader {
 
                     if let lowest = lowestStep, stepIndex >= lowest {
                         if lowestWasUserInput { return .continueScanning }
-                        let isUpdate = stepIndex == lowest && lastAccepted?.index == stepIndex && lastAccepted?.type == type
-                            && (status == "ACTIVE" || status == "RUNNING")
-                            && (type == "PLANNER_RESPONSE" || antigravityToolTypes.contains(type))
+                        let isSpeech = type == "USER_INPUT" || type == "PLANNER_RESPONSE"
+                        let isUpdate = stepIndex == lowest && lastAccepted?.type == type
+                            && (!isSpeech || (status != nil && status != "DONE"))
                         if isUpdate { return .continueScanning }
                         throw .unknownFormat
                     }
@@ -675,7 +695,7 @@ enum ConversationReader {
                         }
                         let text = TextSanitizer.neutralizeSystemTags(inner).trimmingCharacters(in: .whitespacesAndNewlines)
                         let hasMedia = (record["media"] as? [Any])?.isEmpty == false
-                        let finalText = text.isEmpty ? (hasMedia ? "[A pessoa enviou uma imagem]" : "") : text
+                        let finalText = appendAttachmentNotes(to: text, sawImage: hasMedia, sawDocument: false, isPerson: true)
                         if !finalText.isEmpty {
                             let c = TextSanitizer.clipSingleSpeech(finalText, maxBytes: limits.maxSingleSpeechBytes)
                             reversed.append(ConversationEntry(kind: .speech(.person), text: c.text, wasMiddleCut: c.wasCut))

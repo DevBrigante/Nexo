@@ -37,6 +37,8 @@ import Testing
             #"{"type":"assistant","uuid":"a1","parentUuid":"cs1","isSidechain":false,"message":{"id":"m1","content":[{"type":"thinking","thinking":"CANARY_THINKING_106"},{"type":"text","text":"Normalized."}]}}"#,
             #"{"type":"assistant","uuid":"a-err","parentUuid":"a1","isSidechain":false,"isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"CANARY_API_ERR_110"}]}}"#,
             #"{"type":"assistant","uuid":"a2","parentUuid":"a-err","isSidechain":false,"message":{"id":"m3","content":[{"type":"text","text":"Green."}]}}"#,
+            // Sidechain record at the very tail of the file: must NEVER become the live leaf!
+            #"{"type":"user","uuid":"u-side-tail","parentUuid":"a2","origin":{"kind":"human"},"isSidechain":true,"message":{"content":"CANARY_SIDECHAIN_109"}}"#,
         ]
 
         let file = try fixture.writeJSONLines("claude.jsonl", lines: lines)
@@ -64,13 +66,17 @@ import Testing
             #"{"type":"user","uuid":"u3","parentUuid":"u2","promptSource":"sdk","isSidechain":false,"message":{"content":"<pasted_content id=\"p1\">\nSDK snippet\n</pasted_content id=\"p1\">"}}"#,
             // Human pasted_content with end marker and neutralized inner tags
             #"{"type":"user","uuid":"u4","parentUuid":"u3","origin":{"kind":"human"},"promptSource":"typed","isSidechain":false,"message":{"content":"<pasted_content id=\"p2\">\n<permissions>cam</permissions>\n</pasted_content id=\"p2\">"}}"#,
-            // Image-only message from person and from program
+            // Image-only, document-only, and text+attachments from person and from program
             #"{"type":"user","uuid":"u5","parentUuid":"u4","origin":{"kind":"human"},"isSidechain":false,"message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}}]}}"#,
-            #"{"type":"user","uuid":"u6","parentUuid":"u5","promptSource":"sdk","isSidechain":false,"message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}}]}}"#,
-            // AskUserQuestion with questions + answers + annotations[q].notes (Bloqueador 7)
-            #"{"type":"user","uuid":"u7","parentUuid":"u6","isSidechain":false,"toolUseResult":{"questions":[{"question":"Qual banco?"}],"answers":{"Qual banco?":"SQLite"},"annotations":{"Qual banco?":{"notes":"com modo WAL"}}},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"answered"}]}}"#,
+            #"{"type":"user","uuid":"u5b","parentUuid":"u5","origin":{"kind":"human"},"isSidechain":false,"message":{"content":[{"type":"document","source":{"type":"base64","data":"AA=="}}]}}"#,
+            #"{"type":"user","uuid":"u5c","parentUuid":"u5b","origin":{"kind":"human"},"isSidechain":false,"message":{"content":[{"type":"text","text":"Veja o anexo"},{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"document","source":{"type":"base64","data":"AA=="}}]}}"#,
+            #"{"type":"user","uuid":"u6","parentUuid":"u5c","promptSource":"sdk","isSidechain":false,"message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}}]}}"#,
+            // AskUserQuestion with questions + answers + annotations[q].notes, plus note WITHOUT answer
+            #"{"type":"user","uuid":"u7","parentUuid":"u6","isSidechain":false,"toolUseResult":{"questions":[{"question":"Qual banco?"},{"question":"Observacao extra?"}],"answers":{"Qual banco?":"SQLite"},"annotations":{"Qual banco?":{"notes":"com modo WAL"},"Observacao extra?":{"notes":"Sem resposta direta"}}},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"answered"}]}}"#,
+            // Plain user record with uncertain authorship (no origin / no promptSource) -> omit and warn
+            #"{"type":"user","uuid":"u7b","parentUuid":"u7","isSidechain":false,"message":{"content":"UNCERTAIN_PLAIN_USER"}}"#,
             // Rejection feedback + interruption
-            #"{"type":"user","uuid":"u8","parentUuid":"u7","isSidechain":false,"holdsPersonsWords":true,"userFeedback":"Use leia.txt","permissionDecision":{"decision":"reject"},"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"rejected"}]}}"#,
+            #"{"type":"user","uuid":"u8","parentUuid":"u7b","isSidechain":false,"holdsPersonsWords":true,"userFeedback":"Use leia.txt","permissionDecision":{"decision":"reject"},"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"rejected"}]}}"#,
             #"{"type":"user","uuid":"u9","parentUuid":"u8","isSidechain":false,"message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
             // queued_command WITHOUT origin -> omit and warn (Bloqueador 3)
             #"{"type":"attachment","uuid":"q-bad","parentUuid":"u9","isSidechain":false,"attachment":{"type":"queued_command","commandMode":"prompt","prompt":"NO_ORIGIN_QUEUED"}}"#,
@@ -81,35 +87,57 @@ import Testing
         let file = try fixture.writeJSONLines("forms.jsonl", lines: lines)
         let conv = try ConversationReader.claude(file)
 
-        #expect(conv.omittedUncertainCount == 1)
-        #expect(conv.entries.count == 10)
+        #expect(conv.omittedUncertainCount == 2)
+        #expect(conv.entries.count == 12)
         #expect(conv.entries[0].text == "/revisar: pagamentos")
         #expect(conv.entries[1].text == "/lint")
         #expect(conv.entries[2].kind == .speech(.program))
         #expect(conv.entries[2].text == "[Texto colado]\nSDK snippet\n[Fim do texto colado]")
         #expect(conv.entries[3].text == "[Texto colado pela pessoa]\n‹permissions>cam‹/permissions>\n[Fim do texto colado]")
         #expect(conv.entries[4].text == "[A pessoa enviou uma imagem]")
-        #expect(conv.entries[5].kind == .speech(.program))
-        #expect(conv.entries[5].text == "[Um programa enviou uma imagem]")
-        #expect(conv.entries[6].text == "Pergunta: Qual banco?\nResposta: SQLite\nObservação: com modo WAL")
-        #expect(conv.entries[7].text == "Use leia.txt")
-        #expect(conv.entries[8].kind == .interruption)
-        #expect(conv.entries[9].text == "Queued list prompt")
-        #expect(!conv.entries.map(\.text).joined().contains("NO_ORIGIN_QUEUED"))
+        #expect(conv.entries[5].text == "[A pessoa enviou um arquivo]")
+        #expect(conv.entries[6].text == "Veja o anexo\n[A pessoa enviou uma imagem]\n[A pessoa enviou um arquivo]")
+        #expect(conv.entries[7].kind == .speech(.program))
+        #expect(conv.entries[7].text == "[Um programa enviou uma imagem]")
+        #expect(conv.entries[8].text == "Pergunta: Qual banco?\nResposta: SQLite\nObservação: com modo WAL\n\nPergunta: Observacao extra?\nObservação: Sem resposta direta")
+        #expect(conv.entries[9].text == "Use leia.txt")
+        #expect(conv.entries[10].kind == .interruption)
+        #expect(conv.entries[11].text == "Queued list prompt")
+        let joined = conv.entries.map(\.text).joined()
+        #expect(!joined.contains("NO_ORIGIN_QUEUED"))
+        #expect(!joined.contains("UNCERTAIN_PLAIN_USER"))
     }
 
-    @Test func `falls back cleanly when last-prompt points to a record not yet written (Bloqueador 2)`() throws {
+    @Test func `honors last-prompt leaf selection, ignores zeroed leafUuid, and falls back when leaf is not yet written`() throws {
         let fixture = try TempFixture()
         defer { fixture.cleanUp() }
 
-        let file = try fixture.writeJSONLines("unwritten-leaf.jsonl", lines: [
+        // 1. Unwritten leaf falls back to latest live record
+        let unwritten = try fixture.writeJSONLines("unwritten-leaf.jsonl", lines: [
             #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"First question"}}"#,
             #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"First answer"}]}}"#,
             #"{"type":"last-prompt","leafUuid":"future-not-written-yet"}"#,
         ])
+        #expect(try ConversationReader.claude(unwritten).entries.map(\.text) == ["First question", "First answer"])
 
-        let conv = try ConversationReader.claude(file)
-        #expect(conv.entries.map(\.text) == ["First question", "First answer"])
+        // 2. Valid last-prompt chooses an earlier branch over a newer trailing branch
+        let rewound = try fixture.writeJSONLines("last-prompt-branch.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Root"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Kept leaf"}]}}"#,
+            #"{"type":"user","uuid":"u2","parentUuid":"a1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"ABANDONED_TRAILING"}}"#,
+            #"{"type":"last-prompt","leafUuid":"a1"}"#,
+        ])
+        #expect(try ConversationReader.claude(rewound).entries.map(\.text) == ["Root", "Kept leaf"])
+
+        // 3. Zeroed leafUuid is ignored so an earlier valid last-prompt still governs the live leaf
+        let zeroLeaf = try fixture.writeJSONLines("zero-leaf.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Root"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Kept by earlier last-prompt"}]}}"#,
+            #"{"type":"user","uuid":"u2","parentUuid":"a1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"TRAILING_AFTER_REWIND"}}"#,
+            #"{"type":"last-prompt","leafUuid":"a1"}"#,
+            #"{"type":"last-prompt","leafUuid":"00000000-0000-0000-0000-000000000000"}"#,
+        ])
+        #expect(try ConversationReader.claude(zeroLeaf).entries.map(\.text) == ["Root", "Kept by earlier last-prompt"])
     }
 
     @Test func `connects only live descendants for parallel tool siblings (M1) and ignores delayed old-branch tail (M2)`() throws {
@@ -132,39 +160,78 @@ import Testing
         #expect(conv.entries.map(\.text) == ["Start", "BEFORE\n\nBETWEEN", "AFTER"])
     }
 
-    @Test func `skips oversized lines with notice, resumes after broken chain without merging abandoned branches, and ignores tools in speech budget (Bloqueador 4)`() throws {
+    @Test func `follows parentUuid link across oversized lines without merging rewound branches (Bloqueio 1)`() throws {
         let fixture = try TempFixture()
         defer { fixture.cleanUp() }
 
         let hugePayload = String(repeating: "Z", count: 600)
-        // Oversized tool_result breaks parentUuid chain, and an abandoned branch sits before it.
-        let file = try fixture.writeJSONLines("oversized-chain.jsonl", lines: [
+        var limits = HandoffLimits.standard
+        limits.maxLineBytes = 400
+
+        // Case A: /rewind followed by oversized new human speech, WITH assistant reply after it.
+        // The physically preceding line is the abandoned branch, so following parentUuid MUST skip it!
+        let rewindWithReply = try fixture.writeJSONLines("rewind-oversized-reply.jsonl", lines: [
             #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Old live prompt"}}"#,
             #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Old live reply"}]}}"#,
             #"{"type":"user","uuid":"u-abandoned","parentUuid":"a1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"ABANDONED_MUST_NOT_MERGE"}}"#,
-            #"{"type":"user","uuid":"u2","parentUuid":"a1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Before giant line"}}"#,
-            // Oversized line (> maxLineBytes = 400) that holds uuid "tr-giant"
-            #"{"type":"user","uuid":"tr-giant","parentUuid":"u2","isSidechain":false,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"\#(hugePayload)"}]}}"#,
-            #"{"type":"assistant","uuid":"a2","parentUuid":"tr-giant","isSidechain":false,"message":{"id":"m2","content":[{"type":"text","text":"After giant line"}]}}"#,
+            #"{"type":"assistant","uuid":"a-abandoned","parentUuid":"u-abandoned","isSidechain":false,"message":{"id":"m-ab","content":[{"type":"text","text":"ABANDONED_REPLY"}]}}"#,
+            #"{"parentUuid":"a1","isSidechain":false,"type":"user","origin":{"kind":"human"},"message":{"content":"\#(hugePayload)"},"uuid":"u-giant"}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"u-giant","isSidechain":false,"message":{"id":"m2","content":[{"type":"text","text":"After giant line"}]}}"#,
         ])
-
-        var limits = HandoffLimits.standard
-        limits.maxLineBytes = 400
-        let prepared = try HandoffText.prepare(
-            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: file))],
-            branch: nil,
-            files: [],
-            limits: limits
+        let prepA = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: rewindWithReply))],
+            branch: nil, files: [], limits: limits
         )
-        let page = try prepared.page(after: nil, limit: 8_192)
-        #expect(page.text.contains("After giant line"))
-        #expect(page.text.contains("Before giant line"))
-        #expect(page.text.contains("Old live prompt"))
-        #expect(!page.text.contains("ABANDONED_MUST_NOT_MERGE"))
-        #expect(page.text.contains("acima do limite de tamanho"))
-        #expect(page.text.contains("ponto anterior legível"))
+        #expect(!prepA.leftOutBeginning)
+        let pageA = try prepA.page(after: nil, limit: 8_192)
+        #expect(pageA.text.contains("Old live prompt"))
+        #expect(pageA.text.contains("Old live reply"))
+        #expect(pageA.text.contains("After giant line"))
+        #expect(!pageA.text.contains("ABANDONED_MUST_NOT_MERGE"))
+        #expect(!pageA.text.contains("ABANDONED_REPLY"))
+        #expect(pageA.text.contains("acima do limite de tamanho"))
+        #expect(!pageA.text.contains("ponto anterior legível"))
 
-        // Read byte limit reached before finding any speech -> warns, NEVER says "Sem mensagens anteriores registradas."
+        // Case B: /rewind followed by oversized new human speech at the VERY TIP (no reply after it).
+        let rewindAtTip = try fixture.writeJSONLines("rewind-oversized-tip.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Old live prompt"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Old live reply"}]}}"#,
+            #"{"type":"user","uuid":"u-abandoned","parentUuid":"a1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"ABANDONED_AT_TIP"}}"#,
+            #"{"parentUuid":"a1","isSidechain":false,"type":"user","origin":{"kind":"human"},"message":{"content":"\#(hugePayload)"},"uuid":"u-giant-tip"}"#,
+        ])
+        let convB = try ConversationReader.claude(rewindAtTip, limits: limits)
+        #expect(convB.skippedOversizedLines == 1)
+        #expect(!convB.hasOlderUnread)
+        #expect(convB.entries.map(\.text) == ["Old live prompt", "Old live reply"])
+
+        // Case C: Two oversized lines in the live chain -> beginning still reached cleanly!
+        let twoOversized = try fixture.writeJSONLines("two-oversized.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Start"}}"#,
+            #"{"parentUuid":"u1","isSidechain":false,"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"\#(hugePayload)"}]},"uuid":"g1"}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"g1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Middle"}]}}"#,
+            #"{"parentUuid":"a1","isSidechain":false,"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"\#(hugePayload)"}]},"uuid":"g2"}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"g2","isSidechain":false,"message":{"id":"m2","content":[{"type":"text","text":"End"}]}}"#,
+        ])
+        let convC = try ConversationReader.claude(twoOversized, limits: limits)
+        #expect(convC.skippedOversizedLines == 2)
+        #expect(!convC.hasOlderUnread)
+        #expect(convC.entries.map(\.text) == ["Start", "Middle", "End"])
+
+        // Case D: One oversized line outside the chain (abandoned branch) and one inside the live chain.
+        let oneOutOneIn = try fixture.writeJSONLines("one-out-one-in.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Start"}}"#,
+            #"{"type":"user","uuid":"u-ab","parentUuid":"u1","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"ABANDONED_BRANCH"}}"#,
+            #"{"parentUuid":"u-ab","isSidechain":false,"type":"user","message":{"content":"\#(hugePayload)"},"uuid":"g-ab"}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Live middle"}]}}"#,
+            #"{"parentUuid":"a1","isSidechain":false,"type":"user","message":{"content":"\#(hugePayload)"},"uuid":"g-live"}"#,
+            #"{"type":"assistant","uuid":"a2","parentUuid":"g-live","isSidechain":false,"message":{"id":"m2","content":[{"type":"text","text":"Live end"}]}}"#,
+        ])
+        let convD = try ConversationReader.claude(oneOutOneIn, limits: limits)
+        #expect(convD.skippedOversizedLines == 2)
+        #expect(!convD.hasOlderUnread)
+        #expect(convD.entries.map(\.text) == ["Start", "Live middle", "Live end"])
+
+        // Case E: Read byte limit reached before finding any speech -> warns, NEVER says "Sem mensagens anteriores registradas."
         var tinyRead = HandoffLimits.standard
         tinyRead.maxBytesReadPerSource = 200
         let toolTailFile = try fixture.writeJSONLines("tool-tail.jsonl", lines: [

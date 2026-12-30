@@ -145,14 +145,80 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         #expect(pages.first!.text.contains(PreparedHandoff.morePagesNotice))
         #expect(pages.last!.text.contains(PreparedHandoff.olderOmittedTailNotice))
 
-        // Cursor from another package is rejected.
-        let other = try HandoffText.prepare(sources: [], branch: nil, files: [])
+        // Cursor from another NON-EMPTY package is rejected (tests packageID check, not empty-package rejection).
+        let otherFile = try fixture.writeJSONLines("other.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Other package speech \#(String(repeating: "z", count: 800))"}}"#,
+        ])
+        let other = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: otherFile))],
+            branch: "feat/other", files: []
+        )
         #expect(throws: HandoffFailure.invalidCursor) {
             try other.page(after: pages.first!.next, limit: 1_024)
+        }
+        // Cursor pointing into the middle of a multi-byte UTF-8 character ("ã" in "Bloco0-Ação🚀") is rejected!
+        let c3Idx = try #require(giant.utf8.firstIndex(of: 0xC3))
+        let midCharOffset = giant.utf8.distance(from: giant.utf8.startIndex, to: c3Idx) + 1
+        #expect(throws: HandoffFailure.invalidCursor) {
+            try prepared.page(after: "v3:\(prepared.packageID):0:\(midCharOffset)", limit: 1_024)
         }
         #expect(throws: HandoffFailure.invalidCursor) {
             try prepared.page(after: "v3:\(prepared.packageID):0:999999", limit: 1_024)
         }
+    }
+
+    @Test func `caps changed files to one quarter of package, emits final cut notice, and unwraps bare pasted content in linear time`() throws {
+        let fixture = try TempFixture()
+        defer { fixture.cleanUp() }
+
+        // 1. Many files (> 1/4 of package budget) MUST NOT push out conversation speeches.
+        let file = try fixture.writeJSONLines("speech.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Important decision kept"}}"#,
+        ])
+        let manyFiles = (1...300).map { ChangedFile(path: "Sources/VeryLongModuleName/Subfolder/FileNumber\($0).swift", isCommitted: true) }
+        var capLimits = HandoffLimits.standard
+        capLimits.maxPackageBytes = 4_096
+        let manyPrepared = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: file))],
+            branch: "feat/files", files: manyFiles, limits: capLimits
+        )
+        #expect(manyPrepared.totalFrozenBytes <= capLimits.maxPackageBytes)
+        let manyPage = try manyPrepared.page(after: nil, limit: 8_192)
+        #expect(manyPage.text.contains("Important decision kept"))
+        #expect(manyPage.text.contains("arquivo(s) alterado(s) omitido(s) por limite total do pacote"))
+
+        // 2. Final cut loop adds olderOmittedTailNotice even on a single-page package when late notice triggers trimming.
+        let middleCutSpeech = String(repeating: "M", count: 700)
+        let twoTurn = try fixture.writeJSONLines("final-cut.jsonl", lines: [
+            #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Old prompt pushed out by late middle-cut notice"}}"#,
+            #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"\#(middleCutSpeech)"}]}}"#,
+        ])
+        var tightLimits = HandoffLimits.standard
+        tightLimits.maxSingleSpeechBytes = 500
+        // Enough for header + clipped a1 + u1, BEFORE adding the 95-byte middle-cut notice!
+        let probe = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: twoTurn))],
+            branch: nil, files: [], limits: tightLimits
+        )
+        tightLimits.maxPackageBytes = probe.totalFrozenBytes - 30
+        let finalCut = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Claude Code", kind: .claude(file: twoTurn))],
+            branch: nil, files: [], limits: tightLimits
+        )
+        #expect(finalCut.leftOutBeginning)
+        let singlePage = try finalCut.page(after: nil, limit: 4_096)
+        #expect(singlePage.next == nil)
+        #expect(singlePage.text.contains(PreparedHandoff.olderOmittedTailNotice))
+
+        // 3. Linear time for 160 KB of <pasted_content id="k">...</pasted_content> without id on closing tag.
+        let blocks = (0..<2_000).map { "<pasted_content id=\"\($0)\">Linha \($0) de conteudo colado</pasted_content>" }.joined(separator: "\n")
+        #expect(blocks.utf8.count >= 140_000)
+        let t0 = ContinuousClock.now
+        let unwrapped = TextSanitizer.unwrapPastedContent(blocks, isPerson: true)
+        let elapsed = ContinuousClock.now - t0
+        #expect(unwrapped.contains("[Texto colado pela pessoa]\nLinha 0 de conteudo colado\n[Fim do texto colado]"))
+        #expect(unwrapped.contains("[Texto colado pela pessoa]\nLinha 1999 de conteudo colado\n[Fim do texto colado]"))
+        #expect(elapsed < .milliseconds(500))
     }
 
     @Test func `sanitizes escapes without losing text after unterminated controls, quotes headers/metadata, and handles multiple sources`() throws {
