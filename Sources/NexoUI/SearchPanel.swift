@@ -481,7 +481,7 @@ final class SearchPanelHostView: NSView {
                 self?.moveFocus(step: step)
             }
         )
-        // In a low window the card goes up to the title bar, which would push the rows down inside it.
+        // The card has its own place, and the title bar must not push the rows down inside it.
         hosting.safeAreaRegions = []
         addSubview(hosting)
         model.onFocusField = { [weak self] in self?.focusSearch() }
@@ -622,11 +622,18 @@ final class SearchPanelHostView: NSView {
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
         let width = min(P.width, max(0, area.width - P.margin * 2))
-        let available = min(P.maxHeight, max(0, area.height - P.margin * 2))
-        let height = model.height(fitting: available)
+        let vertical = Self.verticalPlace(in: area.height)
         let x = ((area.width - width) / 2).rounded()
-        let y = max(P.margin, min(P.top, (area.height - P.margin - available).rounded()))
-        return CGRect(x: x, y: y, width: width, height: height)
+        return CGRect(x: x, y: vertical.top, width: width, height: model.height(fitting: vertical.available))
+    }
+
+    /// Where the card starts, and how tall it may be. The top depends only on the window, so it stays when files arrive, and
+    /// never goes over the buttons of the window.
+    nonisolated static func verticalPlace(in height: CGFloat) -> (top: CGFloat, available: CGFloat) {
+        typealias P = Metrics.SearchPanel
+        let available = min(P.maxHeight, max(0, height - P.minTop - P.bottomMargin))
+        let top = max(P.minTop, min(P.top, (height - P.bottomMargin - available).rounded()))
+        return (top, available)
     }
 
     func updateCardFrame() {

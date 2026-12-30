@@ -1054,8 +1054,9 @@ struct SearchAndMapTests {
         scene.window.layoutIfNeeded()
 
         typealias P = Metrics.SearchPanel
-        let maxAvailable = windowSize.height - P.margin * 2
-        let allowed = scene.canvas.bounds.insetBy(dx: P.margin, dy: P.margin)
+        let isLow = windowSize == Metrics.minWindow, maxAvailable = windowSize.height - P.minTop - P.bottomMargin
+        let allowed = CGRect(x: P.margin, y: P.minTop, width: windowSize.width - P.margin * 2, height: maxAvailable)
+        if isLow { #expect(search.cardFrame.minY == P.minTop) }
 
         // 0 results ("Nenhum resultado"): stays at minHeight (359).
         search.model.query = "nao-existe"
@@ -1070,19 +1071,19 @@ struct SearchAndMapTests {
         #expect(search.cardFrame.height == P.minHeight)
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
 
-        // 4 results: grows beyond 359 (to 419), respecting top=126 at 1120x780 and margin at 640x480.
+        // 4 results: grows beyond 359 (to 419). At 640x480 there is room for three rows and a half.
         search.model.query = "alpha"
         #expect(search.model.results.count == 4)
         let fourHeight = search.cardFrame.height
         #expect(fourHeight > P.minHeight && fourHeight <= min(P.maxHeight, maxAvailable))
-        #expect(fourHeight == P.minHeight + P.rowHeight + P.rowSpacing)
+        #expect(fourHeight == (isLow ? 382 : P.minHeight + P.rowHeight + P.rowSpacing))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
 
         // Many results (10): below 520 (or window height minus margins), with the last visible row cut in the middle.
         search.model.query = "feat"
         #expect(search.model.results.count == 10)
-        #expect(search.cardFrame.height == (windowSize == Metrics.window ? 502 : 442))
+        #expect(search.cardFrame.height == (isLow ? 382 : 502))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
         let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
@@ -1138,7 +1139,7 @@ struct SearchAndMapTests {
         }
         try #require(await waitUntil { frames().count == items.count })
         let before = frames(), top = panel.cardFrame.minY, scroll = model.scroll
-        #expect(top == (size == Metrics.minWindow ? P.margin : P.top))
+        #expect(top == (size == Metrics.minWindow ? P.minTop : P.top))
         model.fileScope = .init(folder: folder.path, name: "app", report: .noRepository)
         try #require(await waitUntil { !model.isLoadingFiles && frames().count == items.count + 64 })
         #expect(model.fileNotice?.isWarning == false && model.scroll == scroll)
@@ -1180,7 +1181,7 @@ struct SearchAndMapTests {
                 .map { $0.bounds.intersection($0.visibleRect).height }
         }
 
-        let available = min(Metrics.SearchPanel.maxHeight, size.height - Metrics.SearchPanel.margin * 2)
+        let available = SearchPanelHostView.verticalPlace(in: size.height).available
         for query in ["", "feat"] {
             var cut = 0
             for count in 1...10 {

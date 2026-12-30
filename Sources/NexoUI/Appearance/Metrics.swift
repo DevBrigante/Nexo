@@ -868,6 +868,10 @@ enum Metrics {
         static let minHeight: CGFloat = 359
         static let maxHeight: CGFloat = 520
         static let top: CGFloat = 126
+        /// In a low window. Above it are the buttons of the window.
+        static let minTop: CGFloat = 52
+        static let bottomMargin: CGFloat = 12
+        /// To the sides of the window.
         static let margin: CGFloat = 16
         static let radius: CGFloat = 17
         static let shadow: CGFloat = 30
