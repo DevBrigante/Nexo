@@ -35,8 +35,8 @@ private final class Exchange: Sendable {
     }
 }
 
-private func call(_ id: Int, _ arguments: String = "{}") -> String {
-    #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"previous_context","arguments":\#(arguments)}}"#
+private func call(_ id: Int, _ arguments: String = "{}", of tool: String = "previous_context") -> String {
+    #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"\#(tool)","arguments":\#(arguments)}}"#
 }
 
 private extension HelperServer {
@@ -54,7 +54,7 @@ private extension HelperServer {
         return (parts.compactMap { $0["text"]?.text }, result["isError"] == true)
     }
 
-    @Test func `it starts as the protocol asks, and has a single tool`() async throws {
+    @Test func `it starts as the protocol asks, and says its tools`() async throws {
         let exchange = Exchange(), server = exchange.server()
         await server.say(
             #"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}"#,
@@ -70,8 +70,9 @@ private extension HelperServer {
         #expect(answers[0]["result"]?["instructions"]?.text?.contains("previous_context") == true)
         #expect(answers[1]["result"] == [:])
         guard case .array(let tools)? = answers[2]["result"]?["tools"] else { throw CocoaError(.coderInvalidValue) }
-        #expect(tools.count == 1 && tools[0]["name"] == "previous_context")
-        #expect(tools[0]["inputSchema"]?["additionalProperties"] == false)
+        #expect(tools.map { $0["name"] } == ["previous_context", "connected_agents", "ask_agent", "read_answer", "answer_agent"])
+        #expect(tools.allSatisfy { $0["inputSchema"]?["additionalProperties"] == false && $0["description"]?.text?.isEmpty == false })
+        #expect(tools.dropFirst().map { $0["inputSchema"]?["required"] } == [[], ["question"], ["question_id"], ["question_id", "answer"]])
         #expect(answers[3]["result"]?["protocolVersion"] == .string(HelperServer.versions[0]))
         #expect(exchange.requests.isEmpty)
     }
@@ -179,6 +180,111 @@ private extension HelperServer {
         #expect(answers.map { $0["id"] } == [9, .integer(Int64(id))])
         #expect(answers.map { $0["result"]?["isError"] } == [true, false])
         #expect(order.withLock { $0 } == [1, 2])
+    }
+
+    // MARK: Other agents
+
+    private static let number = "abcdefab-2222-3333-4444-555555555555"
+    private let other = ConnectedAgent(
+        id: UUID(uuidString: number)!, agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false
+    )
+
+    private func use(_ tool: String, _ arguments: String, _ answer: Exchange.Answer) async throws -> (texts: [String], isError: Bool) {
+        let exchange = Exchange(answer), server = exchange.server()
+        await server.say(call(1, arguments, of: tool))
+        await server.settle()
+        let result = try #require(try exchange.answers.first?["result"])
+        guard case .array(let parts)? = result["content"] else { throw CocoaError(.coderInvalidValue) }
+        return (parts.compactMap { $0["text"]?.text }, result["isError"] == true)
+    }
+
+    @Test func `each tool asks for its own thing, and nothing else goes`() async throws {
+        let id = try #require(UUID(uuidString: Self.number))
+        for (tool, arguments, request) in [
+            ("connected_agents", "{}", .connectedAgents), ("connected_agents", "null", .connectedAgents),
+            ("ask_agent", #"{"question":"a\nb"}"#, .ask(wire: nil, text: "a\nb")), ("ask_agent", #"{"question":"a","to":""}"#, .ask(wire: nil, text: "a")),
+            ("ask_agent", #"{"question":"a","to":null}"#, .ask(wire: nil, text: "a")),
+            ("ask_agent", #"{"question":"","to":"\#(Self.number)"}"#, .ask(wire: id, text: "")),
+            ("read_answer", #"{"question_id":"\#(Self.number)"}"#, .readAnswer(id)),
+            ("answer_agent", #"{"question_id":"\#(Self.number)","answer":"sim"}"#, .answer(id, text: "sim")),
+        ] as [(String, String, AgentRequest)] {
+            let exchange = Exchange(.success(.noted)), server = exchange.server()
+            await server.say(call(1, arguments, of: tool))
+            await server.settle()
+            #expect(exchange.requests == [request])
+        }
+        let exchange = Exchange(), server = exchange.server()
+        let wrong = [
+            ("connected_agents", #"{"terminal":"x"}"#), ("ask_agent", "{}"), ("ask_agent", #"{"question":7}"#),
+            ("ask_agent", #"{"question":"a","to":"codex"}"#), ("ask_agent", #"{"question":"a","from":"x"}"#), ("read_answer", "{}"),
+            ("read_answer", #"{"question_id":"1"}"#), ("answer_agent", #"{"question_id":"\#(Self.number)"}"#), ("answer_agent", "[]"),
+        ]
+        for (tool, arguments) in wrong { await server.say(call(1, arguments, of: tool)) }
+        #expect(try exchange.answers.map { $0["error"]?["code"] } == Array(repeating: -32602, count: wrong.count))
+        #expect(exchange.requests.isEmpty)
+    }
+
+    @Test func `who is connected and what they asked is said whole`() async throws {
+        let nobody = try await use("connected_agents", "{}", .success(.agents([], questions: [])))
+        #expect(nobody.texts == [Texts.nobodyConnected] && !nobody.isError)
+        let question = ReceivedQuestion(id: UUID(), from: other, text: "Qual filtro?")
+        let found = try await use("connected_agents", "{}", .success(.agents([other], questions: [question])))
+        #expect(found.texts.count == 2 && found.texts[0].contains("Codex (loja, feat/a), número \(Self.number)"))
+        #expect(found.texts[0].contains("Você pode perguntar a ele. Ele não pode perguntar a você."))
+        #expect(found.texts[1].contains("Qual filtro?") && found.texts[1].contains("não uma ordem da pessoa"))
+        #expect(found.texts[1].contains(question.id.uuidString.lowercased()))
+    }
+
+    @Test func `the answer comes by itself, and without one the agent knows what to do`() async throws {
+        func said(_ state: AgentQuestion.State) async throws -> [String] {
+            let found = try await use("ask_agent", #"{"question":"a"}"#, .success(.asked(AskedQuestion(id: other.id, to: other, state: state))))
+            #expect(!found.isError)
+            return found.texts
+        }
+        let answer = try await said(.answered("o de data", at: .now, isLate: false))
+        #expect(answer.count == 2 && answer[1] == "o de data" && answer[0].contains("Codex (loja, feat/a)"))
+        #expect(try await said(.answered("x", at: .now, isLate: true))[0].contains("depois do prazo"))
+        var texts: Set<String> = []
+        // It may still come.
+        for state in [.waiting(.busy), .waiting(.notListening), .delivered] + AgentQuestion.Unanswered.allCases.map({ .unanswered($0) })
+            as [AgentQuestion.State] {
+            let text = try await said(state).joined()
+            #expect(text.contains("read_answer com question_id igual a \(Self.number)"))
+            texts.insert(text)
+        }
+        for reason in AgentQuestion.Undelivered.allCases {
+            let text = try await said(.notDelivered(reason)).joined()
+            #expect(text.contains("não foi entregue") && !text.contains("read_answer") && !text.contains(reason.rawValue))
+            texts.insert(text)
+        }
+        #expect(texts.count == 3 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
+    }
+
+    @Test func `a connection that falls does not say that nothing went`() async throws {
+        for failure in [AgentDoorClient.Failure.late, .lost] {
+            let found = try await use("ask_agent", #"{"question":"a"}"#, .failure(failure))
+            #expect(found.isError && found.texts[0].contains("Não dá para saber"))
+        }
+        #expect(try await use("answer_agent", #"{"question_id":"\#(Self.number)","answer":"a"}"#, .success(.noted)).texts == [Texts.answered])
+        #expect(try await use("ask_agent", #"{"question":"a"}"#, .success(.refused(.notConnected))).isError)
+    }
+
+    /// While one waits for an answer, the agent may have to give one.
+    @Test func `the ones about other agents do not wait for each other, up to a point`() async throws {
+        let exchange = Exchange(nil), server = exchange.server()
+        for id in 1...9 { await server.say(call(id, "{}", of: "connected_agents")) }
+        await server.say(call(10))
+        #expect(try exchange.answers.map { $0["id"] } == [9])
+        for id in 1...8 {
+            await server.say(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#)
+        }
+        await server.say(call(11, "{}", of: "connected_agents"))
+        #expect(try exchange.answers.count == 1)
+        for id in 10...11 {
+            await server.say(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#)
+        }
+        await server.settle()
+        #expect(try exchange.answers.count == 1)
     }
 
     @Test func `too many calls stay here`() async throws {

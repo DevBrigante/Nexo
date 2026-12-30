@@ -38,7 +38,9 @@ import Foundation
 /// 28: agents have a socket of their own, `handoffAsked` and `handoffSettled` tell of what one of them waits for,
 /// `answerHandoff` is what the person says to it, and `handoffRefused` tells of what could not even be asked.
 /// `nexo codex` links a Codex to its terminal through that same socket, and `codex` tells of one that is not linked.
-public let protocolVersion = 28
+/// 29: `connectWire`, `disconnectWire`, `cancelQuestion` and `continueWire` are of a wire between two terminals. `wire`, `wireEnded`
+/// and `wireQuestion` tell of it and of what goes by, and `TerminalState` has `wireRole`. In the socket of the agents there is how to ask, to answer and to be asked.
+public let protocolVersion = 29
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -166,10 +168,12 @@ public struct TerminalState: Codable, Equatable, Sendable {
     public var situation: Situation
     /// The program is reading a line without showing it, as a password. Never what is typed.
     public var hidesInput: Bool
+    public var wireRole: WireRole
 
     public init(
         id: TerminalID, project: UUID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?,
-        program: String?, grid: Grid, situation: Situation = .live, hidesInput: Bool = false
+        program: String?, grid: Grid, situation: Situation = .live, hidesInput: Bool = false,
+        wireRole: WireRole = .noAgent
     ) {
         self.id = id
         self.project = project
@@ -182,6 +186,7 @@ public struct TerminalState: Codable, Equatable, Sendable {
         self.grid = grid
         self.situation = situation
         self.hidesInput = hidesInput
+        self.wireRole = wireRole
     }
 }
 
@@ -265,6 +270,10 @@ public enum Event: Codable, Equatable, Sendable {
     case handoffRefused(HandoffRefusal)
     /// Goes to every window that has the list.
     case codex(CodexNotice)
+    /// A wire is there, or changed. This one and the next two go to every window that has the list, and again to one that asks for it.
+    case wire(LiveWire)
+    case wireEnded(UUID, WireEnding)
+    case wireQuestion(AgentQuestion)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

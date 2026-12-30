@@ -675,6 +675,8 @@ final class ServiceConnection {
             handoffRefusals[refusal.to] = (refusal, .now)
             onHandoffRefused?(refusal)
         case .codex(let notice): onCodexNotice?(notice)
+        // The canvas does not draw the wires yet.
+        case .wire, .wireEnded, .wireQuestion: break
         }
     }
 

@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 28 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 29 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -54,6 +54,11 @@ import Testing
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),
             .answerHandoff(UUID(), allow: true), .answerHandoff(UUID(), allow: false),
+            .connectWire(Wire(
+                id: UUID(), first: WireEnd(terminal: id, agent: .claudeCode), second: WireEnd(terminal: TerminalID(), agent: .codex),
+                firstAsks: true, secondAsks: false
+            )),
+            .disconnectWire(UUID()), .cancelQuestion(UUID()), .continueWire(UUID()),
             .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .branches(folder: "/tmp/naïve folder"),
             .checkWorktree(WorktreePlan(
@@ -226,7 +231,7 @@ import Testing
         let id = TerminalID()
         let state = TerminalState(
             id: id, project: UUID(), pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
-            grid: Grid(columns: 62, rows: 13), situation: .folderMissing, hidesInput: true
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing, hidesInput: true, wireRole: .notLinked
         )
         func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
@@ -239,6 +244,22 @@ import Testing
         for result in [QuitResult.ended, .busy([
             RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
         ])] { #expect(try roundTrip(result) == result) }
+        let wire = Wire(
+            id: UUID(), first: WireEnd(terminal: id, agent: .antigravity), second: WireEnd(terminal: TerminalID(), agent: .codex),
+            firstAsks: true, secondAsks: false
+        )
+        for outcome in [WireOutcome.connected(LiveWire(wire: wire)), .exists(wire.id), .refused(.tooMany, terminal: nil)]
+            + WireDenial.allCases.map({ .refused($0, terminal: id) }) { #expect(try roundTrip(outcome) == outcome) }
+        #expect(try roundTrip(WireCut(alreadyGone: [wire.id])) == WireCut(alreadyGone: [wire.id]))
+        let states: [AgentQuestion.State] = AgentQuestion.Waiting.allCases.map { .waiting($0) } + [.delivered]
+            + AgentQuestion.Unanswered.allCases.map { .unanswered($0) } + AgentQuestion.Undelivered.allCases.map { .notDelivered($0) }
+            + [.answered("olá\n\"", at: Date(timeIntervalSince1970: 2000), isLate: true)]
+        let questions = states.map { state in
+            AgentQuestion(
+                id: UUID(), wire: wire.id, number: 14, from: id, text: "por quê?", askedAt: Date(timeIntervalSince1970: 1000),
+                deliveredAt: Date(timeIntervalSince1970: 1500), state: state
+            )
+        }
         for event in [
             Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
             .replacementRefused, .changed(state), .handoffSettled(UUID()),
@@ -248,7 +269,8 @@ import Testing
             .handoffAsked(HandoffQuestion(
                 id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex, leftOutBeginning: true
             )),
-        ] {
+            .wire(LiveWire(wire: wire, isPaused: true)),
+        ] + WireEnding.allCases.map { Event.wireEnded(wire.id, $0) } + questions.map(Event.wireQuestion) {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }
         #expect(throws: NexoError.storageFailed) {

@@ -53,7 +53,7 @@ extension Server {
         let core = ServiceCore(
             shell: { [shell] in shell }, store: store, onFinish: { exit(0) }, power: power,
             findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current(),
-            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), codex: finder?.codex
+            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), lookAtClaude: (finder ?? .ofAccount()).claudeMoments(), codex: finder?.codex
         )
         if let finder {
             guard let address = ServiceAddress.given(),

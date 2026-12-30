@@ -353,7 +353,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         for request in [Request.list, .shutdownService, .close(house.terminal, evenIfRunning: true), .hello(version: protocolVersion)] {
             #expect(try await answer(Message.encode(request, n: 1)) == .refused(.invalidRequest))
         }
-        #expect(try await answer(AgentMessage.encode(.previousContext(cursor: nil), version: 27)) == .refused(.versionMismatch))
+        #expect(try await answer(AgentMessage.encode(.previousContext(cursor: nil), version: 28)) == .refused(.versionMismatch))
         #expect(try await answer(Frame(kind: .control, body: Data("[]".utf8))) == .refused(.invalidRequest))
         #expect(try await answer(Frame(kind: .input, terminal: house.terminal, bytes: Data("exit\r".utf8))) == .refused(.invalidRequest))
         // Larger than any request: it is not even read.
@@ -1135,11 +1135,11 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let (_, inbox) = try await house.open()
         try await house.runAntigravity(inbox)
         for id in ["../../../../etc/passwd", "one", Self.one + "/..", "", "\\n" + Self.one.dropFirst(), "0x" + Self.one.dropFirst(2)] {
-            let body = #"{"version":28,"conversation":{"id":"\#(id)","hasStarted":true}}"#
+            let body = #"{"version":29,"conversation":{"id":"\#(id)","hasStarted":true}}"#
             #expect(try await house.send(Frame(kind: .control, body: Data(body.utf8))) == .refused(.invalidRequest))
         }
         let told = AgentRequest.conversation(id: try #require(UUID(uuidString: Self.one)), hasStarted: true)
-        #expect(try await house.send(AgentMessage.encode(told, version: 27)) == .refused(.versionMismatch))
+        #expect(try await house.send(AgentMessage.encode(told, version: 28)) == .refused(.versionMismatch))
         try await house.bringToFront(.codex, House.codex, inbox)
         house.recognize()
         #expect(try await house.work().conversations.isEmpty)

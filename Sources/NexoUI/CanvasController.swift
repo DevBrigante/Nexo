@@ -658,7 +658,8 @@ final class CanvasController {
             if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
-             .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .disconnected: break
+             .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .event(.wire), .event(.wireEnded), .event(.wireQuestion),
+             .disconnected: break
         }
     }
 
