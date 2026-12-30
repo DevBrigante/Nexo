@@ -248,7 +248,7 @@ enum WireText {
     /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
     fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
         let isDelivered = if case .waiting = question.state { false } else { true }
-        let reason = left.map { "O \($0.named) não está mais aberto." }
+        let reason = left.map { "O \($0.named) foi fechado antes da \(isDelivered ? "resposta" : "entrega")." }
             ?? "Um dos agentes mudou ou foi fechado\(isDelivered ? " antes da resposta" : "")."
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
     }

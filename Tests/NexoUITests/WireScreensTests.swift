@@ -558,7 +558,7 @@ struct WireScreensTests {
         pair.wires.change(wire, access: .over(left: pair.codex.id))
         #expect(pair.looks == [.idle] && pair.title == "Conversa")
         #expect(pair.conversation?.messages.map(\.sender) == ["Claude Code", "Codex", "Claude Code"])
-        #expect(pair.notes == [nil, nil, "Não entregue. O Codex não está mais aberto."])
+        #expect(pair.notes == [nil, nil, "Não entregue. O Codex foi fechado antes da entrega."])
         #expect(pair.model?.buttons.map(\.title) == ["Remover cabo"])
         // With an agent in each one again.
         pair.scene.service.shells[1].inForeground = .program(name: "Claude Code", agent: .claudeCode)
@@ -787,15 +787,15 @@ struct WireScreensTests {
         #expect(late.map(\.sender) == ["Claude Code", "Codex"] && late[1].time == "15:12")
         #expect(late.map(\.note) == [nil, "Chegou depois de 30 minutos. Peça ao Claude Code para ler a resposta."])
         for (state, left, note) in [
-            (.waiting(.busy), codex, "Não entregue. O Codex não está mais aberto."),
-            (.waiting(.busy), claude, "Não entregue. O Claude Code não está mais aberto."),
+            (.waiting(.busy), codex, "Não entregue. O Codex foi fechado antes da entrega."),
+            (.waiting(.busy), claude, "Não entregue. O Claude Code foi fechado antes da entrega."),
             (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou ou foi fechado."),
             (.delivered, nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.delivered, codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.delivered, codex, "Entregue às 14:36. O Codex foi fechado antes da resposta."),
             (.unanswered(.timedOut), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.unanswered(.timedOut), codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.unanswered(.timedOut), codex, "Entregue às 14:36. O Codex foi fechado antes da resposta."),
             (.unanswered(.turnEnded), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.unanswered(.turnEnded), claude, "Entregue às 14:36. O Claude Code não está mais aberto."),
+            (.unanswered(.turnEnded), claude, "Entregue às 14:36. O Claude Code foi fechado antes da resposta."),
         ] as [(AgentQuestion.State, TerminalID?, String)] {
             let message = messages(state, .over(left: left))[0]
             #expect(message.note == note && message.tone == .failure && !message.canCancel)
