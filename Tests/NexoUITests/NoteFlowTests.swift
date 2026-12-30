@@ -229,8 +229,42 @@ struct NoteFlowTests {
         // The empty one has a box to show where the task goes, which does nothing yet.
         #expect(note.paper.boxes.map(\.isEnabled) == [true, false])
         desk.write("dois", in: note)
-        note.text.onToggleTask?(note.text.currentLine)
+        desk.scene.window.toggleNoteTask(nil)
         #expect(note.note.done == [2])
+    }
+
+    @Test func `the count starts at the same place until it no longer fits there`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), width = NoteDesk.area.width
+        desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        let count = note.paper.count
+        #expect(count.text == "0 / 12" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+        #expect(note.paper.addButton.frame.maxX <= count.frame.minX)
+        note.paper.text.selectAll(nil)
+        desk.write("Lista\num\ndois\ntrês", in: note)
+        #expect(count.text == "0 / 3" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+    }
+
+    @Test func `the menu bar marks a task only from a line that is one`() async throws {
+        let menu = try #require(NexoApp.menu(hasNotes: true).item(withTitle: "Nota")?.submenu)
+        let item = try #require(menu.item(withTitle: "Marcar ou desmarcar tarefa"))
+        #expect(item.keyEquivalent == "\r" && item.keyEquivalentModifierMask == .command)
+        let desk = await NoteDesk(), note = try desk.draw(), window = desk.scene.window
+        desk.write("Lista\num", in: note)
+        #expect(!window.validateMenuItem(item))
+        try desk.pick(.convert(to: .tasks), in: note)
+        window.makeFirstResponder(note.text)
+        #expect(window.validateMenuItem(item))
+        note.text.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(!window.validateMenuItem(item))
+        window.toggleNoteTask(nil)
+        #expect(note.note.done.isEmpty)
+    }
+
+    @Test func `an empty note has its hint beside the insertion point`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), hint = note.paper.placeholder
+        // Around 68.5 from the top of the note, which puts the letters on this line.
+        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 73.9) <= 0.5)
     }
 
     // MARK: Out of the canvas
@@ -389,6 +423,51 @@ struct NoteFlowTests {
         }
         dialog.backButton.onClick?()
         #expect(desk.reminderDialog == nil && note.note.reminder == nil && note.note.kind == .text)
+    }
+
+    // MARK: Options
+
+    /// The rows that show the ring of the keyboard.
+    private func ringed(_ options: NoteOptionsView) -> [Int] {
+        options.rows.indices.filter { i in options.rows[i].subviews.contains { $0 is FocusOutline && !$0.isHidden } }
+    }
+
+    @Test func `the ring of the options waits for the keyboard`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        note.dotsButton.onClick?()
+        let clicked = try #require(desk.scene.canvas.modal as? NoteOptionsView)
+        #expect(ringed(clicked) == [])
+        // Return has nothing to choose yet.
+        desk.scene.key("\r", code: 36)
+        #expect(desk.scene.canvas.modal === clicked && note.note.kind == .text)
+        desk.scene.key("\t", code: 48)
+        #expect(ringed(clicked) == [0])
+        desk.scene.esc()
+        #expect(desk.scene.canvas.modal == nil)
+
+        note.onAction?(.showOptions(fromKeyboard: true))
+        #expect(ringed(try #require(desk.scene.canvas.modal as? NoteOptionsView)) == [0])
+    }
+
+    @Test func `the X of the options is where the dialogs have it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        note.dotsButton.onClick?()
+        desk.scene.window.layoutIfNeeded()
+        let options = try #require(desk.scene.canvas.modal as? NoteOptionsView), place = options.closeButton.frame
+        // An icon of 18 points, at 20 from the top and from the right.
+        #expect(place.midX == options.card.bounds.width - 29 && place.midY == 29)
+        desk.scene.click(options.closeButton)
+        #expect(desk.scene.canvas.modal == nil && desk.notes.count == 1)
+    }
+
+    @Test func `a removed note may come back for longer than any other notice stays`() async throws {
+        let clock = ManualClock(), desk = await NoteDesk(), note = try desk.draw()
+        desk.scene.controller.environment.noticeClock = clock
+        desk.write("um", in: note)
+        try desk.pick(.delete, in: note)
+        try #require(await waitUntil { clock.waits == [.seconds(10)] })
+        try desk.actOnNotice()
+        #expect(desk.notes.count == 1)
     }
 
     // MARK: Around it
