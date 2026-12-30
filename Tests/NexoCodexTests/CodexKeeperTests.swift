@@ -1,10 +1,19 @@
 import CNexoPosix
+import Dispatch
 import Foundation
 @testable import NexoCodex
 @testable import NexoProcess
 import NexoProtocol
 import NexoTestSupport
 import Testing
+
+private extension DispatchSemaphore {
+    /// Blocks the thread of a task, as what is not made for tasks does.
+    func waitHere() -> Int {
+        wait()
+        return 0
+    }
+}
 
 /// Small programs in the place of Codex and of its server.
 @Suite(.timeLimit(.minutes(1))) final class CodexKeeperTests {
@@ -129,13 +138,19 @@ import Testing
         #expect(seen.all.reports == [answer] && interface.isAlive)
     }
 
-    @Test func `a server that leaves at once, or that nobody answers for, is of a version not checked`() async {
+    /// Nobody answers before the test is over.
+    private let answering = DispatchSemaphore(value: 0)
+
+    @Test func `a server that leaves by itself before it is linked is of a version not checked`() async {
         // Only after it was seen: one that leaves before was never there.
         let gate = TestFolder.new("gate").path
-        defer { rmdir(gate) }
-        keep("while [ ! -d '\(gate)' ]; do sleep 0.02; done; exit 2") { _ in
+        defer {
+            answering.signal()
+            rmdir(gate)
+        }
+        keep("while [ ! -d '\(gate)' ]; do sleep 0.02; done; exit 2") { [answering] _ in
             mkdir(gate, 0o700)
-            sleep(2)
+            answering.wait()
             return .linked
         }
         #expect(await wait { hasNothingLeft })
@@ -143,13 +158,25 @@ import Testing
     }
 
     @Test func `the wait for the link has an end`() async {
-        keep(start: .milliseconds(200)) { _ in
-            sleep(2)
+        defer { answering.signal() }
+        keep(start: .milliseconds(200)) { [answering] _ in
+            answering.wait()
             return .linked
         }
         #expect(await wait { hasNothingLeft })
         // Nobody said anything of the version.
         #expect(seen.all.reports == [.refused] && interface.isAlive)
+    }
+
+    /// As when the system does not say who is on the other side of the socket.
+    @Test func `what is stuck does not hold who waits for it`() {
+        let began = SuspendingClock.now
+        let late: Int? = waiting(within: .milliseconds(100)) { [answering] in answering.waitHere() }
+        #expect(late == nil)
+        #expect(SuspendingClock.now - began < .seconds(20))
+        answering.signal()
+        let answer: Int? = waiting(within: .seconds(20)) { 7 }
+        #expect(answer == 7)
     }
 
     @Test func `whoever answers gives up before whoever asked, and Codex opens in ten seconds at most`() {

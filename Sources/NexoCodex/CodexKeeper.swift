@@ -1,4 +1,5 @@
 import CNexoPosix
+import Dispatch
 import Foundation
 import NexoProcess
 import NexoProtocol
@@ -77,4 +78,18 @@ final class Slot<Value: Sendable>: @unchecked Sendable {
     private var found: Value?
     var value: Value? { lock.withLock { found } }
     func set(_ new: Value) { lock.withLock { found = new } }
+}
+
+/// Blocks this thread until `work` ends. `nil` past the limit, whatever `work` is still stuck in: the person waits for Codex.
+func waiting<Value: Sendable>(within limit: Duration, for work: @escaping @Sendable () async -> Value) -> Value? {
+    let found = Slot<Value>(), isDone = DispatchSemaphore(value: 0)
+    let task = Task.detached {
+        found.set(await work())
+        isDone.signal()
+    }
+    guard isDone.wait(timeout: .now() + limit / .seconds(1)) == .success else {
+        task.cancel()
+        return nil
+    }
+    return found.value
 }

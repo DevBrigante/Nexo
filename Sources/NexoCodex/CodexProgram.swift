@@ -235,16 +235,11 @@ public enum CodexProgram {
             service = folder.appending(path: "nexo-service")
         }
 
-        /// Blocks. Only the service of this very app hears it.
+        /// Blocks, up to `limit`. Only the service of this very app hears it.
         func ask(_ request: CodexRequest, within limit: Duration) -> Result<CodexAnswer, AgentDoorClient.Failure> {
-            let door = AgentDoorClient(address: address, service: .ofFile(service))
-            let answer = Slot<Result<CodexAnswer, AgentDoorClient.Failure>>(), isDone = DispatchSemaphore(value: 0)
-            Task.detached {
-                answer.set(await door.ask(request, within: limit))
-                isDone.signal()
-            }
-            isDone.wait()
-            return answer.value ?? .failure(.lost)
+            waiting(within: limit) { [address, service] in
+                await AgentDoorClient(address: address, service: .ofFile(service)).ask(request, within: limit)
+            } ?? .failure(.late)
         }
     }
 

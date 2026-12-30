@@ -12,13 +12,14 @@ public struct AgentDoorClient: Sendable {
         case lost
     }
 
-    private let address: ServiceAddress
     private let service: CodeHash?
+    /// The tests put another one here, which takes too long.
+    var connect: @Sendable () throws -> Int32
 
     /// `address` only says where to look. `service` is who has to be there, and without it nobody is.
     public init(address: ServiceAddress, service: CodeHash?) {
-        self.address = address
         self.service = service
+        connect = { try address.connectAsAgent() }
     }
 
     /// Cancelling the task ends the connection, and the service then stops waiting for the person.
@@ -33,38 +34,43 @@ public struct AgentDoorClient: Sendable {
         return await send(frame, within: limit).flatMap { AgentMessage.readCodexAnswer($0).map(Result.success) ?? .failure(.lost) }
     }
 
+    /// The limit is of all of it, also of what only blocks a thread: getting there, and finding out who answered.
     private func send(_ frame: Frame, within limit: Duration) async -> Result<Frame, Failure> {
-        guard let service, let descriptor = try? address.connectAsAgent() else { return .failure(.notRunning) }
+        let (results, result) = AsyncStream.makeStream(of: Result<Frame, Failure>.self, bufferingPolicy: .bufferingOldest(1))
+        let work = Task.detached {
+            result.yield(await exchange(frame))
+            result.finish()
+        }
+        let timer = Task.detached {
+            try? await Task.sleep(for: limit)
+            result.yield(.failure(.late))
+            result.finish()
+        }
+        defer {
+            work.cancel()
+            timer.cancel()
+        }
+        return await results.first { _ in true } ?? .failure(.lost)
+    }
+
+    /// Ends with its task.
+    private func exchange(_ frame: Frame) async -> Result<Frame, Failure> {
+        guard let service, let descriptor = try? connect() else { return .failure(.notRunning) }
         guard ServiceAddress.isSameUser(descriptor) else {
             close(descriptor)
             return .failure(.notConfirmed)
         }
         let channel = Channel(descriptor: descriptor, inputLimit: AgentMessage.answerLimit)
         defer { channel.close() }
-        let isLate = Flag()
-        let timer = Task {
-            try? await Task.sleep(for: limit)
-            guard !Task.isCancelled else { return }
-            isLate.raise()
-            channel.close()
-        }
-        defer { timer.cancel() }
         let answer = await withTaskCancellationHandler {
             channel.send(frame)
             return try? await channel.next()
         } onCancel: {
             channel.close()
         }
-        guard let answer else { return .failure(isLate.isRaised ? .late : .lost) }
+        guard let answer else { return .failure(.lost) }
         // It was the last to use the socket, by writing this.
         guard channel.isPeer(running: service) else { return .failure(.notConfirmed) }
         return .success(answer)
-    }
-
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var raised = false
-        var isRaised: Bool { lock.withLock { raised } }
-        func raise() { lock.withLock { raised = true } }
     }
 }
