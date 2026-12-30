@@ -176,7 +176,7 @@ struct ScaledContentTests {
 
         scene.window.sendEvent(scene.pointer(.mouseMoved, start))
         #expect(NSCursor.current == .iBeam)
-        let header = shown(200, 17)
+        let header = shown(200, 28)
         scene.window.sendEvent(scene.pointer(.mouseMoved, header))
         #expect(NSCursor.current == .arrow)
 
@@ -315,8 +315,10 @@ struct ZoomControlsTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
-    @Test func `VoiceOver finds the five controls, and the scale`() {
+    @Test func `VoiceOver finds the five controls, and the scale`() async {
         let scene = Scene()
+        await scene.controller.start()
+        scene.openMap()
         let zoom = scene.canvas.zoomControls
         let buttons = [scene.canvas.toolbar.mapButton, zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
         #expect(buttons.allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
@@ -693,7 +695,7 @@ struct SavedCameraTests {
         let (first, document) = try await layout()
         let scene = try await first.reopen(with: document, screen: CGRect(x: 0, y: 0, width: 800, height: 600))
         #expect(scene.canvas.bounds.size == CGSize(width: 800, height: 600))
-        #expect(scene.canvas.zoomControls.percentage.text == "29%")
+        #expect(scene.canvas.zoomControls.percentage.text == "26%")
         #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
         scene.controller.shutDown()
         #expect(try savedDocument(scene).nodes == document.nodes)

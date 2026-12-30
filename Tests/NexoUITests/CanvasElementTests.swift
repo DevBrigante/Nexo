@@ -237,7 +237,7 @@ struct CanvasElementTests {
     @Test func `one tool takes the place of the other, and Esc turns it off`() async throws {
         let (scene, _, _) = try await openCanvas()
         scene.canvas.toggleTool(CardView.element)
-        scene.pickTool()
+        scene.canvas.toggleTool(.terminal)
         #expect(scene.canvas.tool == .terminal && scene.canvas.createButton.accessibilityValue() as? String == "Terminal")
         scene.canvas.toggleTool(CardView.element)
         #expect(scene.canvas.tool == CardView.element && scene.canvas.createButton.accessibilityValue() == nil)

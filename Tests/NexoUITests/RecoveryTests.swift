@@ -17,7 +17,7 @@ private func open(
     let scene = Scene(base: base, projects: projects, connect: service.connect)
     await scene.controller.start()
     for (index, folder) in folders.enumerated() {
-        scene.drawArea(CGRect(x: 100 + CGFloat(index) * 200, y: 100, width: 400, height: 250))
+        scene.drawArea(CGRect(x: 100 + CGFloat(index) * 200, y: 100, width: 360, height: 250))
         try #require(await waitUntil { scene.canvas.frameViews.count == index + 1 })
         let shell = service.current.shells[index]
         shell.folder = folder

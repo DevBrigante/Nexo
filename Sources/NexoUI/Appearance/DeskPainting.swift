@@ -40,6 +40,7 @@ final class DeskCorner: NSView {
     init(theme: Theme) {
         self.theme = theme
         super.init(frame: .zero)
+        clipsToBounds = true
         setAccessibilityElement(false)
     }
 
@@ -64,6 +65,7 @@ final class DeskCorner: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.clip(to: bounds)
         context.translateBy(x: -frame.minX, y: -frame.minY)
         context.addRect(frame)
         context.addPath(Surface.path(desk, radius: Metrics.Desk.radius(in: canvas.width)))

@@ -444,6 +444,7 @@ final class Scene {
         updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
+        DisplayOptions.override = DisplayOptions()
         self.service = service
         self.elementTypes = elementTypes
         self.home = home

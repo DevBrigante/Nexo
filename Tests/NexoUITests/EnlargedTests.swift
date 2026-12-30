@@ -57,7 +57,7 @@ actor ResizeRelay {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct EnlargedTests {
-    private static let saved = SavedCamera(camera: Camera(origin: CGPoint(x: -50, y: -30), scale: 0.42), viewport: Metrics.window)
+    private static let saved = SavedCamera(camera: Camera(origin: CGPoint(x: -150, y: -30), scale: 0.42), viewport: Metrics.window)
 
     /// Two terminals, with the camera of the scenarios already in the file. A is in front, with 200 lines.
     private func scene(
@@ -216,7 +216,7 @@ struct EnlargedTests {
         for theme in Theme.allCases {
             scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
             let image = try scene.screenshot(), tokens = Tokens.of(theme)
-            #expect(Surface.of(.raised, theme).paints(image.color(120, 34)))
+            #expect(Surface.of(.subtle, theme).paints(image.color(120, 34), over: image.color(100, 34)))
             #expect(image.has(tokens.buttonText, in: button.frame.insetBy(dx: 10, dy: 6)))
         }
         #expect(button.accessibilityPerformPress())

@@ -223,6 +223,7 @@ struct SurfacePaintingTests {
     }
 
     private func view(_ kind: Surface.Kind, _ size: CGSize, radius: CGFloat? = nil, theme: Theme = .dark) -> SurfaceView {
+        DisplayOptions.override = DisplayOptions()
         let view = SurfaceView(kind, radius: radius, theme: theme)
         view.setFrameSize(size)
         return view

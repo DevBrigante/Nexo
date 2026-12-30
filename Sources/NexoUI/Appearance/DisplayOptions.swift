@@ -7,7 +7,13 @@ struct DisplayOptions: Equatable, Sendable {
     var increasesContrast = false
     var reducesMotion = false
 
+    /// For tests on machines where macOS turns accessibility options on by itself. `nil` follows the system.
+    @MainActor static var override: DisplayOptions? {
+        didSet { refresh() }
+    }
+
     @MainActor static var current: DisplayOptions {
+        if let override { return override }
         let workspace = NSWorkspace.shared
         return DisplayOptions(
             reducesTransparency: workspace.accessibilityDisplayShouldReduceTransparency,

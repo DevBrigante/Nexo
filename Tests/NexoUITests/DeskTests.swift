@@ -99,10 +99,14 @@ struct DeskTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         scene.window.layoutIfNeeded()
         func drawnAgain(after change: () async throws -> Void) async throws -> [String] {
-            bars(scene).forEach { $0.needsDisplay = false }
+            let views = bars(scene).filter { !$0.isHidden && !$0.bounds.isEmpty }
+            views.forEach {
+                $0.layer?.displayIfNeeded()
+                $0.needsDisplay = false
+            }
             try await change()
             scene.window.layoutIfNeeded()
-            return bars(scene).filter(\.needsDisplay).map { "\(type(of: $0))" }
+            return views.filter { $0.needsDisplay || $0.layer?.needsDisplay() == true }.map { "\(type(of: $0))" }
         }
         let moved = try await drawnAgain { scene.scroll(-7, 3) }
         #expect(moved == [])
@@ -112,7 +116,8 @@ struct DeskTests {
         }
         #expect(written == [])
         let hovered = try await drawnAgain {
-            scene.canvas.pointerMoved(scene.pointer(.mouseMoved, scene.center(scene.canvas.toolbar.mapButton)))
+            let map = scene.canvas.toolbar.mapButton
+            map.mouseEntered(with: scene.pointer(.mouseEntered, scene.center(map)))
         }
         #expect(scene.canvas.toolbar.mapButton.isHovered)
         #expect(!hovered.isEmpty)

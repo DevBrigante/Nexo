@@ -590,7 +590,7 @@ struct IconsTests {
     func zoomedFrameIconSharpnessMatchesDirectDrawing() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 200, 200)
+        let frameView = try await scene.open(at: 300, 200)
         frameView.isFocused = false
         let shell = try #require(scene.service.shells.first)
         shell.inForeground = .program(name: "Claude Code", agent: .claudeCode)

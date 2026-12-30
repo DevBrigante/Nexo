@@ -10,8 +10,8 @@ private let scales: [CGFloat] = [0.42, 1, 1.56]
 
 /// Three terminals apart from each other, all in view at every scale: B to the right of A, and C under A.
 private let trio = [
-    CGRect(x: 100, y: 200, width: 180, height: 120), CGRect(x: 340, y: 200, width: 180, height: 120),
-    CGRect(x: 100, y: 400, width: 180, height: 120),
+    CGRect(x: 100, y: 200, width: 180, height: 130), CGRect(x: 340, y: 200, width: 180, height: 130),
+    CGRect(x: 100, y: 400, width: 180, height: 130),
 ]
 
 /// Puts this point of the document at (200, 130) of the canvas.
@@ -100,7 +100,7 @@ struct SelectionTests {
         #expect(scene.selected == [a.id, b.id] && a.isOutlined && b.isOutlined && !c.isOutlined)
         #expect(scene.canvas.frameViews == [c, b, a] && scene.savedFrames == [trio[2], trio[1], trio[0]])
         #expect(scene.actions == ["Alinhar acima"] && scene.bar.count.text == "2 selecionados")
-        let around = CGRect(origin: scene.shown(100, 200), size: CGSize(width: 420 * scale, height: 120 * scale))
+        let around = CGRect(origin: scene.shown(100, 200), size: CGSize(width: 420 * scale, height: 130 * scale))
         let box = try #require(scene.box), expected = around.insetBy(dx: -9, dy: -9)
         #expect(abs(box.minX - expected.minX) <= 1 && abs(box.minY - expected.minY) <= 1)
         #expect(abs(box.width - expected.width) < 0.001 && abs(box.height - expected.height) < 0.001)
@@ -274,7 +274,7 @@ struct GroupTests {
     }
 
     @Test func `each of the eight points takes 16 of the screen, and comes before the terminals`() async throws {
-        let (scene, frames) = try await openScene(pair, Camera(scale: 0.8)), cursors = ArrangeInteraction.cursors
+        let (scene, frames) = try await openScene(pair, Camera(origin: CGPoint(x: -50, y: 0), scale: 0.8)), cursors = ArrangeInteraction.cursors
         scene.select(frames[0], frames[1])
         func target(_ point: CGPoint) -> ArrangeInteraction.Target? { scene.canvas.arrange.target(at: point) }
         for handle in ResizeHandle.allCases {
@@ -412,7 +412,7 @@ struct GroupTests {
 
     @Test func `the notice and the card of the map leave the bar free`() async throws {
         let (scene, frames) = try await openScene(trio, camera(1)), canvas = scene.canvas
-        canvas.show(notice: .shellFailedToOpen)
+        scene.controller.notices.notify(.shellFailedToOpen)
         let usual = try #require(canvas.notice).frame
         scene.select(frames[0], frames[1])
         try #require(!scene.bar.isHidden && canvas.notice != nil)

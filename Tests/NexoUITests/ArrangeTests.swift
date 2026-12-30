@@ -268,7 +268,7 @@ struct ResizeTests {
     @Test(arguments: scales)
     func `the edge takes 5 points outside, and leaves the X, the header and the text alone`(scale: CGFloat) async throws {
         let (scene, frames) = try await openScene([place], camera(scale))
-        let a = frames[0], area = scene.shownFrame(a), inside = min(4, 34 * scale / 3)
+        let a = frames[0], area = scene.shownFrame(a), inside = min(4, Metrics.TerminalFrame.header * scale / 3)
         func kind(_ x: CGFloat, _ y: CGFloat) -> ArrangeGesture.Kind? { scene.canvas.arrange.target(at: CGPoint(x: x, y: y))?.kind }
         #expect(kind(area.maxX + 4, area.midY) == .resize(.right))
         #expect(kind(area.maxX + 7, area.midY) == nil)
@@ -291,7 +291,7 @@ struct ResizeTests {
         shell.emit("\u{1B}[H\u{1B}[2Jabcdef")
         try #require(await waitUntil { a.text.hasPrefix("abcdef") })
         // From the margin of the text.
-        scene.dragAndDrop(scene.shown(100 + 13, 200 + 58), by: 28, 0)
+        scene.dragAndDrop(scene.shown(100 + 13, 200 + 67), by: 34, 0)
         a.surface.screen.copy(self)
         #expect(scene.clipboard.text?.hasPrefix("abc") == true && a.frame == place)
 

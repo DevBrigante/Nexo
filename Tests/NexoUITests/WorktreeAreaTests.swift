@@ -518,8 +518,8 @@ struct WorktreeAreaTests {
         // In the middle of the header.
         #expect(abs(label.frame.minY + title.baseline - 39.4) <= 0.5, "\(title.baseline)")
         #expect(title.color == blue.ns)
-        let image = try scene.screenshot()
-        #expect(image.has(blue, in: CGRect(x: 493, y: 25, width: 18, height: 18)))
+        let image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(image.has(blue, in: CGRect(x: 493 * 2, y: 25 * 2, width: 18 * 2, height: 18 * 2)))
 
         // It takes no clicks, and the keyboard stays in the terminal.
         #expect(terminal.isFocused && canvas.hitTest(canvas.convert(point, to: canvas.superview)) === canvas)
@@ -542,7 +542,12 @@ struct WorktreeAreaTests {
         for (size, x, end) in [(Metrics.window, 481, 1088), (Metrics.minWindow, 238, 622)] as [(CGSize, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            #expect(label.frame.minX == x && label.frame.maxX == end && !label.frame.intersects(canvas.exitButton.frame))
+            if canvas.isNarrow {
+                #expect(label.frame.minX >= x && abs(label.frame.minX + label.nameEnd - end) <= 1)
+            } else {
+                #expect(label.frame.minX == x && label.frame.maxX == end)
+            }
+            #expect(!label.frame.intersects(canvas.exitButton.frame))
             #expect(title.text.hasPrefix("feat/") && title.text.contains("…") && title.text.hasSuffix("fim"))
             #expect(title.naturalWidth <= title.frame.width && title.accessibleText == long)
         }

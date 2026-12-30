@@ -300,13 +300,13 @@ struct ExactStrokeTests {
             #expect(previewFrame == frameView.frame)
             // The preview and the final frame end on the same points.
             let frameShot = try scene.screenshot()
-            let blue = Tokens.of(.light).blue
+            let accent = Tokens.of(.light).accent
             let top = CGRect(x: expectedFrame.midX - 10, y: expectedFrame.minY, width: 20, height: 2)
             let bottom = CGRect(x: expectedFrame.midX - 10, y: expectedFrame.maxY - 2, width: 20, height: 2)
             let left = CGRect(x: expectedFrame.minX, y: expectedFrame.midY - 10, width: 2, height: 20)
             let right = CGRect(x: expectedFrame.maxX - 2, y: expectedFrame.midY - 10, width: 2, height: 20)
             for edge in [top, bottom, left, right] {
-                #expect(previewShot.has(blue, in: edge))
+                #expect(previewShot.has(accent, in: edge))
             }
             let area = expectedFrame, terminal = TerminalPalette.of(.light).background
             for (inside, outside) in [
@@ -473,7 +473,7 @@ struct FrameContentTests {
         let frameView = try await scene.open(at: 100, 100)
         let shell = scene.service.shells[0]
         let tokens = Tokens.of(theme)
-        let iconRect = CGRect(x: 13, y: 8, width: 18, height: 18)
+        let iconRect = CGRect(x: 20, y: 15, width: 26, height: 26)
 
         func captureIcon() throws -> Data {
             let shot = try scene.screenshot(frameView)
