@@ -14,7 +14,8 @@ private final class Sleepers: Sendable {
     private let runs = Mutex<[ProcessRun]>([])
 
     func new() throws -> ProcessRun {
-        var arguments = ["sleep", "100"].map { strdup($0) } + [nil], pid: pid_t = 0
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("100"), nil]
+        var pid: pid_t = 0
         defer { arguments.forEach { free($0) } }
         try #require(nexo_spawn_detached("/bin/sleep", &arguments, nil, nil, 0, &pid) == 0)
         let run = try #require(ProcessRecord.read(pid)?.run)

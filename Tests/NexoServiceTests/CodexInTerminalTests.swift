@@ -635,7 +635,9 @@ final class CodexInTerminalTests {
         let answer = #"{"question_id":"\#(question.id.uuidString)","answer":"\#(saidLater)"}"#
         try await codex("use answer_agent \(answer)", in: other)
         try await need(await window.saw(asker, "=DONE= use"), in: asker)
-        #expect(await window.text(asker).contains(saidLater))
+        // First whose words they are, and then the words.
+        let heard = await window.text(asker)
+        #expect(heard.contains(saidLater) && heard.contains("=ANSWER= Resposta do Codex"))
         try await codex("rest", in: other)
         try await leaveCodex(asker)
         try await leaveCodex(other)
