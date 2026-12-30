@@ -111,7 +111,7 @@ final class AgentConnectionController {
     func close() {
         panelSessionID += 1
         restorePreparingStatuses()
-        canvasView.show(agentConnectionPanel: nil)
+        canvasView.show(sidePanel: nil)
         panelModel = nil
     }
 
@@ -149,7 +149,7 @@ final class AgentConnectionController {
             self?.environment().announce(text)
         }
         panelModel = model
-        canvasView.show(agentConnectionPanel: AgentConnectionPanelHostView(model: model))
+        canvasView.show(sidePanel: AgentConnectionPanelHostView(model: model))
         if refreshing { refresh() }
     }
 

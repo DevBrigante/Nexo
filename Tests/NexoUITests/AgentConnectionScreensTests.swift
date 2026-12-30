@@ -449,7 +449,7 @@ struct AgentConnectionScreensTests {
             onClose: {}
         )
         let host = AgentConnectionPanelHostView(model: model)
-        scene.canvas.show(agentConnectionPanel: host)
+        scene.canvas.show(sidePanel: host)
 
         func averageY(of target: ColorValue, in shot: NSBitmapImageRep, xRange: Range<Int>, tolerance: Int = 28) -> Double? {
             var sumY = 0
@@ -515,7 +515,7 @@ struct AgentConnectionScreensTests {
             onClose: { closed = true }
         )
         let host = AgentConnectionPanelHostView(model: model)
-        scene.canvas.show(agentConnectionPanel: host)
+        scene.canvas.show(sidePanel: host)
         scene.window.layoutIfNeeded()
 
         // Without visible focus ring (initial state on open), Space and Return do NOTHING.
@@ -572,7 +572,7 @@ struct AgentConnectionScreensTests {
             onClose: {}
         )
         let host = AgentConnectionPanelHostView(model: model)
-        scene.canvas.show(agentConnectionPanel: host)
+        scene.canvas.show(sidePanel: host)
         scene.window.layoutIfNeeded()
 
         // Focus Claude's "Instalar…" with Tab and press Return.

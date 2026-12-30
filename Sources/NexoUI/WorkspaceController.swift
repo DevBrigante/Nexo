@@ -108,7 +108,7 @@ final class WorkspaceController {
         canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
         canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
         canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
-        canvasView.onDismissAgentConnectionPanel = { [weak self] in self?.closeAgentConnectionPanel() }
+        canvasView.onDismissSidePanel = { [weak self] in self?.closeAgentConnectionPanel() }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         canvasView.onInput = { [weak self] in self?.handoffs.personActed() }
@@ -1813,7 +1813,7 @@ extension WorkspaceController: UpdateWindow {
               questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
               canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil,
-              canvasView.agentConnectionPanel == nil
+              canvasView.sidePanel == nil
         else { return false }
         // Keep the resolution alive underneath an update question. All other questions go first.
         guard let modal = canvasView.modal else { return true }
