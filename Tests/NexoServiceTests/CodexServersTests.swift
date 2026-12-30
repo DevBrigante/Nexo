@@ -36,6 +36,8 @@ private final class ScriptedServer: @unchecked Sendable {
     var conversations: [String: Conversation] = [:]
     var loaded: [String]?
     var unknownMethods: Set<String> = []
+    /// Happens before the answer to each one.
+    var onAsked: @Sendable (_ method: String) -> Void = { _ in }
 
     init(home: String) { self.home = home }
 
@@ -65,6 +67,7 @@ private final class ScriptedServer: @unchecked Sendable {
             guard let asked = (try? JSONSerialization.jsonObject(with: Data(message))) as? [String: Any] else { continue }
             lock.withLock { heard.append(asked) }
             guard let id = asked["id"], let method = asked["method"] as? String else { continue }
+            onAsked(method)
             func say(_ object: [String: Any], inPieces: Bool = false) {
                 let body = Array(try! JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes))
                 if asLines { send(descriptor, body + [0x0A]) } else { sendFrames(descriptor, body, inPieces: inPieces) }
@@ -307,6 +310,32 @@ private let start = String(first.prefix(29))
         #expect(own.map { check() == .works($0) } == true && readers.count == 3)
         trial.version = "0.1.0"
         #expect(own.map { check() == .works($0) } == true && readers.count == 3)
+    }
+
+    /// It is all there to be read, and nothing waits for it.
+    @Test(arguments: ["initialize", "thread/loaded/list", "thread/read", "thread/turns/list"])
+    func `an answer that comes after the deadline says nothing of the program`(method: String) {
+        let servers = servers(), clock = ManualClock()
+        func check() -> CodexServers.Check {
+            servers.check(Self.name, server: me, until: .init(.seconds(6), on: clock), stop: .init())
+        }
+        trial.version = method == "initialize" ? "0.1.0" : "0.180.0"
+        trial.unknownMethods = [method]
+        trial.onAsked = { if $0 == method { clock.advance(by: .seconds(7)) } }
+        #expect(check() == .late)
+        trial.onAsked = { _ in }
+        // It was not kept.
+        #expect(check() == .unchecked)
+    }
+
+    @Test func `an answer that comes after whoever asked gave up is not kept`() {
+        let servers = servers(), stop = GitCommand.Stop()
+        trial.version = "0.1.0"
+        trial.onAsked = { _ in stop.ask() }
+        #expect(servers.check(Self.name, server: me, until: .init(awakeFor: .seconds(20)), stop: stop) == .late)
+        trial.onAsked = { _ in }
+        trial.version = "0.180.0"
+        #expect(own.map { servers.check(Self.name, server: me, until: .init(awakeFor: .seconds(20)), stop: .init()) == .works($0) } == true)
     }
 
     /// Only what was never told apart is thrown away.

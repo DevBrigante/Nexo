@@ -197,6 +197,12 @@ struct CodexServers: Sendable {
     /// Waits for the server to open, and finds out whether its program answers what Nexo asks for. Nothing is said to this server:
     /// the screen has to be the first.
     func check(_ name: String, server: ProcessRun, until deadline: Deadline, stop: Stop) -> Check {
+        let found = look(name, server: server, until: deadline, stop: stop)
+        // Past the deadline, whatever went wrong may be because of it.
+        return deadline.remaining() > 0 && !stop.isAsked ? found : .late
+    }
+
+    private func look(_ name: String, server: ProcessRun, until deadline: Deadline, stop: Stop) -> Check {
         guard let socket = CodexSocket(folder: folder, name: name) else { return .lost }
         while deadline.remaining() > 0, !stop.isAsked, server.isAlive {
             guard let descriptor = connect(socket) else {
@@ -236,6 +242,7 @@ struct CodexServers: Sendable {
         let answer = version.isChecked ? try connection.hasWhatIsNeeded() : false
         // Another one in its place was not the one that answered.
         guard program.isStill else { throw .lost }
+        guard deadline.remaining() > 0, !stop.isAsked else { throw .late }
         checked[program] = answer
         return answer
     }

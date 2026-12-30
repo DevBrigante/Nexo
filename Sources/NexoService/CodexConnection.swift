@@ -150,6 +150,7 @@ final class CodexConnection {
         while true {
             let message = try receive(limit: left)
             left -= message.count
+            guard !isOver else { throw .late }
             guard let answer = (try? JSONSerialization.jsonObject(with: message)) as? [String: Any] else { throw .invalid }
             // What it tells everyone, and what it asks of the person.
             guard answer["method"] == nil, answer["id"] as? Int == last else { continue }
@@ -213,6 +214,7 @@ final class CodexConnection {
         while true {
             let answer = bytes[used...]
             if let end = answer.firstRange(of: Array("\r\n\r\n".utf8)) {
+                guard !isOver else { throw .late }
                 guard answer.starts(with: Array("HTTP/1.1 101 ".utf8)) else { throw .invalid }
                 used = end.upperBound
                 return
@@ -313,11 +315,14 @@ final class CodexConnection {
         }
     }
 
+    /// What comes from here on is not an answer anymore, also when it is already there to be read.
+    private var isOver: Bool { deadline.remaining() <= 0 || stop.isAsked }
+
     /// In small steps: whoever asked may give up.
     private func wait(for event: Int32) throws(Failure) {
         let left = deadline.remaining()
-        guard left > 0, !stop.isAsked else { throw .late }
+        guard !isOver else { throw .late }
         var wait = pollfd(fd: descriptor, events: Int16(event), revents: 0)
-        _ = poll(&wait, 1, Int32(min(left * 1000, 100).rounded(.up)))
+        _ = poll(&wait, 1, Int32(max(min(left * 1000, 100), 0).rounded(.up)))
     }
 }
