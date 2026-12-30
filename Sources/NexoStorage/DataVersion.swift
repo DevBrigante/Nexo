@@ -6,6 +6,7 @@ package enum StorageFileVersion {
     package static let layout = 3
     package static let terminals = 1
     package static let removal = 1
+    package static let notes = 1
 }
 
 extension DataStore {
@@ -108,6 +109,16 @@ extension DataStore {
         }
         for name in journal where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
             try check(removals, name, upTo: StorageFileVersion.removal)
+        }
+        let notes = root.subfolder("notes")
+        guard let projectsWithNotes = notes.readNames() else { throw Problem.opening() }
+        // Each project has a folder of its own, and anything else there is not ours.
+        for project in projectsWithNotes where UUID(uuidString: project) != nil {
+            let written = notes.subfolder(project)
+            guard let names = written.readNames() else { throw Problem.opening() }
+            for name in names where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
+                try check(written, name, upTo: StorageFileVersion.notes)
+            }
         }
     }
 }
