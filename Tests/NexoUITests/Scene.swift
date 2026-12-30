@@ -130,7 +130,8 @@ final class TestService: @unchecked Sendable {
     /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
     /// more time to answer, and the list waits for it. `inspectFolder` and `readWorktrees` stand for it and for `git`. The
     /// worktrees of the second one are not on the disk, and every one is what it says unless `checkWorktree` knows better.
-    /// `claude` is what every Claude Code is doing. The conversations of whoever runs the tests are never read.
+    /// `claude` is what every Claude Code is doing, each one in a conversation of its own. The conversations of whoever
+    /// runs the tests are never read.
     init(
         folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
         timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil,
@@ -164,7 +165,8 @@ final class TestService: @unchecked Sendable {
             checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
             maker: WorktreeMaker(git: git),
             comparer: comparer ?? WorktreeComparer(git: git),
-            findConversation: { _ in .nothing }, lookAtLeft: { _ in nil }, lookAtClaude: { _ in claude }
+            findConversation: { _ in .nothing }, lookAtLeft: { _ in nil },
+            lookAtClaude: { run in claude.map { ClaudeSession.Moment(id: "\($0.id)\(run.pid).", isIdle: $0.isIdle) } }
         )
     }
 
