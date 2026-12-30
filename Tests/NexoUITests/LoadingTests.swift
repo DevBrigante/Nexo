@@ -437,8 +437,11 @@ struct ScreenPolishTests {
         let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
         let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
         let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        var withGroup = DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/")
+        withGroup.note = "Os 32 cabos deste terminal saem, e as conversas são apagadas. " + GroupText.ends(long, sayingItKeeps: true)
         for content in [
             DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/"),
+            withGroup,
             .question(.running(many), home: "/"),
             .question(.layoutNotSaved, home: "/"),
             .question(.textNotSaved, home: "/"),

@@ -453,6 +453,9 @@ final class GroupFlow {
         if let notice = endings.removeValue(forKey: id), notices.has(notice) { notices.dismiss(notice) }
     }
 
+    /// Whether what was said in this one stays when a terminal closes and ends it. Not when the person is ending it.
+    func keepsConversation(_ id: UUID) -> Bool { !leaving.contains(id) && ledger.active[id]?.questions.isEmpty == false }
+
     /// The conversations that are still kept, for the menu.
     var keptConversations: [(id: UUID, title: String)] {
         guard let canvas = window?.canvasOnScreen else { return [] }

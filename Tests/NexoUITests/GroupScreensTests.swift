@@ -808,9 +808,11 @@ struct GroupPanelTests {
         #expect(try scene.conversationItems().isEmpty)
     }
 
-    @Test func `closing one with a wire and a group tells of the two`() async throws {
-        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene
-        try await team.make()
+    /// Only the conversation of the wire is gone.
+    @Test(arguments: [true, false])
+    func `closing one with a wire and a group tells of the two`(withTalk: Bool) async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, id = try await team.make().group.id
+        if withTalk { team.groups.ledger.apply(team.question(.delivered, in: id)) }
         let wire = Wire(
             id: UUID(), first: WireEnd(terminal: team.frames[0].id, agent: .claudeCode),
             second: WireEnd(terminal: team.frames[1].id, agent: .claudeCode), firstAsks: true, secondAsks: false
@@ -821,7 +823,18 @@ struct GroupPanelTests {
         scene.controller.closeFocused()
         try #require(await waitUntil { team.canvas.dialog != nil })
         let note = try #require(team.canvas.dialog?.note?.text)
-        #expect(note.hasPrefix("O cabo com o ") && note.hasSuffix(" é apagada. O grupo Filtros será desfeito."))
+        #expect(note.hasPrefix("O cabo com o ") && note.hasSuffix(
+            " é apagada. O grupo Filtros será desfeito." + (withTalk ? " A conversa dele fica guardada." : "")
+        ))
+        scene.esc()
+        try #require(await waitUntil { team.canvas.dialog == nil })
+        // With nothing said in the wire, there is nothing to tell apart.
+        team.wires.states[wire.id] = WireState(wire: wire)
+        team.wires.onChange?()
+        team.frames[1].takeKeyboard()
+        scene.controller.closeFocused()
+        try #require(await waitUntil { team.canvas.dialog != nil })
+        #expect(team.canvas.dialog?.note?.text == "O grupo Filtros será desfeito.")
         scene.esc()
     }
 
