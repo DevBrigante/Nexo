@@ -456,6 +456,20 @@ final class CodexInTerminalTests {
         try await leaveCodex(terminal)
         #expect(await hasNothingLeft([keeper]))
     }
+
+    @Test func `with who watches over it killed, the service only leaves after the server`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        try await codex("turn", in: terminal)
+        let server = try #require(log("server").first), keeper = parent(of: server)
+        kill(keeper, SIGKILL)
+        try #require(await waitUntil { ProcessRecord.read(keeper) == nil })
+        _ = try await window.client.request(.shutdownService, as: Done.self)
+        try #require(await waitUntil { service.hasExited() })
+        // Nobody is there anymore to end it later.
+        #expect(ProcessRecord.read(server) == nil)
+        #expect(await hasNothingLeft([keeper]))
+    }
 }
 
 @Suite struct CommandLinkTests {

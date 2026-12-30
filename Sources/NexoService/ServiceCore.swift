@@ -32,6 +32,9 @@ public actor ServiceCore {
     private var codexes: [String: CodexLink] = [:]
     /// The servers that nobody looks after anymore and are being ended.
     private var endingCodexes: Set<String> = []
+    /// The same, with the little time that the service has when it leaves.
+    private var lastCodexes: Set<String> = []
+    private var pendingCodexEnds = 0
     private let codexReadings = FreshReadings<String, CodexServers.Found>(
         queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
     )
@@ -1611,7 +1614,22 @@ public actor ServiceCore {
                 continue
             }
             guard link.keeper?.isAlive != true, endingCodexes.insert(link.name).inserted else { continue }
-            codex?.endAbandoned(link)
+            end(link, isLast: false)
+        }
+    }
+
+    /// The service is leaving, and nobody else would end these. The others have who does it, as soon as Codex is gone.
+    private func endLastCodexes() {
+        for link in codexes.values where link.server?.isAlive == true && link.keeper?.isAlive != true {
+            if lastCodexes.insert(link.name).inserted { end(link, isLast: true) }
+        }
+    }
+
+    private func end(_ link: CodexLink, isLast: Bool) {
+        pendingCodexEnds += 1
+        Task {
+            await codex?.endAbandoned(link, isLast: isLast)
+            pendingCodexEnds -= 1
         }
     }
 
@@ -2026,11 +2044,14 @@ public actor ServiceCore {
         // The clock of the changes too: with the Mac asleep, no time passes for either.
         var deadline = SuspendingClock.now + timing.endLimit
         while true {
+            // Who watches over one may be killed until the very end.
+            endLastCodexes()
             if maker.isWriting {
                 // What comes after it, such as its answer, gets the whole time again.
                 deadline = .now + timing.endLimit
             } else {
                 let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || pendingChanges > 0 || comparer.isWorking
+                    || pendingCodexEnds > 0
                     || windows.values.contains { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }
                 guard isWaiting, SuspendingClock.now < deadline else { return }
             }

@@ -42,7 +42,7 @@ public struct AgentCaller: Equatable, Sendable {
     public let isDirect: Bool
 
     /// Nobody goes further up than this.
-    static let maxDepth = 64
+    public static let maxDepth = 64
 
     public init(terminal: TerminalID, shell: ProcessRun, agent: Agent, run: ProcessRun, chain: [ProcessRun], isDirect: Bool = true) {
         self.terminal = terminal

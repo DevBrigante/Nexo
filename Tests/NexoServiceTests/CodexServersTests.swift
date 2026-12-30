@@ -4,6 +4,7 @@ import Foundation
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
+import Synchronization
 import Testing
 
 /// The other side of a connection with the server of Codex, in a thread of the test. Says what the test tells it to.
@@ -315,6 +316,34 @@ private let start = String(first.prefix(29))
         #expect(trials.isEmpty && FileManager.default.fileExists(atPath: home))
     }
 
+    /// A socket that answers does not say that someone takes care of who is behind it.
+    @Test(arguments: [true, false]) func `a server of an earlier service that nobody watches over is ended`(isKept: Bool) async throws {
+        let file = folder.appending(path: "pid").path, script = "sleep 100 & echo $! > '\(file)'" + (isKept ? "; wait" : "")
+        let command = ["sh", "-c", script]
+        var arguments = command.map { strdup($0) } + [nil], keeper: pid_t = 0
+        defer { arguments.forEach { free($0) } }
+        let result = nexo_spawn_detached("/bin/sh", &arguments, nil, nil, 0, &keeper)
+        try #require(result == 0)
+        if !isKept { waitpid(keeper, nil, 0) }
+        var pid: pid_t?
+        for _ in 0..<1000 where pid == nil {
+            pid = (try? String(contentsOfFile: file, encoding: .utf8)).flatMap { $0.hasSuffix("\n") ? pid_t($0.dropLast()) : nil }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let number = try #require(pid), run = try #require(ProcessRecord.read(number)?.run)
+        defer {
+            if run.isAlive { kill(run.pid, SIGKILL) }
+            if isKept { waitpid(keeper, nil, 0) }
+        }
+        let link = folder.appending(path: Self.name + ".sock").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: home)
+        var servers = servers(peer: run.pid)
+        servers.isKeeper = { [keeper] in $0 == keeper }
+        servers.cleanAbandoned()
+        #expect(run.isAlive == isKept)
+        #expect(CodexSocket.all(in: folder).count == (isKept ? 1 : 0))
+    }
+
     @Test func `without the title of the screen after it was linked, the server hears nothing`() throws {
         var link = try link()
         link.hasTitle = false
@@ -545,16 +574,26 @@ private let start = String(first.prefix(29))
     private let terminal = TerminalID()
     private let me = ProcessRecord.read(getpid())!.run
     private var sleeping: [ProcessRun] = []
+    private let end = End()
+
+    /// What there was when the service left.
+    private final class End: Sendable {
+        private let state = Mutex<(server: ProcessRun?, wasAlive: Bool?)>((nil, nil))
+        func watch(_ server: ProcessRun) { state.withLock { $0.server = server } }
+        func finish() { state.withLock { $0.wasAlive = $0.server?.isAlive } }
+        var wasAlive: Bool? { state.withLock { $0.wasAlive } }
+    }
 
     init() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let live = ScriptedServer(home: try #require(CodexHome.realFolder(folder.path))), factory = factory
+        let live = ScriptedServer(home: try #require(CodexHome.realFolder(folder.path))), factory = factory, end = end
         self.live = live
         live.conversations = [first: .init(), other: .init()]
         var servers = CodexServers(folder: folder)
         servers.connect = { _ in live.connect() }
         core = ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), power: FakePower(),
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60),
+            onFinish: { end.finish() }, power: FakePower(),
             opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
             inspectFolder: { await inspector(nil).inspect($0, $1) }, codex: servers
         )
@@ -568,11 +607,11 @@ private let start = String(first.prefix(29))
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func sleeper() throws -> ProcessRun {
-        let command = ["sleep", "100"]
+    private func sleeper(_ script: String = "exec sleep 100") throws -> ProcessRun {
+        let command = ["sh", "-c", script]
         var arguments = command.map { strdup($0) } + [nil], pid: pid_t = 0
         defer { arguments.forEach { free($0) } }
-        let result = nexo_spawn_detached("/bin/sleep", &arguments, nil, nil, 0, &pid)
+        let result = nexo_spawn_detached("/bin/sh", &arguments, nil, nil, 0, &pid)
         try #require(result == 0)
         let run = try #require(ProcessRecord.read(pid)?.run)
         sleeping.append(run)
@@ -617,5 +656,19 @@ private let start = String(first.prefix(29))
         // The same conversation, written again by the new connection.
         factory.created[0].emit("\u{1B}]0;\(start)...\u{07}")
         #expect(await waitUntil { await hasScreen() })
+    }
+
+    /// With who watched over it killed, there is nobody else. One that is watched is left to who does it.
+    @Test(arguments: [false, true]) func `the service only leaves with the servers that nobody watches over ended`(isKept: Bool) async throws {
+        let keeper = try sleeper(), server = try sleeper("trap '' TERM; while :; do sleep 0.05; done")
+        let (_, client) = try await open(keeper: keeper, server: server)
+        end.watch(server)
+        if !isKept {
+            kill(keeper.pid, SIGKILL)
+            try #require(await waitUntil { !keeper.isAlive })
+        }
+        _ = try await client.request(.shutdownService, as: Done.self)
+        try #require(await waitUntil { end.wasAlive != nil })
+        #expect(end.wasAlive == isKept)
     }
 }

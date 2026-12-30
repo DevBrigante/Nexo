@@ -116,6 +116,8 @@ struct CodexServers: Sendable {
     var peer: @Sendable (Int32) -> pid_t? = { ProcessToken(peerOf: $0)?.pid }
     /// Starts one that nobody else talks to. The descriptor becomes its input and output.
     var startReader: @Sendable (CodexHome, Reader, Int32) -> ProcessRun? = Self.startReader
+    /// Whether this process is the one that watches over a server.
+    var isKeeper: @Sendable (pid_t) -> Bool = { ProcessRecord.program(of: $0)?.hasSuffix("/nexo-cli") == true }
     private let checked = Checked()
     /// For the tests, which have to know when the terminal keeps this conversation, and whether something was said in it.
     var isKept: @Sendable (_ id: String, _ hasStarted: Bool) -> Void = { _, _ in }
@@ -146,15 +148,32 @@ struct CodexServers: Sendable {
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid() && info.st_mode & 0o077 == 0
     }
 
-    /// What the servers of an earlier service left behind. One that still answers has who takes care of it.
+    /// What an earlier service left behind. One that still answers may have who takes care of it, or be there for nobody.
     func cleanAbandoned() {
         for socket in CodexSocket.all(in: folder) {
-            if let descriptor = connect(socket) { close(descriptor) } else { socket.clean() }
+            if let descriptor = connect(socket) {
+                // It has to use the socket itself, for the system to tell who it is.
+                let connection = try? CodexConnection(descriptor, .webSocket, until: .init(awakeFor: .seconds(2)), stop: Stop())
+                guard let connection, let server = peer(connection.descriptor).flatMap(orphan) else { continue }
+                ProcessEnding().end(server)
+            }
+            socket.clean()
         }
         let path = folder.path(percentEncoded: false), files = FileManager.default
         for name in (try? files.contentsOfDirectory(atPath: path)) ?? [] where name.hasPrefix(Self.trialPrefix) {
             try? files.removeItem(atPath: "\(path)/\(name)")
         }
+    }
+
+    /// The server that this process is, or is of, when who watched over it is gone: the system is then its parent.
+    private func orphan(_ pid: pid_t) -> ProcessRun? {
+        var next = pid
+        for _ in 0..<AgentCaller.maxDepth {
+            guard let record = ProcessRecord.read(next), record.terminal == nil, !isKeeper(next) else { return nil }
+            if record.parent <= 1 { return record.run }
+            next = record.parent
+        }
+        return nil
     }
 
     // MARK: The one of a terminal
@@ -337,12 +356,18 @@ struct CodexServers: Sendable {
         }
     }
 
-    /// The one of a terminal whose keeper is gone too.
-    func endAbandoned(_ link: CodexLink) {
+    /// The one of a terminal whose keeper is gone. Returns with nothing of it left. With `isLast` the service is leaving too, and has
+    /// little time.
+    func endAbandoned(_ link: CodexLink, isLast: Bool) async {
         guard let server = link.server else { return }
-        Self.ending.async { [folder] in
-            ProcessEnding().end(server)
-            CodexSocket(folder: folder, name: link.name)?.clean()
+        var ending = ProcessEnding()
+        if isLast { (ending.second, ending.kill, ending.last) = (.milliseconds(300), .milliseconds(900), .milliseconds(300)) }
+        await withCheckedContinuation { done in
+            Self.ending.async { [folder, ending] in
+                ending.end(server)
+                CodexSocket(folder: folder, name: link.name)?.clean()
+                done.resume()
+            }
         }
     }
 
