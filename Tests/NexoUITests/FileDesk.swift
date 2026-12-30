@@ -17,7 +17,7 @@ final class FileDesk {
     /// With `previous`, it closes and this one opens on the same files. `placed` are already in the layout, by their names.
     init(
         _ files: [String: String] = [:], after previous: FileDesk? = nil, placed: [UUID: String] = [:], drafts: [Draft] = [],
-        disk: MarkdownDisk = MarkdownDisk()
+        disk: MarkdownDisk = MarkdownDisk(), updates: UpdateFlow? = nil
     ) async throws {
         previous?.scene.controller.shutDown()
         folder = try previous?.folder ?? Self.newFolder()
@@ -25,7 +25,7 @@ final class FileDesk {
         scene = if let previous {
             Scene(service: previous.scene.service, base: previous.scene.base, home: folder, elementTypes: types)
         } else {
-            Scene(home: folder, elementTypes: types)
+            Scene(home: folder, elementTypes: types, updates: updates)
         }
         for (name, text) in files { try put(text, in: name) }
         for draft in drafts { try DraftsFolder(base: scene.base, project: Scene.project).write(draft) }

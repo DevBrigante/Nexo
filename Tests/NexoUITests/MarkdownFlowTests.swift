@@ -184,10 +184,38 @@ struct MarkdownFlowTests {
         let desk = try await FileDesk(["a.md": "old"]), file = try await conflict(desk), card = try await compare(desk)
         try desk.change("a.md", to: "third")
         try #require(await waitUntil { card.disk.text.string == "third" })
-        #expect(card.isWarning && desk.modal === card)
+        #expect(card.isWarning && desk.modal === card && card.title.text == "a.md foi alterado fora do Nexo")
         card.diskButton.onClick?()
         try #require(await waitUntil { file.text.string == "third" })
         #expect(desk.text("a.md") == "third" && desk.modal == nil && desk.notice == nil && desk.draft?.drafts.isEmpty == true)
+    }
+
+    @Test func `a file that goes away while the person decides has no version to offer`() async throws {
+        let desk = try await FileDesk(["a.md": "old"]), file = try await conflict(desk), card = try await compare(desk)
+        try FileManager.default.removeItem(at: desk.url("a.md"))
+        desk.look()
+        try #require(await waitUntil { file.state.note.trouble == .missing })
+        #expect(desk.modal !== card && desk.notice == "a.md foi movido ou excluído.")
+        #expect(file.text.string == "mine old" && desk.draft?.drafts[file.elementID]?.data == Data("mine old".utf8))
+    }
+
+    @Test func `what another program wrote just as a window ended is shown, and gets a file of its own`() async throws {
+        let id = UUID(), temporary = ".nexo-\(id.uuidString.lowercased()).tmp"
+        let desk = try await FileDesk(["a.md": "mine", temporary: "theirs"], placed: [id: "a.md"])
+        let file = try await desk.arrive()[0]
+        try #require(await waitUntil { desk.notice == "a.md foi alterado fora do Nexo." })
+        // It is not left behind without the person knowing.
+        try desk.pick(.takeOff, in: file)
+        try #require(await waitUntil { desk.modal is MarkdownCompareView })
+        let card = try #require(desk.modal as? MarkdownCompareView)
+        #expect(card.mine.text.string == "mine" && card.disk.text.string == "theirs")
+        #expect(card.disk.name.text == "Outra versão" && card.diskButton.label.text == "Usar outra versão")
+        card.confirmButton.onClick?()
+        let dialog = try #require(desk.modal as? MarkdownNameDialog)
+        dialog.field.text = "other.md"
+        dialog.confirmButton.onClick?()
+        try #require(await waitUntil { desk.text("other.md") == "theirs" && desk.text(temporary) == nil })
+        #expect(desk.text("a.md") == "mine" && file.text.string == "mine" && desk.notice == "Cópia salva em other.md.")
     }
 
     @Test func `a copy keeps what the person wrote, and the file what it has`() async throws {
@@ -347,6 +375,21 @@ struct MarkdownFlowTests {
         #expect(desk.files.isEmpty && desk.text("docs/a.md") == "text" && desk.draft?.drafts.isEmpty == true)
     }
 
+    @Test func `what is said of a file is what happened to it`() async throws {
+        let desk = try await FileDesk(["docs/a.md": "text"]), file = try await desk.open("a.md"), docs = desk.url("docs").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: docs)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: docs) }
+        desk.look()
+        try #require(await waitUntil { file.state.note.trouble == .denied })
+        try desk.pick(.takeOff, in: file)
+        try #require(await waitUntil { desk.question == "Remover a.md do canvas?" })
+        #expect((desk.modal as? DialogView)?.text.text == "Sem permissão para ler o arquivo.")
+        let texts = [MarkdownNote.Trouble.missing, .denied, .tooLarge, .notText, .unreadable].map {
+            DialogContent.markdownRemoval("a.md", isEdited: false, $0).text
+        }
+        #expect(Set(texts).count == 5 && texts.filter { $0 == "O arquivo não foi encontrado." }.count == 1)
+    }
+
     // MARK: The end of a window
 
     @Test func `after a window that ended without warning the person is asked, and the file waits`() async throws {
@@ -364,7 +407,8 @@ struct MarkdownFlowTests {
         #expect(desk.question == "O Nexo fechou inesperadamente")
         try desk.answer("Revisar rascunho")
         let card = try #require(desk.modal as? MarkdownCompareView)
-        #expect(card.mine.text.string == "my text" && card.disk.text.string == "text")
+        #expect(card.mine.text.string == "my text" && card.disk.text.string == "text" && card.title.text == "Rascunho de a.md")
+        #expect(file.state.status.text == "Há um rascunho que não foi salvo.")
         card.keepButton.onClick?()
         try #require(await waitUntil { desk.text("a.md") == "my text" })
         try #require(await waitUntil { desk.draft?.drafts.isEmpty == true })
@@ -494,6 +538,29 @@ struct MarkdownQuitTests {
         clock.advance(by: limit)
         #expect(await quitting.value && desk.question == nil && desk.text("a.md") == "text")
         slow.letGo()
+    }
+
+    @Test func `when the Mac turns off as an update is saving, a draft has what was just written`() async throws {
+        let engine = TestUpdater(), slow = SlowMarkdown()
+        engine.history.automatic = false
+        let desk = try await FileDesk(["a.md": "text"], disk: slow.disk, updates: engine.flow), controller = desk.scene.controller
+        defer {
+            slow.letGo()
+            controller.shutDown()
+            engine.clean()
+        }
+        let file = try await desk.open("a.md")
+        try await slow.settle()
+        slow.hold()
+        desk.write("my ", in: file)
+        engine.flow.runMenu()
+        desk.scene.click(try await desk.scene.dialog("Nexo 1.2 disponível").confirmButton)
+        // The update waits for the file, and the Mac does not wait for the update.
+        try #require(await waitUntil { slow.waiting > 0 && desk.leaving.waits.contains(.seconds(2)) })
+        controller.environment.systemExitLimit = .zero
+        #expect(await controller.quit(systemExit: true) && desk.text("a.md") == "text" && engine.installed.isEmpty)
+        let draft = try #require(desk.draft?.drafts[file.elementID])
+        #expect(draft.data == Data("my text".utf8) && draft.isExpected)
     }
 }
 

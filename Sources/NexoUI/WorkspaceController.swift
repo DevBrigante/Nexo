@@ -1532,6 +1532,13 @@ final class WorkspaceController {
         connection.openings.leave()
         updates?.leave()
         if let save = updates?.pendingSave {
+            // It may have begun before the last thing that the person wrote, and may not end in time.
+            if dataAccess != nil {
+                notes.hold()
+                notes.save()
+                files.hold()
+                files.save()
+            }
             let remaining = clock.now.duration(to: deadline)
             let completed: Void? = remaining > .zero
                 ? await ServiceConnection.race(remaining, clock) { await save.value }
