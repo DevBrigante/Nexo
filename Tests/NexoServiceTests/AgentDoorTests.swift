@@ -2,6 +2,7 @@ import Foundation
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Synchronization
 import Testing
 
@@ -58,6 +59,8 @@ private final class Facts: Sendable {
     /// Happens while the conversations are looked for, and while Git is asked.
     let duringSearch = Mutex<(@Sendable () -> Void)?>(nil)
     let duringGit = Mutex<(@Sendable () -> Void)?>(nil)
+    /// How long Git had, each time, in seconds.
+    let gitTimes = Mutex<[Double]>([])
 }
 
 /// A service with one terminal, where Claude Code was before and Codex is now. The system, the disk and Git are of the test.
@@ -76,7 +79,8 @@ private final class House: Sendable {
 
     init(
         limits: AgentDoor.Limits = AgentDoor.Limits(), timing: ServiceCore.Timing = ServiceCore.Timing(), hasWriter: Bool = true,
-        conversation: AgentTrail.Reading = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true)
+        conversation: AgentTrail.Reading = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true),
+        clock: any Clock<Duration> = SuspendingClock()
     ) {
         let factory = factory, facts = facts
         core = ServiceCore(
@@ -95,12 +99,13 @@ private final class House: Sendable {
                     ConversationSource(agent: $0.agent, id: $0.id, content: .file(URL(filePath: "/a")), began: $0.began)
                 })
             },
-            files: { _, _, _, _ in
+            files: { _, _, deadline, _ in
+                facts.gitTimes.withLock { $0.append(deadline.remaining()) }
                 facts.duringGit.withLock { $0 }?()
                 return facts.changes.withLock { $0 }
             }
         )
-        door = AgentDoor(core: core, writer: hasWriter ? writer : nil, limits: limits, sources: sources)
+        door = AgentDoor(core: core, writer: hasWriter ? writer : nil, limits: limits, sources: sources, clock: clock)
     }
 
     /// The terminal with a window that shows it.
@@ -448,27 +453,56 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     /// Whatever takes too long, the person hears the same.
     @Test(arguments: ["search", "git", "writing"])
     func `a text that is not ready in time is told to the person and to the agent`(slow: String) async throws {
-        var limits = AgentDoor.Limits()
-        limits.search = slow == "search" ? .milliseconds(200) : .seconds(60)
-        limits.writing = slow == "search" ? .seconds(60) : .milliseconds(200)
-        let house = House(limits: limits)
+        let limits = AgentDoor.Limits(), limit = slow == "search" ? limits.search : limits.writing
+        let clock = ManualClock(), house = House(limits: limits, clock: clock)
         let (_, inbox) = try await house.open()
         try await house.switchAgents(inbox)
         // Only the end of the test lets it go on.
-        let end = DispatchSemaphore(value: 0)
+        let end = DispatchSemaphore(value: 0), hasStarted = Mutex(false)
         defer { end.signal() }
-        let wait: @Sendable () -> Void = { end.wait() }
+        let wait: @Sendable () -> Void = {
+            hasStarted.withLock { $0 = true }
+            end.wait()
+        }
         switch slow {
         case "search": house.facts.duringSearch.withLock { $0 = wait }
         case "git": house.facts.duringGit.withLock { $0 = wait }
         default: house.writer.meanwhile.withLock { $0 = wait }
         }
-        #expect(try await house.ask() == .refused(.notGathered))
+        async let answer = house.ask()
+        try #require(await waitUntil { hasStarted.withLock { $0 } && clock.waits.contains(limit) })
+        clock.advance(by: limit)
+        #expect(try await answer == .refused(.notGathered))
         #expect(await waitUntil { await !inbox.refusals.isEmpty })
         #expect(await inbox.refusals == [
             HandoffRefusal(terminal: house.terminal, from: [.claudeCode], to: .codex, reason: .notGathered),
         ])
         #expect(await inbox.questions.isEmpty)
+    }
+
+    /// The reading ends right at the deadline, before whoever waits for it has given up.
+    @Test func `what was cut short by the deadline is not told as something else`() async throws {
+        let clock = ManualClock(), limits = AgentDoor.Limits(), house = House(limits: limits, clock: clock)
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        house.writer.meanwhile.withLock { $0 = { clock.advance(by: limits.writing) } }
+        house.writer.answer(.failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)))
+        #expect(try await house.ask() == .refused(.notGathered))
+        #expect(await waitUntil { await !inbox.refusals.isEmpty })
+        #expect(await inbox.refusals.map(\.reason) == [.notGathered])
+    }
+
+    @Test(arguments: [(writing: 15, git: 5), (3, 3)])
+    func `Git has its own time, and never more than what is left for the whole text`(writing: Int, git: Int) async throws {
+        var limits = AgentDoor.Limits()
+        limits.writing = .seconds(writing)
+        let house = House(limits: limits, clock: ManualClock())
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        #expect(try await client.answer(try await house.question(inbox), allow: false))
+        #expect(try await answer == .refused(.denied))
+        #expect(house.facts.gitTimes.withLock { $0 } == [Double(git)])
     }
 
     @Test func `an agent that leaves while the text is put together is not something the person hears of`() async throws {
@@ -520,7 +554,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         }
     }
 
-    @Test func `an agent that insists does not make the person hear the same again, and the next one does`() async throws {
+    @Test func `an agent that insists does not make the person hear the same again, not even opened again`() async throws {
         let house = House(conversation: .doubtful)
         let (client, inbox) = try await house.open()
         try await house.switchAgents(inbox)
@@ -535,13 +569,11 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         try await house.switchAgents(inbox, to: next)
         #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode))
         _ = try await client.request(.list, as: Session.self)
-        #expect(await inbox.refusals == [refusal, refusal])
+        #expect(await inbox.refusals == [refusal])
     }
 
     @Test func `the writing knows until when it may go on, and that nobody waits for it anymore`() async throws {
-        var limits = AgentDoor.Limits()
-        limits.writing = .milliseconds(200)
-        let house = House(limits: limits)
+        let limits = AgentDoor.Limits(), clock = ManualClock(), house = House(limits: limits, clock: clock)
         let (_, inbox) = try await house.open()
         try await house.switchAgents(inbox)
         let writer = house.writer, isReleased = Mutex(false)
@@ -552,10 +584,13 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
                 isReleased.withLock { $0 = true }
             }
         }
-        #expect(try await house.ask() == .refused(.notGathered))
+        async let answer = house.ask()
+        try #require(await waitUntil { writer.time.withLock { $0 != nil } && clock.waits.contains(limits.writing) })
+        #expect(!isReleased.withLock { $0 })
+        clock.advance(by: limits.writing)
+        #expect(try await answer == .refused(.notGathered))
         #expect(await waitUntil { isReleased.withLock { $0 } })
-        let remaining = try #require(writer.time.withLock { $0?.remaining })
-        #expect(remaining > 0 && remaining <= 0.2)
+        #expect(writer.time.withLock { $0?.remaining } == 15)
     }
 
     @Test func `what stays is said to the person and to the agent`() async throws {

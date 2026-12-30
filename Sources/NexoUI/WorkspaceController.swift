@@ -111,6 +111,7 @@ final class WorkspaceController {
         canvasView.onDismissAgentConnectionPanel = { [weak self] in self?.closeAgentConnectionPanel() }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
+        canvasView.onInput = { [weak self] in self?.handoffs.personActed() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.terminalsChanged() }
@@ -488,6 +489,7 @@ final class WorkspaceController {
 
     private func showRecentOnly() {
         isShowingProject = false
+        handoffs.projectWillChange()
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
@@ -1027,6 +1029,7 @@ final class WorkspaceController {
         stopWaiting?()
         stopWaiting = nil
         canvasView.isChangingWorkspace = changingWorkspace
+        handoffs.projectWillChange()
         stopOpeningIndicator()
         if !changingWorkspace { active.resumeMissingReopen() }
         return choice
@@ -1747,7 +1750,7 @@ final class WorkspaceController {
             notices.dismiss(notice)
             active.comparer.open(request)
         case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
-        case .codexCanContinue, .codexUnknown: handoffs.explain(notice)
+        case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         default: notices.dismiss(notice)
         }
     }
@@ -1783,6 +1786,7 @@ extension WorkspaceController: HandoffWindow {
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
+        closeAgentConnectionPanel()
         active.openElementFromSearch(terminal.value)
         return terminalInFocus == terminal
     }

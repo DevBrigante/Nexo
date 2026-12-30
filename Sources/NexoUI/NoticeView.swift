@@ -382,8 +382,8 @@ final class NoticeBoard {
     }
 
     private func startTimer() {
-        temporaryEnd = Task { [weak self, duration = environment().noticeDuration] in
-            try? await Task.sleep(for: duration)
+        temporaryEnd = Task { [weak self, duration = environment().noticeDuration, clock = environment().noticeClock] in
+            try? await clock.sleep(for: duration)
             if !Task.isCancelled { self?.dismissTemporary() }
         }
     }
@@ -423,8 +423,8 @@ final class NoticeBoard {
         message = replacement
         messageElements = elements
         show()
-        messageEnd = Task { [weak self, duration = environment().noticeDuration] in
-            try? await Task.sleep(for: duration)
+        messageEnd = Task { [weak self, duration = environment().noticeDuration, clock = environment().noticeClock] in
+            try? await clock.sleep(for: duration)
             if !Task.isCancelled { self?.dropMessage() }
         }
     }

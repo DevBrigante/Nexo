@@ -56,6 +56,7 @@ struct WindowEnvironment {
     var openingDelay: Duration = .milliseconds(300)
     /// Of what goes away on its own.
     var noticeDuration: Duration = .seconds(5)
+    var noticeClock: any Clock<Duration> = ContinuousClock()
     /// After the last key in the form of a new worktree, before the service looks at it.
     var typingPause: Duration = .milliseconds(300)
     /// Between one look at the worktrees and the next, while one of them is being made.

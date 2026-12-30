@@ -9,7 +9,7 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct AgentConnectionScreensTests {
     /// Controlled fake CLI runner for window tests; never touches real CLIs or user config.
-    private final class ScriptedRunner: AgentCLIRunning, @unchecked Sendable {
+    final class ScriptedRunner: AgentCLIRunning, @unchecked Sendable {
         struct State {
             var executables: [String: String] = [:]
             var searchHandler: (@Sendable (String) async -> [String])?

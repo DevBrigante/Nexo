@@ -25,7 +25,7 @@ final class HandoffDesk {
         /// After a no, the same process does not get to ask the person again before this, and after so many it never does.
         var pauseAfterNo = Duration.seconds(2 * 60)
         var noes = 3
-        /// The person hears of a refusal once, and of the same one of the same process only after this.
+        /// The person hears of a refusal once, and of the same one only after this, also when the agent was opened again.
         var refusalPeriod = Duration.seconds(10 * 60)
         /// Of a package, since it was made, allowed or used.
         var package = Duration.seconds(10 * 60)
@@ -65,7 +65,7 @@ final class HandoffDesk {
     let limits: Limits
     private var entries: [TerminalID: Entry] = [:]
     private var noes: [HandoffAsker: (count: Int, last: ContinuousClock.Instant)] = [:]
-    private var told: [HandoffAsker: [HandoffRefusal: ContinuousClock.Instant]] = [:]
+    private var told: [TerminalID: [HandoffRefusal: ContinuousClock.Instant]] = [:]
     private var requests: [TerminalID: [ContinuousClock.Instant]] = [:]
     private var asked: [TerminalID: [ContinuousClock.Instant]] = [:]
     /// In the order they were asked.
@@ -166,15 +166,14 @@ final class HandoffDesk {
         default: return nil
         }
         let refusal = HandoffRefusal(terminal: asker.terminal, from: from, to: agent, reason: reason)
-        if let last = told[asker]?[refusal], now - last < limits.refusalPeriod { return nil }
-        told[asker, default: [:]][refusal] = now
+        if let last = told[asker.terminal]?[refusal], now - last < limits.refusalPeriod { return nil }
+        told[asker.terminal, default: [:]][refusal] = now
         return refusal
     }
 
     /// Whatever these had is gone.
     func end(where isOver: (HandoffAsker) -> Bool) -> [Settled] {
         for asker in noes.keys where isOver(asker) { noes[asker] = nil }
-        for asker in told.keys where isOver(asker) { told[asker] = nil }
         return entries.filter { isOver($0.value.asker) }.keys.compactMap(remove)
     }
 
@@ -190,6 +189,7 @@ final class HandoffDesk {
     func forget(_ terminal: TerminalID) {
         requests[terminal] = nil
         asked[terminal] = nil
+        told[terminal] = nil
     }
 
     private func remove(_ terminal: TerminalID) -> Settled? {

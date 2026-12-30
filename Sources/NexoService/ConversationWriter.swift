@@ -1,6 +1,7 @@
 import Foundation
 import NexoHandoff
 import NexoProtocol
+import Synchronization
 
 /// Hands the conversations that were found to `NexoHandoff`, and what it wrote to the door.
 struct ConversationWriter: HandoffWriting {
@@ -8,9 +9,12 @@ struct ConversationWriter: HandoffWriting {
         sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], until deadline: GitCommand.Deadline,
         stop: GitCommand.Stop
     ) throws(AgentFailure) -> HandoffPackage {
+        // `NexoHandoff` only says that a conversation could not be read.
+        let isLate = Late()
         var told: [HandoffSource] = []
         for source in sources {
-            told.append(HandoffSource(agentName: source.agent.displayName, kind: try Self.kind(of: source, until: deadline, stop: stop)))
+            let kind = try Self.kind(of: source, until: deadline, stop: stop, isLate)
+            told.append(HandoffSource(agentName: source.agent.displayName, kind: kind))
         }
         var branch: String?, commit: String?
         switch head {
@@ -25,6 +29,7 @@ struct ConversationWriter: HandoffWriting {
                 files: files.map { ChangedFile(path: $0.path, isCommitted: $0.isCommitted) }
             )
         } catch {
+            guard !isLate.isSet else { throw AgentFailure(.notGathered) }
             guard case .sourceFailed(let name, _) = error else { throw AgentFailure(.conversationUnreadable) }
             throw AgentFailure(.conversationUnreadable, agent: sources.first { $0.agent.displayName == name }?.agent)
         }
@@ -34,16 +39,29 @@ struct ConversationWriter: HandoffWriting {
         }
     }
 
+    /// The time was over, or nobody waited anymore, whoever noticed it first.
+    private final class Late: Sendable {
+        private let state = Mutex(false)
+        var isSet: Bool { state.withLock { $0 } }
+        func set() { state.withLock { $0 = true } }
+    }
+
     private static func kind(
-        of source: ConversationSource, until deadline: GitCommand.Deadline, stop: GitCommand.Stop
+        of source: ConversationSource, until deadline: GitCommand.Deadline, stop: GitCommand.Stop, _ late: Late
     ) throws(AgentFailure) -> HandoffSource.Kind {
         switch (source.agent, source.content) {
         case (.claudeCode, .file(let file)): .claude(file: file)
         case (.antigravity, .file(let file)): .antigravity(file: file)
         case (.codex, .parts(let read)):
             .codex { request in
-                guard !stop.isAsked, deadline.remaining() > 0 else { throw CancellationError() }
-                return try read(request.cursor, deadline, stop)
+                func isOver() -> Bool { stop.isAsked || deadline.remaining() <= 0 }
+                do {
+                    guard !isOver() else { throw CancellationError() }
+                    return try read(request.cursor, deadline, stop)
+                } catch {
+                    if error is CancellationError || isOver() { late.set() }
+                    throw error
+                }
             }
         case (.codex, .file), (.claudeCode, .parts), (.antigravity, .parts):
             throw AgentFailure(.conversationUnreadable, agent: source.agent)
