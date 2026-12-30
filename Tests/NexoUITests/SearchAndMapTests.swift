@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
+import NexoTestSupport
 import Testing
 
 private let sampleCommit = "aef1b28" + String(repeating: "0", count: 33)
@@ -189,6 +190,38 @@ struct SearchAndMapTests {
         #expect(panel3.model.results[0].subtitleLeading == "Projeto")
         scene.pressReturn()
         try #require(await waitUntil { scene.canvas.workspaceBar.projectName == "pagamentos" })
+    }
+
+    @Test func `Return reveals the original file in Finder and Esc cancels a pending file search`() async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = folder.appending(path: "-show\u{202E}me\n.command")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
+        try #require(chmod(script.path, 0o700) == 0)
+        let git = MapSearchGit()
+        git.set(.noRepository, for: folder.path)
+        let scene = Scene(service: git.service(), home: folder.path)
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let camera = scene.canvas.camera
+        try #require(scene.controller.openSearchPanel())
+        let panel = try #require(scene.canvas.searchPanel)
+        panel.model.query = "showme"
+        try #require(await waitUntil { !panel.model.isLoadingFiles })
+        let file = try #require(panel.model.results.first)
+        #expect(file.title == "-showme.command" && file.subtitleTrailing == "-showme.command")
+        #expect(panel.model.confirmTitle == "Mostrar no Finder")
+        scene.pressReturn()
+        #expect(scene.revealedFolders == [script.path] && scene.canvas.searchPanel == nil)
+        #expect(scene.canvas.camera == camera && scene.service.shells.isEmpty)
+
+        try #require(scene.controller.openSearchPanel())
+        let next = try #require(scene.canvas.searchPanel)
+        #expect(next.model.query.isEmpty && next.model.recentItems.isEmpty)
+        next.model.query = "showme"
+        try #require(next.model.isLoadingFiles)
+        scene.esc()
+        #expect(scene.canvas.searchPanel == nil && !next.model.isLoadingFiles)
     }
 
     @Test func `search handles accents, Unicode forms, clean names, no results and clear button`() async throws {

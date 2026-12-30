@@ -12,6 +12,7 @@ struct SearchItem: Equatable, Identifiable, Sendable {
         case terminal(TerminalID)
         case element(UUID)
         case project(UUID)
+        case file(String)
     }
 
     let target: SearchCandidate.Target
@@ -57,6 +58,7 @@ final class SearchPanelModel {
     var projectName: String
     var items: [SearchItem] {
         didSet {
+            results = matchedItems + fileItems
             syncSelection()
             announceResultCount()
             notifyHeightChange()
@@ -71,16 +73,24 @@ final class SearchPanelModel {
     var onEdit: (() -> Void)?
     var query = "" {
         didSet {
-            if query != oldValue {
-                onEdit?()
-                showsFocusRing = false
-            }
-            syncSelection(reset: true)
+            guard query != oldValue else { return }
+            onEdit?()
+            showsFocusRing = false
+            refreshSearch(reset: true)
             scroll(to: isSearching ? selectedTarget : nil)
-            announceResultCount()
-            notifyHeightChange()
         }
     }
+    private(set) var results: [SearchItem] = []
+    private(set) var isLoadingFiles = false
+    private(set) var partialTitle: String?
+    @ObservationIgnored var fileScope: ProjectFileSearch.Scope? {
+        didSet {
+            if fileScope != oldValue && isSearching { refreshSearch(reset: false) }
+        }
+    }
+    @ObservationIgnored private var fileTask: Task<Void, Never>?
+    @ObservationIgnored private var fileItems: [SearchItem] = []
+    @ObservationIgnored private var canSelectFirstFile = false
     private(set) var selectedTarget: SearchCandidate.Target?
     var focus: Focus = .field
     var isFieldFocused = false
@@ -130,7 +140,7 @@ final class SearchPanelModel {
     private var heightAroundRows: CGFloat {
         typealias P = Metrics.SearchPanel
         return P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
-            + (isSearching ? P.listTop : P.recentHeaderHeight + P.recentListTop)
+            + (isSearching && partialTitle == nil ? P.listTop : P.recentHeaderHeight + P.recentListTop)
     }
 
     /// With every row in view.
@@ -165,7 +175,7 @@ final class SearchPanelModel {
     var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
     var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
 
-    var results: [SearchItem] {
+    private var matchedItems: [SearchItem] {
         guard isSearching else { return [] }
         let candidates = items.enumerated().map { index, item in
             SearchCandidate(
@@ -177,11 +187,69 @@ final class SearchPanelModel {
         return ProjectSearch.results(for: query, in: candidates).compactMap { byTarget[$0.target] }
     }
 
+    var loadingTitle: String { "Buscando em \(CleanName.clean(projectName))…" }
+    var confirmTitle: String {
+        if case .file? = selectedTarget { return "Mostrar no Finder" }
+        return "Abrir"
+    }
+
+    func cancelFileSearch() {
+        fileTask?.cancel()
+        fileTask = nil
+        isLoadingFiles = false
+    }
+
+    private func refreshSearch(reset: Bool) {
+        cancelFileSearch()
+        for item in fileItems { rowsOutOfView.remove(item.target) }
+        fileItems = []
+        partialTitle = nil
+        results = matchedItems
+        if reset { canSelectFirstFile = results.isEmpty }
+        if let fileScope, isSearching {
+            isLoadingFiles = true
+            fileTask = Task { [weak self, query] in
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                let answer = await ProjectFileSearch().search(query, in: fileScope)
+                guard !Task.isCancelled else { return }
+                self?.receiveFiles(answer)
+            }
+        }
+        syncSelection(reset: reset)
+        announceResultCount()
+        notifyHeightChange()
+    }
+
+    private func receiveFiles(_ answer: ProjectFileSearch.Results) {
+        isLoadingFiles = false
+        fileTask = nil
+        if answer.unreadable && answer.limited {
+            partialTitle = "Parte dos arquivos ficou fora da busca"
+        } else if answer.unreadable {
+            partialTitle = "Uma pasta não pôde ser lida"
+        } else if answer.limited {
+            partialTitle = "A busca atingiu o limite de arquivos"
+        }
+        fileItems = answer.files.map { file in
+            SearchItem(
+                target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.folder), title: file.name,
+                subtitleLeading: file.worktree, subtitleTrailing: file.relative, searchableContext: nil,
+                action: .file(file.path)
+            )
+        }
+        let selectsFirst = canSelectFirstFile && results.isEmpty
+        results += fileItems
+        syncSelection(reset: selectsFirst)
+        if selectsFirst || partialTitle != nil, let selectedTarget { scroll(to: selectedTarget) }
+        announceResultCount()
+        notifyHeightChange()
+    }
+
     var displayedItems: [SearchItem] { isSearching ? results : recentItems }
 
     var focusOrder: [Focus] {
         var stops: [Focus] = [.field]
-        if isSearching && results.isEmpty { stops.append(.clearSearch) }
+        if isSearching && results.isEmpty && !isLoadingFiles { stops.append(.clearSearch) }
         if !displayedItems.isEmpty { stops.append(.list) }
         stops.append(.close)
         return stops
@@ -214,6 +282,7 @@ final class SearchPanelModel {
     }
 
     func spokenName(of item: SearchItem, in shown: [SearchItem]) -> String {
+        if item.kind == .file { return item.spokenName + ", Mostrar no Finder" }
         let isDuplicate = shown.count { $0.title == item.title } > 1
         guard isDuplicate, let path = item.path, !path.isEmpty, !item.spokenName.contains(path) else {
             return item.spokenName
@@ -232,6 +301,7 @@ final class SearchPanelModel {
         let index = shown.firstIndex { $0.target == selectedTarget }
         let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
         let isAnother = chosen.target != selectedTarget
+        canSelectFirstFile = false
         selectedTarget = chosen.target
         scroll(to: chosen.target)
         if isAnother || enteredList { onAnnounce(spokenName(of: chosen, in: shown)) }
@@ -265,7 +335,13 @@ final class SearchPanelModel {
             return
         }
         let count = results.count
-        let message = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
+        let countText = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
+        let message: String
+        if let partialTitle {
+            message = count == 0 ? partialTitle : "\(partialTitle). \(countText)"
+        } else {
+            message = count == 0 && isLoadingFiles ? loadingTitle : countText
+        }
         guard message != lastResultAnnouncement else { return }
         lastResultAnnouncement = message
         onAnnounce(message)
@@ -273,6 +349,7 @@ final class SearchPanelModel {
 
     private func syncSelection(reset: Bool = false) {
         let shown = displayedItems
+        if !shown.isEmpty { canSelectFirstFile = false }
         if !focusOrder.contains(focus) {
             focus = .field
             onFocusField()
@@ -567,39 +644,52 @@ private struct SearchPanelView: View {
 
     @ViewBuilder
     private var bodySection: some View {
-        if model.isSearching {
-            let results = model.results
-            if results.isEmpty {
-                noResultsSection
+        if !model.isSearching {
+            headedList("Itens recentes", hint: "Comece pelo nome do arquivo, terminal ou branch.", items: model.recentItems)
+        } else if let title = model.partialTitle {
+            if model.results.isEmpty {
+                emptySection(title, hint: "Tente outro nome ou faça a busca novamente.")
             } else {
-                resultsList(results, topPadding: P.listTop)
+                headedList(title, hint: "Os resultados disponíveis continuam abaixo.", items: model.results)
+            }
+        } else if model.results.isEmpty {
+            if model.isLoadingFiles {
+                emptySection(model.loadingTitle, hint: "Os terminais continuam em execução.")
+            } else {
+                emptySection(model.noResultsTitle, hint: "Tente outro nome.")
             }
         } else {
-            recentSection
+            resultsList(model.results, topPadding: P.listTop)
+                .overlay(alignment: .topLeading) {
+                    if model.isLoadingFiles {
+                        progress
+                            .padding(.leading, P.contentHorizontal + P.sectionLeading)
+                            .padding(.top, (P.listTop - Metrics.Opening.barHeight) / 2)
+                    }
+                }
         }
     }
 
-    private var recentSection: some View {
+    private var progress: some View {
+        IndeterminateBar(tokens: tokens, maxWidth: P.progressWidth, segmentRatio: P.progressRatio)
+    }
+
+    private func headedList(_ title: String, hint: String, items: [SearchItem]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Itens recentes")
+            Text(title)
                 .font(Fonts.searchSectionTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionTop)
-            Text("Comece pelo nome do terminal, branch ou projeto.")
+            Text(hint)
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionHintGap)
-            if !model.recentItems.isEmpty {
-                resultsList(
-                    model.recentItems,
-                    topPadding: P.recentListTop,
-                    leading: P.recentRowLeading,
-                    maxRowWidth: P.recentRowWidth
-                )
+            if !items.isEmpty {
+                resultsList(items, topPadding: P.recentListTop, leading: P.recentRowLeading, maxRowWidth: P.recentRowWidth)
             } else {
                 Spacer(minLength: 0)
             }
@@ -607,25 +697,29 @@ private struct SearchPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var noResultsSection: some View {
+    private func emptySection(_ title: String, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.noResultsTitle)
+            Text(title)
                 .font(Fonts.searchSectionTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(P.emptyTitleLines)
                 .truncationMode(.middle)
-            Text("Tente outro nome.")
+            Text(hint)
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.top, P.sectionHintGap)
-            SwiftUIButton(
-                title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
-            ) {
-                model.clearSearch()
-                onClearFocus()
+            if model.isLoadingFiles {
+                progress.padding(.top, P.progressTop)
+            } else {
+                SwiftUIButton(
+                    title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
+                ) {
+                    model.clearSearch()
+                    onClearFocus()
+                }
+                .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
+                .padding(.top, P.clearButtonTop)
             }
-            .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
-            .padding(.top, P.clearButtonTop)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.leading, P.contentHorizontal + P.sectionLeading)
@@ -686,7 +780,7 @@ private struct SearchPanelView: View {
                         .truncationMode(.middle)
                     HStack(spacing: 0) {
                         if let leading = item.subtitleLeading, !leading.isEmpty {
-                            if item.kind == .terminal || item.kind == .element {
+                            if item.kind == .terminal || item.kind == .element || item.kind == .file {
                                 Text(leading)
                                     .truncationMode(.middle)
                                 if !item.subtitleTrailing.isEmpty {
@@ -728,7 +822,7 @@ private struct SearchPanelView: View {
     }
 
     private var footer: some View {
-        Text("↑ ↓  Navegar       ↵  Abrir       Esc  Fechar")
+        Text("↑ ↓  Navegar       ↵  \(model.confirmTitle)       Esc  Fechar")
             .font(Fonts.rowSubtitle.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .lineLimit(1)

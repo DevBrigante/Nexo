@@ -904,6 +904,9 @@ enum Metrics {
         static let sectionTop: CGFloat = 31
         static let sectionHintGap: CGFloat = 9
         static let recentHeaderHeight: CGFloat = 75
+        static let progressWidth: CGFloat = 482
+        static let progressTop: CGFloat = 32
+        static let progressRatio: CGFloat = 0.54
         static let recentListTop: CGFloat = 21
         static let clearButtonTop: CGFloat = 41
         static let clearButtonWidth: CGFloat = 136
