@@ -477,7 +477,7 @@ struct WireScreensTests {
         #expect(dialog.title.text == "Desconectar os terminais?" && pair.wires.disconnected.isEmpty)
         #expect(dialog.text.text == "Os dois terminais continuam abertos, com o que estiver rodando.")
         #expect(dialog.secondary.text == "A conversa entre Claude Code e Codex é apagada." && dialog.note == nil)
-        #expect(dialog.card.frame.size == CGSize(width: 490, height: 258))
+        #expect(dialog.card.frame.size == CGSize(width: 539, height: 203))
         try pair.answer(0)
         #expect(pair.title == "Conversa")
         try pair.act(.disconnect)

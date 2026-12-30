@@ -32,6 +32,8 @@ final class WorktreePanelModel {
     }
 
     var theme: Theme
+    /// The window has little height.
+    var isCompact = false
     var report: WorktreeReport? { didSet { syncSelection() } }
     var isReading: Bool { didSet { if isReading != oldValue { syncSelection() } } }
     /// Folder of the active area, or `nil` for the project area.
@@ -299,26 +301,41 @@ final class WorktreePanelModel {
 
     var shape: Metrics.WorktreePanel.Shape { content == .noRepository ? .noGit : .regular }
 
-    var desiredHeight: CGFloat {
+    var desiredHeight: CGFloat { desiredHeight(isCompact: isCompact) }
+
+    func desiredHeight(isCompact: Bool) -> CGFloat {
         typealias P = Metrics.WorktreePanel
+        let rowHeight = isCompact ? P.compactRowHeight : P.rowHeight
         let body: CGFloat = switch content {
         case .loading: P.loadingHeight
         case .noRepository: P.noGitHeight
         case .unreadable: P.errorHeight
         case .list(let items, let truncated):
-            P.listTop + P.listBottom(single: items.count == 1)
-                + CGFloat(items.count) * P.rowHeight
+            P.listMargin
+                + CGFloat(items.count) * rowHeight
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
-                + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
+                + (showsCreate ? createTop(rows: items.count) + rowHeight : 0)
         }
-        return P.header + Metrics.border + body
+        return (isCompact ? P.compactHeader : P.header) + body
+    }
+
+    /// Whether `Nova worktree` stays below the list, which scrolls without it.
+    var hasFixedCreate: Bool { isCompact && showsCreate }
+
+    /// The one it gets where there is only this much.
+    func height(in room: CGFloat, isCompact: Bool) -> CGFloat {
+        typealias P = Metrics.WorktreePanel
+        let desired = desiredHeight(isCompact: isCompact)
+        guard isCompact, desired > room, case .list(let items, _) = content else { return min(desired, room) }
+        let around = P.compactHeader
+            + (showsCreate ? createTop(rows: items.count) + P.compactRowHeight + P.listMargin : 0)
+        return min(room, around + ListMove.height(in: room - around, rows: items.count, of: P.compactRowHeight))
     }
 
     /// From the last worktree to the row that makes another. A project with a single one has no line between them.
     private func createTop(rows: Int) -> CGFloat {
-        typealias P = Metrics.WorktreePanel
-        return rows == 1 ? P.rowSpacing : P.createDividerTop + Metrics.border + P.createTop
+        rows == 1 ? Metrics.WorktreePanel.rowSpacing : Metrics.Menu.dividerMargin.height * 2 + Metrics.border
     }
 
     private func scroll(to path: String?) {
@@ -381,11 +398,15 @@ final class WorktreePanelHostView: NSView {
         let shape = model.shape
         let bottom = min(area.height - B.margin - B.size.height - shape.barGap, end ?? area.height)
         let width = min(shape.width, max(0, area.width - shape.x * 2))
-        let height = min(model.desiredHeight, max(0, bottom - P.topMargin))
+        let height = model.height(in: max(0, bottom - P.topMargin), isCompact: Self.isCompact(area))
         return CGRect(x: shape.x, y: bottom - height, width: width, height: height)
     }
 
+    private static func isCompact(_ area: CGRect) -> Bool { area.height < Metrics.Modal.lowWindow }
+
     func place(in area: CGRect, endingBefore end: CGFloat) {
+        let isCompact = Self.isCompact(area)
+        if model.isCompact != isCompact { model.isCompact = isCompact }
         frame = frame(fitting: area, endingBefore: end)
         hosting.frame = bounds
     }
@@ -451,15 +472,15 @@ private struct WorktreePanelView: View {
     @FocusState private var focusedControl: WorktreePanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
+    private var rowRadius: CGFloat { model.isCompact ? P.compactRowRadius : P.rowRadius }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            PanelDivider(color: tokens.frameBorder)
             contentSection
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .plainCard(radius: model.isCompact ? Metrics.Modal.compact.radius : P.radius, theme: model.theme)
         .onChange(of: focusedControl) { _, target in
             if let target { model.focus = target }
         }
@@ -478,7 +499,7 @@ private struct WorktreePanelView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Text("Worktrees")
-                .font(Fonts.worktreePanelTitle.swiftUI)
+                .font(Fonts.worktreeListTitle(isCompact: model.isCompact).swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
@@ -490,44 +511,47 @@ private struct WorktreePanelView: View {
             }
             .buttonStyle(.clickable)
             .focused($focusedControl, equals: .close)
-            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
+            .focusOutline(model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
         .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
+        .padding(.top, (model.isCompact ? P.compactHeaderDrop : P.headerDrop) * 2)
+        .frame(height: model.isCompact ? P.compactHeader : P.header)
     }
 
     @ViewBuilder
     private var contentSection: some View {
         switch model.content {
         case .loading:
-            messageBox {
+            HStack(spacing: Metrics.WorktreeCard.workingGap) {
+                WorkingMark(size: Metrics.WorktreeCard.working, tokens: tokens)
                 Text("Localizando as worktrees…")
-                    .font(Fonts.secondaryText.swiftUI)
+                    .font(Fonts.body.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
+            .padding(.horizontal, P.messageHorizontal)
+            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
         case .noRepository:
-            messageBox(horizontal: P.noGitHorizontal, vertical: P.noGitVertical, gap: P.noGitGap) {
+            messageBox(top: P.noGitTop, gap: P.noGitGap) {
                 Text("Esta pasta não usa Git.")
-                    .font(Fonts.noGitTitle.swiftUI)
+                    .font(Fonts.body.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
                 Text("Abra um repositório para ver as branches.")
-                    .font(Fonts.noGitText.swiftUI)
+                    .font(Fonts.worktreeLabel(.regular).swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
         case .unreadable:
-            messageBox {
+            messageBox(top: P.messageTop, gap: P.retryGap) {
                 Text("Não foi possível ler as worktrees.")
-                    .font(Fonts.emptyPanel.swiftUI)
+                    .font(Fonts.control.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
-                SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
-                    model.onRetry()
-                }
-                .focused($focusedControl, equals: .retry)
-                .focusOutline(model.showsFocusRing && model.focus == .retry, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
-                .padding(.top, P.retryTop - P.messageGap)
+                SmallWorktreeButton(title: "Tentar de novo", tokens: tokens, action: model.onRetry)
+                    .focused($focusedControl, equals: .retry)
+                    .focusOutline(
+                        model.showsFocusRing && model.focus == .retry, radius: Metrics.Button.smallHeight / 2,
+                        gap: Metrics.Button.ringGap, tokens: tokens
+                    )
             }
         case .list(let items, let truncated):
             ScrollViewReader { proxy in
@@ -536,31 +560,36 @@ private struct WorktreePanelView: View {
                         ForEach(items, id: \.path) { worktree in
                             row(of: worktree, isOnly: items.count == 1)
                                 .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
-                                .id(worktree.path)
+                                .scrollTarget(worktree.path, room: P.fade)
                         }
                         if truncated {
                             Text(WorktreePresentation.truncatedNotice(count: items.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
+                                .font(Fonts.caption.swiftUI)
                                 .foregroundStyle(tokens.secondary.swiftUI)
                                 .lineLimit(1)
+                                .frame(height: P.truncatedHeight)
                                 .padding(.leading, P.rowLeading)
                                 .padding(.top, P.truncatedTop - P.rowSpacing)
                         }
-                        if model.showsCreate { createRow(isDivided: items.count > 1) }
+                        if model.showsCreate, !model.hasFixedCreate { createRow(isDivided: items.count > 1) }
                     }
-                    .padding(.leading, P.listLeading)
-                    .padding(.trailing, P.listTrailing)
-                    .padding(.top, P.listTop)
-                    .padding(.bottom, P.listBottom(single: items.count == 1))
+                    .padding(.horizontal, P.listMargin)
+                    .padding(.bottom, model.hasFixedCreate ? 0 : P.listMargin)
                 }
                 .scrollIndicators(.never)
+                .fadedEnd(tokens.dialogBackground, height: P.fade)
                 // The one in use may be far down, and the main one is always the last.
-                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
+                .onAppear { if let path = model.selectedPath { proxy.scrollTo(ListMove.Place(path: path)) } }
                 .onChange(of: model.scroll) { _, scroll in
-                    if let path = scroll.path { proxy.scrollTo(path) }
+                    if let path = scroll.path { proxy.scrollTo(ListMove.Place(path: path)) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.hasFixedCreate {
+                VStack(alignment: .leading, spacing: P.rowSpacing) { createRow(isDivided: items.count > 1) }
+                    .padding(.horizontal, P.listMargin)
+                    .padding(.bottom, P.listMargin)
+            }
         }
     }
 
@@ -575,8 +604,9 @@ private struct WorktreePanelView: View {
             isCleanOnly: isOnly && model.isOnlyWorktreeClean,
             hasUniqueTitle: model.hasUniqueTitle(worktree),
             isChecking: model.isChecking(worktree),
-            selectedTitle: tokens.blue,
+            selectedTitle: tokens.text,
             ending: worktree.isMain ? .nothing : .menu,
+            isCompact: model.isCompact,
             tokens: tokens
         ) {
             model.select(worktree)
@@ -607,36 +637,33 @@ private struct WorktreePanelView: View {
     private func createRow(isDivided: Bool) -> some View {
         let isSelected = model.selectedPath == WorktreePanelModel.createRow
         if isDivided {
-            PanelDivider(color: tokens.frameBorder)
-                .padding(.leading, P.createDividerLeading)
-                .padding(.trailing, P.createDividerTrailing)
-                .padding(.top, P.createDividerTop - P.rowSpacing)
-                .padding(.bottom, P.createTop - P.rowSpacing)
+            PanelDivider(color: tokens.dialogBorder)
+                .padding(.horizontal, Metrics.Menu.dividerMargin.width)
+                .padding(.vertical, Metrics.Menu.dividerMargin.height - P.rowSpacing)
         }
         Button { model.onCreate() } label: {
             PanelRow(
                 icon: .plus, title: WorktreePresentation.createTitle, detail: "Criar ou usar uma branch existente",
-                isSelected: isSelected, selectedTitle: tokens.blue, ending: .nothing, tokens: tokens
+                isSelected: isSelected, selectedTitle: tokens.text, ending: .nothing, isCompact: model.isCompact, tokens: tokens
             )
         }
         .buttonStyle(.clickable)
         .focused($focusedControl, equals: .create)
-        .focusOutline(model.showsFocusRing && model.focus == .create, radius: P.rowRadius, tokens: tokens)
+        .focusOutline(model.showsFocusRing && model.focus == .create, radius: rowRadius, tokens: tokens)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(WorktreePanelModel.createRow, isInView: $0) }
-        .id(WorktreePanelModel.createRow)
+        .scrollTarget(WorktreePanelModel.createRow)
     }
 
     private func messageBox<Message: View>(
-        horizontal: CGFloat = P.messageHorizontal, vertical: CGFloat = P.messageVertical, gap: CGFloat = P.messageGap,
-        @ViewBuilder _ content: () -> Message
+        top: CGFloat, gap: CGFloat, @ViewBuilder _ content: () -> Message
     ) -> some View {
         VStack(alignment: .leading, spacing: gap) {
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, horizontal)
-        .padding(.vertical, vertical)
+        .padding(.horizontal, P.messageHorizontal)
+        .padding(.top, top)
     }
 }
 
@@ -659,6 +686,7 @@ struct WorktreeRowView: View {
     /// The two panels differ in it.
     let selectedTitle: ColorValue
     var ending = PanelRow.Ending.arrow
+    var isCompact = false
     let tokens: Tokens
     let action: () -> Void
 
@@ -704,8 +732,8 @@ struct WorktreeRowView: View {
 
     private var rowContent: some View {
         PanelRow(
-            icon: .branch, title: title, state: parts.state, detail: parts.folder, isSelected: isSelected, isEnabled: isEnabled,
-            selectedTitle: selectedTitle, ending: ending, tokens: tokens
+            icon: nil, title: title, state: parts.state, detail: parts.folder, counts: summary, isSelected: isSelected, isEnabled: isEnabled,
+            selectedTitle: selectedTitle, ending: ending, isCompact: isCompact, tokens: tokens
         )
     }
 }
@@ -723,31 +751,56 @@ struct PanelRow: View {
         case nothing
     }
 
-    let icon: Icon
+    /// `nil` for the one of a branch.
+    let icon: Icon?
     let title: String
     /// Stays whole, and `detail` gives way.
     var state: String?
     let detail: String
+    /// Get their colors where `detail` ends with them.
+    var counts: WorktreeDiffSummary?
     let isSelected: Bool
     /// Otherwise it leads nowhere.
     var isEnabled = true
     let selectedTitle: ColorValue
     var ending = Ending.arrow
+    /// For a window with little height.
+    var isCompact = false
     let tokens: Tokens
+    @State private var isHovered = false
 
     private var titleColor: ColorValue {
         guard isEnabled else { return tokens.secondary }
         return isSelected ? selectedTitle : tokens.text
     }
 
+    private var coloredDetail: AttributedString {
+        guard let counts else { return AttributedString(detail) }
+        return WorktreePresentation.colored(detail, added: counts.addedLines, removed: counts.removedLines, tokens: tokens)
+    }
+
+    private var height: CGFloat { isCompact ? P.compactRowHeight : P.rowHeight }
+
+    private var background: Color {
+        if isSelected { return tokens.selectedRowBackground.swiftUI }
+        guard isEnabled, isHovered, let highlight = Surface.pointer(.hovered, tokens.theme) else { return .clear }
+        return highlight.swiftUI
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            SwiftUIIcon(icon: icon, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
-                .padding(.trailing, P.rowIconGap)
-                .padding(.bottom, P.rowLift * 2)
+            let color = isSelected ? tokens.blue : tokens.secondary
+            Group {
+                if let icon {
+                    SwiftUIIcon(icon: icon, size: P.rowIcon, color: color)
+                } else {
+                    WorktreeIconView(icon: .branch, size: P.rowIcon, color: color)
+                }
+            }
+            .padding(.trailing, P.rowIconGap)
             VStack(alignment: .leading, spacing: P.rowTextGap) {
                 Text(title)
-                    .font(Fonts.worktreeTitle.swiftUI)
+                    .font(Fonts.control.swiftUI)
                     .foregroundStyle(titleColor.swiftUI)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -756,14 +809,13 @@ struct PanelRow: View {
                         Text(state + WorktreePresentation.subtitleSeparator)
                             .fixedSize()
                     }
-                    Text(detail)
+                    Text(coloredDetail)
                         .truncationMode(.middle)
                 }
-                .font(Fonts.rowSubtitle.swiftUI)
+                .font(Fonts.caption.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .lineLimit(1)
             }
-            .padding(.bottom, P.rowLift * 2)
             .frame(maxWidth: .infinity, alignment: .leading)
             if isEnabled, ending == .arrow {
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
@@ -771,11 +823,9 @@ struct PanelRow: View {
         }
         .padding(.leading, P.rowLeading)
         .padding(.trailing, ending == .menu ? P.menuButtonTrailing + P.menuButton + P.menuButtonGap : P.rowTrailing)
-        .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: P.rowRadius)
-                .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
-        )
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: isCompact ? P.compactRowRadius : P.rowRadius).fill(background))
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }

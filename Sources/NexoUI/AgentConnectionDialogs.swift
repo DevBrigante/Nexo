@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 
 /// Structured body of strong, support, and monospace command blocks for CLI confirmation dialogs.
 /// Scrolls automatically only when a long custom path pushes content past a short window.
@@ -11,30 +12,21 @@ final class DialogBlocksView: DialogListView {
 
     private let rendered: [RenderedBlock]
     private var measuredWidth: CGFloat?
-    private(set) var naturalHeight: CGFloat = 0
-    override var documentHeight: CGFloat { naturalHeight }
+    private var height: CGFloat = 0
+    override var documentHeight: CGFloat { height }
     override var fadeHeight: CGFloat { Metrics.AgentDialog.fadeHeight }
-    override var step: CGFloat { Metrics.AgentDialog.textPitch }
 
     init(blocks: [DialogContent.Block], theme: Theme) {
         let tokens = Tokens.of(theme)
+        let measures = Metrics.Modal.regular
+        func label(_ text: String, _ font: NSFont, _ color: ColorValue) -> TextLabel {
+            TextLabel(text, font: font, color: color.ns, lines: .max)
+        }
         rendered = blocks.map { block in
             switch block {
-            case .strong(let text):
-                let label = TextLabel(text, font: Fonts.alertText, color: tokens.text.ns, lines: .max)
-                label.linePitch = Metrics.AgentDialog.textPitch
-                return .strong(label)
-            case .support(let text):
-                let label = TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: .max)
-                label.linePitch = Metrics.AgentDialog.textPitch
-                return .support(label)
-            case .mono(let lines):
-                let labels = lines.map { line in
-                    let label = TextLabel(line, font: Fonts.agentDialogMono, color: tokens.text.ns, lines: .max)
-                    label.linePitch = Metrics.AgentDialog.monoPitch
-                    return label
-                }
-                return .mono(labels)
+            case .strong(let text): .strong(label(text, measures.strongFont, tokens.text))
+            case .support(let text): .support(label(text, measures.textFont, tokens.secondary))
+            case .mono(let lines): .mono(lines.map { label($0, measures.commandFont, tokens.text) })
             }
         }
         super.init(theme: theme)
@@ -45,6 +37,22 @@ final class DialogBlocksView: DialogListView {
                 documentView.addSubview(label)
             case .mono(let labels):
                 labels.forEach(documentView.addSubview)
+            }
+        }
+        measuresChanged()
+    }
+
+    override func measuresChanged() {
+        measuredWidth = nil
+        func show(_ label: TextLabel, _ font: NSFont, _ pitch: CGFloat) {
+            label.font = font
+            label.linePitch = pitch
+        }
+        for block in rendered {
+            switch block {
+            case .strong(let label): show(label, measures.strongFont, measures.textLine)
+            case .support(let label): show(label, measures.textFont, measures.textLine)
+            case .mono(let labels): labels.forEach { show($0, measures.commandFont, measures.commandLine) }
             }
         }
     }
@@ -64,39 +72,30 @@ final class DialogBlocksView: DialogListView {
         }
     }
 
-    func measure(width: CGFloat) {
+    override func measure(width: CGFloat) {
         guard measuredWidth != width else { return }
         measuredWidth = width
-        typealias A = Metrics.AgentDialog
-        var cursorY: CGFloat = 0
-        var lastGap: CGFloat = 0
+        var y: CGFloat = 0, gap: CGFloat = 0
+        func place(_ label: TextLabel, pitch: CGFloat) {
+            let height = CGFloat(max(1, label.lineCount(forWidth: width))) * pitch
+            label.frame = CGRect(x: 0, y: y, width: width, height: height)
+            y += height
+        }
         for block in rendered {
+            y += gap
             switch block {
             case .strong(let label):
-                let count = max(1, label.lineCount(forWidth: width))
-                let height = CGFloat(count) * A.textPitch
-                label.frame = CGRect(x: 0, y: cursorY, width: width, height: height)
-                let advance = max(A.strongMinAdvance, height + A.paragraphGap)
-                cursorY += advance
-                lastGap = advance - height
+                place(label, pitch: measures.textLine)
+                gap = measures.subjectGap
             case .support(let label):
-                let count = max(1, label.lineCount(forWidth: width))
-                let height = CGFloat(count) * A.textPitch
-                label.frame = CGRect(x: 0, y: cursorY, width: width, height: height)
-                cursorY += height + A.paragraphGap
-                lastGap = A.paragraphGap
+                place(label, pitch: measures.textLine)
+                gap = measures.textGap
             case .mono(let labels):
-                for label in labels {
-                    let count = max(1, label.lineCount(forWidth: width))
-                    let height = CGFloat(count) * A.monoPitch
-                    label.frame = CGRect(x: 0, y: cursorY, width: width, height: height)
-                    cursorY += height
-                }
-                cursorY += A.monoGap
-                lastGap = A.monoGap
+                labels.forEach { place($0, pitch: measures.commandLine) }
+                gap = measures.subjectGap
             }
         }
-        naturalHeight = max(0, cursorY - lastGap)
+        height = y
     }
 }
 

@@ -143,9 +143,10 @@ enum WorktreePresentation {
     }
 
     static func modalSummary(added: Int, removed: Int, files: Int) -> String {
-        let filesText = files == 1 ? "1 arquivo" : "\(files) arquivos"
-        return "\(diffCounts(added: added, removed: removed))   em \(filesText)"
+        "\(diffCounts(added: added, removed: removed))   \(modalFiles(files))"
     }
+
+    static func modalFiles(_ count: Int) -> String { count == 1 ? "em 1 arquivo" : "em \(count) arquivos" }
 
     static func spokenDiffSummary(_ summary: WorktreeDiffSummary) -> String {
         let files = changedFilesLabel(summary.files)

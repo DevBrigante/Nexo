@@ -212,13 +212,14 @@ struct WorktreeCompareViewTests {
         try await scene.openMenu(of: linked.path).performActionForItem(at: 2)
         #expect(scene.canvas.worktreePanel == nil)
 
-        // Loading state: "Fechar" sits at x = 639 on the 1120x780 canvas.
+        // "Fechar" has the same place while it loads and after it.
         let modal = try #require(scene.compareModal)
         scene.window.layoutIfNeeded()
         #expect(modal.state.content == .loading)
         #expect(!modal.model.showsFocusRing)
         #expect(modal.revealButton.isHidden && modal.confirmButton.isHidden)
-        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
+        let back = modal.backButton.frame
+        expectButtonsAtTheEnd(of: modal)
 
         // Release response -> transitions to `.diff` and keeps both commit SHAs.
         try #require(await waitUntil { await reply.isHolding })
@@ -229,7 +230,7 @@ struct WorktreeCompareViewTests {
         #expect(modal.state.selectedIndex == 0)
         #expect(modal.state.showsFileList)
         #expect(!modal.state.isSingleBinary)
-        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
+        #expect(modal.backButton.frame == back)
 
         // Arrow navigation selects second file (binary inside multi-file keeps file list and enters Tab order).
         scene.downArrow()
@@ -380,19 +381,20 @@ struct WorktreeCompareViewTests {
         #expect(place == CGPoint(x: end.x, y: 0))
     }
 
-    @Test func `code with more lines than fit ends as far from the note as in a card without them`() async throws {
+    @Test func `code with more lines than fit goes up to the end of its place, above the note where that is above the buttons`() async throws {
         let scene = Scene(), lines = Array(repeating: "+" + String(repeating: "W", count: 460), count: 80)
         let modal = try await open(compared(lines), in: scene)
-        for (size, rows) in [(Metrics.window, 7), (Metrics.minWindow, 3)] as [(CGSize, CGFloat)] {
+        // From the top of the card to the code, and from the end of the code to the bottom.
+        for (size, top, bottom, rows) in [
+            (Metrics.window, 157, 28 + 42 + 20 + 16, 12), (Metrics.minWindow, 121, 24 + 34 + 12 + 18 + 8 + 12, 7),
+        ] as [(CGSize, CGFloat, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
-            // From the bottom of the card to the end of the code: the buttons, the note, and what is between them.
-            let bottom = Metrics.Diff.bottomDividerFromBottom + Metrics.Diff.noteToDivider + Metrics.Diff.noteHeight / 2 + 46
             var code: CGRect { modal.card.convert(modal.code.bounds, from: modal.code) }
             #expect(await waitUntil {
                 scene.window.layoutIfNeeded()
                 return abs(code.maxY - (modal.card.frame.height - bottom)) <= 0.5
             }, "\(code) in \(modal.card.frame)")
-            #expect(abs(code.minY - 170) <= 0.5 && code.height >= rows * Metrics.Diff.codeLineHeight, "\(code)")
+            #expect(abs(code.minY - top) <= 0.5 && code.height >= rows * Metrics.Diff.codeLineHeight, "\(code)")
         }
     }
 
@@ -402,11 +404,14 @@ struct WorktreeCompareViewTests {
         #expect(modal.code.rows.map(\.text) == ["@@ -1 +1 @@", "+ a", "+ b", "Alterações truncadas por limite de tamanho."])
         modal.apply(.dark)
         let line = try #require(modal.code.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CodeLine)
-        #expect(line.label.color == Tokens.of(.dark).success.ns)
+        let tokens = Tokens.of(.dark)
+        #expect(line.label.color == tokens.text.ns && line.label.text == "+ a")
+        // Only the sign that is already there has the color, and there is no other one.
+        #expect(line.label.leadIn?.prefix == "+" && line.label.leadIn?.color == tokens.success.ns && line.sign.isHidden)
     }
 
     @Test func `the longest line is the one that takes more room, and not the one with more letters`() {
-        let font = Fonts.diffCode
+        let font = Fonts.comparedLine
         func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
         let texts = [
             String(repeating: "a", count: 48), String(repeating: "e\u{301}", count: 39), String(repeating: "ã", count: 38),
@@ -534,7 +539,7 @@ struct WorktreeCompareViewTests {
         scene.window.layoutIfNeeded()
         #expect(stub.compareRequests.last?.targetBranch == "release/v1")
         #expect(modal.revealButton.isHidden && modal.confirmButton.isHidden)
-        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
+        expectButtonsAtTheEnd(of: modal)
 
         // Closing compare, opening map panel, and reopening compare closes the map panel too.
         scene.key("\u{1B}", code: 53)
@@ -715,6 +720,12 @@ struct WorktreeCompareViewTests {
         #expect(after !== modal && stub.compareRequests.map(\.sourcePath) == [linked.path, linked.path])
     }
 
+    private func expectButtonsAtTheEnd(of modal: WorktreeCompareView) {
+        let back = modal.backButton.frame, integrate = modal.integrateButton.frame, measures = modal.measures
+        #expect(integrate.maxX == modal.card.bounds.width - measures.margin && back.maxX == integrate.minX - Metrics.Modal.buttonGap)
+        #expect([back, integrate].allSatisfy { $0.maxY == modal.card.bounds.height - measures.margin })
+    }
+
     private enum Link {
         case up, down
         /// Whoever connects waits, and from then on it is `held`.
@@ -726,7 +737,7 @@ struct WorktreeCompareViewTests {
         }
     }
 
-    @Test func `treesSingle height is 211 with clean subtitle and treesDetached drops folder only when unique`() async throws {
+    @Test func `treesSingle has room for its two rows, with clean subtitle and treesDetached drops folder only when unique`() async throws {
         let stub = CompareStub()
         let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true, identity: Worktree.mainIdentity)
         stub.setWorktrees(.repository([main], .complete), for: homePath)
@@ -739,7 +750,7 @@ struct WorktreeCompareViewTests {
 
         scene.click(scene.canvas.worktreeBar)
         let panel = try #require(scene.canvas.worktreePanel)
-        #expect(panel.model.desiredHeight == 211)
+        #expect(panel.model.showsCreate && panel.model.desiredHeight == 62 + 60 * 2 + 10)
         #expect(WorktreePresentation.subtitle(
             of: main, isOnly: true, isCleanOnly: panel.model.isOnlyWorktreeClean
         ) == "Principal  ·  sem alterações")

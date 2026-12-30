@@ -5,14 +5,14 @@ final class ReleaseNotesView: DialogListView {
     private let paragraphs: [TextLabel]
     private var measuredWidth: CGFloat?
     private var height: CGFloat = 0
-    private(set) var naturalHeight: CGFloat = 0
+    private var shownHeight: CGFloat = 0
+    override var naturalHeight: CGFloat { shownHeight }
     override var documentHeight: CGFloat { height }
     override var fadeHeight: CGFloat { Metrics.Update.notesFade }
-    override var step: CGFloat { Metrics.Update.line }
 
     init(notes: String, theme: Theme) {
         paragraphs = notes.split(separator: "\n").map {
-            TextLabel(String($0), font: Fonts.secondaryText, color: Tokens.of(theme).text.ns, lines: .max)
+            TextLabel(String($0), font: Metrics.Modal.regular.textFont, color: Tokens.of(theme).text.ns, lines: .max)
         }
         super.init(theme: theme)
         scrollView.setAccessibilityLabel("Novidades")
@@ -22,13 +22,21 @@ final class ReleaseNotesView: DialogListView {
         }
     }
 
+    override func measuresChanged() {
+        measuredWidth = nil
+        for paragraph in paragraphs {
+            paragraph.font = measures.textFont
+            paragraph.linePitch = step
+        }
+    }
+
     override func apply(_ theme: Theme) {
         super.apply(theme)
         paragraphs.forEach { $0.color = Tokens.of(theme).text.ns }
     }
 
     /// Put the fade at the sixth line, whether a paragraph wraps or fits on a single line.
-    func measure(width: CGFloat) {
+    override func measure(width: CGFloat) {
         guard measuredWidth != width else { return }
         measuredWidth = width
         typealias U = Metrics.Update
@@ -42,10 +50,10 @@ final class ReleaseNotesView: DialogListView {
             let length = CGFloat(count) * step
             paragraph.frame = CGRect(x: 0, y: y, width: width, height: length)
             lines += count
-            y += length + U.paragraphGap
+            y += length + measures.noteGap
         }
-        let end = max(0, y - U.paragraphGap)
-        naturalHeight = sixth.map { $0.rounded(.down) + fadeHeight - Metrics.border } ?? end
+        let end = max(0, y - measures.noteGap)
+        shownHeight = sixth.map { $0.rounded(.down) + fadeHeight - Metrics.border } ?? end
         height = end + (sixth == nil ? 0 : fadeHeight)
     }
 }

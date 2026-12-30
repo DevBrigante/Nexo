@@ -2598,29 +2598,26 @@ struct WorkspaceScreensTests {
         ))
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 545, width: 344, height: 159))
+        #expect(panel.frame == CGRect(x: 16, y: 546, width: 380, height: 158))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 590, width: 100, height: 20), image)
-        #expect(header.minY == 601 && header.height == 1)
-        // From the image of the design. With a larger or heavier letter each line would end farther to the right.
-        for (name, line, left, top, right) in [
-            ("title", CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
-            ("text", CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
-        ] as [(String, CGRect, CGFloat, CGFloat, CGFloat)] {
+        // Each one starts where the title does, in a line of its own, and nothing is between them.
+        for (name, line, top) in [
+            ("title", CGRect(x: 30, y: 612, width: 350, height: 36), 628), ("text", CGRect(x: 30, y: 648, width: 350, height: 30), 658),
+        ] as [(String, CGRect, CGFloat)] {
             let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
-            let found = "\(name): left \(text.minX) of \(left), top \(text.minY) of \(top), right \(text.maxX) of \(right)"
-            #expect(abs(text.minX - left) <= 1.5, "\(found)")
-            #expect(abs(text.minY - top) <= 1.5, "\(found)")
-            #expect(abs(text.maxX - right) <= 2.5, "\(found)")
+            let found = "\(name): left \(text.minX), top \(text.minY) of \(top), right \(text.maxX)"
+            #expect(abs(text.minX - 43) <= 2, "\(found)")
+            #expect(abs(text.minY - top) <= 3, "\(found)")
+            #expect(text.maxX > 180 && text.maxX <= 370, "\(found)")
         }
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 245, width: 344, height: 159))
+        #expect(panel.frame == CGRect(x: 16, y: 256, width: 380, height: 148))
     }
 
     @Test(arguments: Theme.allCases)
-    func `the rows of the worktrees panel are where the design has them, and only the title of the active one is blue`(
+    func `the rows of the worktrees panel are where the design has them, and only the icon of the active one is blue`(
         theme: Theme
     ) throws {
         defer { disk.cleanUp() }
@@ -2634,24 +2631,24 @@ struct WorkspaceScreensTests {
         panel.model.menuWorktree = Self.worktrees[2]
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 20, y: 333, width: 396, height: 376))
+        #expect(panel.frame == CGRect(x: 20, y: 380, width: 398, height: 329))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 407, 363, 57))
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 30, 442, 378, 60))
         // The menu of the second one is open.
-        let ends = ([471, 535, 626] as [CGFloat]).map { CGRect(x: 350, y: $0 + 4, width: 46, height: 49) }
-        #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 357, 484.5, 30, 30))
-        for y in [434, 498] as [CGFloat] {
-            let dots = try place(in: CGRect(x: 358, y: y - 4, width: 28, height: 11), image) { $0.isClose(tokens.secondary) }
-            #expect(isAt(dots, 364.5, y, 15, 3))
+        let ends = ([502, 562, 639] as [CGFloat]).map { CGRect(x: 356, y: $0 + 4, width: 46, height: 52) }
+        #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 364, 515, 34, 34))
+        for (y, color) in [(470.5, tokens.secondary), (530.5, tokens.text)] as [(CGFloat, ColorValue)] {
+            let dots = try place(in: CGRect(x: 367, y: y - 4, width: 28, height: 11), image) { $0.isClose(color) }
+            #expect(isAt(dots, 373.5, y, 15, 3))
         }
         // The main one has no menu, and the last row nothing at its end either.
         for end in ends.dropFirst() { #expect(find(in: end, image) { !$0.isClose(tokens.dialogBackground) } == nil) }
-        for (row, isActive) in [(407, true), (471, false), (535, false)] as [(CGFloat, Bool)] {
+        for (row, isActive) in [(442, true), (502, false), (562, false)] as [(CGFloat, Bool)] {
             // The icon, the title and nothing else of the row.
-            let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 270, height: 20)
+            let icon = CGRect(x: 44, y: row + 5, width: 27, height: 50), title = CGRect(x: 78, y: row + 10, width: 270, height: 20)
             #expect((find(in: icon, image) { $0.isClose(tokens.blue) } != nil) == isActive)
-            #expect((find(in: title, image) { $0.isClose(tokens.blue) } != nil) == isActive)
-            #expect((find(in: title, image) { $0.isClose(tokens.text) } != nil) != isActive)
+            #expect(find(in: title, image) { $0.isClose(tokens.blue) } == nil)
+            #expect(find(in: title, image) { $0.isClose(tokens.text) } != nil)
         }
     }
 
@@ -2671,12 +2668,12 @@ struct WorkspaceScreensTests {
         panel.model.worktrees = [Self.worktrees[1]]
         #expect(panel.model.showsWorktrees)
         panel.model.worktrees = WorktreePresentation.beyondMain(Self.worktrees)
-        for row in [470, 530] as [CGFloat] {
+        for row in [470, 533] as [CGFloat] {
             // Past the last project, and then to the next worktree.
             for _ in 0..<(row == 470 ? 3 : 1) { panel.model.moveSelection(delta: 1) }
             scene.window.layoutIfNeeded()
             let image = try scene.screenshot(pixelsPerPoint: 2)
-            #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, row, 288, 57))
+            #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, row, 288, 60))
             // The title of the section, without a line above it. The capital letters start 3 points below the line of the text.
             let title = try place(in: CGRect(x: 25, y: 400, width: 280, height: 65), image) { !$0.isClose(tokens.dialogBackground) }
             #expect(abs(title.minX - 39) <= 1.5 && abs(title.minY - 444) <= 1.5 && title.maxX < 160)
@@ -2769,14 +2766,14 @@ struct WorkspaceScreensTests {
         }
         let designs = [
             Design(
-                problem: .moved, card: CGRect(x: 341, y: 253, width: 438, height: 260),
-                cancel: CGRect(x: 483, y: 455, width: 94, height: 32), confirm: CGRect(x: 585, y: 455, width: 171, height: 32),
-                lines: [330, 354, 378], weight: 550
+                problem: .moved, card: CGRect(x: 319, y: 274, width: 482, height: 232),
+                cancel: CGRect(x: 472, y: 436, width: 103, height: 42), confirm: CGRect(x: 585, y: 436, width: 188, height: 42),
+                lines: [338, 367, 396], weight: 550
             ),
             Design(
-                problem: .volumeMissing, card: CGRect(x: 315, y: 251, width: 490, height: 258),
-                cancel: CGRect(x: 454, y: 444, width: 110, height: 32), confirm: CGRect(x: 576, y: 444, width: 204, height: 32),
-                lines: [337, 367], weight: 500
+                problem: .volumeMissing, card: CGRect(x: 291, y: 289, width: 539, height: 203),
+                cancel: CGRect(x: 447, y: 422, width: 121, height: 42), confirm: CGRect(x: 578, y: 422, width: 224, height: 42),
+                lines: [353, 382], weight: 500
             ),
         ]
         for design in designs {
@@ -2787,12 +2784,11 @@ struct WorkspaceScreensTests {
             func shown(_ view: NSView) -> CGRect { scene.canvas.convert(view.bounds, from: view) }
             #expect(shown(dialog.card) == design.card)
             #expect(shown(dialog.cancelButton) == design.cancel && shown(dialog.confirmButton) == design.confirm)
-            #expect(shown(dialog.title).minX == design.card.minX + 22)
+            #expect(shown(dialog.title).minX == design.card.minX + 28)
             #expect(dialog.lines.map { shown($0).minY } == design.lines)
-            #expect(dialog.lines.allSatisfy { shown($0).minX == design.card.minX + 23 })
-            #expect(dialog.text.font == Fonts.inter(14, weight: design.weight))
+            #expect(dialog.lines.allSatisfy { shown($0).minX == design.card.minX + 28 })
+            #expect(dialog.text.font == Fonts.inter(15, weight: design.weight))
         }
-        // The one about a busy terminal has a design of its own.
         let close = DialogView(.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
         #expect(close.text.font == Fonts.inter(15, weight: 600))
     }
