@@ -31,7 +31,9 @@ struct ResourcesTests {
         let missing = Resources.check(iconLoader: loader(overriding: "codex-dark.svg", with: nil))
         #expect(missing == ["icon-codex-dark.svg: missing"])
 
-        let damaged = Resources.check(iconLoader: loader(overriding: "Nexo.svg", with: Data("<svg>broken".utf8)))
+        // The file ends in the middle of a tag.
+        let cutSVG = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M1 1"#
+        let damaged = Resources.check(iconLoader: loader(overriding: "Nexo.svg", with: Data(cutSVG.utf8)))
         #expect(damaged.count == 1 && damaged[0].hasPrefix("icon-Nexo.svg: invalid XML"))
 
         let unsupportedSVG = """
