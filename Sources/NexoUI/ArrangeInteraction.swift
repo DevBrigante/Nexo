@@ -15,6 +15,8 @@ final class ArrangeInteraction {
     /// Over them, so that they can always be read.
     let sizeTag, countTag: TagView
     let bar: SelectionBar
+    /// Whether there is something to carry what the terminals of a group say.
+    var offersGroups = false
     private unowned let canvas: CanvasView
     private var gesture: Gesture?
     /// The one of the model. A lasso shows another until the release.
@@ -47,8 +49,14 @@ final class ArrangeInteraction {
     /// `refresh` comes next.
     func show(selection: Set<UUID>, canUndo: Bool) {
         self.selection = selection
-        bar.show(count: selection.count, canUndo: canUndo)
+        bar.show(count: selection.count, canUndo: canUndo, canGroup: offersGroups && selectedTerminals.count > 1)
         bar.place(in: canvas.bounds)
+    }
+
+    /// From left to right.
+    var selectedTerminals: [UUID] {
+        canvas.elementViews.filter { selection.contains($0.elementID) && $0.element == .terminal }
+            .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map(\.elementID)
     }
 
     // MARK: Target
