@@ -6,8 +6,6 @@ import NexoProtocol
 /// What `nexo codex` asks in the socket of the agents. Nothing that it says is taken for true: the terminal comes from the process
 /// that asks, and each of the others has to be a child of the one before.
 struct CodexDoor: Sendable {
-    /// Less than what whoever asks waits for.
-    private static let checkLimit = Duration.seconds(10)
     private static let looking = DispatchQueue(label: "nexo.codex-check", attributes: .concurrent)
 
     private let core: ServiceCore
@@ -43,8 +41,11 @@ struct CodexDoor: Sendable {
                         throw AgentFailure(.unavailable)
                     }
                     return .done
-                case .unchecked: return .unchecked
-                case .lost: throw AgentFailure(.unavailable)
+                case .unchecked:
+                    // Why nothing of this Codex can be sent, for who asks later.
+                    await core.giveUpCodex(name)
+                    return .unchecked
+                case .late, .lost: throw AgentFailure(.unavailable)
                 }
             case .giveUp(let name):
                 _ = try await keeper(of: name, channel)
@@ -83,7 +84,7 @@ struct CodexDoor: Sendable {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
                 Self.looking.async {
-                    answer.resume(returning: codex.check(name, server: server, until: .init(awakeFor: Self.checkLimit), stop: stop))
+                    answer.resume(returning: codex.check(name, server: server, until: .init(awakeFor: CodexLimits.check), stop: stop))
                 }
             }
         } onCancel: {

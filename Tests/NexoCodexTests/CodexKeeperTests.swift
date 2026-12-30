@@ -2,6 +2,7 @@ import CNexoPosix
 import Foundation
 @testable import NexoCodex
 @testable import NexoProcess
+import NexoProtocol
 import NexoTestSupport
 import Testing
 
@@ -129,7 +130,11 @@ import Testing
     }
 
     @Test func `a server that leaves at once, or that nobody answers for, is of a version not checked`() async {
-        keep("exit 2") { _ in
+        // Only after it was seen: one that leaves before was never there.
+        let gate = TestFolder.new("gate").path
+        defer { rmdir(gate) }
+        keep("while [ ! -d '\(gate)' ]; do sleep 0.02; done; exit 2") { _ in
+            mkdir(gate, 0o700)
             sleep(2)
             return .linked
         }
@@ -143,7 +148,15 @@ import Testing
             return .linked
         }
         #expect(await wait { hasNothingLeft })
-        #expect(seen.all.reports == [.unchecked] && interface.isAlive)
+        // Nobody said anything of the version.
+        #expect(seen.all.reports == [.refused] && interface.isAlive)
+    }
+
+    @Test func `whoever answers gives up before whoever asked, and Codex opens in ten seconds at most`() {
+        let limits = [CodexLimits.check, CodexLimits.serve, CodexKeeper.Limits().start, CodexLimits.keeper]
+        #expect(limits == limits.sorted() && Set(limits).count == limits.count)
+        #expect(CodexKeeper.Limits().start + CodexLimits.giveUp < CodexLimits.keeper)
+        #expect(CodexLimits.open <= .seconds(2) && CodexLimits.open + CodexLimits.keeper < .seconds(10))
     }
 
     @Test func `asked to leave, it takes the server along`() async {

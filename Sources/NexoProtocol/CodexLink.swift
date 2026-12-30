@@ -72,6 +72,22 @@ extension AgentMessage {
     }
 }
 
+/// How long each side waits while `nexo codex` opens. Whoever answers gives up before whoever asked, so that a wait that ended
+/// is never taken for an answer, and Codex opens whatever happens to the service.
+public enum CodexLimits {
+    /// The service only looks at what is in memory. One that is stuck is found out here.
+    public static let open = Duration.milliseconds(1500)
+    /// For the service to look at the server and at the program.
+    public static let check = Duration.seconds(6)
+    public static let serve = Duration.milliseconds(6500)
+    /// For the keeper to start the server and have it linked.
+    public static let start = Duration.seconds(7)
+    /// Only when the server left by itself, which the service does not know.
+    public static let giveUp = Duration.milliseconds(500)
+    /// For the keeper to say how it went.
+    public static let keeper = Duration.seconds(8)
+}
+
 extension ServiceAddress {
     /// The servers of the Codex that `nexo codex` opened.
     public var codexFolder: URL { folder.appending(path: "codex", directoryHint: .isDirectory) }

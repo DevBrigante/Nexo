@@ -229,7 +229,7 @@ final class CodexInTerminalTests {
         #expect(try FileManager.default.subpathsOfDirectory(atPath: codexHome).filter { $0 != "tmp/log" }.sorted() == before)
     }
 
-    @Test(arguments: [["version": "0.179.4"], ["version": "1.0.0"], ["lacks": "thread/turns/list"], ["mute": "yes"]])
+    @Test(arguments: [["version": "0.179.4"], ["version": "1.0.0"], ["lacks": "thread/turns/list"]])
     func `a version that was not checked opens the plain one, and whoever asks about it hears that`(settings: [String: String]) async throws {
         try set(settings)
         let terminal = try await open()
@@ -243,6 +243,36 @@ final class CodexInTerminalTests {
         try await askAsClaude(in: terminal)
         #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: false)] })
         window.sendInput(terminal, "\u{03}")
+    }
+
+    /// A wait that ends says nothing of the version, and nothing of it stays in the terminal.
+    @Test func `a Codex that does not answer opens the plain one, and is not of a version not checked`() async throws {
+        try set(["mute": "yes"])
+        let terminal = try await open()
+        try await startCodex(in: terminal, isLinked: false)
+        let text = await window.text(terminal)
+        #expect(text.contains("Não deu para ligar ao Nexo. Abrindo o Codex comum") && !text.contains("ainda não foi conferida"))
+        #expect(await hasNothingLeft([]))
+        try await leaveCodex(terminal)
+        try set([:])
+        try await startCodex(in: terminal)
+        try await leaveCodex(terminal)
+    }
+
+    @Test func `a service that is stuck does not keep the person from Codex`() async throws {
+        let terminal = try await open(), ready = home + "/ready", go = home + "/go"
+        window.sendInput(terminal, "touch '\(ready)'; until [ -e '\(go)' ]; do sleep 0.05; done; nexo codex\n")
+        try #require(await waitUntil { FileManager.default.fileExists(atPath: ready) })
+        kill(service.pid, SIGSTOP)
+        defer { kill(service.pid, SIGCONT) }
+        try Data().write(to: URL(filePath: go))
+        // The terminal shows nothing meanwhile, and Codex is there all the same.
+        #expect(await waitUntil(.seconds(10)) { lines.contains { $0.first == "interface" && $0[2].hasPrefix("plain") } })
+        kill(service.pid, SIGCONT)
+        #expect(await window.saw(terminal, "=PLAIN="))
+        #expect(await window.text(terminal).contains("Não deu para ligar ao Nexo. Abrindo o Codex comum"))
+        #expect(log("server").isEmpty)
+        try await leaveCodex(terminal)
     }
 
     @Test func `outside the terminals nobody is linked`() async throws {

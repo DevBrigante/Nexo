@@ -14,7 +14,7 @@ struct CodexKeeper {
     struct Limits {
         var crashes = 3
         /// For the first server to be linked.
-        var start = Duration.seconds(12)
+        var start = CodexLimits.start
         var ending = ProcessEnding()
     }
 
@@ -49,8 +49,8 @@ struct CodexKeeper {
             pause([interface])
         }
         guard interface.isAlive, !isAskedToLeave() else { return report(.refused) }
-        // One that took too long may still answer the service later, and by then it is gone.
-        guard answer.value == .linked else { return report(answer.value ?? .unchecked) }
+        // One that took too long says nothing of the version, and may still answer the service later. By then it is gone.
+        guard answer.value == .linked else { return report(answer.value ?? .refused) }
         report(.linked)
 
         var crashes = 0

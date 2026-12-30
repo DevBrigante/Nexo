@@ -11,8 +11,6 @@ import NexoProtocol
 public enum CodexProgram {
     private static let usage = "Uso: nexo codex [opções do codex]"
     private static let keep = "keep-codex"
-    /// The keeper gives up before.
-    private static let patience = Duration.seconds(15)
 
     enum Notice: String {
         case option = "Esta opção abre o Codex comum, que não fica ligado ao Nexo."
@@ -84,7 +82,7 @@ public enum CodexProgram {
         guard let own = ownProgram() else { return .failure(Unlinked(notice: .unavailable)) }
         let place = Place(program: own)
         let name: String
-        switch place.ask(.open, within: .seconds(5)) {
+        switch place.ask(.open, within: CodexLimits.open) {
         case .success(.opened(let given)): name = given
         case .success(.refused(.unrecognized)), .failure(.notRunning): return .failure(Unlinked(notice: .outside))
         default: return .failure(Unlinked(notice: .unavailable))
@@ -100,7 +98,7 @@ public enum CodexProgram {
             return .failure(Unlinked(notice: .unavailable))
         }
         defer { close(report) }
-        switch read(report, within: patience) {
+        switch read(report, within: CodexLimits.keeper) {
         case .linked: return .success(socket.address)
         case let other:
             // It ends its server first, and leaves by itself. The one that says nothing has to be told.
@@ -152,7 +150,8 @@ public enum CodexProgram {
     private static func runKeeper(_ arguments: [String]) -> Int32 {
         let report: Int32 = 3
         guard arguments.count > 2, fcntl(report, F_SETFD, FD_CLOEXEC) == 0, let own = ownProgram(),
-              let interface = ProcessRecord.read(getppid())?.run, interface.pid == getppid()
+              // With who opens Codex already gone, the parent is the first process of the system.
+              case let parent = getppid(), parent > 1, let interface = ProcessRecord.read(parent)?.run, getppid() == parent
         else { return EX_USAGE }
         let place = Place(program: own), name = arguments[0], program = arguments[1], options = Array(arguments.dropFirst(2))
         guard let socket = CodexSocket(folder: place.address.codexFolder, name: name) else { return EX_USAGE }
@@ -162,7 +161,7 @@ public enum CodexProgram {
             interface: interface,
             start: { spawn(program, as: "codex", options).flatMap { ProcessRecord.read($0)?.run } },
             link: { server in
-                switch place.ask(.serve(name: name, server: server.pid), within: .seconds(12)) {
+                switch place.ask(.serve(name: name, server: server.pid), within: CodexLimits.serve) {
                 case .success(.done): .linked
                 case .success(.unchecked): .unchecked
                 default: .refused
@@ -171,7 +170,7 @@ public enum CodexProgram {
             clean: { socket.clean() },
             report: { one in
                 // The service is who tells the person later why nothing of this Codex can be sent.
-                if one == .unchecked { _ = place.ask(.giveUp(name: name), within: .seconds(2)) }
+                if one == .unchecked { _ = place.ask(.giveUp(name: name), within: CodexLimits.giveUp) }
                 var byte = one.rawValue
                 _ = write(report, &byte, 1)
                 close(report)

@@ -129,6 +129,8 @@ struct CodexServers: Sendable {
     enum Check: Equatable, Sendable {
         case works(CodexHome)
         case unchecked
+        /// It did not answer in time, which says nothing of what it is.
+        case late
         /// Something else answered, or the server is gone.
         case lost
     }
@@ -151,10 +153,10 @@ struct CodexServers: Sendable {
                 else { return .unchecked }
                 return .works(home)
             } catch {
-                return .unchecked
+                return error == .late ? .late : .unchecked
             }
         }
-        return server.isAlive ? .unchecked : .lost
+        return server.isAlive ? .late : .lost
     }
 
     /// The server of this link, and no other that took its place.

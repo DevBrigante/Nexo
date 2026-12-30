@@ -302,16 +302,16 @@ private let start = String(first.prefix(29))
     }
 
     @Test func `a server that does not answer, or is not the one, does not work`() throws {
-        for manner in [ScriptedServer.Manner.mute, .slow, .leaving, .notTalking] {
+        for (manner, result) in [(ScriptedServer.Manner.mute, CodexServers.Check.late), (.slow, .late), (.leaving, .unchecked), (.notTalking, .unchecked)] {
             live.manner = manner
-            #expect(check(within: .milliseconds(300)) == .unchecked)
+            #expect(check(within: .milliseconds(300)) == result)
         }
         live.manner = .good
         // The other side is not what the keeper started.
         #expect(check(peer: 1) == .lost && check(ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)) == .lost)
         let stop = GitCommand.Stop()
         stop.ask()
-        #expect(servers().check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: stop) != .lost)
+        #expect(servers().check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: stop) == .late)
         #expect(servers().check("../../../../etc", server: me, until: .init(awakeFor: .seconds(10)), stop: .init()) == .lost)
     }
 
