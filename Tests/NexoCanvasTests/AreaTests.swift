@@ -215,7 +215,7 @@ private func model(
             folder: "/wt/timeout", branch: "fix/timeout", identity: "timeout@1", frame: rect(1540, 80)
         )
         let document = CanvasDocument(id: projectID, areas: [withOrigin, withoutOrigin])
-        #expect(document.version == 3)
+        #expect(document.version == 4)
         try file.write(document)
 
         guard case .current(let loaded) = file.read() else {
@@ -559,7 +559,7 @@ private func model(
         try file.write(document)
         #expect(file.read() == .current(document))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["version"] as? Int == 3 && json["activeArea"] as? String == search.id.uuidString)
+        #expect(json["version"] as? Int == 4 && json["activeArea"] as? String == search.id.uuidString)
         for (path, mode) in [(url.path, 0o600), (url.deletingLastPathComponent().path, 0o700)] {
             #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == mode)
         }

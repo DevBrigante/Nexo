@@ -39,6 +39,8 @@ final class FakeWires: WireService {
 
     func state(of wire: UUID) -> WireState? { states[wire] }
 
+    var live: [Wire] { states.values.filter(\.isAllowed).map(\.wire) }
+
     func allow(_ wire: Wire) async -> WireAnswer {
         allowed.append(wire)
         await wait()

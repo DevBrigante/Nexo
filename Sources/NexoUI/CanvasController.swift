@@ -21,8 +21,12 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
-    /// The person started something on the canvas, or wrote in a terminal.
-    var onGesture: (() -> Void)?
+    /// What the person loses in the wires of this terminal when it closes.
+    var lostInWires: ((TerminalID) -> String?)?
+    /// This group left the canvas with a terminal, because only one would be in it.
+    var onGroupGone: ((CanvasGroup) -> Void)?
+    /// The person wants to put these terminals together.
+    var onGroup: (([UUID]) -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
     /// The person asked for the panel of the worktrees.
@@ -236,6 +240,8 @@ final class CanvasController {
     private weak var inUseBeforeDialog: ElementFrameView?
     /// What was selected then.
     private var selectionBeforeDialog: Set<UUID> = []
+    /// The node that the keys were for.
+    private var groupBeforeDialog: UUID?
     /// As in the design, the element in use stays outlined under the dialog. Without one, it is the one in question.
     private weak var outlinedUnderDialog: ElementFrameView? {
         didSet {
@@ -432,6 +438,7 @@ final class CanvasController {
         canvasView.onEmptyClick = { [weak self] in
             self?.keyboardChoice += 1
             self?.inUse = nil
+            self?.canvasView.focusedGroup = nil
         }
         canvasView.onUncover = { [weak self] in
             self?.giveKeyboardBack()
@@ -442,10 +449,7 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
-        canvasView.onGesture = { [weak self] in
-            self?.notices.dropMessage()
-            self?.onGesture?()
-        }
+        canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
         canvasView.wiring.onConsider = { [weak self] target, wire in
@@ -453,6 +457,11 @@ final class CanvasController {
             let display = canvasView.wireViews.first { $0.display.wire.id == wire }?.display
             present(target, note: wire == nil ? nil : display?.look == .idle ? "cabo sem permissão" : "já conectado")
         }
+        canvasView.wiring.onConsiderGroup = { [weak self] target, isConnected in
+            self?.present(group: target, note: isConnected ? "já conectado" : nil)
+        }
+        canvasView.grouping.onMove = { [weak self] in self?.move(group: $0, to: $1) }
+        canvasView.arrange.bar.group.onClick = { [weak self] in self?.groupSelection() }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
         canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
@@ -519,7 +528,7 @@ final class CanvasController {
             switch $0 {
             case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
                  .removing, .areaRemoved, .merged: true
-            default: $0.isAboutWire
+            default: $0.isAboutWire || $0.isAboutGroup
             }
         }
         if saveFailed {
@@ -1656,10 +1665,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
-        frameView.surface.screen.onTyping = { [weak self, weak questions] in
-            questions?.edited()
-            self?.onGesture?()
-        }
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -2029,6 +2035,7 @@ final class CanvasController {
 
     /// Only for what the person does: a terminal that is still opening no longer gets the keyboard.
     private func focus(_ id: UUID) {
+        guard model.group(id) == nil else { return focus(group: id) }
         keyboardChoice += 1
         areaChoice = keyboardChoice
         let node = model.document.nodes.first { $0.id == id }
@@ -2060,7 +2067,10 @@ final class CanvasController {
     /// The window, the app, the service, the question on the canvas or what has the keyboard in the window changed.
     func keyboardMoved() {
         updateSecureInput()
-        if canvasView.isKeyboardInElement { canvasView.mapPanel?.model.clearSelection() }
+        if canvasView.isKeyboardInElement {
+            canvasView.mapPanel?.model.clearSelection()
+            canvasView.focusedGroup = nil
+        }
     }
 
     /// Always from the whole state, and never from what has just changed: a way out that was forgotten would leave the
@@ -2082,6 +2092,7 @@ final class CanvasController {
 
     /// With something selected the keyboard is of the canvas, so that nothing typed goes to an element by mistake.
     private func select(_ elements: Set<UUID>) {
+        canvasView.focusedGroup = nil
         model.select(elements)
         if !model.selection.isEmpty {
             inUse = nil
@@ -2098,9 +2109,9 @@ final class CanvasController {
         canvasView.show(selection: model.selection, canUndo: model.canUndo)
     }
 
-    /// Where the keys of the canvas start from: the element in use, or the selected one in front.
+    /// Where the keys of the canvas start from: the node of a group, the element in use, or the selected one in front.
     private var current: UUID? {
-        canvasView.elementViews.last { $0.isFocused || model.selection.contains($0.elementID) }?.elementID
+        canvasView.focusedGroup ?? canvasView.elementViews.last { $0.isFocused || model.selection.contains($0.elementID) }?.elementID
     }
 
     /// `nil` also with more than one.
@@ -2111,6 +2122,10 @@ final class CanvasController {
     private func handle(_ key: CanvasKey) {
         let viewport = canvasView.bounds.size
         switch key {
+        case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.Group.step)
+        case .push(let direction): nudge(direction, by: Metrics.Group.longStep)
+        case .enlarge where canvasView.focusedGroup != nil:
+            if let group = canvasView.focusedGroup { canvasView.onGroupClick?(group) }
         case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
         case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
         case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.elementID) }
@@ -2120,8 +2135,24 @@ final class CanvasController {
 
     private func choose(_ element: UUID?) {
         guard let element else { return }
+        if model.group(element) != nil { return focus(group: element) }
         pick([element])
         present(element)
+    }
+
+    /// Its node has the keys of the canvas: the arrows move it, and Return opens it.
+    private func focus(group: UUID) {
+        pick([])
+        inUse = nil
+        canvasView.window?.makeFirstResponder(canvasView)
+        canvasView.focusedGroup = group
+        present(group: group)
+    }
+
+    private func present(group: UUID, note: String? = nil) {
+        guard let node = canvasView.groupNode(group) else { return }
+        reveal(node.frame)
+        environment().announce([node.group.spokenName, note].compactMap(\.self).joined(separator: ", "))
     }
 
     /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
@@ -2129,6 +2160,7 @@ final class CanvasController {
         guard canvasView.takesCommands,
               let element = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
         focus(element)
+        // The node of a group says it by itself.
         present(element)
     }
 
@@ -2230,6 +2262,70 @@ final class CanvasController {
         connection.client?.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
     }
 
+    // MARK: Groups
+
+    /// The ones of the document. They stay in it while the service does not know them.
+    var groups: [CanvasGroup] { model.groups }
+    var suggestedGroupName: String { model.suggestedGroupName }
+
+    /// It is there from now on, with these terminals. False when it has no place here.
+    @discardableResult
+    func setGroup(_ id: UUID, name: String, members: [CanvasGroup.Member]) -> Bool {
+        let size = GroupNodeView.size(name: name, count: members.count { !$0.isOutside })
+        guard let known = model.group(id) else {
+            guard model.addGroup(id, name: name, members: members, nodeSize: size) != nil else { return false }
+            save()
+            return true
+        }
+        if known.name == name, known.members == members, known.frame.size == size { return true }
+        guard model.setGroup(id, name: name, members: members, nodeSize: size) else { return false }
+        save()
+        return true
+    }
+
+    func removeGroup(_ id: UUID) {
+        guard model.removeGroup(id) else { return }
+        notices.dropMessage(about: id)
+        save()
+        // What could be undone may be gone with it.
+        if isActive { showSelection() }
+    }
+
+    var canGroupSelection: Bool {
+        canvasView.takesCommands && canvasView.arrange.offersGroups && canvasView.arrange.selectedTerminals.count > 1
+    }
+
+    func groupSelection() {
+        if canGroupSelection { onGroup?(canvasView.arrange.selectedTerminals) }
+    }
+
+    /// The drag ended here. The document has the last word.
+    private func move(group: UUID, to frame: CGRect) {
+        show(model.apply([group: frame], as: .move), of: group)
+    }
+
+    /// Only with the keys on a node.
+    private func nudge(_ direction: Direction, by step: CGFloat) {
+        guard let group = canvasView.focusedGroup else { return }
+        let offset = switch direction {
+        case .left: CGVector(dx: -step, dy: 0)
+        case .right: CGVector(dx: step, dy: 0)
+        case .up: CGVector(dx: 0, dy: -step)
+        case .down: CGVector(dx: 0, dy: step)
+        }
+        show(model.nudge(group: group, by: offset), of: group)
+        if let frame = model.group(group)?.frame { reveal(frame) }
+    }
+
+    /// `change` is `nil` when it stayed where it was.
+    private func show(_ change: LayoutChange?, of group: UUID) {
+        if let frame = model.group(group)?.frame { canvasView.place([group: frame]) }
+        guard let change else { return }
+        finish(change)
+        // The node shows it by itself.
+        environment().announce("Grupo movido.")
+    }
+
     // MARK: Close
 
     /// ⌘W. Does nothing without an enlarged, a focused or a single selected terminal, behind a question, or on the way out: Q
@@ -2263,7 +2359,11 @@ final class CanvasController {
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
         guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
-        let content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
+        var content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
+        // With one less, there is no group.
+        let ending = model.group(around: id.value).flatMap { $0.inside.count < 3 ? GroupText.ends($0.name) : nil }
+        let lost = [lostInWires?(id), ending].compactMap(\.self)
+        if !lost.isEmpty { content.note = lost.joined(separator: " ") }
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }
             Task { await self?.close(id, evenIfRunning: true) }
@@ -2277,6 +2377,7 @@ final class CanvasController {
         // Behind something else, or without the service, the element in use is still waiting for the keyboard.
         inUseBeforeDialog = canvasView.elementViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.elementView)
         selectionBeforeDialog = model.selection
+        groupBeforeDialog = canvasView.focusedGroup
         outlinedUnderDialog = frameView == nil ? inUseBeforeDialog : nil
         select([])
     }
@@ -2288,7 +2389,9 @@ final class CanvasController {
             giveKeyboard(frameView)
         } else {
             select(selectionBeforeDialog)
+            if canvasView.groupNode(groupBeforeDialog) != nil { canvasView.focusedGroup = groupBeforeDialog }
         }
+        groupBeforeDialog = nil
         inUseBeforeDialog = nil
         selectionBeforeDialog = []
         outlinedUnderDialog = nil
@@ -2313,6 +2416,7 @@ final class CanvasController {
         }
         // Its undo would be of something else now.
         notices.dropMessage(about: id)
+        let group = model.group(around: id)
         if model.remove(id) { save() }
         guard isActive else { return }
         showAreas()
@@ -2321,6 +2425,7 @@ final class CanvasController {
         if canvasView.dialog?.terminal?.value == id { questions.answer(nil) }
         showSelection()
         onWorktreesChange?()
+        if let group, model.group(group.id) == nil { onGroupGone?(group) }
     }
 
     // MARK: Arrange
@@ -2356,12 +2461,13 @@ final class CanvasController {
     }
 
     /// The views are in place.
-    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+    /// Without a message, the one before leaves: what it offers to undo is not the last change anymore.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage? = nil) {
         questions.edited()
         fitGrids(change)
         save()
         showSelection()
-        notices.tell(message, about: Set(change.after.keys))
+        if let message { notices.tell(message, about: Set(change.after.keys)) } else { notices.dropMessage() }
     }
 
     /// What was undone or redone may be out of view.

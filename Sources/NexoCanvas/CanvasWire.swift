@@ -116,11 +116,19 @@ public struct WireCurve: Codable, Equatable, Sendable {
 /// A wire between two points, in the coordinates of whoever asks for it.
 public struct WirePath: Equatable, Sendable {
     public let start, control, end: CGPoint
+    /// The way it leaves, when that is where the sign points. Otherwise the ends tell.
+    private let side: WirePort.Side?
 
     public init(from start: CGPoint, to end: CGPoint, bendX: CGFloat, bendY: CGFloat) {
+        let control = CGPoint(x: (start.x + end.x) / 2 + bendX, y: (start.y + end.y) / 2 + bendY)
+        self.init(from: start, control: control, to: end, side: nil)
+    }
+
+    init(from start: CGPoint, control: CGPoint, to end: CGPoint, side: WirePort.Side?) {
         self.start = start
+        self.control = control
         self.end = end
-        control = CGPoint(x: (start.x + end.x) / 2 + bendX, y: (start.y + end.y) / 2 + bendY)
+        self.side = side
     }
 
     /// `position` goes from 0, at the start, to 1.
@@ -137,6 +145,7 @@ public struct WirePath: Equatable, Sendable {
 
     /// Which way the sign points.
     public var heading: WirePort.Side {
+        if let side { return side }
         let x = end.x - start.x, y = end.y - start.y
         if abs(x) >= abs(y) { return x < 0 ? .left : .right }
         return y < 0 ? .top : .bottom

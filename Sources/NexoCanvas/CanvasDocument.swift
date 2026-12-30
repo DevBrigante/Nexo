@@ -155,8 +155,8 @@ private extension CGRect {
 }
 
 public struct CanvasDocument: Codable, Equatable, Sendable {
-    /// 2: the areas, and places that are not of terminals. 3: the wires. A Nexo from before them would write the file without
-    /// them, and leaves alone the one of a newer version.
+    /// 2: the areas, and places that are not of terminals. 3: the wires. 4: the groups. A Nexo from before them would write
+    /// the file without them, and leaves alone the one of a newer version.
     public static let currentVersion = StorageFileVersion.layout
 
     public var version: Int
@@ -171,10 +171,12 @@ public struct CanvasDocument: Codable, Equatable, Sendable {
     public var activeArea: UUID?
     /// Between terminals that have a place here. What each one lets through is not here: it ends with the service.
     public var wires: [CanvasWire]
+    /// The same goes for them. Each terminal is inside one at the most.
+    public var groups: [CanvasGroup]
 
     public init(
         id: UUID, nodes: [CanvasNode] = [], camera: SavedCamera? = nil, areas: [CanvasArea] = [], activeArea: UUID? = nil,
-        wires: [CanvasWire] = []
+        wires: [CanvasWire] = [], groups: [CanvasGroup] = []
     ) {
         version = Self.currentVersion
         self.id = id
@@ -183,5 +185,6 @@ public struct CanvasDocument: Codable, Equatable, Sendable {
         self.areas = areas
         self.activeArea = activeArea
         self.wires = wires
+        self.groups = groups
     }
 }

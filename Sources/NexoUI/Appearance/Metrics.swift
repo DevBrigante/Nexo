@@ -404,10 +404,6 @@ enum Metrics {
         static let previewEnd = CGSize(width: 16, height: 40)
         /// With less than this between the ends, it hangs less.
         static let previewReach: CGFloat = 105
-
-        /// The button that brings back the wire that left.
-        static let reconnectSize = CGSize(width: 180, height: 32)
-        static let reconnectBottom: CGFloat = 24
     }
 
     /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of
@@ -461,6 +457,72 @@ enum Metrics {
 
         /// Of each branch, in what the person allows.
         static let branchLetters = 28
+    }
+
+    /// The node of a group, in the document. Its lines are as thick as a wire, and the sign is the same.
+    enum Group {
+        static let height: CGFloat = 32
+        static let radius: CGFloat = 16
+        /// To each side of the text.
+        static let margin: CGFloat = 14
+        /// Of the name. A longer one ends in "…".
+        static let nameWidth: CGFloat = 220
+        /// Of each press of an arrow, in the document, and with Shift.
+        static let step: CGFloat = 10
+        static let longStep: CGFloat = 50
+    }
+
+    /// What is only of a group. The rest is as in `WirePanel`, and the advances too.
+    enum GroupPanel {
+        static let contentTop: CGFloat = 21
+        /// The name of the field starts higher than anything else does.
+        static let labelRise: CGFloat = 10
+        static let labelAdvance: CGFloat = 21.5
+        static let fieldHeight: CGFloat = 35
+        /// To each side, half a point beyond the texts.
+        static let fieldOutset: CGFloat = 0.5
+        static let fieldBottom: CGFloat = 17.5
+        static let introductionGap: CGFloat = 4
+        /// Below what is said of the companies: in a new group, and in the others.
+        static let newCompanyGap: CGFloat = 16
+        static let companyGap: CGFloat = 14
+
+        static let icon: CGFloat = 18
+        /// From the start of the row.
+        static let nameX: CGFloat = 28
+        static let placeX: CGFloat = 158
+        static let rowAdvance: CGFloat = 34
+        static let joinRowAdvance: CGFloat = 32
+        static let outsideAdvance: CGFloat = 24
+        static let noteAdvance: CGFloat = 32
+        static let noteGap: CGFloat = 10
+        static let outsideNoteGap: CGFloat = 14
+        /// After the last row, and with a divider next.
+        static let listBottom: CGFloat = 4
+        static let listCut: CGFloat = 6
+        static let linePitch: CGFloat = 20
+        static let countAdvance: CGFloat = 26
+        static let statusAdvance: CGFloat = 26
+        /// From one of the two ways to what explains it, and from there to the other one.
+        static let wayAdvance: CGFloat = 22
+        static let wayNoteAdvance: CGFloat = 36
+        static let shortWayNoteAdvance: CGFloat = 28
+        static let routeAdvance: CGFloat = 34
+        /// From one line about what came of a message to the next.
+        static let receiptAdvance: CGFloat = 22
+
+        /// Of what a press takes, around "Tirar" and around "Confirmar".
+        static let removeHeight: CGFloat = 34
+        static let confirmHeight: CGFloat = 30
+        static let actionMargin: CGFloat = 8
+        static let actionGap: CGFloat = 12
+
+        static let joinWidth: CGFloat = 140
+        static let narrowWidth: CGFloat = 96
+        static let pausedWidth: CGFloat = 120
+        static let besideWidth: CGFloat = 110
+        /// Of the name of a group, in the title of a question.
+        static let titleLetters = 24
     }
 
     /// What can be done to the selected terminals.

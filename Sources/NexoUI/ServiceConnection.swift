@@ -56,6 +56,8 @@ final class ServiceConnection {
     private(set) var handoffs: [HandoffQuestion] = [] { didSet { if handoffs != oldValue { onHandoffsChange?() } } }
     /// What goes on between the terminals that the person connected.
     private(set) var wires = WireLedger() { didSet { if wires != oldValue { onWiresChange?() } } }
+    /// The same for the groups, with the conversations of the ones that ended.
+    private(set) var groups = GroupLedger() { didSet { if groups != oldValue { onGroupsChange?() } } }
     /// What Nexo last refused to an agent of each kind, and when.
     private(set) var handoffRefusals: [Agent: (refusal: HandoffRefusal, date: Date)] = [:]
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
@@ -84,6 +86,10 @@ final class ServiceConnection {
     var onHandoffsChange: (() -> Void)?
     /// Whenever `wires` changes.
     var onWiresChange: (() -> Void)?
+    /// Whenever `groups` changes.
+    var onGroupsChange: (() -> Void)?
+    /// A group ended. `groups` already counts on it.
+    var onGroupEnd: ((EndedGroup) -> Void)?
     /// An agent asked, and got nothing without a question. Already in `handoffRefusals`.
     var onHandoffRefused: ((HandoffRefusal) -> Void)?
     /// About a Codex that is not linked to its terminal.
@@ -151,6 +157,7 @@ final class ServiceConnection {
         terminals = []
         handoffs = []
         wires = WireLedger()
+        groups = GroupLedger()
         onTerminalsChange?()
     }
 
@@ -347,6 +354,7 @@ final class ServiceConnection {
 
     /// The person took it away.
     func forget(wire id: UUID) { wires.forget(id) }
+    func forget(group id: UUID) { groups.forget(id) }
 
     // MARK: Connecting
 
@@ -688,8 +696,12 @@ final class ServiceConnection {
         case .wire(let live): wires.apply(live)
         case .wireEnded(let id, let reason): wires.end(id, reason, among: terminals)
         case .wireQuestion(let question): wires.apply(question)
-        // No screen shows a group yet.
-        case .group, .groupEnded, .groupErased, .groupQuestion: break
+        case .group(let live): groups.apply(live)
+        case .groupEnded(let group):
+            groups.end(group)
+            onGroupEnd?(group)
+        case .groupErased(let id): groups.forget(id)
+        case .groupQuestion(let question): groups.apply(question)
         }
     }
 
@@ -704,6 +716,7 @@ final class ServiceConnection {
         terminals = []
         handoffs = []
         wires = WireLedger()
+        groups = GroupLedger()
         onTerminalsChange?()
         onWaiting?(false)
         if !isEnding { recover() }
@@ -752,6 +765,7 @@ final class ServiceConnection {
             terminals = []
             handoffs = []
             wires = WireLedger()
+            groups = GroupLedger()
             onTerminalsChange?()
             return .ended
         }

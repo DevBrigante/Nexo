@@ -102,6 +102,8 @@ enum CanvasNotice: Equatable, Sendable {
     /// To or from a Codex that Nexo does not follow.
     case wireNotLinked
     case wireWithoutAgent
+    /// They took this one away, and these were the two. It may come back while the two of them can be connected.
+    case wireApart(CanvasWire, WireRoute, canReconnect: Bool)
     /// They changed their mind before the wire came back.
     case wireStillApart
     /// The person has just connected these two.
@@ -110,6 +112,18 @@ enum CanvasNotice: Equatable, Sendable {
     case wirePaused(UUID, WireRoute)
     /// The service did not answer.
     case wireNotMade, wireNotRemoved, wireNotCancelled, wireNotResumed
+    /// The person has just made this one. `outside` is how many were connected to it from outside, and `only` who, when it is one.
+    case groupReady(UUID, String, outside: Int, only: String?)
+    /// Too many messages went through this one without the person.
+    case groupPaused(UUID, String)
+    /// They took this terminal out. `who` is how the person tells it from the others.
+    case groupLeft(GroupMember, UUID, String, who: String)
+    /// Only one terminal was left in it, and what was said is still there.
+    case groupEnded(UUID, String)
+    /// The same, with nothing said.
+    case groupGone(String)
+    /// The service did not answer.
+    case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
 
     var text: String { text(nameLetters: .max) }
 
@@ -171,6 +185,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireDoesNotAnswer(let agent): "O \(agent.displayName) não recebe perguntas pelo cabo."
         case .wireNotLinked: "Este Codex não está ligado ao Nexo. O cabo não foi criado."
         case .wireWithoutAgent: "O cabo só liga terminais com um agente aberto."
+        case .wireApart(_, let route, _): route.apart
         case .wireStillApart: "Os terminais continuam independentes."
         case .wireNotMade: "Não foi possível conectar os terminais. Tente de novo."
         case .wireNotRemoved: "Não foi possível desconectar os terminais. Tente de novo."
@@ -178,6 +193,19 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireReady(let route): route.ready
         case .wirePaused(_, let route): route.paused
         case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
+        case .groupReady(_, let name, _, let only?): "Grupo \(short(name)) criado. \(only) ficou ligado de fora."
+        case .groupReady(_, let name, 0, nil): "Grupo \(short(name)) criado."
+        case .groupReady(_, let name, 1, nil): "Grupo \(short(name)) criado. O outro ficou ligado de fora."
+        case .groupReady(_, let name, let count, nil): "Grupo \(short(name)) criado. Os outros \(count) ficaram ligados de fora."
+        case .groupPaused(_, let name): "\(WireText.maxRow) mensagens sem você. \(short(name)) está em pausa."
+        case .groupLeft(_, _, let name, let who): "\(who) saiu de \(short(name))."
+        case .groupEnded(_, let name): "\(short(name)) foi desfeito. A conversa ainda está guardada."
+        case .groupGone(let name): "O grupo \(short(name)) foi desfeito."
+        case .groupNotMade: "Não foi possível agrupar os terminais. Tente de novo."
+        case .groupNotChanged: "Não foi possível mudar o grupo. Tente de novo."
+        case .groupNotEnded: "Não foi possível desfazer o grupo. Tente de novo."
+        case .groupNotResumed: "Não foi possível tirar o grupo da pausa. Tente de novo."
+        case .groupNotErased: "Não foi possível apagar a conversa. Tente de novo."
         }
     }
 
@@ -187,14 +215,34 @@ enum CanvasNotice: Equatable, Sendable {
     /// About the terminals on the screen, and nothing to tell in another project.
     var isAboutWire: Bool {
         switch self {
-        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireNotMade,
+        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart, .wireNotMade,
              .wireNotRemoved, .wireNotCancelled, .wireReady, .wirePaused, .wireNotResumed: true
         default: false
         }
     }
 
-    /// Gone for good when another one takes its place: the wire on the canvas goes on saying it.
-    var givesWay: Bool { if case .wirePaused = self { true } else { false } }
+    /// The same, about a group.
+    var isAboutGroup: Bool {
+        switch self {
+        case .groupReady, .groupPaused, .groupLeft, .groupEnded, .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded,
+             .groupNotResumed, .groupNotErased: true
+        default: false
+        }
+    }
+
+    /// Gone for good when another one takes its place: the wire or the group on the canvas goes on saying it.
+    var givesWay: Bool {
+        switch self {
+        case .wirePaused, .groupPaused: true
+        default: false
+        }
+    }
+
+    /// Of what the person did with a wire or a group before what they do now.
+    var isPassing: Bool {
+        if case .groupEnded = self { return false }
+        return (isAboutWire || isAboutGroup) && !givesWay
+    }
 
     /// How something that takes a while ended, and not what the person has just done.
     var isResult: Bool {
@@ -212,14 +260,16 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
         case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
-             .codexUnchecked, .wirePaused: .warning
+             .codexUnchecked, .wirePaused, .groupPaused: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
-             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireReady: .neutral
+             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart,
+             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireNotMade, .wireNotRemoved,
-             .wireNotCancelled, .wireNotResumed: .error
+             .wireNotCancelled, .wireNotResumed, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed,
+             .groupNotErased: .error
         }
     }
 
@@ -250,13 +300,16 @@ enum CanvasNotice: Equatable, Sendable {
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
-             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed: nil
+             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
+             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
         case .codexCanContinue, .codexUnknown, .wireNotLinked: "Ver como…"
-        case .wireExists: "Ver conversa"
-        case .wirePaused: "Continuar"
+        case .wireExists, .groupEnded: "Ver conversa"
+        case .wireApart(_, _, let canReconnect): canReconnect ? "Conectar novamente" : nil
+        case .wirePaused, .groupPaused: "Continuar"
+        case .groupReady, .groupLeft: "Desfazer"
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,
              .wireStillApart: "Voltar"
@@ -365,6 +418,7 @@ final class NoticeBoard {
     func update(_ notice: CanvasNotice, to next: CanvasNotice) {
         guard notice != next, let index = notices.firstIndex(of: notice) else { return }
         notices[index] = next
+        if temporary == notice { temporary = next }
         if let waiting = waitingToAnnounce.firstIndex(of: notice) { waitingToAnnounce[waiting] = next }
         show()
     }
