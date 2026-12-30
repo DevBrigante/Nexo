@@ -456,10 +456,10 @@ struct AgentConnectionScreensTests {
         scene.controller.environment.channel = .production
         await scene.controller.start()
         defer { scene.controller.shutDown() }
-        func status(of agent: AgentCLIKind) -> AgentInstallStatus? {
+        func installStatus(of agent: AgentCLIKind) -> AgentInstallStatus? {
             scene.canvas.agentConnectionPanel?.model.entries.first { $0.agent == agent }?.status
         }
-        var status: AgentInstallStatus? { status(of: .claudeCode) }
+        var status: AgentInstallStatus? { installStatus(of: .claudeCode) }
         var receives: String? {
             scene.canvas.agentConnectionPanel?.model.presentations.first { $0.agent == .claudeCode }?.capabilities.last?.value
         }
@@ -477,11 +477,11 @@ struct AgentConnectionScreensTests {
         try #require(await waitUntil(.seconds(10)) { hasFailed })
         #expect(receives == "Depois de reinstalar")
         // What a new look at the disk finds is the same.
-        #expect(status(of: .codex) == .versionCheckFailed)
+        #expect(installStatus(of: .codex) == .versionCheckFailed)
         codexAnswers.withLock { $0 = true }
         scene.controller.closeAgentConnectionPanel()
         #expect(scene.controller.openAgentConnectionPanel())
-        try #require(await waitUntil(.seconds(10)) { status(of: .codex).map { $0 != .versionCheckFailed } == true })
+        try #require(await waitUntil(.seconds(10)) { installStatus(of: .codex).map { $0 != .versionCheckFailed } == true })
         #expect(hasFailed && receives == "Depois de reinstalar")
 
         // Nor does a Claude Code that does not say its version change it, when the panel opens or the person asks again.
