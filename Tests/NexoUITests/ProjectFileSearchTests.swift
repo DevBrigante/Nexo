@@ -52,6 +52,46 @@ struct ProjectFileSearchTests {
         #expect(await search.search("  ", in: scope).files.isEmpty)
     }
 
+    /// In a repository with one of them in the index too, and with a rule that asks for it.
+    @Test(arguments: [false, true])
+    func theHomeFolderIsSearchedWithoutWhatTheMacAsksAbout(isRepository: Bool) async throws {
+        let home = try folder(), search = search(in: home)
+        for path in ["a.md", "Library/App/b.md", "Documents/c.md", "Documents/app/Library/d.md", "app/Documents/e.md"] {
+            try manager.createDirectory(
+                at: URL(filePath: home + "/" + path).deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try write(home + "/" + path)
+        }
+        func scope(_ folder: String, _ isRepository: Bool) -> Search.Scope {
+            let tree = Worktree(path: folder, branch: "main", commit: "")
+            return .init(folder: folder, name: "app", report: isRepository ? .repository([tree], .complete) : .noRepository)
+        }
+        // One of them that the person chose is a folder like any other.
+        let chosen = await search.search("md", in: scope(home + "/Documents", false))
+        #expect(Set(chosen.files.map(\.name)) == ["c.md", "d.md"] && !chosen.hasClosedFolders)
+
+        if isRepository {
+            try write(home + "/.gitignore", "!Library\n!Library/**\n")
+            let git = try #require(SystemAgentCLIRunner().findExecutable(named: "git", in: search.gitPaths))
+            for arguments in [["init"], ["add", "--", "a.md", "Library/App/b.md"]] {
+                let result = SystemAgentCLIRunner.runSynchronously(
+                    executable: git, arguments: ["-C", home] + arguments, environment: ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1"],
+                    workingDirectory: nil, timeout: .seconds(10), outputLimit: 64 << 10, killProcessGroupOnExit: true
+                )
+                guard case .completed(let answer) = result, answer.exitCode == 0 else {
+                    Issue.record("Could not prepare the temporary repository")
+                    return
+                }
+            }
+        }
+        // Whoever opened them would say so.
+        for name in ["Library", "Documents"] { try #require(chmod(home + "/" + name, 0) == 0) }
+        defer { for name in ["Library", "Documents"] { chmod(home + "/" + name, 0o700) } }
+        let answer = await search.search("md", in: scope(home, isRepository))
+        #expect(Set(answer.files.map(\.relative)) == ["a.md", "app/Documents/e.md"])
+        #expect(answer.hasClosedFolders && !answer.unreadable && !answer.limited)
+    }
+
     @Test func onlyTheProjectRootCanBeALink() async throws {
         let root = try folder(), other = try folder(), alias = other + "/alias"
         try write(root + "/visible.md")
