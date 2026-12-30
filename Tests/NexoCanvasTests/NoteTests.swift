@@ -157,6 +157,24 @@ import Testing
         #expect(try #require(reminder.done(at: wall(1, 4, 16, 20))).next == wall(1, 5, 16))
     }
 
+    @Test func `the form with nothing new in it does not start the count again`() throws {
+        let start = WallTime(year: 2026, month: 1, day: 31, hour: 9)
+        let february = try #require(NoteReminder(at: start, repeating: .monthly).done(at: start))
+        let same = february.changed(to: february.next, repeating: .monthly, alsoOnMac: true)
+        #expect(same.alsoOnMac && same.start == start && same.done(at: same.next)?.next.day == 31)
+        // Another time, or another repetition, counts from there.
+        let moved = february.changed(to: february.next.at(10), repeating: .monthly, alsoOnMac: false)
+        #expect(moved == NoteReminder(at: february.next.at(10), repeating: .monthly))
+        #expect(february.changed(to: february.next, repeating: .daily, alsoOnMac: false).start == february.next)
+    }
+
+    @Test func `one that was told waits again when the person gives it another time`() {
+        var reminder = NoteReminder(at: WallTime(year: 2026, month: 5, day: 1, hour: 9))
+        reminder.told()
+        let later = reminder.changed(to: reminder.next.adding(days: 1), repeating: .never, alsoOnMac: false)
+        #expect(!later.wasTold && !later.isDue(at: reminder.next))
+    }
+
     @Test func `days that are not in the calendar`() {
         #expect(wall(2, 28, 9).isValid && !wall(2, 29, 9).isValid && !wall(1, 4, 24).isValid && !wall(0, 1, 9).isValid)
         #expect(wall(2, 29, 9, year: 2028).isValid && wall(1, 4, 9).weekday == 2)
@@ -309,9 +327,11 @@ private struct Files {
         let files = Files()
         try files.put("{", in: files.current)
         let book = NoteBook(folder: files.folder)
-        #expect(book.problem(of: files.id) == .unreadable)
+        #expect(book.problem(of: files.id) == .unreadable && book.isUnreadable)
         #expect(book.read()?.damaged == 1 && book.read() == nil)
         #expect(book.problem(of: files.id) == .damaged && book.note(files.id) == nil)
+        // Asking the system again would not help.
+        #expect(!book.isUnreadable)
         #expect(!book.change(files.id) { $0.write("a") } && book.save() && files.text(files.current) == "{")
         // Taken off the canvas, the file stays with another name.
         #expect(book.remove(files.id) == nil && files.text(files.corrupted) == "{" && files.folder.ids() == [])

@@ -68,6 +68,9 @@ public final class NoteBook {
         }
     }
 
+    /// The system did not let Nexo read some of them, and `read` asks again.
+    public var isUnreadable: Bool { !isRead || problems.values.contains(.unreadable) }
+
     public func problem(of id: UUID) -> Problem? { problems[id] ?? (isRead ? nil : .unreadable) }
 
     /// A blank one, for a place where nothing was written yet. `nil` when what is there cannot be read.

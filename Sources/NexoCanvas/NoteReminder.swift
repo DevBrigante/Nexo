@@ -98,6 +98,17 @@ public struct NoteReminder: Codable, Equatable, Sendable {
         next = start
     }
 
+    /// What the person left in the form. With the time and the repetition as they were, it goes on counting from where it did.
+    public func changed(to time: WallTime, repeating repetition: Repetition, alsoOnMac: Bool) -> NoteReminder {
+        guard time == next, repetition == self.repetition else {
+            return NoteReminder(at: time, repeating: repetition, alsoOnMac: alsoOnMac)
+        }
+        var same = self
+        same.alsoOnMac = alsoOnMac
+        same.wasTold = false
+        return same
+    }
+
     var isValid: Bool { start.isValid && occurrence.isValid && next.isValid }
 
     public func isDue(at now: WallTime) -> Bool { wasTold || next <= now }
