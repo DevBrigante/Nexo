@@ -429,6 +429,31 @@ struct NoteFlowTests {
         #expect(note.note.text.contains("dois") && scene.service.shells.map(\.typed) == [""])
     }
 
+    /// Nothing but the keys says where the person wants to go on.
+    @Test(arguments: [true, false])
+    func `whoever goes on typing keeps the keyboard when a terminal opens`(inNote: Bool) async throws {
+        let desk = await NoteDesk(), scene = desk.scene, first = try await scene.open(at: 20, 100)
+        let note = try desk.draw(CGRect(x: 700, y: 100, width: 320, height: 240)), shell = try #require(scene.service.shells.last)
+        if !inNote { scene.click(first.surface) }
+        scene.key("a")
+        scene.service.holdsOpening = true
+        scene.drawArea(CGRect(x: 650, y: 500, width: 300, height: 200))
+        scene.key("b")
+        scene.service.gate.signal()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        scene.key("c")
+        #expect(note.isFocused == inNote && first.isFocused != inNote)
+        #expect(note.text.string == (inNote ? "abc" : "") && note.note.text == note.text.string)
+        // What was typed before would have arrived first.
+        for frameView in scene.canvas.frameViews {
+            scene.click(frameView.surface)
+            scene.key("z")
+        }
+        let shells = scene.service.shells
+        #expect(await waitUntil { shells.allSatisfy { $0.typed.hasSuffix("z") } })
+        #expect(shell.typed == (inNote ? "z" : "abcz") && shells.filter { $0 !== shell }.map(\.typed) == ["z"])
+    }
+
     @Test func `the count starts at the same place until it no longer fits there`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), width = NoteDesk.area.width
         desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)

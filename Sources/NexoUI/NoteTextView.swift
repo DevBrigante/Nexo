@@ -17,6 +17,8 @@ final class NoteTextView: NSTextView {
     var onFocusChange: ((Bool) -> Void)?
     /// Another place for what is typed next.
     var onSelect: (() -> Void)?
+    /// The person pressed a key here, or changed the text in any other way.
+    var onTyping: (() -> Void)?
     /// ⌘ and Return.
     var onToggleTask: ((_ line: Int) -> Void)?
     var onLeave: (() -> Void)?
@@ -217,6 +219,7 @@ final class NoteTextView: NSTextView {
         }
         // The undo of the menu bar does not ask.
         guard isEditable else { return false }
+        onTyping?()
         let text = string as NSString
         // An undo only brings back what was already here.
         if !history.isUndoing, !history.isRedoing, !fits(replacementStrings, in: ranges, of: text) {
@@ -351,7 +354,10 @@ final class NoteTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard event.charactersIgnoringModifiers == "\u{1B}" else { return super.keyDown(with: event) }
+        guard event.charactersIgnoringModifiers == "\u{1B}" else {
+            onTyping?()
+            return super.keyDown(with: event)
+        }
         // With an accent pending, only the accent goes.
         guard hasMarkedText() else {
             onLeave?()

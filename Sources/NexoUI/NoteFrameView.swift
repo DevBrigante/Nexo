@@ -79,6 +79,7 @@ final class NoteFrameView: ElementFrameView {
             self?.paper.placeBoxes()
             if $0 { self?.onTakeKeyboard?() }
         }
+        text.onTyping = { [weak self] in self?.onTyping?() }
         text.onSelect = { [weak self] in self?.paper.placeBoxes() }
         text.accepts = { [weak self] in self?.note.accepts($0) ?? false }
         text.onWrite = { [weak self] in self?.onAction?(.write($0)) }

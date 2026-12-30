@@ -199,10 +199,10 @@ final class CanvasController {
     /// The element the person is using. It gets the keyboard back when the frames are replaced or whatever covered them
     /// leaves. If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
     private var inUse: UUID?
-    /// Counts what the person did to say where the keyboard goes: clicking an element or the empty canvas, selecting,
-    /// drawing, or going to another project. A terminal that takes time to open gets the keyboard only if nothing came after
-    /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
-    /// change it.
+    /// Counts what the person did to say where the keyboard goes: clicking an element or the empty canvas, typing in an
+    /// element, selecting, drawing, or going to another project. A terminal that takes time to open gets the keyboard only if
+    /// nothing came after its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal
+    /// already in use does not change it.
     private var keyboardChoice = 0
     private var isGivingKeyboard = false
     /// The one that made the active area what it is. A terminal drawn before it does not change the area when it opens.
@@ -1700,6 +1700,7 @@ final class CanvasController {
         let id = view.elementID
         view.onClick = { [weak self] in self?.focus(id) }
         view.onTakeKeyboard = { [weak self] in self?.tookKeyboard(id) }
+        view.onTyping = { [weak self] in self?.typed(in: id) }
         view.onLeave = { [weak self] in self?.pick([id]) }
         view.onDoubleClick = { [weak self] in
             guard let self, !self.canvasView.isCovered else { return }
@@ -1717,6 +1718,7 @@ final class CanvasController {
         frameView.frame = frame
         frameView.surface.screen.onTyping = { [weak self, weak questions] in
             questions?.edited()
+            self?.typed(in: id.value)
             self?.onGesture?()
         }
         frameView.surface.onInput = { client.sendInput(id, $0) }
@@ -2120,6 +2122,15 @@ final class CanvasController {
         keyboardChoice += 1
         inUse = id
         select([])
+    }
+
+    /// Whoever goes on typing here wants the keyboard here, and a terminal still opening does not take it in the middle of a
+    /// word. Without the service a terminal takes no letters.
+    private func typed(in id: UUID) {
+        guard let view = canvasView.elementView(id), view.isFocused,
+              connection.client != nil || !(view is TerminalFrameView) else { return }
+        keyboardChoice += 1
+        inUse = id
     }
 
     private func giveKeyboardBack() {

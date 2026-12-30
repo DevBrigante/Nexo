@@ -16,6 +16,8 @@ class ElementFrameView: NSView {
     var onClick: (() -> Void)?
     /// What is inside has the keyboard now, whoever gave it. Only for what may get it by itself, as a text does.
     var onTakeKeyboard: (() -> Void)?
+    /// The person wrote something inside.
+    var onTyping: (() -> Void)?
     /// What the canvas lets VoiceOver do with it.
     var moreActions: (() -> [NSAccessibilityCustomAction])?
     /// On one of the bars.
