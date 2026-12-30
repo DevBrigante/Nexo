@@ -75,10 +75,12 @@ final class CodexInTerminalTests {
         lines.filter { $0.first == "hello" && $0.last == String(server) }.map { $0[1] }
     }
 
-    @discardableResult private func open(_ terminal: TerminalID = TerminalID(), hasCodex: Bool = true) async throws -> TerminalID {
+    @discardableResult private func open(
+        _ terminal: TerminalID = TerminalID(), hasCodex: Bool = true, project: UUID = UUID()
+    ) async throws -> TerminalID {
         _ = try await window.client.request(.list, as: Session.self)
         _ = try await window.client.request(
-            .open(id: terminal, project: UUID(), folder: home, expectedBranch: nil, grid: Grid(columns: 400, rows: 30)),
+            .open(id: terminal, project: project, folder: home, expectedBranch: nil, grid: Grid(columns: 400, rows: 30)),
             as: TerminalState.self
         )
         try await window.attach(terminal)
@@ -195,7 +197,9 @@ final class CodexInTerminalTests {
     }
 
     /// What Claude Code leaves on the disk.
-    private func write(claude id: String, saying text: String, in terminal: TerminalID) async throws -> ProcessRun {
+    private func write(
+        claude id: String, saying text: String, in terminal: TerminalID, status: String? = nil
+    ) async throws -> ProcessRun {
         let shell = try await shell(of: terminal), run = try #require(ProcessRecord.read(Foreground.jobs(of: shell)?.first ?? 0)?.run)
         let settings = home + "/.claude", project = settings + "/projects/" + ClaudeSession.projectName(home)
         for folder in [settings + "/sessions", project] {
@@ -206,7 +210,8 @@ final class CodexInTerminalTests {
             "origin": ["kind": "human"], "message": ["role": "user", "content": text],
         ]
         try JSONSerialization.data(withJSONObject: line).write(to: URL(filePath: "\(project)/\(id).jsonl"))
-        let record: [String: Any] = ["pid": Int(run.pid), "sessionId": id, "cwd": home, "procStart": String(run.seconds)]
+        var record: [String: Any] = ["pid": Int(run.pid), "sessionId": id, "cwd": home, "procStart": String(run.seconds)]
+        record["status"] = status
         try JSONSerialization.data(withJSONObject: record)
             .write(to: URL(filePath: "\(settings)/sessions/\(run.pid).json"), options: .atomic)
         return run
@@ -585,6 +590,89 @@ final class CodexInTerminalTests {
             try await leaveCodex(terminal)
         }
         #expect(await notices().count == 1)
+    }
+
+    // MARK: Wires
+
+    /// The last question, as the window heard of it, once it is as `isRight` says.
+    private func wireQuestion(
+        in terminal: TerminalID, _ isRight: (AgentQuestion.State) -> Bool
+    ) async throws -> AgentQuestion {
+        var last: AgentQuestion?
+        let isThere = await waitUntil(.seconds(30)) {
+            last = await window.inbox.events.compactMap { if case .wireQuestion(let question) = $0 { question } else { nil } }.last
+            return last.map { isRight($0.state) } == true
+        }
+        try await need(isThere, in: terminal)
+        return try #require(last)
+    }
+
+    private func connect(_ first: WireEnd, _ second: WireEnd) async throws -> WireOutcome {
+        try await window.client.connect(Wire(id: UUID(), first: first, second: second, firstAsks: true, secondAsks: false))
+    }
+
+    /// Two real helpers and two servers, each in its terminal. Only the question goes through, and only as a message in line.
+    @Test func `a Codex asks another one and gets its answer, with nothing typed for them`() async throws {
+        let project = UUID(), asker = try await open(project: project), other = try await open(project: project)
+        try await startCodex(in: asker)
+        try await codex("new \(first)", in: asker)
+        try await startCodex(in: other)
+        try await talk(said, in: second, of: other)
+        guard case .connected = try await connect(WireEnd(terminal: asker, agent: .codex), WireEnd(terminal: other, agent: .codex)) else {
+            Issue.record("not connected")
+            return
+        }
+        window.sendInput(asker, #"use ask_agent {"question":"Qual filtro?"}"# + "\n")
+        let question = try await wireQuestion(in: other) { $0 == .delivered }
+        #expect(question.from == asker && question.text == "Qual filtro?")
+        // No setting of the conversation went along.
+        #expect(lines.filter { $0.first == "queued" }.map { $0.dropFirst().joined(separator: " ") } == ["\(question.id.uuidString.lowercased()) []"])
+        let kept = try String(contentsOfFile: "\(codexHome)/sessions/\(second).json", encoding: .utf8)
+        #expect(kept.contains("Pergunta do Codex pelo Nexo") && kept.contains("Qual filtro?"))
+        let typed = await window.text(other).contains("Qual filtro?")
+        #expect(!typed)
+
+        let answer = #"{"question_id":"\#(question.id.uuidString)","answer":"\#(saidLater)"}"#
+        try await codex("use answer_agent \(answer)", in: other)
+        try await need(await window.saw(asker, "=DONE= use"), in: asker)
+        #expect(await window.text(asker).contains(saidLater))
+        try await codex("rest", in: other)
+        try await leaveCodex(asker)
+        try await leaveCodex(other)
+        #expect(await hasNothingLeft([]))
+    }
+
+    /// The real hook, started as Claude Code does: by a shell, in a session of its own. A Codex asks, and what comes out of the hook is
+    /// what wakes the agent.
+    @Test func `the hook of Claude Code waits, gives the question and leaves nothing behind`() async throws {
+        let project = UUID(), asker = try await open(project: project), claude = try await open(project: project)
+        try await startCodex(in: asker)
+        try await codex("new \(first)", in: asker)
+        let script = home + "/stop.sh", heard = home + "/heard", codes = home + "/codes"
+        try Data("""
+        echo '{"hook_event_name":"Stop"}' | NEXO_HOME='\(service.base.path)' '\(helper.path)' claude-hook 2> '\(heard)'
+        echo $? >> '\(codes)'
+        NEXO_HOME='\(service.base.path)' '\(helper.path)' claude-hook < /dev/null 2>> '\(heard)'
+        echo $? >> '\(codes)'
+
+        """.utf8).write(to: URL(filePath: script))
+        window.sendInput(claude, "'\(agents.bin)/claude' --hook-apart '\(script)'\n")
+        try #require(try await isInFront(.claudeCode, of: claude))
+        let run = try await write(claude: UUID().uuidString.lowercased(), saying: said, in: claude, status: "idle")
+        guard case .connected = try await connect(WireEnd(terminal: asker, agent: .codex), WireEnd(terminal: claude, agent: .claudeCode)) else {
+            Issue.record("not connected")
+            return
+        }
+        window.sendInput(asker, #"use ask_agent {"question":"Qual filtro?"}"# + "\n")
+        // The second hook is the end of a turn without an answer.
+        let question = try await wireQuestion(in: asker) { $0 == .unanswered(.turnEnded) }
+        let text = try String(contentsOfFile: heard, encoding: .utf8)
+        #expect(text.contains("Pergunta do Codex pelo Nexo") && text.contains("Qual filtro?") && text.contains(question.id.uuidString.lowercased()))
+        #expect(try String(contentsOfFile: codes, encoding: .utf8) == "2\n")
+        try await need(await window.saw(asker, "terminou o turno sem responder"), in: asker)
+        kill(run.pid, SIGKILL)
+        #expect(await waitUntil { (try? String(contentsOfFile: codes, encoding: .utf8)) == "2\n0\n" })
+        try await leaveCodex(asker)
     }
 
     // MARK: Leaving
