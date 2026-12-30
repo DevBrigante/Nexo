@@ -23,9 +23,11 @@ extension Agent {
 
 extension HandoffRefusal {
     var text: String {
-        switch reason {
+        let owners = from.isEmpty ? "" : " " + Agent.list(from, "do")
+        return switch reason {
         case .unknown: "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
-        case .unreadable: "Não deu para ler a conversa\(from.map { " do \($0.displayName)" } ?? ""). Nada foi enviado."
+        case .unreadable: "Não deu para ler a conversa\(owners). Nada foi enviado."
+        case .notGathered: "Não deu para reunir o trabalho\(owners). Nada foi enviado."
         }
     }
 }
@@ -33,19 +35,23 @@ extension HandoffRefusal {
 extension DialogContent {
     /// Before what was said to some agents goes to another one, which is of another company.
     static func handoff(_ question: HandoffQuestion) -> DialogContent {
-        let agent = question.to.displayName
-        let conversation = "conversa com \(Agent.list(question.from, "o"))"
-        let receiver = "vai para \(question.to.company), empresa do \(agent)."
+        let agent = question.to.displayName, hasMany = question.from.count > 1
+        let owners = Agent.list(question.from, "o")
+        let receiver = "para \(question.to.company), empresa do \(agent)."
+        let text = switch (question.leftOutBeginning, hasMany) {
+        case (false, false): "A conversa com \(owners) vai \(receiver)"
+        case (false, true): "As conversas com \(owners) vão \(receiver)"
+        case (true, false): "Só a parte mais recente da conversa com \(owners) vai \(receiver)"
+        case (true, true): "Só a parte mais recente das conversas com \(owners) vai \(receiver)"
+        }
         var paragraphs: [Paragraph] = []
         if question.leftOutBeginning {
             paragraphs.append(.support(
-                "A conversa é longa, e o começo fica de fora. Se algo de lá importar, conte ao \(agent) depois."
+                "\(hasMany ? "As conversas são longas" : "A conversa é longa"), e o começo fica de fora. "
+                    + "Se algo de lá importar, conte ao \(agent) depois."
             ))
         }
-        paragraphs.append(.support(
-            "Vão também a branch e a lista de arquivos alterados, com a indicação dos que estão sem commit. "
-                + "Uma senha ou um trecho de arquivo escrito na conversa vai junto."
-        ))
+        paragraphs.append(whatElseGoes(question.head))
         if question.from.contains(where: \.mayKeepUndone) {
             paragraphs.append(.support("Um trecho desfeito com /rewind também vai, se nenhuma mensagem foi enviada depois."))
         }
@@ -53,12 +59,27 @@ extension DialogContent {
         return DialogContent(
             paragraphs: paragraphs,
             title: "Enviar o trabalho ao \(agent)?",
-            text: question.leftOutBeginning ? "Só a parte mais recente da \(conversation) \(receiver)" : "A \(conversation) \(receiver)",
+            text: text,
             buttons: [
                 Button(title: "Não enviar", width: Metrics.Dialog.alertBackWidth),
                 Button(title: "Enviar ao \(agent)", style: .primary, width: Metrics.Dialog.sendWidth),
             ]
         )
+    }
+
+    /// Outside Git there is no place nor files to tell of.
+    private static func whatElseGoes(_ head: HandoffHead?) -> Paragraph {
+        let secrets = "Uma senha ou um trecho de arquivo escrito na conversa vai junto."
+        func whole(_ place: String) -> String {
+            "Vão também \(place) e a lista de arquivos alterados, com a indicação dos que estão sem commit. \(secrets)"
+        }
+        switch head {
+        case .branch(let name):
+            let name = CleanName.withoutControls(name), short = truncateMiddle(name, to: Metrics.Dialog.branchLetters)
+            return .support(whole("a branch \(short)"), spoken: short == name ? nil : whole("a branch \(name)"))
+        case .commit(let start): return .support(whole("o commit \(CleanName.clean(start))"))
+        case nil: return .support(secrets)
+        }
     }
 }
 

@@ -37,7 +37,7 @@ final class AgentDoor: Sendable {
         var caller: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal>
         var conversations: @Sendable ([PastConversation]) -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
-            -> Result<(files: [HandoffFile], isWhole: Bool), AgentFailure>
+            -> Result<FolderChanges, AgentFailure>
 
         static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
             Sources(
@@ -172,50 +172,58 @@ final class AgentDoor: Sendable {
     private func allow(_ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting) async throws(AgentFailure) -> Bool {
         let place = UUID()
         if try await core.startHandoff(asker, place) { return true }
+        // The ones whose work it is, as soon as they are known.
+        var earlier: [Agent] = []
         do throws(AgentFailure) {
-            guard let (package, agents) = try await prepare(asker, caller, writer) else {
+            guard let package = try await prepare(asker, caller, writer, &earlier) else {
                 await core.leaveHandoff(place)
                 return false
             }
-            try await core.askPerson(place, asker, about: package, from: agents, to: caller.agent)
+            try await core.askPerson(place, asker, about: package, from: earlier, to: caller.agent)
             return true
         } catch {
             await core.leaveHandoff(place)
-            await core.tellRefusal(error, of: asker, to: caller.agent)
+            await core.tellRefusal(error, of: asker, from: earlier, to: caller.agent)
             throw error
         }
     }
 
     /// `nil` when nothing was said before.
     private func prepare(
-        _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting
-    ) async throws(AgentFailure) -> (HandoffPackage, [Agent])? {
+        _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting, _ earlier: inout [Agent]
+    ) async throws(AgentFailure) -> HandoffPackage? {
         let work = try await core.earlierWork(for: caller, asker)
+        guard !work.conversations.isEmpty else { return nil }
+        earlier = work.conversations.map(\.agent)
         let found = await onDisk(within: limits.search) { [sources] in sources.conversations(work.conversations) }
-        let conversations = try (found ?? .failure(AgentFailure(.unavailable))).get()
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+        let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
+        earlier = conversations.map(\.agent)
         guard let began = conversations.map(\.began).min() else { return nil }
 
         let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(awakeFor: limits.writing)
         defer { stop.ask() }
         let written = await onDisk(within: limits.writing) { [sources, limits] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
-                let changed = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
+                let changes = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
                 var package = try writer.prepare(
-                    sources: conversations, branch: work.branch, files: changed.files, until: deadline, stop: stop
+                    sources: conversations, head: changes.head, files: changes.files, until: deadline, stop: stop
                 )
                 package.leftOutBeginning = package.leftOutBeginning || work.hasLostOldest
-                if !changed.isWhole {
+                package.head = changes.head
+                if !changes.isWhole {
                     package.page = { [page = package.page] cursor, limit in
                         page(cursor, limit).map { HandoffPage(text: $0.text, next: $0.next, wasCut: true) }
                     }
                 }
                 return .success(package)
             } catch {
-                return .failure(error)
+                // Past the deadline, whatever was cut short is not what went wrong.
+                return .failure(deadline.remaining() > 0 ? error : AgentFailure(.notGathered))
             }
         }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
-        return (try (written ?? .failure(AgentFailure(.unavailable))).get(), conversations.map(\.agent))
+        return try (written ?? .failure(AgentFailure(.notGathered))).get()
     }
 
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {

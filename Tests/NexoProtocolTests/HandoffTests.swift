@@ -53,9 +53,12 @@ import Testing
             == #"{"body":{"answerHandoff":{"allow":true,"id":"11111111-2222-3333-4444-555555555555"}},"n":3}"#)
         #expect(try text(Message.encode(.handoffSettled(id)))
             == #"{"body":{"event":{"handoffSettled":{"_0":"11111111-2222-3333-4444-555555555555"}}},"n":0}"#)
-        let refusal = HandoffRefusal(terminal: TerminalID(id), from: .claudeCode, to: .codex, reason: .unknown)
+        let question = HandoffQuestion(id: id, terminal: TerminalID(id), from: [.codex], to: .antigravity, head: .branch("a"), leftOutBeginning: false)
+        #expect(try text(Message.encode(.handoffAsked(question)))
+            == #"{"body":{"event":{"handoffAsked":{"_0":{"from":["codex"],"head":{"branch":{"_0":"a"}},"id":"11111111-2222-3333-4444-555555555555","leftOutBeginning":false,"terminal":"11111111-2222-3333-4444-555555555555","to":"antigravity"}}}},"n":0}"#)
+        let refusal = HandoffRefusal(terminal: TerminalID(id), from: [.claudeCode], to: .codex, reason: .unknown)
         #expect(try text(Message.encode(.handoffRefused(refusal)))
-            == #"{"body":{"event":{"handoffRefused":{"_0":{"from":"claudeCode","reason":"unknown","terminal":"11111111-2222-3333-4444-555555555555","to":"codex"}}}},"n":0}"#)
+            == #"{"body":{"event":{"handoffRefused":{"_0":{"from":["claudeCode"],"reason":"unknown","terminal":"11111111-2222-3333-4444-555555555555","to":"codex"}}}},"n":0}"#)
         // Without what was answered, nothing is allowed.
         for json in [#"{"id":"11111111-2222-3333-4444-555555555555"}"#, #"{"allow":true}"#] {
             let call = try Message.readCall(Data(#"{"n":1,"body":{"answerHandoff":\#(json)}}"#.utf8))

@@ -7,10 +7,10 @@ import Testing
 
 struct ConversationWriterTests {
     private func prepare(
-        _ sources: [ConversationSource], branch: String? = nil, files: [HandoffFile] = [],
+        _ sources: [ConversationSource], head: HandoffHead? = nil, files: [HandoffFile] = [],
         until deadline: GitCommand.Deadline = .init(awakeFor: .seconds(60)), stop: GitCommand.Stop = GitCommand.Stop()
     ) throws(AgentFailure) -> HandoffPackage {
-        try ConversationWriter().prepare(sources: sources, branch: branch, files: files, until: deadline, stop: stop)
+        try ConversationWriter().prepare(sources: sources, head: head, files: files, until: deadline, stop: stop)
     }
 
     private func source(_ agent: Agent, _ content: ConversationSource.Content) -> ConversationSource {
@@ -40,9 +40,9 @@ struct ConversationWriterTests {
         let file = try conversation(said)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         let package = try prepare(
-            [source(.claudeCode, .file(file))], branch: "feat/one", files: [HandoffFile(path: "a.txt", isCommitted: false)]
+            [source(.claudeCode, .file(file))], head: .branch("feat/one"), files: [HandoffFile(path: "a.txt", isCommitted: false)]
         )
-        #expect(!package.leftOutBeginning)
+        #expect(!package.leftOutBeginning && package.head == .branch("feat/one"))
 
         var text = "", cursor: String?, count = 0
         repeat {
@@ -57,6 +57,17 @@ struct ConversationWriterTests {
         #expect(text.contains("Claude Code") && text.contains("feat/one") && text.contains("a.txt"))
         #expect((0..<40).allSatisfy { text.contains("said-\($0)- ") })
         #expect(package.page("nowhere", 24_000) == nil)
+    }
+
+    @Test func `the text says branch or commit, and nothing outside Git`() throws {
+        let file = try conversation(["hi"])
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        for (head, line) in [(HandoffHead.branch("feat/one"), "Branch: \"feat/one\""), (.commit("4c1e9ab"), "Commit: \"4c1e9ab\""), (nil, nil)] {
+            let package = try prepare([source(.claudeCode, .file(file))], head: head)
+            let lines = try #require(package.page(nil, 24_000)).text.split(separator: "\n")
+            #expect(package.head == head)
+            #expect(lines.filter { $0.hasPrefix("Branch:") || $0.hasPrefix("Commit:") }.map(String.init) == [line].compactMap(\.self))
+        }
     }
 
     @Test func `a conversation that cannot be read is a refusal with its agent`() throws {

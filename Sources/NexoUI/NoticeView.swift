@@ -83,8 +83,9 @@ enum CanvasNotice: Equatable, Sendable {
     case removalStopped(StrandedFolder)
     case layout(LayoutMessage)
     case merged(WorktreeCompareRequest)
-    /// An agent asked for the work of others while the person was writing, or in another project.
-    case handoffWaiting(HandoffQuestion)
+    /// An agent asked for the work of others while the person was writing, or somewhere else. `project` is the name of the one
+    /// where that was, when it is not on the screen.
+    case handoffWaiting(HandoffQuestion, project: String?)
     case handoffRefused(HandoffRefusal)
     /// The Codex of this terminal has to be opened in another way to go on with what the other agent did.
     case codexCanContinue(TerminalID, from: Agent)
@@ -138,7 +139,9 @@ enum CanvasNotice: Equatable, Sendable {
         case .layout(let message): message.text
         case .merged(let request):
             "\(branch(request.sourceBranch)) integrada em \(branch(request.targetBranch))."
-        case .handoffWaiting(let question):
+        case .handoffWaiting(let question, let project?):
+            "O \(question.to.displayName) pediu um trabalho em \(short(project))."
+        case .handoffWaiting(let question, nil):
             "O \(question.to.displayName) pediu o trabalho \(Agent.list(question.from, "do"))."
         case .handoffRefused(let refusal): refusal.text
         case .codexCanContinue(_, let agent): "O Codex pode continuar o trabalho do \(agent.displayName)."
@@ -302,6 +305,14 @@ final class NoticeBoard {
         } else if let next {
             notify(next)
         }
+    }
+
+    /// The same notice, about what changed around it, in its place in the stack. Nobody hears of it again.
+    func update(_ notice: CanvasNotice, to next: CanvasNotice) {
+        guard notice != next, let index = notices.firstIndex(of: notice) else { return }
+        notices[index] = next
+        if let waiting = waitingToAnnounce.firstIndex(of: notice) { waitingToAnnounce[waiting] = next }
+        show()
     }
 
     /// Keep progress in its place in the stack. A new byte count must not cover an action or interrupt VoiceOver.

@@ -87,13 +87,13 @@ final class DialogView: ModalView {
         if let noteLeadIn { note?.leadIn = (noteLeadIn, Fonts.alertText, tokens.text.ns) }
         paragraphs = content.paragraphs.map { paragraph in
             switch paragraph {
-            case .support(let text):
+            case .support(let text, let spoken):
                 let label = TextLabel(
                     DialogView.withWholeOptions(text), font: Fonts.secondaryText, color: tokens.secondary.ns,
                     lines: Metrics.Dialog.explanationLines
                 )
                 label.linePitch = Metrics.Dialog.paragraphPitch
-                label.accessibleText = text
+                label.accessibleText = spoken ?? text
                 return (label, false)
             case .command(let command): return (TextLabel(command, font: Fonts.command, color: tokens.text.ns), true)
             }

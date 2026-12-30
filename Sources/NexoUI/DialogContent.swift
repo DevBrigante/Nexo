@@ -56,7 +56,8 @@ struct DialogContent {
     }
 
     enum Paragraph: Equatable {
-        case support(String)
+        /// `spoken` is for VoiceOver, with the whole name, when the text has it shortened.
+        case support(String, spoken: String? = nil)
         /// To run in a terminal, in a line of its own.
         case command(String)
     }

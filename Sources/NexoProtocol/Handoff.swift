@@ -1,5 +1,13 @@
 import Foundation
 
+/// Where the folder of a terminal is in its repository.
+public enum HandoffHead: Codable, Hashable, Sendable {
+    /// Whole, and without what is not seen.
+    case branch(String)
+    /// Its start, when there is no branch.
+    case commit(String)
+}
+
 /// Before what was said to the agents of a terminal goes to the next one there, which is of another company. The text is already
 /// written and does not change anymore, and it is not in here: it leaves the service only with a yes, and only to that agent.
 public struct HandoffQuestion: Codable, Equatable, Sendable {
@@ -10,35 +18,40 @@ public struct HandoffQuestion: Codable, Equatable, Sendable {
     public var from: [Agent]
     /// Who asked for them.
     public var to: Agent
+    /// What the text says of it. `nil` outside Git, and then nothing is said of files either.
+    public var head: HandoffHead?
     /// Only the most recent part fits, and the beginning stays.
     public var leftOutBeginning: Bool
 
-    public init(id: UUID, terminal: TerminalID, from: [Agent], to: Agent, leftOutBeginning: Bool) {
+    public init(id: UUID, terminal: TerminalID, from: [Agent], to: Agent, head: HandoffHead? = nil, leftOutBeginning: Bool) {
         self.id = id
         self.terminal = terminal
         self.from = from
         self.to = to
+        self.head = head
         self.leftOutBeginning = leftOutBeginning
     }
 }
 
-/// Nothing of what was said in a terminal went to the agent that asked for it, because Nexo cannot vouch for the text. The
-/// person was asked nothing, and hears of it here.
+/// Nothing of what was said in a terminal went to the agent that asked for it, because Nexo cannot vouch for the text, or
+/// could not put it together. The person was asked nothing, and hears of it here.
 public struct HandoffRefusal: Codable, Hashable, Sendable {
     public enum Reason: String, Codable, CaseIterable, Sendable {
         /// Nobody can tell which conversation was of this terminal.
         case unknown
         case unreadable
+        /// Something else that goes in the text could not be read, or the text was not ready in time.
+        case notGathered
     }
 
     public var terminal: TerminalID
-    /// The earlier agent that it is about. `nil` when that is not known.
-    public var from: Agent?
+    /// The earlier agents that it is about, from the oldest to the newest. None when that is not known.
+    public var from: [Agent]
     /// Who asked.
     public var to: Agent
     public var reason: Reason
 
-    public init(terminal: TerminalID, from: Agent?, to: Agent, reason: Reason) {
+    public init(terminal: TerminalID, from: [Agent], to: Agent, reason: Reason) {
         self.terminal = terminal
         self.from = from
         self.to = to
@@ -72,8 +85,10 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     /// Nobody can tell which conversation of an earlier agent was of this terminal.
     case conversationUnknown
     case conversationUnreadable
-    /// Git did not tell which files changed.
+    /// Git did not tell where the folder is, or which files changed.
     case filesUnreadable
+    /// The text was not ready in time.
+    case notGathered
     /// Of no text that this agent may have now.
     case cursorExpired
     case unavailable

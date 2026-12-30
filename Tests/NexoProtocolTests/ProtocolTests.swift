@@ -242,8 +242,8 @@ import Testing
         for event in [
             Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
             .replacementRefused, .changed(state), .handoffSettled(UUID()),
-            .handoffRefused(HandoffRefusal(terminal: state.id, from: .claudeCode, to: .codex, reason: .unknown)),
-            .handoffRefused(HandoffRefusal(terminal: state.id, from: nil, to: .antigravity, reason: .unreadable)),
+            .handoffRefused(HandoffRefusal(terminal: state.id, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)),
+            .handoffRefused(HandoffRefusal(terminal: state.id, from: [], to: .antigravity, reason: .unreadable)),
             .handoffAsked(HandoffQuestion(
                 id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex, leftOutBeginning: true
             )),

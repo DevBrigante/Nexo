@@ -276,7 +276,12 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let claim = WorktreeClaim(project: project, identity: identity)
         let maker = WorktreeMaker(
             git: GitCommand(home: base), limits: patient, journal: PrivateFolder(URL(filePath: try value("SERVICE"))).subfolder("removals"),
-            moves: RemovalSite.moves(to: base + "/trash", { if $0 == step { kill(getpid(), SIGKILL) } })
+            moves: RemovalSite.moves(to: base + "/trash") {
+                guard $0 == step else { return }
+                kill(getpid(), SIGKILL)
+                // The signal may take a moment, and nothing else may happen here meanwhile.
+                while true { pause() }
+            }
         )
         let found = try #require(await maker.inspect(place, claim) { _ in nil }.found)
         _ = await maker.remove(found, place, claim) { _ in nil }

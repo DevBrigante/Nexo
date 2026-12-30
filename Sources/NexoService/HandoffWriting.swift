@@ -22,6 +22,14 @@ struct HandoffFile: Equatable, Sendable {
     let isCommitted: Bool
 }
 
+/// What Git tells of the folder of a terminal. Outside a repository there is nothing to tell.
+struct FolderChanges: Equatable, Sendable {
+    var head: HandoffHead?
+    var files: [HandoffFile] = []
+    /// False when there are more files than these.
+    var isWhole = true
+}
+
 struct HandoffPage: Equatable, Sendable {
     var text: String
     /// Where the next page starts. `nil` in the last one.
@@ -35,6 +43,8 @@ struct HandoffPage: Equatable, Sendable {
 struct HandoffPackage: Sendable {
     /// It did not fit, and the text only has the most recent part. The person hears of it in the question.
     var leftOutBeginning: Bool
+    /// What the text says of it, which the question repeats.
+    var head: HandoffHead?
     /// The part after a cursor, with at most so many bytes. `nil` when there is no such place. Only from memory, and all of them
     /// together have at most 256 KiB of what was said.
     var page: @Sendable (_ cursor: String?, _ limit: Int) -> HandoffPage?
@@ -43,11 +53,11 @@ struct HandoffPackage: Sendable {
 /// Reads the conversations and writes the text. `NexoHandoff` is who does it, and the service only knows this: a conversation
 /// that cannot be read is a refusal, and never a gap.
 protocol HandoffWriting: Sendable {
-    /// All that goes in the text: what was said, from the oldest to the newest, the branch and the names of the files that
-    /// changed. Blocks its thread, maybe for some seconds. No other part of a conversation is asked for past the
+    /// All that goes in the text: what was said, from the oldest to the newest, where the folder is and the names of the
+    /// files that changed. Blocks its thread, maybe for some seconds. No other part of a conversation is asked for past the
     /// deadline, or after the stop. Throws `conversationUnreadable`, with the agent it is of.
     func prepare(
-        sources: [ConversationSource], branch: String?, files: [HandoffFile], until deadline: GitCommand.Deadline,
+        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], until deadline: GitCommand.Deadline,
         stop: GitCommand.Stop
     ) throws(AgentFailure) -> HandoffPackage
 }

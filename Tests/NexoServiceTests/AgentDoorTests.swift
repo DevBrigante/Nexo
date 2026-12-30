@@ -8,7 +8,7 @@ import Testing
 /// Writes a text of two pages, in the place of the real reading. Each one says which writing it came from.
 private final class Writer: HandoffWriting {
     struct Call: Sendable {
-        let sources: [ConversationSource], branch: String?, files: [HandoffFile]
+        let sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile]
     }
 
     private let state = Mutex<(calls: [Call], package: Result<HandoffPackage, AgentFailure>?)>(([], nil))
@@ -22,11 +22,11 @@ private final class Writer: HandoffWriting {
     func answer(_ package: Result<HandoffPackage, AgentFailure>?) { state.withLock { $0.package = package } }
 
     func prepare(
-        sources: [ConversationSource], branch: String?, files: [HandoffFile], until deadline: GitCommand.Deadline,
+        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], until deadline: GitCommand.Deadline,
         stop: GitCommand.Stop
     ) throws(AgentFailure) -> HandoffPackage {
         let (count, package) = state.withLock { state in
-            state.calls.append(Call(sources: sources, branch: branch, files: files))
+            state.calls.append(Call(sources: sources, head: head, files: files))
             return (state.calls.count, state.package)
         }
         time.withLock { $0 = (deadline.remaining(), stop) }
@@ -51,10 +51,13 @@ private final class Facts: Sendable {
     /// Who the next requests come from. `nil` is a program that is not recognized.
     let caller = Mutex<AgentCaller?>(nil)
     let peer = Mutex<ProcessToken?>(ProcessToken(pid: 4242, version: 1))
-    let files = Mutex<Result<(files: [HandoffFile], isWhole: Bool), AgentFailure>>(
-        .success(([HandoffFile(path: "novo.txt", isCommitted: false)], true))
+    let changes = Mutex<Result<FolderChanges, AgentFailure>>(
+        .success(FolderChanges(head: .branch("feat/one"), files: [HandoffFile(path: "novo.txt", isCommitted: false)]))
     )
     let isGone = Mutex(false)
+    /// Happens while the conversations are looked for, and while Git is asked.
+    let duringSearch = Mutex<(@Sendable () -> Void)?>(nil)
+    let duringGit = Mutex<(@Sendable () -> Void)?>(nil)
 }
 
 /// A service with one terminal, where Claude Code was before and Codex is now. The system, the disk and Git are of the test.
@@ -86,12 +89,16 @@ private final class House: Sendable {
             peer: { _ in facts.peer.withLock { $0 } },
             caller: { _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
             conversations: { conversations in
+                facts.duringSearch.withLock { $0 }?()
                 if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }
                 return .success(conversations.map {
                     ConversationSource(agent: $0.agent, id: $0.id, content: .file(URL(filePath: "/a")), began: $0.began)
                 })
             },
-            files: { _, _, _, _ in facts.files.withLock { $0 } }
+            files: { _, _, _, _ in
+                facts.duringGit.withLock { $0 }?()
+                return facts.changes.withLock { $0 }
+            }
         )
         door = AgentDoor(core: core, writer: hasWriter ? writer : nil, limits: limits, sources: sources)
     }
@@ -177,6 +184,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let calls = house.writer.calls
         #expect(calls.count == 1 && calls[0].sources.map(\.id) == [House.conversation])
         #expect(calls[0].files.map(\.path) == ["novo.txt"])
+        #expect(calls[0].head == .branch("feat/one") && question.head == .branch("feat/one"))
         // Answered already.
         #expect(try await !client.answer(question, allow: true))
     }
@@ -424,24 +432,99 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         house.facts.isGone.withLock { $0 = true }
         #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
         house.facts.isGone.withLock { $0 = false }
-        house.facts.files.withLock { $0 = .failure(AgentFailure(.filesUnreadable)) }
-        #expect(try await house.ask() == .refused(.filesUnreadable))
+        house.facts.changes.withLock { $0 = .failure(AgentFailure(.filesUnreadable)) }
+        for _ in 0..<2 { #expect(try await house.ask() == .refused(.filesUnreadable)) }
         #expect(house.writer.count == 0)
-        house.facts.files.withLock { $0 = .success(([], true)) }
+        house.facts.changes.withLock { $0 = .success(FolderChanges()) }
         house.writer.answer(.failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)))
         #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
         #expect(await inbox.questions.isEmpty)
-        // The same thing twice, from the same agent. The files are not about a conversation.
+        // Each thing twice, from the same agent.
+        #expect(await inbox.refusals == [HandoffRefusal.Reason.unreadable, .notGathered].map {
+            HandoffRefusal(terminal: house.terminal, from: [.claudeCode], to: .codex, reason: $0)
+        })
+    }
+
+    /// Whatever takes too long, the person hears the same.
+    @Test(arguments: ["search", "git", "writing"])
+    func `a text that is not ready in time is told to the person and to the agent`(slow: String) async throws {
+        var limits = AgentDoor.Limits()
+        limits.search = slow == "search" ? .milliseconds(200) : .seconds(60)
+        limits.writing = slow == "search" ? .seconds(60) : .milliseconds(200)
+        let house = House(limits: limits)
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        // Only the end of the test lets it go on.
+        let end = DispatchSemaphore(value: 0)
+        defer { end.signal() }
+        let wait: @Sendable () -> Void = { end.wait() }
+        switch slow {
+        case "search": house.facts.duringSearch.withLock { $0 = wait }
+        case "git": house.facts.duringGit.withLock { $0 = wait }
+        default: house.writer.meanwhile.withLock { $0 = wait }
+        }
+        #expect(try await house.ask() == .refused(.notGathered))
+        #expect(await waitUntil { await !inbox.refusals.isEmpty })
         #expect(await inbox.refusals == [
-            HandoffRefusal(terminal: house.terminal, from: .claudeCode, to: .codex, reason: .unreadable),
+            HandoffRefusal(terminal: house.terminal, from: [.claudeCode], to: .codex, reason: .notGathered),
         ])
+        #expect(await inbox.questions.isEmpty)
+    }
+
+    @Test func `an agent that leaves while the text is put together is not something the person hears of`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffs.requests = .max
+        let house = House(timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let hasStarted = Mutex(false), end = DispatchSemaphore(value: 0)
+        house.facts.duringGit.withLock {
+            $0 = {
+                hasStarted.withLock { $0 = true }
+                end.wait()
+            }
+        }
+        let channel = try house.connect()
+        channel.send(try AgentMessage.encode(.previousContext(cursor: nil)))
+        try #require(await waitUntil { hasStarted.withLock { $0 } })
+        channel.close()
+        house.facts.duringGit.withLock { $0 = nil }
+        defer { end.signal() }
+        // Its place is free once the service is done with it.
+        async let answer = {
+            while true {
+                let answer = try await house.ask()
+                guard answer == .refused(.alreadyAsking) else { return answer }
+                await Task.yield()
+            }
+        }()
+        let question = try await house.question(inbox)
+        #expect(try await client.answer(question, allow: false))
+        #expect(try await answer == .refused(.denied))
+        #expect(await inbox.refusals.isEmpty)
+    }
+
+    /// The window never reads it by itself: the branch may be another one by then.
+    @Test func `the question says where the folder is as the text does`() async throws {
+        for head in [HandoffHead.commit("4c1e9ab"), nil] {
+            let house = House()
+            let (client, inbox) = try await house.open()
+            try await house.switchAgents(inbox)
+            house.facts.changes.withLock { $0 = .success(FolderChanges(head: head)) }
+            async let answer = house.ask()
+            let question = try await house.question(inbox)
+            house.facts.changes.withLock { $0 = .success(FolderChanges(head: .branch("another"))) }
+            #expect(question.head == head && house.writer.calls.map(\.head) == [head])
+            #expect(try await client.answer(question, allow: true))
+            #expect(try await answer == first())
+        }
     }
 
     @Test func `an agent that insists does not make the person hear the same again, and the next one does`() async throws {
         let house = House(conversation: .doubtful)
         let (client, inbox) = try await house.open()
         try await house.switchAgents(inbox)
-        let refusal = HandoffRefusal(terminal: house.terminal, from: .claudeCode, to: .codex, reason: .unknown)
+        let refusal = HandoffRefusal(terminal: house.terminal, from: [.claudeCode], to: .codex, reason: .unknown)
         for _ in 0..<3 { #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode)) }
         // Whatever was told is ahead of this answer.
         _ = try await client.request(.list, as: Session.self)
@@ -469,7 +552,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
                 isReleased.withLock { $0 = true }
             }
         }
-        #expect(try await house.ask() == .refused(.unavailable))
+        #expect(try await house.ask() == .refused(.notGathered))
         #expect(await waitUntil { isReleased.withLock { $0 } })
         let remaining = try #require(writer.time.withLock { $0?.remaining })
         #expect(remaining > 0 && remaining <= 0.2)
@@ -482,7 +565,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
             try await house.switchAgents(inbox)
             // The beginning of the conversation, or the names of some files.
             house.writer.answer(.success(Writer.pages(1, leftOutBeginning: isBeginning)))
-            house.facts.files.withLock { $0 = .success(([], isBeginning)) }
+            house.facts.changes.withLock { $0 = .success(FolderChanges(isWhole: isBeginning)) }
             async let answer = house.ask()
             let question = try await house.question(inbox)
             #expect(question.leftOutBeginning == isBeginning)

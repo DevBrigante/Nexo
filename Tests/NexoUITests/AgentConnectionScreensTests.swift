@@ -233,7 +233,7 @@ struct AgentConnectionScreensTests {
             return model.entries.first { $0.agent == agent }?.lastRefusal?.panelNote
         }
 
-        let toClaude = HandoffRefusal(terminal: TerminalID(), from: .codex, to: .claudeCode, reason: .unknown)
+        let toClaude = HandoffRefusal(terminal: TerminalID(), from: [.codex], to: .claudeCode, reason: .unknown)
         let date = try #require(Calendar.current.date(bySettingHour: 14, minute: 42, second: 0, of: .now))
         scene.controller.agentConnection.record(toClaude, at: date)
         #expect(scene.controller.openAgentConnectionPanel())
@@ -242,7 +242,7 @@ struct AgentConnectionScreensTests {
         #expect(note(.antigravity) == nil)
 
         // As the service tells it, with the panel open.
-        let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: .claudeCode, to: .antigravity, reason: .unreadable)
+        let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .unreadable)
         scene.controller.connection.onHandoffRefused?(toAntigravity)
         #expect(note(.antigravity)?.hasSuffix(", nada foi enviado: não deu para ler a conversa.") == true)
     }
