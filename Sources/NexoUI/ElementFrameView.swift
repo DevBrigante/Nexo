@@ -81,8 +81,8 @@ class ElementFrameView: NSView {
     /// How the frame is painted now. The subclass draws it, and draws again after `lookChanged`.
     var look: Surface {
         var look = Surface.of(isLit ? .focusedFrame : .frame, tokens.theme, options: .current)
-        // Only the one in use has more than one color in its edge.
-        if !isLit || isFar, !DisplayOptions.increasesContrast {
+        // Too small for more than one color.
+        if isFar || DisplayOptions.reducesTransparency, !DisplayOptions.increasesContrast {
             let color = AlphaColor(color: Surface.solidEdge(ofFrameInFocus: isLit, tokens.theme), alpha: 1)
             look.edge = Surface.Edge(gradient: SurfaceGradient(180, [(color, 0), (color, 1)]), width: Metrics.border)
         }

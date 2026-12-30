@@ -2037,7 +2037,7 @@ struct WorktreeFormTests {
         try await scene.ask(for: "feat/a")
         try #require(await waitUntil { scene.preparing != nil })
         let frame = scene.canvas.shown(try #require(scene.preparing).areaFrame)
-        try #require(scene.canvas.bounds.contains(frame))
+        try #require(scene.canvas.desk.contains(frame))
         scene.drawArea(frame.insetBy(dx: 60, dy: 60))
         try await scene.settle()
         #expect(scene.canvas.preview == nil && scene.canvas.frameViews.isEmpty && scene.service.shells.isEmpty)

@@ -9,7 +9,7 @@ final class LoadingView: NSView {
     let progressBar: ProgressBarView
     let subtitle: TextLabel
     private var activity: NSHostingView<IndeterminateBar>?
-    private var tokens: Tokens
+    private var theme: Theme
 
     static func savingUpdate(theme: Theme) -> LoadingView {
         let view = LoadingView(project: "", progress: 0, theme: theme)
@@ -29,7 +29,7 @@ final class LoadingView: NSView {
 
     init(project: String, progress: Double, theme: Theme) {
         let tokens = Tokens.of(theme), text = "Reabrindo \(CleanName.clean(project))"
-        self.tokens = tokens
+        self.theme = theme
         title = TextLabel(text, font: Fonts.loadingTitle, color: tokens.text.ns, centered: true)
         progressBar = ProgressBarView(label: text, progress: progress, theme: theme)
         subtitle = TextLabel("Carregando posições…", font: Fonts.secondaryText, color: tokens.secondary.ns, centered: true)
@@ -43,7 +43,8 @@ final class LoadingView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
+        self.theme = theme
+        let tokens = Tokens.of(theme)
         title.color = tokens.text.ns
         progressBar.apply(theme)
         activity?.rootView = IndeterminateBar(tokens: tokens, maxWidth: Metrics.Loading.barWidth)
@@ -52,7 +53,6 @@ final class LoadingView: NSView {
     }
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {}
     override func keyDown(with event: NSEvent) {}
@@ -74,8 +74,9 @@ final class LoadingView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        tokens.canvas.ns.setFill()
-        dirtyRect.fill()
+        // The desk again, over what is on it.
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        Surface.of(.well, theme, options: .current).draw(in: bounds, radius: Metrics.Desk.radius, context: context)
     }
 }
 

@@ -374,15 +374,13 @@ final class WorktreePanelHostView: NSView {
         model.theme = theme
     }
 
-    /// Above the bar of the worktrees, growing with its rows up to the free space. `end` is where something else starts.
+    /// Below the bar of the worktrees, growing with its rows up to the free space. `end` is where something else starts.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.WorktreePanel
-        typealias B = Metrics.WorktreeBar
-        let shape = model.shape
-        let bottom = min(area.height - B.margin - B.size.height - shape.barGap, end ?? area.height)
-        let width = min(shape.width, max(0, area.width - shape.x * 2))
+        let bottom = min(area.height - P.bottomMargin, end ?? area.height)
+        let width = min(model.shape.width, max(0, area.width - P.margin * 2))
         let height = min(model.desiredHeight, max(0, bottom - P.topMargin))
-        return CGRect(x: shape.x, y: bottom - height, width: width, height: height)
+        return CGRect(x: area.width - P.margin - width, y: P.topMargin, width: width, height: height)
     }
 
     func place(in area: CGRect, endingBefore end: CGFloat) {

@@ -34,11 +34,9 @@ class SidePanelHostView: NSView {
     /// `(670, 70, 430, 636)` at `1120 × 780` and `(190, 62, 430, 352)` at `640 × 480`.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.AgentPanel
-        typealias Z = Metrics.ZoomControls
         let isCompact = area.height < P.narrowWindowHeight
         let top = isCompact ? P.narrowTop : P.regularTop
-        let bottomGap = isCompact ? P.narrowBottomGap : P.regularBottomGap
-        let defaultBottom = area.height - Z.margin - Z.size.height - bottomGap
+        let defaultBottom = area.height - (isCompact ? P.narrowBottomGap : P.regularBottomGap)
         let bottom = min(defaultBottom, end ?? area.height)
         let width = min(P.width, max(0, area.width - P.rightMargin * 2))
         let height = min(P.maxHeight, max(0, bottom - top))

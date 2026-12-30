@@ -462,7 +462,7 @@ struct HandoffScreenTests {
     @Test func `an agent of another terminal waits in a notice, which goes to it`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
-        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let a = try await scene.open(at: 100, 83), b = try await scene.open(at: 500, 383)
         try #require(b.isFocused)
         // Out of sight, and of the reach of the keyboard.
         scene.scroll(-3000, 0)
@@ -488,7 +488,7 @@ struct HandoffScreenTests {
     @Test func `the terminal in use counts when the canvas is free, and not when the agent asked`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
-        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let a = try await scene.open(at: 100, 83), b = try await scene.open(at: 500, 383)
         // Halfway through a drawing, which a question would cancel.
         scene.pickTool()
         try #require(scene.canvas.isToolActive)
@@ -552,7 +552,7 @@ struct HandoffScreenTests {
     func `the question leaves with who asked it, and the next one waits for the person`(isClosed: Bool) async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
-        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let a = try await scene.open(at: 100, 83), b = try await scene.open(at: 500, 383)
         let first = question(b.id), second = question(a.id, from: [.codex], to: .claudeCode)
         try await ask(first, scene)
         try await ask(second, scene)
@@ -642,7 +642,7 @@ struct HandoffScreenTests {
     func `a question that was asked for only comes later if the person did nothing else`(meanwhile: Meanwhile) async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
-        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383), question = question(a.id)
+        let a = try await scene.open(at: 100, 83), b = try await scene.open(at: 500, 383), question = question(a.id)
         try #require(b.isFocused)
         try await ask(question, scene)
         _ = try await scene.notice(waiting)
@@ -652,7 +652,7 @@ struct HandoffScreenTests {
         switch meanwhile {
         case .nothing: break
         case .key: scene.key("x")
-        case .click: scene.click(at: CGPoint(x: 60, y: 700))
+        case .click: scene.click(at: Scene.empty)
         case .command: scene.window.zoomCanvasIn(nil)
         case .project:
             await scene.controller.enter(other.id)
@@ -695,7 +695,7 @@ struct HandoffScreenTests {
     @Test func `what the person asked to see comes before the others`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
-        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let a = try await scene.open(at: 100, 83), b = try await scene.open(at: 500, 383)
         try #require(b.isFocused)
         scene.canvas.show(loading: LoadingView(project: "app", progress: 0.5, theme: .light))
         let first = question(b.id, from: [.codex], to: .claudeCode), wanted = question(a.id)

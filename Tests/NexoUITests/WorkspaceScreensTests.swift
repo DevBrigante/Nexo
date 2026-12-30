@@ -118,7 +118,7 @@ struct WorkspaceScreensTests {
         await scene.controller.start()
 
         #expect(scene.canvas.welcomeView?.model.mode == .firstLaunch)
-        #expect(scene.canvas.workspaceBar.isHidden && scene.canvas.toolbar.isHidden && scene.canvas.zoomControls.isHidden)
+        #expect(scene.canvas.workspaceBar.isHidden && scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden)
         #expect(scene.canvas.emptyCanvasView.isHidden)
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
@@ -135,7 +135,7 @@ struct WorkspaceScreensTests {
         scene.picker.answers = [appFolder]
         await scene.controller.chooseFolder()
         #expect(scene.canvas.welcomeView == nil)
-        #expect(!scene.canvas.workspaceBar.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.zoomControls.isHidden)
+        #expect(!scene.canvas.workspaceBar.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
         #expect(scene.canvas.workspaceBar.name.text == "app-pedidos")
         #expect(!scene.canvas.emptyCanvasView.isHidden)
         #expect(scene.canvas.emptyCanvasView.title.text == "app-pedidos")
@@ -343,7 +343,7 @@ struct WorkspaceScreensTests {
         let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
         let scene = makeScene(projects: [a, b], openingDelay: .milliseconds(60))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         disk.hold(b.folder)
         let entering = Task { await scene.controller.enter(b.id) }
         try #require(await waitUntil { scene.canvas.openingView != nil })
@@ -430,7 +430,7 @@ struct WorkspaceScreensTests {
         let scene = makeScene(projects: [a, b, c], openingDelay: .seconds(60))
         await scene.controller.start()
         scene.pickTool()
-        try #require(scene.canvas.toolbar.terminalButton.isActive)
+        try #require(scene.canvas.createButton.isOpen)
         scene.mouse(.leftMouseDown, 290, 283)
         scene.mouse(.leftMouseDragged, 830, 625)
 
@@ -440,7 +440,7 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.openingView == nil && scene.controller.document.id == a.id)
         scene.mouse(.leftMouseUp, 830, 625)
         scene.pickTool()
-        #expect(!scene.canvas.toolbar.terminalButton.isActive)
+        #expect(!scene.canvas.createButton.isOpen)
 
         switch result {
         case .superseded:
@@ -450,7 +450,7 @@ struct WorkspaceScreensTests {
             disk.release(b.folder)
             await first.value
             scene.pickTool()
-            #expect(!scene.canvas.toolbar.terminalButton.isActive)
+            #expect(!scene.canvas.createButton.isOpen)
             disk.release(c.folder)
             await last.value
         case .cancelled:
@@ -477,7 +477,7 @@ struct WorkspaceScreensTests {
         let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))
         let scene = makeScene(projects: [a, b], openingDelay: .milliseconds(60))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         disk.hold(b.folder)
         let entering = Task { await scene.controller.enter(b.id) }
         try #require(await waitUntil { scene.canvas.openingView != nil })
@@ -1151,10 +1151,10 @@ struct WorkspaceScreensTests {
         scene.service.shells[1].inForeground = .program(name: "sleep", agent: nil)
         scene.service.shells[1].emit("tick")
 
-        // In 640×480 the workspace bar does not overlap the toolbar, and the free title-bar strip still moves the window.
+        // In 640×480 the workspace bar does not overlap the branch, and what is free of the header still moves the window.
         scene.window.layoutIfNeeded()
-        #expect(scene.canvas.workspaceBar.frame.maxX < scene.canvas.toolbar.frame.minX)
-        #expect(scene.canvas.isTitleBar(CGPoint(x: scene.canvas.toolbar.frame.maxX + 40, y: 20)))
+        #expect(scene.canvas.workspaceBar.frame.maxX < scene.canvas.worktreeBar.frame.minX)
+        #expect(scene.canvas.isTitleBar(CGPoint(x: scene.canvas.bounds.midX, y: 4)))
 
         // Blue dot on workspace bar with required accessibility label. That the service tells it within 3 seconds is in
         // `ServiceCoreTests`.
@@ -1269,7 +1269,7 @@ struct WorkspaceScreensTests {
         let slow = try disk.folder("lento")
         let scene = makeScene(projects: [app, moved], openingDelay: .milliseconds(20))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
 
         func openPanel() throws -> WorkspacePanelModel {
             scene.window.switchProject(nil)
@@ -1652,7 +1652,7 @@ struct WorkspaceScreensTests {
             }
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice), button = try #require(notice.button)
-            for other in [panel, scene.canvas.zoomControls] { #expect(!notice.frame.intersects(other.frame)) }
+            for other in [panel, scene.canvas.createButton] { #expect(!notice.frame.intersects(other.frame)) }
             #expect(scene.canvas.bounds.contains(notice.frame) && scene.canvas.bounds.contains(panel.frame))
             #expect(notice.text.naturalWidth <= notice.text.frame.width && reaches(button, scene, scene.center(button)))
             // At least one row shows whole.
@@ -1723,7 +1723,7 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100), screen = frameView.surface.screen, shell = scene.service.shells[0]
+        let frameView = try await scene.open(at: 100, 100), screen = frameView.surface.screen, shell = scene.service.shells[0]
         shell.emit("\u{1B}[?1003h\u{1B}[?1006hready")
         try #require(await waitUntil { frameView.text.contains("ready") })
         if cover == .panelOverEnlarged {
@@ -1771,7 +1771,7 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         let text = CGPoint(x: 200, y: 300)
         scene.window.sendEvent(scene.pointer(.mouseMoved, text))
         #expect(NSCursor.current == .iBeam)
@@ -1911,7 +1911,7 @@ struct WorkspaceScreensTests {
         let moved = makeProject(disk.base + "/site-pessoal")
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos")), moved])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         // With these keys on, a program also hears of the ones with Command.
         shell.emit("\u{1B}[>1uready")
         try #require(await waitUntil { frameView.text.contains("ready") })
@@ -1977,7 +1977,7 @@ struct WorkspaceScreensTests {
         let app = makeProject(try disk.folder("app-pedidos")), slow = try disk.folder("lento")
         let scene = makeScene(projects: [app], openingDelay: .milliseconds(20))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         shell.emit("ready")
         try #require(await waitUntil { frameView.text.contains("ready") })
         if enlarged {
@@ -2011,7 +2011,7 @@ struct WorkspaceScreensTests {
         let slow = try disk.folder("lento")
         let scene = makeScene(projects: [app, moved], openingDelay: .milliseconds(20))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         await scene.controller.enter(moved.id)
         disk.hold(slow)
         scene.picker.answers = [slow]
@@ -2031,7 +2031,7 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))], openingDelay: .milliseconds(20))
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         shell.inForeground = .program(name: "sleep", agent: nil)
         if questionFirst {
             scene.window.closeTerminal(nil)
@@ -2064,7 +2064,7 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         scene.click(at: CGPoint(x: 700, y: 700))
         scene.canvas.show(opening: openingCard())
         scene.canvas.show(opening: nil)
@@ -2086,7 +2086,7 @@ struct WorkspaceScreensTests {
         let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
         let scene = makeScene(projects: [a, b])
         await scene.controller.start()
-        let opened = try await scene.open(at: 60, 100), id = opened.id, pid = opened.state.pid, frame = opened.frame
+        let opened = try await scene.open(at: 100, 100), id = opened.id, pid = opened.state.pid, frame = opened.frame
         scene.click(opened.enlargeButton)
         try #require(await waitUntil { opened.columns == Scene.enlargedGrid.columns && opened.rows == Scene.enlargedGrid.rows })
 
@@ -2251,7 +2251,7 @@ struct WorkspaceScreensTests {
         let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
         let gone = makeProject(disk.base + "/sumiu"), first = makeScene(projects: [b, a, gone])
         await first.controller.start()
-        let point = inPanel ? CGPoint(x: 170, y: 240) : CGPoint(x: 560, y: 390)
+        let point = inPanel ? CGPoint(x: 230, y: 240) : CGPoint(x: 560, y: 390)
         let id = switch under {
         case .header: try await first.open(at: point.x - 110, point.y - 17).id
         case .grid: try await first.open(at: point.x + 10, point.y - 100).id
@@ -2598,14 +2598,14 @@ struct WorkspaceScreensTests {
         ))
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 545, width: 344, height: 159))
+        #expect(panel.frame == CGRect(x: 760, y: 62, width: 344, height: 159))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 590, width: 100, height: 20), image)
-        #expect(header.minY == 601 && header.height == 1)
+        let header = try place(of: tokens.frameBorder, in: CGRect(x: 844, y: 107, width: 100, height: 20), image)
+        #expect(header.minY == 118 && header.height == 1)
         // From the image of the design. With a larger or heavier letter each line would end farther to the right.
         for (name, line, left, top, right) in [
-            ("title", CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
-            ("text", CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
+            ("title", CGRect(x: 769, y: 127, width: 325, height: 33), 784, 141.5, 933.5),
+            ("text", CGRect(x: 769, y: 162, width: 325, height: 30), 783.5, 170.5, 1040.5),
         ] as [(String, CGRect, CGFloat, CGFloat, CGFloat)] {
             let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
             let found = "\(name): left \(text.minX) of \(left), top \(text.minY) of \(top), right \(text.maxX) of \(right)"
@@ -2616,7 +2616,7 @@ struct WorkspaceScreensTests {
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 245, width: 344, height: 159))
+        #expect(panel.frame == CGRect(x: 280, y: 62, width: 344, height: 159))
     }
 
     @Test(arguments: Theme.allCases)
@@ -2634,21 +2634,21 @@ struct WorkspaceScreensTests {
         panel.model.menuWorktree = Self.worktrees[2]
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 20, y: 333, width: 396, height: 376))
+        #expect(panel.frame == CGRect(x: 708, y: 62, width: 396, height: 376))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 407, 363, 57))
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 724, 136, 363, 57))
         // The menu of the second one is open.
-        let ends = ([471, 535, 626] as [CGFloat]).map { CGRect(x: 350, y: $0 + 4, width: 46, height: 49) }
-        #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 357, 484.5, 30, 30))
-        for y in [434, 498] as [CGFloat] {
-            let dots = try place(in: CGRect(x: 358, y: y - 4, width: 28, height: 11), image) { $0.isClose(tokens.secondary) }
-            #expect(isAt(dots, 364.5, y, 15, 3))
+        let ends = ([200, 264, 355] as [CGFloat]).map { CGRect(x: 1038, y: $0 + 4, width: 46, height: 49) }
+        #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 1045, 213.5, 30, 30))
+        for y in [163, 227] as [CGFloat] {
+            let dots = try place(in: CGRect(x: 1046, y: y - 4, width: 28, height: 11), image) { $0.isClose(tokens.secondary) }
+            #expect(isAt(dots, 1052.5, y, 15, 3))
         }
         // The main one has no menu, and the last row nothing at its end either.
         for end in ends.dropFirst() { #expect(find(in: end, image) { !$0.isClose(tokens.dialogBackground) } == nil) }
-        for (row, isActive) in [(407, true), (471, false), (535, false)] as [(CGFloat, Bool)] {
+        for (row, isActive) in [(136, true), (200, false), (264, false)] as [(CGFloat, Bool)] {
             // The icon, the title and nothing else of the row.
-            let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 270, height: 20)
+            let icon = CGRect(x: 732, y: row, width: 30, height: 50), title = CGRect(x: 768, y: row + 8, width: 270, height: 20)
             #expect((find(in: icon, image) { $0.isClose(tokens.blue) } != nil) == isActive)
             #expect((find(in: title, image) { $0.isClose(tokens.blue) } != nil) == isActive)
             #expect((find(in: title, image) { $0.isClose(tokens.text) } != nil) != isActive)
@@ -2812,13 +2812,13 @@ struct WorkspaceScreensTests {
         scene.canvas.workspaceBar.hasOtherRunning = true
         scene.window.layoutIfNeeded()
         let bar = scene.canvas.workspaceBar
-        #expect(bar.frame == CGRect(x: 88, y: 12, width: 172, height: 38))
+        #expect(bar.frame == CGRect(x: 88, y: 15, width: 172, height: 38))
         let shot = try scene.screenshot()
         #expect(shot.color(Int(bar.frame.minX) + 6, Int(bar.frame.minY) + 6).isClose(tokens.toolbarBackground))
         let dotRect = scene.canvas.convert(bar.runningDot.bounds, from: bar.runningDot)
         #expect(shot.has(tokens.blue, in: dotRect))
         // The arrow starts at 230.
-        #expect(dotRect == CGRect(x: 220, y: 28, width: 6, height: 6))
+        #expect(dotRect == CGRect(x: 220, y: 31, width: 6, height: 6))
 
         // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))

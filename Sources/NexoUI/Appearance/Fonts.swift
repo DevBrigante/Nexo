@@ -15,6 +15,7 @@ enum Fonts {
     static var pieceTitle: NSFont { inter(16, weight: 600) }
     static var body: NSFont { inter(15, weight: 400) }
     /// Of a button with a color of its own, of the others and of the rows of a menu, and of the small ones.
+    static var menuCreate: NSFont { inter(16, weight: 500) }
     static var strongControl: NSFont { inter(15, weight: 600) }
     static var control: NSFont { inter(15, weight: 500) }
     static var smallControl: NSFont { inter(14, weight: 600) }
@@ -65,7 +66,7 @@ enum Fonts {
     static var selectionCount: NSFont { inter(13, weight: 600) }
     static var selectionAction: NSFont { inter(13, weight: 400) }
     static var lassoCount: NSFont { inter(13, weight: 400) }
-    static var zoom: NSFont { inter(13, weight: 600) }
+    static var zoom: NSFont { inter(15, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 400) }
     static var workspaceBar: NSFont { inter(13, weight: 600) }
@@ -82,8 +83,7 @@ enum Fonts {
     static var searchField: NSFont { inter(15, weight: 400) }
     static var searchSectionTitle: NSFont { inter(15, weight: 600) }
     static var searchHint: NSFont { inter(13, weight: 400) }
-    static var mapPanelTitle: NSFont { inter(18, weight: 400) }
-    static var mapBranch: NSFont { inter(14, weight: 600) }
+    static var mapBranch: NSFont { inter(15, weight: 500) }
     static var worktreeTitle: NSFont { inter(14, weight: 400) }
     /// Of "Neste workspace", in the panel of the projects.
     static var worktreesHeader: NSFont { inter(13, weight: 400) }

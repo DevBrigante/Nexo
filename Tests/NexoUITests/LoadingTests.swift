@@ -66,7 +66,7 @@ struct LoadingTests {
         let scene = Scene()
         await scene.controller.start()
         for index in 0..<count {
-            let frameView = try await scene.open(at: 40 + CGFloat(index) * 300, 120)
+            let frameView = try await scene.open(at: 100 + CGFloat(index) * 300, 120)
             scene.service.shells[index].emit("terminal-\(index)")
             try #require(await waitUntil { frameView.text.contains("terminal-\(index)") })
         }
@@ -174,7 +174,7 @@ struct LoadingTests {
         ) {
             try await gate.connect(to: first.service)
         }
-        reopened.mouse(.leftMouseDown, 20, 700)
+        reopened.mouse(.leftMouseDown, 110, 700)
         reopened.mouse(.leftMouseDragged, 300, 500)
         #expect(reopened.canvas.arrange.overlay.lasso != nil)
         let start = Task { await reopened.controller.start() }
@@ -291,16 +291,17 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
 
         // `TextPositionTests` checks the texts.
-        #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
+        #expect(loading.progressBar.frame == CGRect(x: 343, y: 347, width: 322, height: 4))
         #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
 
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
-        #expect(image.color(10, 410).isClose(tokens.canvas))
-        // The loading screen hides the toolbar behind it, as in restoreLoading.
-        #expect(image.color(550, 15).isClose(tokens.canvas))
-        #expect(image.color(450, 393).isClose(tokens.blue))
-        #expect(image.color(710, 393).isClose(tokens.progressTrack))
+        #expect(Surface.of(.well, theme).paints(image.color(150, 420)))
+        // It covers the desk up to its round corners, and nothing around it.
+        #expect(loading.frame == scene.canvas.desk)
+        #expect(Surface.of(.window, theme).paints(image.color(98, 74)))
+        #expect(image.color(500, 420).isClose(tokens.blue))
+        #expect(image.color(755, 420).isClose(tokens.progressTrack))
 
         // VoiceOver sees only the loading view and its progress indicator, nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -325,7 +326,7 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
         #expect(long.title.naturalWidth > long.title.frame.width)
         #expect(long.title.frame == loading.title.frame)
-        #expect(try scene.screenshot().has(tokens.text, in: long.title.frame))
+        #expect(try scene.screenshot().has(tokens.text, in: scene.canvas.convert(long.title.frame, from: long)))
         #expect(long.title.accessibilityValue() as? String == "Reabrindo \(name)")
     }
 }
@@ -515,8 +516,8 @@ struct ScreenPolishTests {
             #expect(await waitUntil { reopened.canvas.theme == theme })
             let image = try reopened.screenshot(frameView.surface)
             let palette = TerminalPalette.of(theme)
-            #expect(image.has(palette.ansi[8], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
-            #expect(!image.has(palette.ansi[2], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
+            #expect(image.has(palette.ansi[8], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
+            #expect(!image.has(palette.ansi[2], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
         }
     }
 
@@ -550,7 +551,7 @@ struct ScreenPolishTests {
         let first = Scene(connect: service.connect)
         first.window.appearance = appearance
         await first.controller.start()
-        first.drawArea(CGRect(x: 56, y: 112, width: 492, height: 360))
+        first.drawArea(CGRect(x: 100, y: 112, width: 460, height: 360))
         try #require(await waitUntil { first.canvas.frameViews.count == 1 })
         first.drawArea(CGRect(x: 590, y: 112, width: 474, height: 340))
         try #require(await waitUntil { first.canvas.frameViews.count == 2 })

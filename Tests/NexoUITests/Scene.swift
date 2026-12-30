@@ -553,7 +553,7 @@ final class Scene {
     /// Each step of `scroll` and each `pinch` is a gesture of its own.
     private var time: TimeInterval = 0
 
-    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = CGPoint(x: 50, y: 700)) {
+    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = Scene.empty) {
         time += 1
         canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point, time: time))
     }
@@ -650,12 +650,20 @@ final class Scene {
 
     func esc() { key("\u{1B}", code: 53) }
 
-    static let icon = CGPoint(x: 560, y: 31)
+    /// The button that creates.
+    static let icon = CGPoint(x: 48, y: 108)
+    /// Of the desk, below where the terminals of the tests are.
+    nonisolated static let empty = CGPoint(x: 110, y: 750)
 
-    /// Clicks the icon, which turns the tool on or off.
+    /// Turns the tool on, in the menu of the button that creates, or off, with the button alone.
     func pickTool() {
-        mouse(.leftMouseDown, Self.icon.x, Self.icon.y)
-        mouse(.leftMouseUp, Self.icon.x, Self.icon.y)
+        click(at: Self.icon)
+        if let terminal = canvas.createMenu?.item(.terminal) { click(terminal) }
+    }
+
+    /// The card of the map, which has the zoom.
+    func openMap() {
+        if canvas.mapPanel == nil { click(canvas.toolbar.mapButton) }
     }
 
     /// Draws from the top left corner to the opposite one.
@@ -667,7 +675,7 @@ final class Scene {
     }
 
     /// Of a terminal that `open` made, and of any one that takes the whole window of the tests.
-    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 124, rows: 29)
+    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 117, rows: 29)
 
     /// Opens a terminal with its top left corner here.
     @discardableResult

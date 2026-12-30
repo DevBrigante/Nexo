@@ -121,7 +121,7 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
 
         // Open a terminal on main and another inside feat/filtros (to the right of main).
-        let mainTerm = try await scene.open(at: 80, 100)
+        let mainTerm = try await scene.open(at: 100, 100)
         scene.project.choose(worktrees[1])
         try #require(scene.project.activeAreaFolder == "/wt/filtros")
         let filtrosArea = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
@@ -137,10 +137,10 @@ struct SearchAndMapTests {
         scene.project.choose(worktrees[0])
         scene.scroll(1200, 0)
         try #require(mainTerm.isFocused && scene.project.activeAreaFolder == nil)
-        try #require(!scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.bounds.size))
+        try #require(!scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.desk))
         let cameraBeforeSearch = scene.canvas.camera
 
-        // Click the top-right magnifying glass button to open search.
+        // Click the magnifying glass in the rail to open search.
         scene.click(scene.canvas.searchButton)
         let panel = try #require(scene.canvas.searchPanel)
         #expect(panel.model.headerTitle == "Buscar em tmp")
@@ -169,7 +169,7 @@ struct SearchAndMapTests {
         #expect(filtrosTerm.isFocused)
         #expect(scene.project.activeAreaFolder == "/wt/filtros")
         #expect(scene.canvas.camera != cameraBeforeSearch)
-        #expect(scene.canvas.bounds.contains(scene.shownFrame(filtrosTerm)))
+        #expect(scene.canvas.desk.contains(scene.shownFrame(filtrosTerm)))
 
         // Searching a worktree that is not on canvas yet creates and focuses its area on Return.
         scene.click(scene.canvas.searchButton)
@@ -286,7 +286,7 @@ struct SearchAndMapTests {
         // Enlarged terminal hides search button and zoom controls (with map button) and blocks opening both panels.
         scene.click(terminal.enlargeButton)
         try #require(scene.canvas.enlarged === terminal)
-        #expect(scene.canvas.searchButton.isHidden && scene.canvas.zoomControls.isHidden)
+        #expect(scene.canvas.searchButton.isHidden && scene.canvas.toolbar.isHidden)
         #expect(!scene.controller.openSearchPanel())
         #expect(!scene.controller.openMapPanel())
         scene.click(scene.canvas.exitButton)
@@ -331,7 +331,7 @@ struct SearchAndMapTests {
         await scene.controller.start()
         try await scene.settleWorktrees()
 
-        let tMain = try await scene.open(at: 80, 100)
+        let tMain = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let filtrosArea = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let filtrosShown = scene.canvas.shown(filtrosArea.frame)
@@ -340,8 +340,8 @@ struct SearchAndMapTests {
         )
         let beforePositions = Dictionary(uniqueKeysWithValues: scene.controller.document.nodes.map { ($0.id, $0.frame) })
 
-        // Open map from the map icon in the zoom bar.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        // Open map from the map icon in the rail.
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.branches.map(\.title) == ["feat/filtros", "fix/timeout", "main"])
         #expect(map.model.branches.first { $0.isActive }?.title == "feat/filtros")
@@ -355,12 +355,12 @@ struct SearchAndMapTests {
         #expect(scene.canvas.camera == camBeforeEsc && tFiltros.isFocused)
 
         // X (onClose) closes map preserving camera.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel).model.onClose()
         #expect(scene.canvas.mapPanel == nil && scene.canvas.camera == camBeforeEsc)
 
         // Selecting main via arrows + Return jumps to main without moving any terminal.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map2 = try #require(scene.canvas.mapPanel)
         scene.downArrow() // fix/timeout
         scene.downArrow() // main
@@ -376,15 +376,15 @@ struct SearchAndMapTests {
     @Test func `map updates live while open when moving, creating and closing terminals`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let first = try await scene.open(in: CGRect(x: 80, y: 120, width: 300, height: 200))
+        let first = try await scene.open(in: CGRect(x: 100, y: 120, width: 300, height: 200))
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.terminals.count == 1)
         let initialFrame = try #require(map.model.terminals.first).frame
 
         // Create a second terminal on the left side while map stays open on the bottom right.
-        let second = try await scene.open(in: CGRect(x: 80, y: 420, width: 300, height: 200))
+        let second = try await scene.open(in: CGRect(x: 100, y: 420, width: 300, height: 200))
         #expect(scene.canvas.mapPanel != nil)
         #expect(map.model.terminals.count == 2)
 
@@ -417,13 +417,13 @@ struct SearchAndMapTests {
         await emptyScene.controller.start()
         try await emptyScene.settleWorktrees()
 
-        emptyScene.click(emptyScene.canvas.zoomControls.mapButton)
+        emptyScene.click(emptyScene.canvas.toolbar.mapButton)
         let emptyMap = try #require(emptyScene.canvas.mapPanel)
         emptyScene.window.layoutIfNeeded()
         #expect(emptyMap.model.branchContent == .noRepository)
         #expect(emptyMap.model.areas.isEmpty && emptyMap.model.terminals.isEmpty)
         #expect(emptyScene.canvas.bounds.contains(emptyMap.frame))
-        #expect(emptyMap.frame.maxY < emptyScene.canvas.zoomControls.frame.minY)
+        #expect(emptyMap.frame.contains(emptyScene.canvas.zoomControls.frame))
 
         emptyScene.click(emptyScene.canvas.searchButton)
         let emptySearch = try #require(emptyScene.canvas.searchPanel)
@@ -454,17 +454,17 @@ struct SearchAndMapTests {
         reopened.window.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
         try await reopened.settleWorktrees()
 
-        reopened.click(reopened.canvas.zoomControls.mapButton)
+        reopened.click(reopened.canvas.toolbar.mapButton)
         let manyMap = try #require(reopened.canvas.mapPanel)
         reopened.window.layoutIfNeeded()
         #expect(manyMap.model.branches.count == 26)
         #expect(reopened.canvas.bounds.contains(manyMap.frame))
-        #expect(manyMap.frame.minY >= Metrics.MapPanel.topMargin)
-        let minimapLayout = manyMap.model.layout(in: CGSize(width: 331, height: Metrics.MapPanel.mapHeight))
+        #expect(manyMap.frame.minY >= Metrics.Map.topMargin)
+        let minimapLayout = manyMap.model.layout(in: Metrics.Map.mini)
         #expect(minimapLayout.areas.count == 2)
         for area in minimapLayout.areas {
-            #expect(area.frame.width >= Metrics.MapPanel.mapMinArea.width)
-            #expect(area.frame.height >= Metrics.MapPanel.mapMinArea.height)
+            #expect(area.frame.width >= Metrics.Map.minArea.width)
+            #expect(area.frame.height >= Metrics.Map.minArea.height)
         }
     }
 
@@ -477,10 +477,10 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let terminal = try await scene.open(in: CGRect(x: 80, y: 100, width: 420, height: 260))
+        let terminal = try await scene.open(in: CGRect(x: 100, y: 100, width: 420, height: 260))
 
         // Opening the map gives the canvas the keyboard so arrows move its highlight.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.upArrow()
         #expect(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
@@ -499,7 +499,7 @@ struct SearchAndMapTests {
         try #require(await waitUntil { scene.service.shells[0].typed == "\u{1B}[B\r\u{1B}" })
 
         // Closing via the map button dismisses the map while preserving terminal focus.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         #expect(scene.canvas.mapPanel == nil && terminal.isFocused)
     }
 
@@ -512,9 +512,9 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let first = try await scene.open(in: CGRect(x: 80, y: 120, width: 300, height: 200))
+        let first = try await scene.open(in: CGRect(x: 100, y: 120, width: 300, height: 200))
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.selectedID == nil)
 
@@ -553,7 +553,7 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let mainTerm = try await scene.open(at: 80, 100)
+        let mainTerm = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let shown = scene.canvas.shown(area.frame)
@@ -609,7 +609,7 @@ struct SearchAndMapTests {
         #expect(worktreeResults.map(\.target) == [.worktree(CanvasController.worktreeKey(newWt)), .area(preserved.id)])
         scene.esc()
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         let branchIDs = map.model.branches.map(\.id)
         #expect(branchIDs.contains(CanvasController.worktreeKey(newWt)))
@@ -630,7 +630,7 @@ struct SearchAndMapTests {
 
         // A later read fails after a good reading: branches remain navigable and readFailed turns on.
         git.set(.unreadable, for: projectFolder)
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         try await scene.settleWorktrees()
         #expect(map.model.branches.map(\.title) == ["feat/filtros", "main"])
@@ -656,9 +656,8 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
         scene.window.layoutIfNeeded()
 
-        // Search magnifying glass icon starts at x=1073.
-        let iconX = scene.canvas.searchButton.frame.minX + (Metrics.SearchButton.size.width - Metrics.SearchButton.icon) / 2
-        #expect(iconX == 1073)
+        // The magnifying glass is the second button of the rail.
+        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
 
         // Recent item row starts at x=298 with width 480.
         scene.click(scene.canvas.searchButton)
@@ -668,16 +667,12 @@ struct SearchAndMapTests {
         #expect(Metrics.SearchPanel.recentRowWidth == 480)
         scene.esc()
 
-        // Map card starts at x=735 with 18pt right margin, and its first branch icon starts at y=582.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        // The map card has the small map, the zoom and a row for each branch, 34 from the end of the window.
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.window.layoutIfNeeded()
-        #expect(map.frame.minX == 735)
-        #expect(Metrics.window.width - map.frame.maxX == 18)
-        typealias P = Metrics.MapPanel
-        let firstBranchIconY = map.frame.minY + P.header + Metrics.border + P.mapTop + P.mapHeight + P.listTop
-            + (P.rowHeight - P.rowIcon) / 2
-        #expect(firstBranchIconY == 582)
+        #expect(map.frame == CGRect(x: 786, y: 396, width: 300, height: 350))
+        #expect(scene.canvas.zoomControls.frame == CGRect(x: 800, y: 568, width: 272, height: 44))
     }
 
     @Test("search and map navigation reveal the whole target from a panned canvas at 42%, 100% and 156%", arguments: [0.42, 1.0, 1.56] as [CGFloat])
@@ -691,7 +686,7 @@ struct SearchAndMapTests {
         await scene.controller.start()
         try await scene.settleWorktrees()
 
-        _ = try await scene.open(at: 80, 100)
+        _ = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let shownArea = scene.canvas.shown(area.frame)
@@ -700,10 +695,7 @@ struct SearchAndMapTests {
         scene.service.shells[1].emit("ok")
         try #require(await waitUntil { filtrosTerm.state.agent == .codex })
 
-        let visible = CGRect(
-            x: 0, y: CanvasMetrics.topInset,
-            width: scene.canvas.bounds.width, height: scene.canvas.bounds.height - CanvasMetrics.topInset
-        ).insetBy(dx: -1, dy: -1)
+        let visible = scene.canvas.desk.insetBy(dx: -1, dy: -1)
 
         // Pan away and zoom, then navigate to the terminal via search.
         scene.project.choose(wtMain)
@@ -720,7 +712,7 @@ struct SearchAndMapTests {
         scene.project.choose(wtMain)
         scene.pinch(to: scale, at: CGPoint(x: 560, y: 390))
         scene.scroll(1600, 900)
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.upArrow()
         try #require(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
@@ -778,7 +770,7 @@ struct SearchAndMapTests {
         scene.esc()
 
         // Map lists underway and unfinished worktrees as disabled and never navigates to them.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         let underwayRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnderway) })
         let unfinishedRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnfinished) })
@@ -799,12 +791,12 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        _ = try await scene.open(at: 80, 100)
+        _ = try await scene.open(at: 100, 100)
 
         // Baseline map framing before any preparing area exists.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let initialMap = try #require(scene.canvas.mapPanel)
-        let mapSize = CGSize(width: 331, height: Metrics.MapPanel.mapHeight)
+        let mapSize = Metrics.Map.mini
         let baselineFrames = initialMap.model.areas.map(\.frame)
         let baselineWorld = initialMap.model.layout(in: mapSize).worldBounds
         scene.esc()
@@ -814,7 +806,7 @@ struct SearchAndMapTests {
         scene.project.startMaking(plan1)
         try #require(scene.canvas.areaViews.contains { $0.isPreparing })
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.areas.map(\.frame) == baselineFrames)
         #expect(map.model.layout(in: mapSize).worldBounds == baselineWorld)
@@ -880,7 +872,7 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
 
         // Opening the worktree form while the map is open closes the map and blocks reopening both.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel != nil)
         scene.project.creator.open()
         try #require(scene.canvas.modal is WorktreeFormView)
@@ -911,7 +903,7 @@ struct SearchAndMapTests {
         #expect(scene.service.shells[0].typed.isEmpty)
 
         // Holding Esc to deactivate the drawing tool does not also close the open map behind it.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.pickTool()
         try #require(scene.canvas.isToolActive)
@@ -962,7 +954,7 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
 
         // Close map, open Worktrees panel, trigger Nova worktree.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel != nil)
         scene.esc()
         try #require(scene.canvas.mapPanel == nil)

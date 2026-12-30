@@ -98,7 +98,7 @@ private let scales: [CGFloat] = [0.42, 1, 1.56]
 private let terminalPlace = CGRect(x: 100, y: 200, width: 180, height: 120)
 private let cardPlaces = [CGRect(x: 340, y: 240, width: 120, height: 70), CGRect(x: 100, y: 400, width: 120, height: 70)]
 /// Free at every scale.
-private let grid = CGPoint(x: 60, y: 720)
+private let grid = Scene.empty
 
 /// Puts the start of the terminal at (200, 130) of the canvas, under the selection bar.
 private func camera(_ scale: CGFloat) -> Camera {
@@ -184,7 +184,7 @@ struct CanvasElementTests {
         let area = CGRect(x: 300, y: 260, width: 100, height: 70)
         let start = scene.shown(area.minX, area.minY), end = scene.shown(area.maxX, area.maxY)
         scene.canvas.toggleTool(CardView.element)
-        #expect(scene.canvas.isToolActive && !scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.isToolActive && scene.canvas.createButton.accessibilityValue() == nil)
         scene.press(start)
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let preview = try #require(scene.canvas.preview)
@@ -238,9 +238,9 @@ struct CanvasElementTests {
         let (scene, _, _) = try await openCanvas()
         scene.canvas.toggleTool(CardView.element)
         scene.pickTool()
-        #expect(scene.canvas.tool == .terminal && scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.tool == .terminal && scene.canvas.createButton.accessibilityValue() as? String == "Terminal")
         scene.canvas.toggleTool(CardView.element)
-        #expect(scene.canvas.tool == CardView.element && !scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.tool == CardView.element && scene.canvas.createButton.accessibilityValue() == nil)
         scene.esc()
         #expect(!scene.canvas.isToolActive && scene.cards.count == 2 && scene.canvas.frameViews.count == 1)
     }
@@ -501,7 +501,7 @@ struct CanvasElementTests {
         #expect(scene.selected == [card.elementID] && scene.announcements.last == "Cartão")
         scene.key("\r", code: 36)
         #expect(scene.canvas.enlarged === card && card.isFocused && !card.isOutlined && frameView.isHidden)
-        #expect(scene.canvas.convert(card.bounds, from: card).width == scene.canvas.bounds.width - Metrics.Enlarged.side * 2)
+        #expect(scene.canvas.convert(card.bounds, from: card).width == scene.canvas.desk.width - Metrics.Enlarged.margin * 2)
         // While it wants the key, only the button leaves.
         card.keepsEsc = true
         scene.esc()

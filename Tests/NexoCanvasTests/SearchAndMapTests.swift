@@ -267,7 +267,7 @@ struct ProjectMapLayoutTests {
         let viewport = CGSize(width: 1120, height: 780)
         let moved = model.cameraShowing(terminal: id, in: viewport)
         #expect(moved != model.camera)
-        #expect(moved.shows(CGRect(x: 2000, y: 1200, width: 400, height: 300), in: viewport))
+        #expect(moved.shows(CGRect(x: 2000, y: 1200, width: 400, height: 300), in: CanvasMetrics.desk(in: viewport)))
 
         model.setCamera(moved, viewport: viewport)
         #expect(model.cameraShowing(terminal: id, in: viewport) == moved)
@@ -284,8 +284,7 @@ struct ProjectMapLayoutTests {
             areas: [area]
         ))
         let viewport = CGSize(width: 1120, height: 780)
-        let visible = CGRect(x: 0, y: CanvasMetrics.topInset, width: viewport.width, height: viewport.height - CanvasMetrics.topInset)
-            .insetBy(dx: -1, dy: -1)
+        let visible = CanvasMetrics.desk(in: viewport).insetBy(dx: -1, dy: -1)
         let panned = Camera(origin: CGPoint(x: -900, y: -500), scale: scale)
         model.setCamera(panned, viewport: viewport)
 
@@ -312,8 +311,7 @@ struct ProjectMapLayoutTests {
 
         let viewport = CGSize(width: 1120, height: 780)
         let moved = model.cameraShowing(areaIn: reserved, in: viewport)
-        let visible = CGRect(x: 0, y: CanvasMetrics.topInset, width: viewport.width, height: viewport.height - CanvasMetrics.topInset)
-            .insetBy(dx: -1, dy: -1)
+        let visible = CanvasMetrics.desk(in: viewport).insetBy(dx: -1, dy: -1)
         let labelled = CGRect(
             x: reserved.minX, y: reserved.minY - CanvasMetrics.areaLabel,
             width: reserved.width, height: reserved.height + CanvasMetrics.areaLabel

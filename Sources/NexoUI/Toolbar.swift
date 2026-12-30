@@ -1,85 +1,84 @@
 import AppKit
 
-/// The top toolbar. In this version it only has the terminal tool.
-/// `CanvasView` hands it the clicks, because the window title bar would get them first.
+/// The buttons beside the desk that do not belong to anything else. The window draws what they are on.
+/// `CanvasView` hands it the clicks, and puts the search and the button that creates over it.
 final class ToolbarView: NSView {
-    let terminalButton: ToolButton
-    private var tokens: Tokens
+    let mapButton: RailButton
 
     init(theme: Theme) {
-        tokens = .of(theme)
-        terminalButton = ToolButton(
-            .terminal, label: "Terminal", help: "Clique e arraste no canvas para desenhar a área de um terminal", theme: theme
-        )
+        mapButton = RailButton(.map, label: "Mapa do projeto", theme: theme)
         super.init(frame: .zero)
-        applyShadow(tokens, Metrics.Toolbar.shadow)
-        addSubview(terminalButton)
+        mapButton.setAccessibilityExpanded(false)
+        addSubview(mapButton)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        terminalButton.apply(theme)
-        applyShadow(tokens, Metrics.Toolbar.shadow)
-        needsDisplay = true
-    }
+    func apply(_ theme: Theme) { mapButton.apply(theme) }
 
     override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
-        terminalButton.frame = bounds.centered(Metrics.Toolbar.highlight)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        drawCard(
-            bounds, radius: Metrics.Toolbar.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns
+        typealias R = Metrics.Rail
+        let side = Metrics.Button.rail
+        mapButton.frame = CGRect(
+            x: (bounds.width - side) / 2, y: bounds.height - R.bottomInset - side, width: side, height: side
         )
     }
 }
 
-/// An icon that turns a canvas tool on and off.
-final class ToolButton: Clickable {
-    var isActive = false {
-        didSet {
-            setAccessibilityValue(isActive ? 1 : 0)
-            needsDisplay = true
-        }
-    }
-    private let icon: Icon
-    private var tokens: Tokens
+/// A round button of the rail, or the one that creates, which is blue.
+final class RailButton: Clickable {
+    /// What it opened, or the tool it turned on, is still there.
+    var isOpen = false { didSet { if isOpen != oldValue { showLook() } } }
+    private let icon: DeskIcon
+    private var theme: Theme
+    private let face: SurfaceView
+    private lazy var drawing = FaceView { [unowned self] in drawIcon() }
+    private var creates: Bool { icon == .plus }
 
-    init(_ icon: Icon, label: String, help: String, theme: Theme) {
+    init(_ icon: DeskIcon, label: String, help: String? = nil, theme: Theme) {
         self.icon = icon
-        tokens = .of(theme)
+        self.theme = theme
+        face = SurfaceView(icon == .plus ? .create : .railButton, theme: theme)
         super.init(label: label)
-        setAccessibilitySubrole(.toggle)
-        setAccessibilityValue(0)
-        setAccessibilityHelp(help)
+        if let help { setAccessibilityHelp(help) }
+        addSubview(face)
+        addSubview(drawing)
     }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        needsDisplay = true
+        self.theme = theme
+        face.theme = theme
+        drawing.needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        typealias B = Metrics.Toolbar
-        if isActive {
-            tokens.activeIconBackground.ns.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: B.highlightRadius, yRadius: B.highlightRadius).fill()
+    override func hoverChanged() { showLook() }
+    override func pressChanged() { showLook() }
+
+    /// Under the pointer one of the rail rises. Pressed, it stays up and gets darker.
+    private func showLook() {
+        if creates {
+            face.state = isOpen ? .pressed : look
+        } else {
+            face.kind = isOpen || look != .normal ? .raised : .railButton
+            face.state = !isOpen && look == .hovered ? .normal : look
         }
-        icon.draw(
-            in: bounds.centered(CGSize(width: B.icon, height: B.icon)), color: (isActive ? tokens.blue : tokens.text).ns
-        )
+        drawing.needsDisplay = true
     }
-}
 
-private extension CGRect {
-    func centered(_ size: CGSize) -> CGRect {
-        CGRect(x: midX - size.width / 2, y: midY - size.height / 2, width: size.width, height: size.height)
+    override func layout() {
+        super.layout()
+        face.frame = bounds
+        drawing.frame = bounds
+    }
+
+    private func drawIcon() {
+        let tokens = Tokens.of(theme), side = creates ? Metrics.Rail.createIcon : Metrics.Button.roundIcon
+        let color = creates ? tokens.primaryButtonText : isOpen ? tokens.blue : look == .normal ? tokens.secondary : tokens.text
+        icon.draw(in: CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side), color: color.ns)
     }
 }
 

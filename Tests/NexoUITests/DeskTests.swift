@@ -16,17 +16,19 @@ struct DeskTests {
         scene.canvas.frameViews.compactMap(\.layer).flatMap(all).filter { $0.shadowOpacity > 0 }
     }
 
-    /// What is around the text of the terminals, and the desk behind them.
+    private func corners(_ scene: Scene) -> [DeskCorner] { all(scene.canvas).compactMap { $0 as? DeskCorner } }
+
+    /// What is around the text of the terminals, the desk behind them, and what is beside it.
     private func bars(_ scene: Scene) -> [NSView] {
-        [scene.canvas] + scene.canvas.frameViews.flatMap { frameView in
-            frameView.subviews.filter { $0 !== frameView.surface }.flatMap(all)
-        }
+        [scene.canvas] + corners(scene) + [scene.canvas.toolbar, scene.canvas.createButton, scene.canvas.searchButton].flatMap(all)
+            + scene.canvas.frameViews.flatMap { frameView in
+                frameView.subviews.filter { $0 !== frameView.surface }.flatMap(all)
+            }
     }
 
-    private func colors(_ frameView: TerminalFrameView) -> Set<UInt32> {
-        Set((frameView.look.edge?.gradient.stops ?? []).map {
-            UInt32($0.color.color.r) << 16 | UInt32($0.color.color.g) << 8 | UInt32($0.color.color.b)
-        })
+    /// Without repeating any.
+    private func colors(_ frameView: TerminalFrameView) -> [AlphaColor] {
+        (frameView.look.edge?.gradient.stops ?? []).map(\.color).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     @Test func `with 30 terminals there is a single shadow, with its path`() async throws {
@@ -34,7 +36,7 @@ struct DeskTests {
         await scene.controller.start()
         let client = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { client.close() }
-        let places = (0..<30).map { CGRect(x: 10 + $0 % 6 * 170, y: 70 + $0 / 6 * 150, width: 160, height: 140) }
+        let places = (0..<30).map { CGRect(x: 100 + $0 % 6 * 165, y: 76 + $0 / 6 * 136, width: 160, height: 132) }
         var nodes: [CanvasNode] = []
         for place in places {
             let id = TerminalID()
@@ -62,7 +64,7 @@ struct DeskTests {
     @Test func `the light is of the one in use, and the ring of the chosen ones`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let behind = try await scene.open(at: 20, 80), inUse = try await scene.open(at: 570, 80)
+        let behind = try await scene.open(at: 100, 76), inUse = try await scene.open(at: 560, 420)
         #expect(inUse.isFocused && inUse.isOutlined && !inUse.hasRing && !behind.isOutlined)
         behind.isSelected = true
         #expect(behind.hasRing && behind.isOutlined && shadows(scene).count == 1)
@@ -74,25 +76,25 @@ struct DeskTests {
     }
 
     @Test(arguments: Theme.allCases)
-    func `the edge has more than one color only in the terminal in use, from half of its size on`(theme: Theme) async throws {
+    func `the edge has more than one color from half of its size on, and the one in use another`(theme: Theme) async throws {
         let scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         await scene.controller.start()
-        let behind = try await scene.open(at: 20, 80), inUse = try await scene.open(at: 570, 80)
-        #expect(colors(inUse).count > 1 && colors(behind).count == 1)
+        let behind = try await scene.open(at: 100, 76), inUse = try await scene.open(at: 560, 420)
+        #expect(colors(inUse).count > 1 && colors(behind).count > 1 && colors(inUse) != colors(behind))
         scene.pinch(to: 0.5, at: .zero)
-        #expect(colors(inUse).count > 1)
+        #expect(colors(inUse).count > 1 && colors(behind).count > 1)
         scene.pinch(to: 0.42, at: .zero)
         #expect(colors(inUse).count == 1 && colors(behind).count == 1 && colors(inUse) != colors(behind))
         scene.pinch(to: 1.56, at: .zero)
-        #expect(colors(inUse).count > 1)
+        #expect(colors(inUse).count > 1 && colors(behind).count > 1)
     }
 
     @Test func `moving the canvas and writing in a terminal draw neither the desk nor the bars again`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 20, 80)
-        try await scene.open(at: 570, 80)
+        let frameView = try await scene.open(at: 100, 76)
+        try await scene.open(at: 560, 420)
         scene.service.shells[0].emit("ready")
         try #require(await waitUntil { frameView.text.contains("ready") })
         scene.window.layoutIfNeeded()
@@ -109,8 +111,53 @@ struct DeskTests {
             #expect(await waitUntil { frameView.text.contains("more") })
         }
         #expect(written == [])
+        let hovered = try await drawnAgain {
+            scene.canvas.pointerMoved(scene.pointer(.mouseMoved, scene.center(scene.canvas.toolbar.mapButton)))
+        }
+        #expect(scene.canvas.toolbar.mapButton.isHovered)
+        #expect(!hovered.isEmpty)
+        #expect(!hovered.contains("CanvasView") && !hovered.contains("DeskCorner"))
         // Something that does ask for it.
         let recolored = try await drawnAgain { scene.window.appearance = NSAppearance(named: .darkAqua) }
         #expect(!recolored.isEmpty)
+    }
+
+    @Test func `what the camera brings to the edge of the desk ends there, also in the round corners`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 100, 76)
+        let desk = scene.canvas.desk
+        // Just out of each round corner, and out of each side.
+        let outside = [
+            CGPoint(x: desk.minX + 3, y: desk.minY + 3), CGPoint(x: desk.maxX - 4, y: desk.minY + 3),
+            CGPoint(x: desk.minX + 3, y: desk.maxY - 4), CGPoint(x: desk.maxX - 4, y: desk.maxY - 4),
+            CGPoint(x: desk.minX - 5, y: desk.midY), CGPoint(x: desk.midX, y: desk.minY - 5),
+            CGPoint(x: desk.maxX + 5, y: desk.midY), CGPoint(x: desk.midX, y: desk.maxY + 5),
+        ]
+        scene.canvas.place([frameView.elementID: CGRect(x: 5_000, y: 5_000, width: 540, height: 342)])
+        let before = try scene.screenshot(), inside = CGPoint(x: desk.midX, y: desk.minY + 20)
+        // Over all of it, with its header on the upper edge.
+        let start = scene.canvas.camera.toDocument(CGPoint(x: -100, y: desk.minY - 20))
+        scene.canvas.place([frameView.elementID: CGRect(origin: start, size: CGSize(width: 1_320, height: 900))])
+        let after = try scene.screenshot()
+        for point in outside {
+            #expect(after.color(Int(point.x), Int(point.y)).isClose(before.color(Int(point.x), Int(point.y))), "\(point)")
+        }
+        #expect(!after.color(Int(inside.x), Int(inside.y)).isClose(before.color(Int(inside.x), Int(inside.y))))
+        #expect(corners(scene).count == 4)
+    }
+
+    @Test func `every shadow of the window has its path, and nothing on the canvas has a mask`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 560, 420)
+        scene.click(at: Scene.icon)
+        try #require(scene.canvas.createMenu != nil)
+        scene.window.layoutIfNeeded()
+        let layer = try #require(scene.canvas.layer), layers = all(layer), shadows = layers.filter { $0.shadowOpacity > 0 }
+        #expect(!shadows.isEmpty && shadows.allSatisfy { $0.shadowPath != nil })
+        #expect(layers.allSatisfy { $0.mask == nil })
+        let filtered = layers.filter { $0.backgroundFilters?.isEmpty == false || $0.filters?.isEmpty == false }
+        #expect(filtered.isEmpty)
     }
 }

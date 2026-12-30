@@ -1,4 +1,5 @@
 import CoreGraphics
+import NexoCanvas
 
 enum Metrics {
     static let window = CGSize(width: 1120, height: 780)
@@ -129,43 +130,62 @@ enum Metrics {
         static let reduced = 0.1
     }
 
-    /// Close, minimize and zoom, in line with the middle of the toolbar.
+    /// Close, minimize and zoom, in the middle of the header.
     enum MacButtons {
-        static let firstCenterX: CGFloat = 26
-        static let spacing: CGFloat = 19
-        static let centerY: CGFloat = 31
+        static let firstCenterX: CGFloat = 28
+        static let spacing: CGFloat = 20
+        static let centerY = CanvasMetrics.header / 2
     }
 
+    /// Where the elements are, in `CanvasMetrics.desk`.
+    enum Desk {
+        static let radius = Radius.well
+        /// Without a project there is no rail, and it takes its place too.
+        static let marginWithoutRail: CGFloat = 16
+        static let topWithoutRail = CanvasMetrics.header
+    }
+
+    /// Of the bars that still have the look of before.
     enum Toolbar {
-        static let size = CGSize(width: 48, height: 38)
         static let radius: CGFloat = 13
-        static let y: CGFloat = 12
-        static let icon: CGFloat = 20
         static let shadow: CGFloat = 13
-        static let highlight = CGSize(width: 35, height: 30)
-        static let highlightRadius: CGFloat = 8
     }
 
-    enum SearchButton {
-        static let size = CGSize(width: 42, height: 38)
-        static let y: CGFloat = 12
-        static let margin: CGFloat = 17
-        static let icon: CGFloat = 18
+    /// The round buttons beside the desk: to create and to search at the top, and the map at the bottom.
+    enum Rail {
+        static let x: CGFloat = 12
+        static let width: CGFloat = 72
+        static let create = CGPoint(x: 20, y: 80)
+        static let createIcon: CGFloat = 25
+        static let search = CGPoint(x: 22, y: 164)
+        /// From the last button to the end of the rail.
+        static let bottomInset: CGFloat = 10
     }
 
+    /// What opens from the button that creates. It goes around it.
+    enum CreateMenu {
+        /// From the middle of the button to the edge of the card, and from there to where the rows are.
+        static let around: CGFloat = 36
+        static let cardX: CGFloat = 88
+        static let neckEnd: CGFloat = 124
+        static let width: CGFloat = 220
+        static let radius: CGFloat = 28
+        static let border: CGFloat = 1.2
+        static let light: CGFloat = 150
+        static let firstRow: CGFloat = 12
+        static let row: CGFloat = 52
+        static let step: CGFloat = 56
+        static let margin: CGFloat = 10
+        static let padding: CGFloat = 18
+        static let icon: CGFloat = 22
+        static let iconGap: CGFloat = 15
+        /// How small it is when it starts to open.
+        static let startScale: CGFloat = 0.96
+    }
+
+    /// The last row of the card of the map.
     enum ZoomControls {
-        static let size = CGSize(width: 200, height: 38)
-        /// To the right and to the bottom of the canvas.
-        static let margin: CGFloat = 16
         static let icon: CGFloat = 18
-        /// Where the percentage starts, whatever it is.
-        static let textX: CGFloat = 80
-        /// The columns of the bar that take each click.
-        static let map: ClosedRange<CGFloat> = 6...40
-        static let zoomOut: ClosedRange<CGFloat> = 44...78
-        static let percentage: ClosedRange<CGFloat> = 78...122
-        static let zoomIn: ClosedRange<CGFloat> = 122...160
-        static let fitAll: ClosedRange<CGFloat> = 160...194
         static let step: CGFloat = 1.25
     }
 
@@ -238,12 +258,11 @@ enum Metrics {
 
     /// A terminal that takes the whole canvas, and the button that leaves it.
     enum Enlarged {
-        static let side: CGFloat = 42
-        static let top: CGFloat = 76
-        static let bottom: CGFloat = 46
-        static let exit = CGRect(x: 114, y: 16, width: 150, height: 32)
+        /// To the edges of the desk.
+        static let margin: CGFloat = 16
+        static let exit = CGRect(x: 112, y: 17, width: 150, height: 34)
         /// Of the name of its area, which starts this much before the middle of the canvas.
-        static let labelY: CGFloat = 24
+        static let labelY: CGFloat = 25
         static let labelBeforeMiddle: CGFloat = 67
         /// At the least, after the button.
         static let labelGap: CGFloat = 12
@@ -411,9 +430,9 @@ enum Metrics {
 
     enum Notice {
         static let height: CGFloat = 52
-        static let bottomInset: CGFloat = 74
-        /// Between the two, when the panel takes the usual place of the notice.
-        static let aboveZoomControls: CGFloat = 8
+        static let bottomInset: CGFloat = 34
+        /// Between the two, when a panel gets to the usual place of the notice.
+        static let abovePanel: CGFloat = 8
         static let maxWidth: CGFloat = 800
         /// To each side of the window.
         static let margin: CGFloat = 12
@@ -652,7 +671,8 @@ enum Metrics {
 
     /// What can be done to the selected terminals.
     enum SelectionBar {
-        static let y: CGFloat = 59
+        /// Below the header.
+        static let y: CGFloat = 84
         static let height: CGFloat = 41
         static let radius: CGFloat = 11
         static let margin: CGFloat = 14
@@ -695,10 +715,10 @@ enum Metrics {
 
     enum WorkspaceBar {
         static let x: CGFloat = 88
-        static let y: CGFloat = 12
+        static let y: CGFloat = 15
         static let size = CGSize(width: 172, height: 38)
-        /// Gap to keep before the centered toolbar in narrow windows.
-        static let gapBeforeToolbar: CGFloat = 12
+        /// At the least, before the bar of the worktrees.
+        static let gap: CGFloat = 12
         static let icon: CGFloat = 18
         static let iconX: CGFloat = 13
         static let nameX: CGFloat = 41
@@ -866,9 +886,9 @@ enum Metrics {
 
     enum WorktreeBar {
         static let size = CGSize(width: 176, height: 38)
-        /// To the left and to the bottom of the canvas.
+        static let y: CGFloat = 15
+        /// To the right of the canvas.
         static let margin: CGFloat = 16
-        static let gapBeforeZoom: CGFloat = 12
         static let icon: CGFloat = 18
         static let iconX: CGFloat = 12
         static let nameX: CGFloat = 38
@@ -879,17 +899,18 @@ enum Metrics {
     }
 
     enum WorktreePanel {
-        /// The panel is smaller, and closer to the edge, when the folder has no Git.
+        /// The panel is smaller when the folder has no Git.
         struct Shape {
-            let x, width: CGFloat
-            /// Above the worktree bar.
-            let barGap: CGFloat
+            let width: CGFloat
 
-            static let regular = Shape(x: 20, width: 396, barGap: 17)
-            static let noGit = Shape(x: 16, width: 344, barGap: 22)
+            static let regular = Shape(width: 396)
+            static let noGit = Shape(width: 344)
         }
 
         static let topMargin: CGFloat = 62
+        /// To the right of the window.
+        static let margin: CGFloat = 16
+        static let bottomMargin: CGFloat = 28
         static let radius: CGFloat = 17
         static let header: CGFloat = 56
         static let headerLeading: CGFloat = 22
@@ -1189,18 +1210,31 @@ enum Metrics {
         static let emptyTitleLines = 2
     }
 
-    /// The card of the map in the new look, in the corner of the canvas. `MapPanel` has the ones in use until the map changes.
+    /// The card of the map, in the corner of the desk.
     enum Map {
         static let width: CGFloat = 300
         static let radius: CGFloat = 26
         static let padding: CGFloat = 14
         /// To the right and to the bottom of the window.
         static let margin: CGFloat = 34
+        /// At the least, from the top of the window.
+        static let topMargin: CGFloat = 80
         static let mini = CGSize(width: 272, height: 150)
         static let miniRadius: CGFloat = 16
         /// The outline of what the canvas shows.
         static let viewBorder: CGFloat = 2
         static let viewRadius: CGFloat = 10
+        /// Around what the small map shows, and of each terminal in it.
+        static let miniPadding: CGFloat = 12
+        static let areaInset: CGFloat = 5
+        static let outerMargin: CGFloat = 4
+        static let terminalRadius: CGFloat = 5
+        static let emptyDash: [CGFloat] = [3, 3]
+        static let minTerminal = CGSize(width: 6, height: 4)
+        static let minArea = CGSize(width: 12, height: 8)
+        /// In the corner of the small map.
+        static let closeSize: CGFloat = 18
+        static let closeHit: CGFloat = 32
         static let zoomRow: CGFloat = 44
         static let zoomTop: CGFloat = 8
         static let zoomButton: CGFloat = 36
@@ -1208,51 +1242,14 @@ enum Metrics {
         /// Of each branch in the list, a capsule.
         static let row: CGFloat = 40
         static let rowPadding: CGFloat = 12
+        static let rowIcon: CGFloat = 17
         static let rowIconGap: CGFloat = 10
-    }
-
-    enum MapPanel {
-        static let width: CGFloat = 367
-        static let margin: CGFloat = 18
-        static let barGap: CGFloat = 18
-        static let topMargin: CGFloat = 62
-        static let radius: CGFloat = 17
-        static let shadow: CGFloat = 30
-        static let header: CGFloat = 56
-        static let headerLeading: CGFloat = 22
-        static let headerDrop: CGFloat = 1
-        static let closeSize: CGFloat = 18
-        static let closeHit: CGFloat = 32
-        static let closeTrailing: CGFloat = 13
-        static let mapHorizontal: CGFloat = 18
-        static let mapTop: CGFloat = 15
-        static let mapHeight: CGFloat = 133
-        static let mapRadius: CGFloat = 8
-        static let mapPadding: CGFloat = 12
-        static let mapAreaInset: CGFloat = 5
-        static let mapOuterMargin: CGFloat = 4
-        static let mapTerminalRadius: CGFloat = 4
-        static let mapActiveRadius: CGFloat = 5
-        static let mapEmptyDash: [CGFloat] = [3, 3]
-        static let mapMinTerminal = CGSize(width: 6, height: 4)
-        static let mapMinArea = CGSize(width: 12, height: 8)
-        static let listHorizontal: CGFloat = 14
-        static let listTop: CGFloat = 9
-        static let listBottom: CGFloat = 25
-        static let rowHeight: CGFloat = 36
-        static let rowSpacing: CGFloat = 1
-        static let rowRadius: CGFloat = 7
-        static let rowLeading: CGFloat = 10
-        static let rowTrailing: CGFloat = 10
-        static let rowIcon: CGFloat = 18
-        static let rowIconGap: CGFloat = 7
         static let truncatedTop: CGFloat = 8
         static let truncatedHeight: CGFloat = 20
-        static let messageHorizontal: CGFloat = 22
-        static let messageTop: CGFloat = 18
-        static let messageBottom: CGFloat = 20
-        static let messageHeight: CGFloat = 56
-        static let errorHeight: CGFloat = 104
+        /// Of what takes the place of the list.
+        static let messageTop: CGFloat = 8
+        static let messageHeight: CGFloat = 40
+        static let errorHeight: CGFloat = 76
         static let retryTop: CGFloat = 14
         static let retryWidth: CGFloat = 140
     }
@@ -1372,8 +1369,8 @@ enum Metrics {
         static let narrowTop: CGFloat = 62
         /// Windows shorter than this use the compact top and bottom margins from `cliPanel-estreita`.
         static let narrowWindowHeight: CGFloat = 700
-        static let regularBottomGap: CGFloat = 20
-        static let narrowBottomGap: CGFloat = 12
+        static let regularBottomGap: CGFloat = 74
+        static let narrowBottomGap: CGFloat = 66
         static let radius: CGFloat = 17
         static let shadow: CGFloat = 30
         static let header: CGFloat = 56

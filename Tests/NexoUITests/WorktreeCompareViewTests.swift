@@ -136,7 +136,7 @@ struct WorktreeCompareViewTests {
 
         // Area label shows `+24  −8` once the area has a terminal.
         scene.project.choose(linked)
-        _ = try await scene.open(at: 80, 120)
+        _ = try await scene.open(at: 100, 120)
         let areaID = try #require(scene.controller.document.areas.first(where: { $0.folder == linked.path })?.id)
         let areaView = try #require(scene.canvas.areaViews.first(where: { $0.areaID == areaID }))
         #expect(!areaView.diffLabel.isHidden && areaView.diffLabel.text == "+24  \u{2212}8")

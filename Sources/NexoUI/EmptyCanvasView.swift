@@ -38,7 +38,7 @@ final class EmptyCanvasView: NSView {
         title = TextLabel(font: Fonts.emptyTitle, color: tokens.text.ns, centered: true)
         path = TextLabel(font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true)
         hint = TextLabel(
-            "Clique no ícone de terminal e desenhe a área no canvas.", font: Fonts.emptyHint, color: tokens.secondary.ns
+            "Aperte + e desenhe onde o terminal vai ficar.", font: Fonts.emptyHint, color: tokens.secondary.ns
         )
         footnote = TextLabel(font: Fonts.emptyFootnote, color: tokens.secondary.ns, centered: true)
         super.init(frame: .zero)
@@ -98,8 +98,7 @@ final class EmptyCanvasView: NSView {
 
         if !footnote.isHidden {
             let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
-            let barTop = bounds.height - Metrics.WorktreeBar.margin - Metrics.WorktreeBar.size.height
-            let bottom = min(barTop, noticeTop ?? bounds.height)
+            let bottom = min(bounds.height, noticeTop ?? bounds.height)
             let maxMidY = bottom - E.aboveBottomBar - footnote.lineHeight / 2
             let midY = if maxMidY >= hintMidY + E.minFootnoteGap {
                 min(hintMidY + gap, maxMidY)

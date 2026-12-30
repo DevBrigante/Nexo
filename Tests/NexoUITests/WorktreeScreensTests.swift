@@ -175,7 +175,7 @@ struct WorktreeScreensTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleReadings()
-        let terminal = try await scene.open(at: 20, 100)
+        let terminal = try await scene.open(at: 100, 100)
         try #require(terminal.isFocused)
 
         git.isHeld = true
@@ -486,7 +486,7 @@ struct WorktreeScreensTests {
 
         // Open a project terminal, then scroll far away: "Mostrar os 2 itens do canvas" counts empty area + terminal.
         scene.project.choose(main)
-        scene.drawArea(rect(60, 100, 300, 200))
+        scene.drawArea(rect(100, 100, 300, 200))
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         // The area of the project now has a terminal -> its label appears and is blue (active).
         let projectLabel = try #require(scene.areaView(nil))
@@ -529,7 +529,7 @@ struct WorktreeScreensTests {
         try await scene.settleReadings()
 
         // One terminal in the area of the project, and feat/exportar is the active one.
-        _ = try await scene.open(at: 80, 120)
+        _ = try await scene.open(at: 100, 120)
         scene.project.choose(longWT)
         scene.project.choose(exportar)
         #expect(scene.controller.document.areas.map(\.folder) == [longWT.path, exportar.path])
@@ -542,16 +542,15 @@ struct WorktreeScreensTests {
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            let bar = scene.canvas.worktreeBar, zoom = scene.canvas.zoomControls
-            #expect(bar.frame == rect(16, size.height - 16 - 38, 176, 38))
-            #expect(bar.frame.maxX < zoom.frame.minX)
+            let bar = scene.canvas.worktreeBar
+            #expect(bar.frame == rect(size.width - 16 - 176, 15, 176, 38))
+            #expect(scene.canvas.workspaceBar.frame.maxX < bar.frame.minX)
 
             scene.click(bar)
             scene.window.layoutIfNeeded()
             let panel = try #require(scene.canvas.worktreePanel)
             #expect(scene.canvas.bounds.contains(panel.frame))
-            #expect(panel.frame.maxY < bar.frame.minY)
-            #expect(panel.frame.maxX < zoom.frame.minX)
+            #expect(panel.frame.minY > bar.frame.maxY && panel.frame.maxX == size.width - 16)
             scene.esc()
         }
 
@@ -566,7 +565,7 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
 
         scene.click(scene.canvas.worktreeBar)
-        scene.click(at: CGPoint(x: scene.canvas.bounds.maxX - 20, y: scene.canvas.bounds.midY))
+        scene.click(at: CGPoint(x: 120, y: scene.canvas.bounds.midY))
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
 
         // Active label is blue, others are gray (including main).
@@ -588,7 +587,7 @@ struct WorktreeScreensTests {
         scene.canvas.request(.fitAll)
         scene.window.layoutIfNeeded()
         let projectLabelPoint = scene.canvas.convert(CGPoint(x: 40, y: 10), from: projectArea)
-        try #require(scene.canvas.bounds.contains(projectLabelPoint))
+        try #require(scene.canvas.desk.contains(projectLabelPoint))
         scene.click(at: projectLabelPoint)
         #expect(scene.controller.document.activeArea == exportingID)
 

@@ -485,7 +485,7 @@ struct WireScreensTests {
         #expect(await waitUntil { pair.canvas.wireViews.isEmpty })
         #expect(pair.wires.disconnected == [wire] && pair.saved.isEmpty && pair.canvas.frameViews.count == 2)
         let button = try #require(pair.canvas.reconnectButton)
-        #expect(button.frame == CGRect(x: 470, y: 724, width: 180, height: 32))
+        #expect(button.frame == CGRect(x: 510, y: 708, width: 180, height: 32))
         pair.scene.click(button)
         #expect(pair.canvas.reconnectButton == nil && pair.form == WireForm(isOnCanvas: false, canGoBothWays: true))
         pair.scene.esc()

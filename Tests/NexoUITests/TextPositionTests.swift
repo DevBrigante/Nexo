@@ -28,6 +28,8 @@ struct TextPositionTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
+        // The zoom is in the card of the map.
+        scene.openMap()
         scene.canvas.show(notice: .shellFailedToOpen)
         scene.window.layoutIfNeeded()
         let notice = try #require(scene.canvas.notice), action = try #require(notice.button).label
@@ -36,15 +38,16 @@ struct TextPositionTests {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
-            ("project", scene.canvas.workspaceBar.name, line(22, 13)), ("worktree", scene.canvas.worktreeBar.name, line(736, 13)),
-            ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(middle: frame.minY + 28, 14)),
+            ("project", scene.canvas.workspaceBar.name, line(25, 13)), ("worktree", scene.canvas.worktreeBar.name, line(25, 13)),
+            ("scale", percentage, line(middle: scene.canvas.zoomControls.frame.midY, 15)), ("shell", frameView.name, line(middle: frame.minY + 28, 16)),
             // The footer starts 34 points above the end of the frame.
-            ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 11, isMono: true)),
-            ("notice", notice.text, line(670, 15)), ("action", action, line(middle: 680, 13)),
+            ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 12.5)),
+            ("notice", notice.text, line(710, 15)), ("action", action, line(middle: 720, 13)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
         }
-        #expect(place(percentage).x == 984)
+        // Between the two buttons of the zoom.
+        #expect(place(percentage).x == 836)
 
         let area = AreaView(
             AreaDisplay(
@@ -387,9 +390,9 @@ struct TextPositionTests {
         notice.place(in: CGRect(origin: .zero, size: Metrics.window))
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
-        #expect(notice.frame.minY == 654 && notice.frame.height == 52 && notice.text.frame.minX == 44)
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(670, 15)))
-        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 680, 13)))
+        #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 44)
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(710, 15)))
+        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 13)))
         #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.noticeAction)
 
         let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }

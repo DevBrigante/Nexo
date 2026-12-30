@@ -619,9 +619,9 @@ struct GroupPanelTests {
         let scene = Scene(), bar = scene.canvas.arrange.bar
         scene.window.setContentSize(Metrics.minWindow)
         bar.show(count: 100, canUndo: true, canGroup: true)
-        bar.place(in: scene.canvas.bounds)
+        bar.place(in: scene.canvas.desk)
         scene.window.layoutIfNeeded()
-        #expect(scene.canvas.bounds.contains(bar.frame))
+        #expect(scene.canvas.desk.contains(bar.frame))
         for button in [bar.group, bar.align, bar.distribute, bar.undo] {
             #expect(bar.bounds.contains(button.frame) && button.label.frame.width >= button.label.naturalWidth)
         }

@@ -255,11 +255,11 @@ struct FontTests {
         }
     }
 
-    @Test("the zoom percentage uses weight 600 and fits its label width")
+    @Test("the zoom percentage uses weight 500 and fits its label width")
     func zoomPercentageFits() {
-        #expect(Fonts.zoom == Fonts.inter(13, weight: 600))
+        #expect(Fonts.zoom == Fonts.inter(15, weight: 500))
         let zoom = ZoomControls(theme: .light) { _ in }
-        zoom.place(in: CGRect(origin: .zero, size: Metrics.window))
+        zoom.frame = CGRect(x: 0, y: 0, width: Metrics.Map.mini.width, height: Metrics.Map.zoomRow)
         zoom.layout()
         zoom.percentage.layout()
         let label = zoom.percentage.label
