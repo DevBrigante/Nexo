@@ -19,7 +19,7 @@ import Testing
         #expect(try !outside.isInProject && outside.file(inProject: "/gone") == UserFile(folder: "/", name: "filters.md"))
         let deep = try #require(FileReference("/work/docs/filters.md"))
         #expect(try deep.file(inProject: "/gone").folder == "/work/docs" && deep.name == "filters.md")
-        #expect(deep.renamed(to: "new.md")?.path == "/work/docs/new.md" && deep.renamed(to: "../new.md") == nil)
+        #expect(deep.renamed(to: "new.md")?.path == "/work/docs/new.md" && deep.renamed(to: "a/new.md") == nil)
         #expect(FileReference("filters.md")?.renamed(to: "new.md")?.path == "new.md")
     }
 }

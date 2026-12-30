@@ -84,9 +84,10 @@ public struct MarkdownText: Equatable, Sendable {
         return (hasMark ? Self.mark.count : 0) + text.utf8.count + extra
     }
 
-    /// The bytes are what counts: two letters that look the same may not be.
+    /// The bytes are what counts: two letters that look the same may not be, and with a single line it does not matter how one
+    /// would end.
     public static func == (a: Self, b: Self) -> Bool {
-        a.hasMark == b.hasMark && a.ends == b.ends && a.text.utf8.elementsEqual(b.text.utf8)
+        a.hasMark == b.hasMark && a.text.utf8.elementsEqual(b.text.utf8) && (a.ends == b.ends || !a.text.utf8.contains(0x0A))
     }
 
     // MARK: Writing

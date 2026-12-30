@@ -209,9 +209,11 @@ private func problem<T>(_ body: () throws(UserFile.Problem) -> T) -> UserFile.Pr
     @Test func `what another window left halfway goes only when nothing of it is lost`() throws {
         let desk = try Desk(), file = try desk.put("old")
         defer { desk.cleanUp() }
-        try desk.put("newer", in: temporary)
-        file.removeLeftover(temporary, having: [old, new])
-        #expect(desk.names == ["filters.md"])
+        for text in ["newer", "new", ""] {
+            try desk.put(text, in: temporary)
+            file.removeLeftover(temporary, having: [old, new])
+            #expect(desk.names == ["filters.md"])
+        }
         try desk.put("theirs", in: temporary)
         file.removeLeftover(temporary, having: [old, new])
         #expect(desk.text(temporary) == "theirs")

@@ -243,9 +243,12 @@ public struct UserFile: Equatable, Sendable {
         unlinkat(folder, name, 0)
     }
 
-    /// What a window that ended halfway through `replace` left behind, if it has nothing besides these.
+    /// What a window that ended halfway through `replace` left behind, if it has nothing besides these, or the start of one.
     public func removeLeftover(_ temporary: String, having known: [Data]) {
-        try? inFolder { folder throws(Problem) in known.forEach { removeOwn(temporary, $0, in: folder) } }
+        try? inFolder { folder throws(Problem) in
+            let (file, info) = try open(temporary, in: folder), data = try contents(of: file, limit: Int(info.st_size))
+            if known.contains(where: { $0.starts(with: data) }) { unlinkat(folder, temporary, 0) }
+        }
     }
 
     /// Permissions, owner, labels and the time it was made. The time of the last change is now.

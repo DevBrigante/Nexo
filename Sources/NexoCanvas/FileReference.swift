@@ -37,7 +37,9 @@ public struct FileReference: Codable, Hashable, Sendable {
     public var name: String { String(path[(path.lastIndex(of: "/").map(path.index(after:)) ?? path.startIndex)...]) }
 
     /// The same folder, and another name.
-    public func renamed(to name: String) -> FileReference? { Self(String(path.dropLast(self.name.count)) + name) }
+    public func renamed(to name: String) -> FileReference? {
+        name.contains("/") ? nil : Self(String(path.dropLast(self.name.count)) + name)
+    }
 
     /// It asks the disk where the folder of the project is, which may take long.
     public func file(inProject folder: String) throws(UserFile.Problem) -> UserFile {

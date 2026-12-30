@@ -71,6 +71,14 @@ import Testing
         #expect(read.data == Data("a\r\nb\nc\nd".utf8))
     }
 
+    @Test func `with one line left, it is the same as a file that never had another`() throws {
+        var one = try text("a\r\nb")
+        one.write("a")
+        #expect(try one == text("a") && one.data == text("a").data)
+        one.write("a\nb")
+        #expect(try one == text("a\r\nb") && one != text("a\nb"))
+    }
+
     @Test func `it does not grow past the limit, and one that is already larger may shrink`() throws {
         let line = String(repeating: "a", count: 1023) + "\n"
         let full = try text(String(repeating: line, count: 1024))
