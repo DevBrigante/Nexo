@@ -45,6 +45,8 @@ enum Metrics {
         static let shadow: CGFloat = 13
         static let highlight = CGSize(width: 35, height: 30)
         static let highlightRadius: CGFloat = 8
+        /// From the middle of one tool to the middle of the next.
+        static let step: CGFloat = 43
     }
 
     enum SearchButton {
@@ -313,6 +315,9 @@ enum Metrics {
         /// With an action. See `CanvasNotice.hasStrongOutline`.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
+        /// Of the ones about the notes, and from the start of their action to the right edge.
+        static let notesWidth: CGFloat = 465
+        static let notesActionStart: CGFloat = 110
         static let margin: CGFloat = 17
         /// The design sizes the notice by the number of letters, not by the drawn text.
         static let textLetter: CGFloat = 7.6
@@ -827,8 +832,8 @@ enum Metrics {
         /// What the text field of AppKit puts before its text.
         static let fieldPadding: CGFloat = 2
         static let icon: CGFloat = 18
-        /// In its field.
-        static let iconX: CGFloat = 424
+        /// In its field, from its left edge to the right edge of the field.
+        static let iconInset: CGFloat = 27
         static let iconY: CGFloat = 9
         /// The middle of the name of the first field, its top, and from one field to the next.
         static let labelMiddle: CGFloat = 85.5
@@ -1211,5 +1216,138 @@ enum Metrics {
         static let monoGap: CGFloat = 11
         static let fadeHeight: CGFloat = 24
         static let buttonWidth: CGFloat = 110
+    }
+
+    enum Note {
+        static let minimum = CGSize(width: 140, height: 96)
+        /// Of the ones that come back without a place, and how many go in each row.
+        static let foundSize = CGSize(width: 408, height: 187)
+        static let foundGap: CGFloat = 24
+        static let foundInRow = 4
+        static let radius: CGFloat = 8
+        static let shadow: CGFloat = 14
+        static let header: CGFloat = 35
+        static let icon: CGFloat = 17
+        static let iconX: CGFloat = 14
+        static let nameX: CGFloat = 39
+        /// From the left edge of the dots to the right edge of the note.
+        static let dotsInset: CGFloat = 33
+        static let textX: CGFloat = 20
+        /// From the header to the letters.
+        static let textTop: CGFloat = 18.5
+        /// From the title to what comes after it, and from one line to the next.
+        static let titleSpacing: CGFloat = 19
+        static let linePitch: CGFloat = 23
+        /// From one task to the next.
+        static let taskPitch: CGFloat = 32
+        /// After the start of the text.
+        static let taskIndent: CGFloat = 26
+        static let box: CGFloat = 16
+        static let boxRadius: CGFloat = 4
+        /// From its middle to the left edge, and how much of what surrounds it also takes the click.
+        static let boxMiddle: CGFloat = 28
+        static let boxTarget = CGSize(width: 36, height: 28)
+        /// The part with the button of the list, at the bottom.
+        static let listBar: CGFloat = 50
+        /// From its top to the middle of the button.
+        static let listMiddle: CGFloat = 23.5
+        static let lineInset: CGFloat = 18
+        static let plus: CGFloat = 15
+        static let plusX: CGFloat = 19
+        static let addX: CGFloat = 43
+        static let addMargin: CGFloat = 10
+        /// The one with the reminder.
+        static let reminderBar: CGFloat = 46
+        static let clock: CGFloat = 16
+        static let clockX: CGFloat = 20
+        static let reminderX: CGFloat = 43
+        /// From the top of its bar to the middle.
+        static let reminderMiddle: CGFloat = 16
+        /// What the text keeps before any of the two shows.
+        static let minText: CGFloat = 40
+    }
+
+    /// Under a note, to choose what it is.
+    enum NoteTools {
+        static let size = CGSize(width: 316, height: 39)
+        static let radius: CGFloat = 10
+        static let shadow: CGFloat = 10
+        /// From the bottom of the note, and at the least to the edges of the canvas.
+        static let gap: CGFloat = 19
+        static let margin: CGFloat = 16
+        static let inset: CGFloat = 2
+        static let step: CGFloat = 94
+        static let icon: CGFloat = 16
+        /// In each one.
+        static let iconX: CGFloat = 11
+        static let textX: CGFloat = 34
+    }
+
+    /// The card that the dots open.
+    enum NoteOptions {
+        static let width: CGFloat = 315
+        static let titleX: CGFloat = 22
+        /// The middle of the first row, the step to the next, and from the middle of the last one to the bottom.
+        static let firstMiddle: CGFloat = 88
+        static let step: CGFloat = 52
+        static let bottom: CGFloat = 55
+        static let rowInset: CGFloat = 11
+        static let rowHeight: CGFloat = 42
+        static let rowRadius: CGFloat = 8
+        static let icon: CGFloat = 18
+        /// From the left edge of the card.
+        static let iconX: CGFloat = 23
+        static let textX: CGFloat = 52
+        static let margin: CGFloat = 12
+    }
+
+    /// The Y of each thing counts from the top of the card.
+    enum ReminderForm {
+        static let size = CGSize(width: 486, height: 472)
+        static let aboveMiddle: CGFloat = 6
+        static let titleX: CGFloat = 22
+        static let day = CGRect(x: 25, y: 103, width: 434, height: 34)
+        static let time = CGRect(x: 25, y: 185, width: 204, height: 34)
+        static let repetition = CGRect(x: 243, y: 185, width: 216, height: 34)
+        /// From the top of a field to the middle of its name.
+        static let labelAbove: CGFloat = 15
+        static let problemMiddle: CGFloat = 238
+        static let box = CGPoint(x: 33, y: 268)
+        static let boxReach: CGFloat = 25
+        static let boxTextX: CGFloat = 51
+        static let refusalMiddle: CGFloat = 295
+        static let helpMiddle: CGFloat = 326
+        static let cancelWidth: CGFloat = 121
+        static let saveWidth: CGFloat = 161
+        static let buttonSpacing: CGFloat = 12
+        static let buttonsRight: CGFloat = 28
+        static let buttonsBottom: CGFloat = 35
+        /// The hours its menu offers.
+        static let hours = 6...23
+        /// The days its menu offers.
+        static let days = 7
+    }
+
+    /// The card of a reminder whose time has come.
+    enum DueReminder {
+        static let size = CGSize(width: 445, height: 141)
+        static let y: CGFloat = 62
+        static let right: CGFloat = 26
+        static let margin: CGFloat = 12
+        static let radius: CGFloat = 15
+        static let shadow: CGFloat = 21
+        static let icon: CGFloat = 18
+        static let iconX: CGFloat = 21
+        static let titleX: CGFloat = 50
+        static let titleMiddle: CGFloat = 29.5
+        static let timeX: CGFloat = 338
+        static let gap: CGFloat = 12
+        static let placeMiddle: CGFloat = 60
+        static let buttonsTop: CGFloat = 89
+        /// Between the two buttons. The first one has this part of what is left.
+        static let buttonSpacing: CGFloat = 11
+        static let laterShare: CGFloat = 0.483
+        /// From the end of what is in it to the right edge.
+        static let endInset: CGFloat = 24
     }
 }

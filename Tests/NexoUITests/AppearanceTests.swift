@@ -93,6 +93,13 @@ struct ContrastTests {
             ("cancel in a conversation", t.blue, t.dialogBackground),
             ("problem of a wire", t.warning, t.dialogBackground),
             ("question that was not delivered", t.error, t.dialogBackground),
+            ("note", t.noteText, t.notePaper),
+            ("selected text of a note", t.noteText, t.noteSelection),
+            ("kind of a note", t.noteText, t.noteHeader),
+            ("done task", t.noteFaint, t.notePaper),
+            ("reminder of a note", t.noteAccent, t.notePaper),
+            ("link in a note", t.blue, t.notePaper),
+            ("delete a note", t.error, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -125,6 +132,10 @@ struct ContrastTests {
             ("zoom controls", t.secondary, t.toolbarBackground),
             ("check mark", t.primaryButtonText, t.primaryButtonBackground),
             ("checked box", t.primaryButtonBackground, t.dialogBackground),
+            ("note header", t.noteAccent, t.noteHeader),
+            ("done task", t.noteCheck, t.noteAccent),
+            ("box of a task", t.noteAccent, t.notePaper),
+            ("reminder that is due", t.noteAccent, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

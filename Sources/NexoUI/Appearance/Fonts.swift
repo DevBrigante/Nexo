@@ -110,6 +110,18 @@ enum Fonts {
     static var wireNote: NSFont { inter(13, weight: 400) }
     static var wireCancel: NSFont { inter(13, weight: 600) }
     static var wireTime: NSFont { inter(12, weight: 400) }
+    static var noteKind: NSFont { inter(13, weight: 400) }
+    /// In the place of the kind, while nothing was written.
+    static var noteUntitled: NSFont { inter(13, weight: 600) }
+    static var noteTitle: NSFont { inter(18, weight: 400) }
+    static var noteText: NSFont { inter(14, weight: 400) }
+    static var notePlaceholder: NSFont { inter(15, weight: 400) }
+    static var noteAction: NSFont { inter(13, weight: 500) }
+    static var noteCount: NSFont { inter(12, weight: 500) }
+    static var noteReminder: NSFont { inter(13, weight: 400) }
+    static var noteOption: NSFont { inter(14, weight: 500) }
+    static var reminderHelp: NSFont { inter(13, weight: 500) }
+    static var dueTitle: NSFont { inter(15, weight: 400) }
 
     /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
     static func naturalLineHeight(of font: NSFont) -> CGFloat {
