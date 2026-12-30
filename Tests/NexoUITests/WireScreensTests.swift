@@ -560,6 +560,56 @@ struct WireScreensTests {
         }
     }
 
+    /// In the smallest window the content is short of room, and what goes on below fades out.
+    @Test func `the notice about the other company shows whole in the smallest window`() async throws {
+        let (scene, _) = try await openScene(pair, Camera()), name = Agent.claudeCode.displayName
+        let background = Tokens.of(.light).dialogBackground
+        typealias W = Metrics.WirePanel
+        // Between the divider below the names and the first line.
+        let top = Int(Metrics.AgentPanel.header + W.routeTop + W.nameAdvance + W.placeAdvance + Metrics.border * 2) + 9
+        func show(_ route: WireRoute, _ reason: String?, canGoBothWays: Bool) throws -> CGRect {
+            let form = WireForm(reason: reason, isOnCanvas: reason != nil, canGoBothWays: canGoBothWays)
+            scene.canvas.show(sidePanel: WirePanelHostView(
+                model: WirePanelModel(theme: .light, route: route, page: .form(form)) { _ in }
+            ))
+            let panel = try #require(scene.canvas.wirePanel)
+            return panel.frame
+        }
+        func row(_ y: Int, of panel: CGRect, _ shot: NSBitmapImageRep) -> [ColorValue] {
+            (26..<404).map { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y) }
+        }
+        func hasText(_ row: [ColorValue]) -> Bool { row.contains { !$0.isClose(background) } }
+
+        for (route, reason) in [
+            (Self.route(), WireText.reopened), (Self.route(name, name, ("feat/filtros", "fix/timeout")), nil),
+        ] as [(WireRoute, String?)] {
+            // With room for everything, and with nothing below the notice.
+            scene.window.setContentSize(Metrics.window)
+            var panel = try show(route, reason, canGoBothWays: false)
+            var whole: [[ColorValue]] = []
+            #expect(await waitUntil {
+                guard let shot = try? scene.screenshot() else { return false }
+                whole = (top..<top + 200).map { row($0, of: panel, shot) }
+                let texts = whole.map { hasText($0) }
+                // Two lines of the notice, and two above it.
+                return texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) } == 4 && texts.last == false
+            })
+            let height = try #require(whole.lastIndex { hasText($0) }) + 1
+
+            scene.window.setContentSize(Metrics.minWindow)
+            panel = try show(route, reason, canGoBothWays: true)
+            #expect(panel.size == CGSize(width: 430, height: 352))
+            // The top is shorter there, and the rest is the same.
+            let shortTop = top - Int(W.shortTopCut + W.shortCut * 2)
+            #expect(await waitUntil {
+                guard let shot = try? scene.screenshot() else { return false }
+                return (0..<height).allSatisfy { y in
+                    zip(row(shortTop + y, of: panel, shot), whole[y]).allSatisfy { $0.isClose($1) }
+                }
+            }, "\(route.source) \(route.sourcePlace ?? "")")
+        }
+    }
+
     @Test func `the button that connects is where the design has it, and gray while there is no agent`() async throws {
         let pair = try await Pair()
         pair.pull(to: pair.scene.shown(850, 300))
