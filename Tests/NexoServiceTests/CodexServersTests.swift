@@ -489,7 +489,11 @@ private let start = String(first.prefix(29))
         var gone = try link()
         gone.server = ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)
         #expect(try find(in: gone) == .nothing)
+    }
+
+    @Test func `nothing is said to one that is not the server of this Codex`() throws {
         #expect(servers(peer: 1).find(start, in: try link(), until: .init(awakeFor: .seconds(5))).reading == .doubtful)
+        #expect(live.count == 1 && live.messages.isEmpty)
     }
 
     // MARK: What was said
@@ -508,9 +512,15 @@ private let start = String(first.prefix(29))
         return said
     }
 
+    /// Also of one that exited and that nobody took away, which has no other sign of itself.
+    private func isChild(_ pid: pid_t) -> Bool {
+        var info = siginfo_t()
+        return waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0
+    }
+
     private func areGone(_ runs: [ProcessRun]) async -> Bool {
         for _ in 0..<1000 {
-            if !runs.contains(where: \.isAlive) { return true }
+            if !runs.contains(where: { $0.isAlive || isChild($0.pid) }) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
         return false
@@ -623,6 +633,18 @@ private let start = String(first.prefix(29))
         try Data("another".utf8).write(to: URL(filePath: program), options: .atomic)
         #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link) }
         #expect(readers.count == 1)
+    }
+
+    /// As one that crashes, or of a version that does not have what it is started with.
+    @Test func `a reader that leaves by itself is taken away`() async throws {
+        disk.onAsked = { [started] method in
+            guard method == "thread/turns/list", let run = started.runs.last else { return }
+            kill(run.pid, SIGKILL)
+            while run.isAlive { usleep(1000) }
+        }
+        #expect(try pages(of: link(isOpen: false)) == ["dois", "um"])
+        #expect(readers.count == 1)
+        #expect(await areGone(readers))
     }
 
     @Test func `a reader of another folder is ended`() async throws {
@@ -842,12 +864,13 @@ private let start = String(first.prefix(29))
         return run
     }
 
+    private var shell: ProcessRun { ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0) }
+
     /// This process is the Codex of the terminal, in front.
     private func open(keeper: ProcessRun, server: ProcessRun) async throws -> (name: String, NexoClient) {
         let (client, _) = try window(core)
         _ = try await client.request(.list, as: Session.self)
         _ = try await NexoServiceTests.open(client, terminal)
-        let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
         factory.created[0].group = getpgid(getpid())
         let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: me)))
         try #require(await link(name, keeper: keeper, server: server))
@@ -883,15 +906,100 @@ private let start = String(first.prefix(29))
     }
 
     @Test func `once a Codex is linked, the terminal is not of a version not checked anymore`() async throws {
-        let keeper = try sleeper(), (name, client) = try await open(keeper: keeper, server: sleeper())
+        let (_, client) = try await open(keeper: sleeper(), server: sleeper())
         defer { withExtendedLifetime(client) {} }
-        let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
         let old = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: sleeper())))
         await core.giveUpCodex(old)
         #expect(await core.codex(named: old)?.isUnchecked == true)
-        #expect(try await link(name, keeper: keeper, server: sleeper()))
+        let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: sleeper())))
+        #expect(try await link(name, keeper: sleeper(), server: sleeper()))
         #expect(await core.codex(named: old)?.isUnchecked == false)
-        #expect(await core.linkedCodexes().count == 1)
+    }
+
+    @Test func `a Codex that is linked says nothing of one that was opened after it`() async throws {
+        let keeper = try sleeper(), (name, client) = try await open(keeper: keeper, server: sleeper())
+        defer { withExtendedLifetime(client) {} }
+        let next = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: sleeper())))
+        await core.giveUpCodex(next)
+        let orders = await [core.codex(named: name)?.order, core.codex(named: next)?.order]
+        #expect(orders == [1, 2])
+        // Another server, in the place of the one that it had.
+        #expect(try await link(name, keeper: keeper, server: sleeper()))
+        #expect(await core.codex(named: next)?.isUnchecked == true)
+    }
+
+    /// The names of the files that a server leaves, without who made them.
+    private func leaveFile(_ name: String) throws -> String {
+        let path = try #require(CodexSocket(folder: folder, name: name)).path
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "/nowhere")
+        return path
+    }
+
+    private func isThere(_ path: String) -> Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil }
+
+    /// The look at the terminals that something in one of them brings.
+    private func look() { factory.created[0].emit("x") }
+
+    @Test func `a server that is still starting is of nobody, and is ended when who watches over it is killed`() async throws {
+        let (client, _) = try window(core)
+        defer { withExtendedLifetime(client) {} }
+        _ = try await client.request(.list, as: Session.self)
+        _ = try await NexoServiceTests.open(client, terminal)
+        factory.created[0].group = getpgid(getpid())
+        let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: me)))
+        let keeper = try sleeper(), server = try sleeper(), file = try leaveFile(name)
+        #expect(await core.startCodex(name, keeper: keeper, server: server))
+        #expect(try await !core.startCodex(name, keeper: sleeper(), server: sleeper()))
+        // It is not linked, and the title of the screen is of something else.
+        factory.created[0].emit("\u{1B}]0;\(start)...\u{07}")
+        try await Task.sleep(for: .milliseconds(300))
+        let link = try #require(await core.codex(named: name))
+        #expect(link.server == nil && link.keeper == nil && !link.hasScreen && link.titleStart == nil && link.conversations.isEmpty)
+        #expect(await core.linkedCodexes().isEmpty)
+        #expect(server.isAlive && isThere(file))
+
+        kill(keeper.pid, SIGKILL)
+        #expect(await waitUntil { !keeper.isAlive })
+        // The answer of the check comes after that.
+        #expect(await !self.link(name, keeper: keeper, server: server))
+        #expect(await waitUntil { look(); return !server.isAlive && !isThere(file) })
+        #expect(me.isAlive && live.count == 0)
+    }
+
+    /// Codex goes on with the next one whatever the service says of it.
+    @Test func `the next server that was not linked is ended with its Codex when nobody else does it`() async throws {
+        let keeper = try sleeper(), codex = try sleeper(), last = try sleeper(), next = try sleeper()
+        let (_, client) = try await open(keeper: sleeper(), server: sleeper())
+        defer { withExtendedLifetime(client) {} }
+        let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: codex)))
+        #expect(await link(name, keeper: keeper, server: last))
+        kill(last.pid, SIGKILL)
+        #expect(await core.startCodex(name, keeper: keeper, server: next))
+        #expect(await core.codex(named: name)?.server == last)
+        kill(keeper.pid, SIGKILL)
+        for _ in 0..<10 {
+            look()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(next.isAlive)
+        kill(codex.pid, SIGKILL)
+        #expect(await waitUntil { look(); return !next.isAlive })
+    }
+
+    @Test func `what a server leaves is taken away also when who watched over it is gone`() async throws {
+        let keeper = try sleeper(), server = try sleeper(), (name, client) = try await open(keeper: keeper, server: server)
+        defer { withExtendedLifetime(client) {} }
+        let file = try leaveFile(name)
+        kill(server.pid, SIGKILL)
+        for _ in 0..<10 {
+            look()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        // Whoever watches over it is about to put another one there.
+        #expect(isThere(file))
+        kill(keeper.pid, SIGKILL)
+        #expect(await waitUntil { look(); return !isThere(file) })
+        #expect(await core.codex(named: name) != nil)
     }
 
     /// With who watched over it killed, there is nobody else. One that is watched is left to who does it.

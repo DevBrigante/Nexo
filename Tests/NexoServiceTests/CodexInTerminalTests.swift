@@ -233,7 +233,9 @@ final class CodexInTerminalTests {
         await waitUntil(.seconds(30)) {
             let runs = log("server") + log("command") + log("reader") + keepers
             let files = (try? FileManager.default.contentsOfDirectory(atPath: address.codexFolder.path)) ?? []
-            return !runs.contains { ProcessRecord.read($0) != nil } && files.isEmpty
+            // One that the service did not take away still has its number.
+            let isLeft = runs.contains { ProcessRecord.read($0) != nil } || log("reader").contains { kill($0, 0) == 0 }
+            return !isLeft && files.isEmpty
         }
     }
 
@@ -585,6 +587,48 @@ final class CodexInTerminalTests {
         #expect(hellos(to: other).first == "codex-tui" && hellos(to: other).contains("nexo"))
         try await leaveCodex(terminal)
         #expect(await hasNothingLeft([keeper]))
+    }
+
+    /// As npm installs it: a launcher that starts the program and waits for it.
+    @Test func `with only the launcher of the server killed, there is another one and nothing is left of the first`() async throws {
+        let files = FileManager.default, real = home + "/real"
+        try files.createDirectory(atPath: real, withIntermediateDirectories: true)
+        try files.moveItem(atPath: bin + "/codex", toPath: real + "/codex")
+        let script = """
+            #!/bin/sh
+            case "$*" in
+            *--listen*) '\(real)/codex' "$@" & wait ;;
+            *) exec '\(real)/codex' "$@" ;;
+            esac
+
+            """
+        try script.write(toFile: bin + "/codex", atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin + "/codex")
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        let server = try #require(log("server").first), launcher = parent(of: server), keeper = parent(of: launcher)
+        // The keeper looks every two seconds.
+        try await Task.sleep(for: .seconds(3))
+        kill(launcher, SIGKILL)
+        let hasNext = await waitUntil(.seconds(20)) { log("server").count == 2 }
+        try await need(hasNext, in: terminal)
+        #expect(ProcessRecord.read(server) == nil)
+        try await talk(said, in: first, of: terminal)
+        try await leaveCodex(terminal)
+        #expect(await hasNothingLeft([keeper]))
+    }
+
+    /// The server is there, and nobody says yet whether it works.
+    @Test func `with who watches over it killed before the link, Codex opens without the server, and the service ends it`() async throws {
+        try set(["mute": "yes"])
+        let terminal = try await open()
+        window.sendInput(terminal, "nexo codex\n")
+        try #require(await waitUntil { log("reader").count == 1 })
+        let server = try #require(log("server").first), keeper = parent(of: server)
+        kill(keeper, SIGKILL)
+        try #require(await waitUntil { await count("=PLAIN=", in: terminal) == 1 }, "Codex did not open")
+        #expect(await hasNothingLeft([keeper]))
+        try await leaveCodex(terminal)
     }
 
     @Test func `with who watches over it killed, Codex goes on, and the service ends the server`() async throws {

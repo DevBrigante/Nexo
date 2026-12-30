@@ -1524,7 +1524,7 @@ public actor ServiceCore {
         guard phase != .ending, codex != nil, let terminal = terminals[place.terminal], terminal.process?.pid == place.shell.pid,
               place.run.isAlive else { return nil }
         // It asked before, and gave up on the answer.
-        for old in codexes.values where old.interface == place.run && old.keeper == nil { codexes[old.name] = nil }
+        for old in codexes.values where old.interface == place.run && old.servers.isEmpty { codexes[old.name] = nil }
         let name = CodexSocket.newName()
         openedCodexes += 1
         codexes[name] = CodexLink(name: name, terminal: place.terminal, interface: place.run, order: openedCodexes)
@@ -1533,19 +1533,33 @@ public actor ServiceCore {
 
     func codex(named name: String) -> CodexLink? { codexes[name] }
 
+    /// This one is about to have this server, which nobody checked. Nothing is linked by it.
+    func startCodex(_ name: String, keeper: ProcessRun, server: ProcessRun) -> Bool {
+        guard phase != .ending, let link = codexes[name], link.keeper == nil || link.keeper == keeper,
+              link.starting == nil || link.starting?.keeper == keeper || link.starting?.server.isAlive != true else { return false }
+        if link.server != server { codexes[name]?.starting = .init(server: server, keeper: keeper) }
+        endingCodexes.remove(name)
+        return true
+    }
+
     /// The server of this one answers. It may be another one, in the place of one that crashed.
     func linkCodex(_ name: String, keeper: ProcessRun, server: ProcessRun, program: CodexHome.Place) -> Bool {
         guard phase != .ending, let link = codexes[name], terminals[link.terminal] != nil, link.interface.isAlive, server.isAlive,
-              link.keeper == nil || link.keeper == keeper, link.program == nil || link.program == program else { return false }
+              keeper.isAlive, link.keeper == nil || link.keeper == keeper, link.program == nil || link.program == program
+        else { return false }
         // The screen still has to connect to this one.
         if link.server != server { codexes[name]?.hasTitle = false }
         codexes[name]?.keeper = keeper
         codexes[name]?.server = server
         codexes[name]?.program = program
+        if link.starting?.server == server { codexes[name]?.starting = nil }
+        endingCodexes.remove(name)
         // The person did what they were told to, and hears again of what is still missing.
         desk.tellAgain(link.terminal)
-        // What is there now does work.
-        for other in codexes.values where other.terminal == link.terminal { codexes[other.name]?.isUnchecked = false }
+        // What is there now does work. One that was opened later says something of its own.
+        for other in codexes.values where other.terminal == link.terminal && other.order <= link.order {
+            codexes[other.name]?.isUnchecked = false
+        }
         return true
     }
 
@@ -1637,23 +1651,26 @@ public actor ServiceCore {
         tell(.canContinue(id, from: agent))
     }
 
-    /// Whoever watches over a server ends it with its Codex. If that one was killed, it is up to the service.
+    /// Whoever watches over a server ends it with its Codex, and takes away what it left. If that one was killed, it is up to the
+    /// service, once for each.
     private func tendCodexes() {
-        for link in codexes.values where !link.interface.isAlive {
-            guard let server = link.server, server.isAlive else {
-                endingCodexes.remove(link.name)
-                // Of the others, there is something to read or to say.
-                if terminals[link.terminal] == nil || link.conversations.isEmpty && !link.isUnchecked { codexes[link.name] = nil }
-                continue
+        for link in codexes.values {
+            let isOver = !link.interface.isAlive, isEmpty = !link.servers.contains(where: \.isAlive)
+            // Codex goes on with a server that nobody watches over, unless it was never linked: then it opened without it.
+            if !link.servers.isEmpty, isOver || isEmpty || link.server == nil, !link.isWatched, endingCodexes.insert(link.name).inserted {
+                end(link, isLast: false)
             }
-            guard link.keeper?.isAlive != true, endingCodexes.insert(link.name).inserted else { continue }
-            end(link, isLast: false)
+            // Of the others, there is something to read or to say.
+            if isOver, isEmpty, terminals[link.terminal] == nil || link.conversations.isEmpty && !link.isUnchecked {
+                codexes[link.name] = nil
+                endingCodexes.remove(link.name)
+            }
         }
     }
 
     /// The service is leaving, and nobody else would end these. The others have who does it, as soon as Codex is gone.
     private func endLastCodexes() {
-        for link in codexes.values where link.server?.isAlive == true && link.keeper?.isAlive != true {
+        for link in codexes.values where !link.isWatched && link.servers.contains(where: \.isAlive) {
             if lastCodexes.insert(link.name).inserted { end(link, isLast: true) }
         }
     }

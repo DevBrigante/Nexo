@@ -140,14 +140,16 @@ public struct CodexSocket: Equatable, Sendable {
     }
 
     /// Takes away what a server that was killed left behind. One that answers is of someone: whoever asks for this may have a name
-    /// that is not its own.
+    /// that is not its own. The link may be gone, or not be there yet.
     public func clean() {
-        if let place = find(), let descriptor = try? ServiceAddress.connect(toPath: place) {
-            close(descriptor)
-            return
-        }
         if let place, Self.isPrivateFolder(Self.sharedFolder) {
-            if Self.isOurs(place, S_IFSOCK) { unlink(place) }
+            if Self.isOurs(place, S_IFSOCK) {
+                if let descriptor = try? ServiceAddress.connect(toPath: place) {
+                    close(descriptor)
+                    return
+                }
+                unlink(place)
+            }
             if Self.isOurs(place + ".lock", S_IFREG) { unlink(place + ".lock") }
         }
         if Self.isOurs(path, S_IFLNK) || Self.isOurs(path, S_IFSOCK) { unlink(path) }

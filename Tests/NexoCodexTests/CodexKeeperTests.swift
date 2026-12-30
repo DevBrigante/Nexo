@@ -34,6 +34,8 @@ private extension DispatchSemaphore {
 
     private static let staying = "while :; do sleep 0.05; done"
     private let seen = Seen(), leaving = Slot<Bool>()
+    /// Right before the next server.
+    private let onStart = Slot<@Sendable () -> Void>()
     private var interface: ProcessRun!
 
     init() throws {
@@ -63,10 +65,11 @@ private extension DispatchSemaphore {
         ending.second = .milliseconds(200)
         ending.kill = .milliseconds(200)
         let limits = CodexKeeper.Limits(crashes: 3, start: start, ending: ending), interface = interface!
-        Thread.detachNewThread { [seen, leaving] in
+        Thread.detachNewThread { [seen, leaving, onStart] in
             CodexKeeper(
                 interface: interface, limits: limits,
                 start: {
+                    onStart.value?()
                     let run = Self.spawn(script)
                     if let run { seen.started(run) }
                     return run
@@ -129,6 +132,24 @@ private extension DispatchSemaphore {
         }
         #expect(await wait { hasNothingLeft })
         #expect(seen.all.servers.count == 4 && seen.all.reports == [.linked] && interface.isAlive)
+    }
+
+    /// Installed by npm, what is started is a launcher, and the one with the socket is below it.
+    @Test func `with only the launcher killed, what it started leaves before there is another`() async throws {
+        keep("(trap '' TERM; while :; do sleep 0.05; done) & wait")
+        #expect(await wait { seen.all.reports == [.linked] })
+        let launcher = try #require(seen.all.servers.first)
+        #expect(await wait { !ProcessEnding.descendants(of: launcher).isEmpty })
+        let below = ProcessEnding.descendants(of: launcher)
+        // The keeper looks every now and then.
+        try await Task.sleep(for: .milliseconds(200))
+        let isLeft = Slot<Bool>()
+        onStart.set { isLeft.set(below.contains(where: \.isAlive)) }
+        kill(launcher.pid, SIGKILL)
+        #expect(await wait { seen.all.servers.count == 2 })
+        #expect(isLeft.value == false)
+        killInterface(SIGKILL)
+        #expect(await wait { hasNothingLeft })
     }
 
     @Test(arguments: [CodexKeeper.Report.unchecked, .refused])

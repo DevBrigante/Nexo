@@ -35,8 +35,14 @@ struct CodexKeeper {
     /// Returns with nothing of the server left.
     func run() {
         guard interface.isAlive, var server = start() else { return report(.refused) }
+        // What it started, as last seen. Installed by npm, the one with the socket is there, and outlives a launcher that is killed.
+        var below: Set<ProcessRun> = []
+        func look() {
+            let found = ProcessEnding.descendants(of: server)
+            if server.isAlive { below = found }
+        }
         defer {
-            limits.ending.end(server) { Self.reap(server) }
+            limits.ending.end(server, and: below) { Self.reap(server) }
             clean()
         }
         // Before Codex is there: without a link, there is no reason for a server.
@@ -47,6 +53,7 @@ struct CodexKeeper {
             Self.reap(server)
             // It refused the options, or is of a version that does not have them.
             guard server.isAlive else { return report(.unchecked) }
+            look()
             pause([interface])
         }
         guard interface.isAlive, !isAskedToLeave() else { return report(.refused) }
@@ -57,8 +64,12 @@ struct CodexKeeper {
         var crashes = 0
         while interface.isAlive, !isAskedToLeave() {
             Self.reap(server)
+            look()
             if !server.isAlive {
                 crashes += 1
+                // The next one needs its place.
+                limits.ending.end(server, and: below)
+                below = []
                 clean()
                 guard crashes <= limits.crashes, let next = start() else { return }
                 server = next
