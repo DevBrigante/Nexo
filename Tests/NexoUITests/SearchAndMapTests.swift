@@ -1041,6 +1041,10 @@ struct SearchAndMapTests {
         try #require(await waitUntil { await relay.hasHeld })
         try #require(scene.canvas.modal == nil)
 
+        // Refocus the terminal so opening the map records it as the previous focus target.
+        scene.click(terminal.surface)
+        try #require(terminal.isFocused)
+
         // Open the map (taking focus out of the terminal), then open the Create menu over it.
         scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)

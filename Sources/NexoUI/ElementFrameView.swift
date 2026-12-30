@@ -187,6 +187,11 @@ class ElementFrameView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, isLit { castAround() }
+    }
+
     override func layout() {
         super.layout()
         outline.surround(bounds)

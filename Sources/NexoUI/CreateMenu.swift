@@ -88,6 +88,11 @@ final class CreateMenuView: NSView {
         needsDisplay = true
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { castAround() }
+    }
+
     private func castAround() {
         castShadow(CreateMenuPainting.shadow(theme), radius: 0)
         layer?.shadowPath = CreateMenuPainting.path(in: bounds.size)

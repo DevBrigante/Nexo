@@ -334,6 +334,7 @@ final class IconButton: Clickable {
     }
 
     override func hoverChanged() { onHover?(isHovered) }
+    override func enabledChanged() { needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
         if let highlight = Surface.pointer(look, tokens.theme) {

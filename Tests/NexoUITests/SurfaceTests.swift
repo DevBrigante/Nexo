@@ -246,11 +246,13 @@ struct SurfacePaintingTests {
         card.frame = CGRect(x: 0, y: 0, width: 460, height: 222)
         #expect(covers(card.layer?.shadowPath, card.bounds))
         #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) < 0)
-        // Downward shadows darken below the piece rather than above it.
+        // Downward shadows darken below the piece rather than above it, including when sized before entering a window.
         let scene = Scene(), piece = view(.menu, CGSize(width: 200, height: 60), radius: 16, theme: .light)
         piece.frame.origin = CGPoint(x: 150, y: 200)
         scene.canvas.addSubview(piece)
         defer { piece.removeFromSuperview() }
+        scene.window.layoutIfNeeded()
+        #expect(piece.layer?.shadowOpacity == 0.24 && (piece.layer?.shadowOffset.height ?? 0) < 0)
         let image = try scene.screenshot()
         #expect(Int(image.color(250, 280).r) + 10 < Int(image.color(250, 180).r))
     }

@@ -300,7 +300,7 @@ final class CanvasView: NSView {
                 highlightedFrame = nil
             }
             syncDialogHighlight()
-            framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
+            framesLayer.stage.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
             if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
             newValue.forEach { $0.show(scale: shownCamera.scale) }
@@ -363,7 +363,7 @@ final class CanvasView: NSView {
             return AreaView(display, theme: theme, showsEmptyContent: !isToolActive)
         }
         areaViews = updated
-        areasLayer.subviews = updated
+        areasLayer.stage.subviews = updated
         updateChromeVisibility()
         updateShowItems()
     }
@@ -382,7 +382,7 @@ final class CanvasView: NSView {
             view.isCovered = { [weak self] in self?.isCovered != false }
             return view
         }
-        wiresLayer.subviews = groupWires + wireViews
+        wiresLayer.stage.subviews = groupWires + wireViews
         placeWires()
         contentChanged()
     }
@@ -398,7 +398,7 @@ final class CanvasView: NSView {
             if grouping.moving != group.id, node.frame != group.frame { node.frame = group.frame }
             return node
         }
-        groupsLayer.subviews = groupNodes
+        groupsLayer.stage.subviews = groupNodes
         if groupNode(focusedGroup) == nil { focusedGroup = nil }
         if !grouping.hasItsNode || !wiring.hasItsElements { cancelArranging() }
         showLines(of: groups, joining: joining)
@@ -435,7 +435,7 @@ final class CanvasView: NSView {
             return group.lines.filter { $0.terminal != pulled }.map { wire($0, from: $0.terminal, to: group) }
                 + (pulled.map { [wire(nil, from: $0, to: group)] } ?? [])
         }
-        wiresLayer.subviews = groupWires + wireViews
+        wiresLayer.stage.subviews = groupWires + wireViews
     }
 
     func groupNode(_ id: UUID?) -> GroupNodeView? { groupNodes.first { $0.group.id == id } }
@@ -1291,10 +1291,10 @@ final class CanvasView: NSView {
             if let index = allFrames.firstIndex(where: { $0 === old }) {
                 old.movingLayer {
                     old.removeFromSuperview()
-                    if let above = allFrames[(index + 1)...].first(where: { $0.superview === framesLayer }) {
-                        framesLayer.addSubview(old, positioned: .below, relativeTo: above)
+                    if let above = allFrames[(index + 1)...].first(where: { $0.superview === framesLayer.stage }) {
+                        framesLayer.stage.addSubview(old, positioned: .below, relativeTo: above)
                     } else {
-                        framesLayer.addSubview(old)
+                        framesLayer.stage.addSubview(old)
                     }
                 }
             } else {
@@ -1307,7 +1307,7 @@ final class CanvasView: NSView {
             target.isDialogTarget = true
             target.movingLayer {
                 target.removeFromSuperview()
-                highlightedFrameLayer.addSubview(target)
+                highlightedFrameLayer.stage.addSubview(target)
             }
         }
     }
@@ -2054,7 +2054,7 @@ final class CanvasView: NSView {
         )
         if preview.frame.size != area.size { preview.needsDisplay = true }
         preview.frame = area
-        if preview.superview == nil { previewLayer.addSubview(preview) }
+        if preview.superview == nil { previewLayer.stage.addSubview(preview) }
         preview.layoutSubtreeIfNeeded()
         self.preview = preview
     }

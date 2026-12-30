@@ -153,6 +153,21 @@ class SurfaceView: NSView {
         castAround()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { castAround() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if window != nil { castAround() }
+    }
+
+    override func layout() {
+        super.layout()
+        castAround()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         surface.draw(in: bounds, radius: corner, context: context)
@@ -178,10 +193,10 @@ class SurfaceView: NSView {
             return
         }
         let shown = glow ?? CALayer()
-        if glow == nil {
+        if shown.superlayer !== layer {
             layer?.addSublayer(shown)
-            glow = shown
         }
+        glow = shown
         Glow.show(shade, on: shown, around: bounds, radius: corner)
     }
 }

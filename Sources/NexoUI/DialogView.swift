@@ -391,6 +391,11 @@ final class DialogCard: NSView {
 
     private func castShadow() { castShadow(surface.shadow, radius: radius) }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { castShadow() }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let changes = newSize != frame.size
         super.setFrameSize(newSize)
