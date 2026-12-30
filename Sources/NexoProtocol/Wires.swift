@@ -98,14 +98,14 @@ public enum WireEnding: String, Codable, CaseIterable, Sendable {
     case serviceEnding
 }
 
-/// One question of an agent to another. Only in memory, for as long as the wire.
+/// One question of an agent to another. Only in memory, for as long as the wire. A `GroupQuestion` has these same states.
 public struct AgentQuestion: Codable, Equatable, Sendable {
     public enum Waiting: String, Codable, CaseIterable, Sendable {
         /// The agent is working, or the person is.
         case busy
         /// It cannot be told that something waits: it did not end any turn yet since it opened, or has no helper of Nexo.
         case notListening
-        /// The wire is paused.
+        /// The wire or the group is paused.
         case paused
         /// Its conversation is also open in another terminal, and nobody could tell which of the two would hear it.
         case openElsewhere
@@ -121,6 +121,15 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case notAllowed
         /// That agent does not take what Nexo has to say to it.
         case refused
+        // The ones that follow are only of a group, which goes on without one of its terminals. A wire ends then.
+        /// The terminal where it would go closed, or the agent left it.
+        case receiverGone
+        /// The same, of who asked.
+        case askerGone
+        /// In a message to all: this one already waits for who asked, maybe through others.
+        case wouldGoAround
+        /// In a message to all: too many questions wait for this one.
+        case queueFull
     }
 
     public enum Unanswered: String, Codable, CaseIterable, Sendable {
@@ -130,12 +139,14 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case conversationChanged
         /// It may not even have arrived.
         case notConfirmed
+        /// Only of a group: one of the two is not in it anymore, and an answer goes nowhere.
+        case cut
     }
 
     public enum State: Codable, Equatable, Sendable {
         case waiting(Waiting)
         case delivered
-        /// It was delivered, and the answer may still come.
+        /// It was delivered, and the answer may still come, except after `cut`.
         case unanswered(Unanswered)
         /// With `isLate`, after the half hour.
         case answered(String, at: Date, isLate: Bool)

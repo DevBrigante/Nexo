@@ -521,6 +521,9 @@ public actor ServiceCore {
             let isThere = wires.goOn(id)
             tellWires()
             send(isThere ? .success(Done()) : Result<Done, NexoError>.failure(.tooLate), call.n, window)
+        // This service does not make groups yet.
+        case .formGroup, .joinGroup, .leaveGroup, .dissolveGroup, .continueGroup, .eraseGroup:
+            send(Result<Done, NexoError>.failure(.unknownRequest), call.n, window)
         }
     }
 

@@ -778,6 +778,11 @@ struct WireScreensTests {
             (.notDelivered(.conversationChanged), "Não entregue. Um dos agentes mudou de conversa.", .failure),
             (.notDelivered(.notAllowed), "Não entregue. O Claude Code não tem mais permissão para perguntar.", .failure),
             (.notDelivered(.refused), "Não entregue. O Codex recusou a pergunta. Confira se ele está atualizado.", .failure),
+            (.unanswered(.cut), "Entregue às 14:36. Sem resposta.", .neutral),
+            (.notDelivered(.receiverGone), "Não entregue. O Codex não está mais aberto.", .failure),
+            (.notDelivered(.askerGone), "Não entregue. O Claude Code não está mais aberto.", .failure),
+            (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta do Claude Code.", .failure),
+            (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure),
         ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
             let message = messages(state)[0]
             #expect(message.note == note && message.tone == tone)

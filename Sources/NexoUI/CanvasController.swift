@@ -669,7 +669,7 @@ final class CanvasController {
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
              .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .event(.wire), .event(.wireEnded), .event(.wireQuestion),
-             .disconnected: break
+             .event(.group), .event(.groupEnded), .event(.groupErased), .event(.groupQuestion), .disconnected: break
         }
     }
 

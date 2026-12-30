@@ -167,6 +167,7 @@ enum Texts {
             case .timedOut: "O \(who) recebeu a pergunta e não respondeu em 30 minutos."
             case .conversationChanged: "O \(who) recebeu a pergunta e mudou de conversa sem responder."
             case .notConfirmed: "Não dá para saber se a pergunta chegou ao \(who)."
+            case .cut: "O \(who) recebeu a pergunta, mas vocês não estão mais no mesmo grupo, e a resposta não chega mais."
             }
             return [
                 "\(why) A pergunta não será enviada de novo sozinha. Conte isso à pessoa antes de repetir. Se a resposta ainda chegar, "
@@ -179,6 +180,10 @@ enum Texts {
             case .conversationChanged: "a conversa em um dos dois terminais mudou antes de ela sair"
             case .notAllowed: "a pessoa não permite mais que você pergunte a ele"
             case .refused: "a versão dele não aceita perguntas do Nexo"
+            case .receiverGone: "ele não está mais aberto"
+            case .askerGone: "você não está mais no grupo"
+            case .wouldGoAround: "ele já espera uma resposta sua, direta ou por outros agentes"
+            case .queueFull: "há perguntas demais esperando por ele"
             }
             return ["A pergunta não foi entregue ao \(who): \(why). Conte isso à pessoa antes de perguntar de novo."]
         }

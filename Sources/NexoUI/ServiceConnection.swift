@@ -688,6 +688,8 @@ final class ServiceConnection {
         case .wire(let live): wires.apply(live)
         case .wireEnded(let id, let reason): wires.end(id, reason, among: terminals)
         case .wireQuestion(let question): wires.apply(question)
+        // No screen shows a group yet.
+        case .group, .groupEnded, .groupErased, .groupQuestion: break
         }
     }
 

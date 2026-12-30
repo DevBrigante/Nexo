@@ -229,11 +229,17 @@ enum WireText {
         case .unanswered(.conversationChanged): ("\(sent) O \(answerer.named) mudou de conversa sem responder.", .neutral)
         case .unanswered(.notConfirmed):
             ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
+        case .unanswered(.cut): ("\(sent) Sem resposta.", .neutral)
         case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
         case .notDelivered(.timedOut): ("Não entregue. A pergunta esperou 30 minutos na fila.", .failure)
         case .notDelivered(.conversationChanged): ("Não entregue. Um dos agentes mudou de conversa.", .failure)
         case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não tem mais permissão para perguntar.", .failure)
         case .notDelivered(.refused): ("Não entregue. O \(answerer.named) recusou a pergunta. Confira se ele está atualizado.", .failure)
+        // Only of a group.
+        case .notDelivered(.receiverGone): ("Não entregue. O \(answerer.named) não está mais aberto.", .failure)
+        case .notDelivered(.askerGone): ("Não entregue. O \(asker.named) não está mais aberto.", .failure)
+        case .notDelivered(.wouldGoAround): ("Não entregue. O \(answerer.named) já espera uma resposta do \(asker.named).", .failure)
+        case .notDelivered(.queueFull): ("Não entregue. O \(answerer.named) já tem muitas perguntas na fila.", .failure)
         }
     }
 
