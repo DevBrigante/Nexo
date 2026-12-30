@@ -620,6 +620,27 @@ struct NoteFlowTests {
         #expect(await quitting.value && desk.folder.ids() == [])
     }
 
+    @Test(.enabled(if: getuid() != 0)) func `so does a damaged one, which has no way back`() async throws {
+        let first = await NoteDesk(), id = try first.draw().elementID
+        first.write("um", in: try #require(first.notes.first))
+        first.scene.controller.shutDown()
+        let files = first.scene.base.appending(path: "notes/\(Scene.project.uuidString.lowercased())")
+        let file = files.appending(path: "\(id.uuidString.lowercased()).json")
+        try Data("{".utf8).write(to: file)
+        try? FileManager.default.removeItem(at: URL(filePath: file.path + ".previous"))
+        let desk = await NoteDesk(after: first), note = try #require(desk.notes.first)
+        try #require(note.problem == .damaged)
+        chmod(files.path, 0o500)
+        defer { chmod(files.path, 0o700) }
+        try desk.pick(.delete, in: note)
+        #expect(desk.notes.isEmpty && desk.scene.canvas.notice?.button == nil && !desk.scene.controller.notes.save())
+        let quitting = desk.scene.startQuitting(), dialog = try await desk.scene.dialog("Não foi possível salvar as notas")
+        chmod(files.path, 0o700)
+        desk.scene.click(dialog.buttons[2])
+        #expect(await quitting.value && desk.folder.ids() == [])
+        #expect(try Data(contentsOf: URL(filePath: file.path + ".corrupted")) == Data("{".utf8))
+    }
+
     @Test func `nothing is written once the app is leaving, and all of it is again if the person stays`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), scene = desk.scene
         desk.write("Ligar", in: note)

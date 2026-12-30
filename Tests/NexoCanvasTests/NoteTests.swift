@@ -508,6 +508,20 @@ private extension NoteBook {
         #expect(self.book(files).lost(from: []) == [])
     }
 
+    @Test(.enabled(if: getuid() != 0)) func `a damaged one that the disk does not let go of is not saved either`() throws {
+        let files = Files()
+        try files.put("{", in: files.current)
+        let book = book(files)
+        try #require(book.problem(of: files.id) == .damaged)
+        chmod(files.place.path, 0o500)
+        defer { chmod(files.place.path, 0o700) }
+        #expect(book.remove(files.id) == nil && book.hasUnsaved && !book.save())
+        #expect(files.text(files.current) == "{")
+        chmod(files.place.path, 0o700)
+        #expect(book.save() && !book.hasUnsaved && files.text(files.corrupted) == "{" && files.folder.ids() == [])
+        #expect(self.book(files).problem(of: files.id) == nil)
+    }
+
     @Test func `a note that was taken away comes back with all it had`() throws {
         let files = Files(), book = book(files)
         book.change(files.id) {

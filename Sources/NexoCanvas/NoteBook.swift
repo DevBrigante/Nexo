@@ -118,12 +118,9 @@ public final class NoteBook {
     /// stays with another name.
     @discardableResult
     public func remove(_ id: UUID) -> Note? {
-        guard let note = note(id) else {
-            guard mayRemove(id) else { return nil }
-            problems[id] = nil
-            if !isClosed { folder.remove(id) }
-            return nil
-        }
+        guard mayRemove(id) else { return nil }
+        let note = note(id)
+        problems[id] = nil
         notes[id] = nil
         unsaved.remove(id)
         if isClosed || !folder.remove(id) { leaving.insert(id) }
