@@ -32,6 +32,13 @@ struct WireRoute: Equatable, Sendable {
         return "\(project) / \(hasOnePlace ? sourcePlace : "\(sourcePlace) → \(targetPlace)")"
     }
 
+    /// Said only by the agents.
+    var withoutPlaces: WireRoute {
+        var route = self
+        (route.sourcePlace, route.targetPlace) = (nil, nil)
+        return route
+    }
+
     var spokenName: String { goesBothWays ? both : "\(source) para \(targetName.named)" }
 
     var sourceName: WireName { WireName(source) }
@@ -230,6 +237,7 @@ enum WireText {
         case .unanswered(.notConfirmed):
             ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
         case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
+        case .notDelivered(.askerGaveUp): ("Não entregue. O \(asker.named) desistiu da pergunta.", .neutral)
         case .notDelivered(.timedOut): ("Não entregue. A pergunta esperou 30 minutos na fila.", .failure)
         case .notDelivered(.conversationChanged): ("Não entregue. Um dos agentes mudou de conversa.", .failure)
         case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não tem mais permissão para perguntar.", .failure)
@@ -247,7 +255,7 @@ enum WireText {
     /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
     fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
         let isDelivered = if case .waiting = question.state { false } else { true }
-        let reason = left.map { "O \($0.named) não está mais aberto." }
+        let reason = left.map { "O \($0.named) foi fechado antes da \(isDelivered ? "resposta" : "entrega")." }
             ?? "Um dos agentes mudou ou foi fechado\(isDelivered ? " antes da resposta" : "")."
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
     }

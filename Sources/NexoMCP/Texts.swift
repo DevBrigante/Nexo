@@ -175,6 +175,7 @@ enum Texts {
         case .notDelivered(let reason):
             let why = switch reason {
             case .canceled: "a pessoa cancelou"
+            case .askerGaveUp: "você desistiu dela antes de ela sair"
             case .timedOut: "ela esperou 30 minutos na fila"
             case .conversationChanged: "a conversa em um dos dois terminais mudou antes de ela sair"
             case .notAllowed: "a pessoa não permite mais que você pergunte a ele"

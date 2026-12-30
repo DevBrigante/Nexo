@@ -1965,7 +1965,7 @@ public actor ServiceCore {
         let asked = try question(id, of: who, in: conversation)
         guard asked.state != .waiting(.paused) else { return asked }
         await waitForAnswer(to: id)
-        if Task.isCancelled { _ = wires.cancel(id) }
+        if Task.isCancelled { _ = wires.cancel(id, as: .askerGaveUp) }
         return try question(id, of: who, in: conversation)
     }
 
@@ -2221,7 +2221,7 @@ public actor ServiceCore {
                     return nil
                 }
                 core.wires.isIn(look.conversation, who)
-                if look.isFree { core.wires.endedTurn(who) }
+                if look.isOver { core.wires.endedTurn(who) }
                 guard !core.isOpenElsewhere(look.conversation, of: .codex, than: who) else {
                     core.wires.hold(for: who, .openElsewhere)
                     return nil

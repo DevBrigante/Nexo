@@ -306,6 +306,8 @@ struct CodexServers: Sendable {
     /// What one of the terminals is doing now.
     struct Look: Equatable, Sendable {
         let conversation: String
+        /// Whether the last turn there ended, well or not.
+        let isOver: Bool
         /// Whether something can start there without getting in the way of anything.
         let isFree: Bool
     }
@@ -343,7 +345,8 @@ struct CodexServers: Sendable {
             guard ids.count == 1, let id = ids.first, CodexLink.start(inTitle: id) == id, try !connection.about(id).isEphemeral else {
                 return .unreachable
             }
-            look = Look(conversation: id, isFree: try connection.isFree(id))
+            let rest = try connection.rest(of: id)
+            look = Look(conversation: id, isOver: rest.isOver, isFree: rest.isFree)
         } catch {
             return error == .refused(.unknown) ? .refused : .unreachable
         }

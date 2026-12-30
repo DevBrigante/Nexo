@@ -423,6 +423,8 @@ enum Metrics {
         static let arrowGap: CGFloat = 16
         static let nameAdvance: CGFloat = 28
         static let placeAdvance: CGFloat = 34
+        /// At most, for the name of the project beside two branches that do not fit.
+        static let projectWidth: CGFloat = 126
         /// Below a divider.
         static let contentTop: CGFloat = 19
 
