@@ -21,8 +21,8 @@ struct AgentConnectionScreensTests {
 
         init(
             executables: [String: String] = [:],
-            searchHandler: (@Sendable (String) async -> [String])? = nil,
-            handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)? = nil
+            handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)? = nil,
+            searchHandler: (@Sendable (String) async -> [String])? = nil
         ) {
             state = Mutex(State(executables: executables, searchHandler: searchHandler, handler: handler))
         }
@@ -230,17 +230,6 @@ struct AgentConnectionScreensTests {
 
         let runner = ScriptedRunner(
             executables: ["claude": "/fake/claude"],
-            searchHandler: { _ in
-                let shouldBlock = blockNextSearch.withLock { flag -> Bool in
-                    let current = flag
-                    flag = false
-                    return current
-                }
-                if shouldBlock {
-                    for await _ in releaseStaleDiscover.stream { break }
-                }
-                return ["/fake/bin"]
-            },
             handler: { _, arguments in
                 if arguments == ["--version"] {
                     return AgentCLIRunResult(exitCode: 0, stdout: "2.1.358\n", stderr: "")
@@ -258,6 +247,17 @@ struct AgentConnectionScreensTests {
                     return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
                 }
                 return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+            },
+            searchHandler: { _ in
+                let shouldBlock = blockNextSearch.withLock { flag -> Bool in
+                    let current = flag
+                    flag = false
+                    return current
+                }
+                if shouldBlock {
+                    for await _ in releaseStaleDiscover.stream { break }
+                }
+                return ["/fake/bin"]
             }
         )
 
