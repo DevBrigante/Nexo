@@ -116,6 +116,26 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(earlier.map(\.id) == [id(2), id(1)] && earlier[1].began == day)
     }
 
+    @Test func `what an agent says of itself counts before anyone sees it, and the last one counts`() throws {
+        var trail = AgentTrail()
+        let agent = SeenAgent(agent: .antigravity, run: run(1))
+        trail.hear(found(1), from: agent, at: day, start)
+        trail.note(agent, at: day.addingTimeInterval(1), start + .seconds(1))
+        #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
+        #expect(try trail.conversations(before: []).first?.began == day)
+        trail.hear(found(2, hasStarted: false), from: agent, at: day.addingTimeInterval(2), start + .seconds(2))
+        #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
+        #expect(try trail.conversations(before: []).first?.hasStarted == false)
+    }
+
+    @Test func `one that speaks from the background does not go to the end`() throws {
+        var trail = AgentTrail()
+        add(.antigravity, 1, at: 0, found(1), to: &trail)
+        add(.claudeCode, 2, at: 100, found(2), to: &trail)
+        trail.hear(found(3), from: SeenAgent(agent: .antigravity, run: run(1)), at: day.addingTimeInterval(200), start + .seconds(200))
+        #expect(try trail.conversations(before: []).map(\.id) == [id(3), id(2)])
+    }
+
     @Test func `only so many are kept, and it says that the first ones are gone`() throws {
         var trail = AgentTrail()
         for number in 1...AgentTrail.limit { add(.claudeCode, number, at: number, nil, to: &trail) }

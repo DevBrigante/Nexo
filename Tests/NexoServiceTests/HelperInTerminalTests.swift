@@ -95,6 +95,116 @@ struct HelperInTerminalTests {
         window.sendInput(terminal, Self.call + "\n")
     }
 
+    /// Runs the hook as Antigravity does, for each conversation, and leaves what came out of it in a file at the end. More than once
+    /// for the last one, as in a talk of a few turns: on a busy Mac, one of them may not be in time.
+    private func hook(_ conversations: String..., marking end: String) throws -> String {
+        let told = conversations + Array(repeating: conversations.last ?? "", count: 4)
+        let script = "\(home)/\(end).sh", output = "\(home)/\(end).partial"
+        let lines = told.map { id in
+            let event = #"{"hookEventName":"Stop","conversationId":"\#(id)","rootConversationId":"\#(id)","cwd":"/"}"#
+            return "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
+        }
+        let whole = ["export NEXO_HOME='\(service.base.path)'"] + lines + ["mv '\(output)' '\(home)/\(end)'"]
+        try Data((whole.joined(separator: "\n") + "\n").utf8).write(to: URL(filePath: script))
+        return script
+    }
+
+    /// An empty answer each time, no error, and nothing else.
+    private func hasEnded(_ end: String, times: Int) async -> Bool {
+        await waitUntil {
+            (try? String(contentsOfFile: "\(home)/\(end)", encoding: .utf8)) == String(repeating: "{}\n0\n", count: times)
+        }
+    }
+
+    /// As Antigravity keeps it.
+    private func write(_ said: String, as id: String) throws {
+        let folder = "\(home)/.gemini/antigravity-cli/brain/\(id)/.system_generated/logs"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let line = #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n\#(said)\n</USER_REQUEST>"}"#
+        try Data((line + "\n").utf8).write(to: URL(filePath: folder + "/transcript.jsonl"))
+    }
+
+    private func question() async throws -> HandoffQuestion {
+        var asked: HandoffQuestion?
+        _ = await waitUntil {
+            for case .handoffAsked(let question) in await window.inbox.events { asked = question }
+            return asked != nil
+        }
+        return try #require(asked)
+    }
+
+    @Test(arguments: [Agent.codex, .claudeCode])
+    func `the work of Antigravity goes to the next agent, by what its hook says`(next: Agent) async throws {
+        _ = try await open(terminal)
+        let before = UUID().uuidString.lowercased(), saidBefore = UUID().uuidString.lowercased()
+        try write(saidBefore, as: before)
+        try write(Self.said, as: Self.conversation)
+        window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(before, Self.conversation, marking: "told"))'\n")
+        try #require(try await isInFront(.antigravity, of: terminal))
+        try #require(await hasEnded("told", times: 6))
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+
+        let program = next == .codex ? agents.nativeCodex : agents.bin + "/claude"
+        window.sendInput(terminal, "NEXO_HOME='\(service.base.path)' '\(program)' --child '\(helper.path)'\n")
+        try #require(try await isInFront(next, of: terminal))
+        window.sendInput(terminal, Self.call + "\n")
+        let question = try await question()
+        #expect(question.from == [.antigravity] && question.to == next)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, Self.said), "the text did not arrive")
+        let hasOld = await window.text(terminal).contains(saidBefore)
+        #expect(!hasOld, "the conversation before the last one went out")
+        window.sendInput(terminal, "\u{03}")
+        #expect(try await isInFront(nil, of: terminal))
+        withExtendedLifetime(service) {}
+    }
+
+    @Test func `the hook outside Antigravity changes nothing, and says nothing about it`() async throws {
+        _ = try await open(terminal)
+        let forged = UUID().uuidString.lowercased(), saidThere = UUID().uuidString.lowercased(), neighbor = TerminalID()
+        _ = try await open(neighbor)
+        try write(saidThere, as: forged)
+        try write(Self.said, as: Self.conversation)
+        window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(Self.conversation, marking: "told"))'\n")
+        try #require(try await isInFront(.antigravity, of: terminal))
+        try #require(await hasEnded("told", times: 5))
+        // From another terminal while it runs, from no terminal, from the shell it was in, and then from inside another agent.
+        window.sendInput(neighbor, "sh '\(try hook(forged, marking: "neighbor"))'\n")
+        #expect(await hasEnded("neighbor", times: 5))
+        _ = try await run("/bin/sh", [hook(forged, marking: "outside")])
+        #expect(await hasEnded("outside", times: 5))
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+        window.sendInput(terminal, "sh '\(try hook(forged, marking: "shell"))'\n")
+        #expect(await hasEnded("shell", times: 5))
+        window.sendInput(
+            terminal,
+            "NEXO_HOME='\(service.base.path)' '\(agents.nativeCodex)' --child '\(helper.path)' --hook '\(try hook(forged, marking: "inside"))'\n"
+        )
+        try #require(try await isInFront(.codex, of: terminal))
+        #expect(await hasEnded("inside", times: 5))
+
+        window.sendInput(terminal, Self.call + "\n")
+        let question = try await question()
+        #expect(question.terminal == terminal && question.from == [.antigravity] && question.to == .codex)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, Self.said), "the text did not arrive")
+        let isForged = await window.text(terminal).contains(saidThere)
+        #expect(!isForged)
+        window.sendInput(terminal, "\u{03}")
+        #expect(try await isInFront(nil, of: terminal))
+        withExtendedLifetime(service) {}
+    }
+
+    @Test func `without a service the hook ends the same way`() async throws {
+        let event = #"{"hookEventName":"Stop","conversationId":"\#(Self.conversation)","rootConversationId":"\#(Self.conversation)"}"#
+        for input in ["printf '%s' '\(event)'", "printf '{'", "head -c 3000000 /dev/zero"] {
+            let result = try await run("/bin/sh", ["-c", "\(input) | NEXO_HOME='\(home)/nobody' '\(helper.path)' antigravity-hook 2>&1"])
+            #expect(result.code == 0 && result.output == "{}\n")
+        }
+    }
+
     private func hasAsked() async -> Bool {
         await window.inbox.events.contains { if case .handoffAsked = $0 { true } else { false } }
     }
@@ -105,12 +215,7 @@ struct HelperInTerminalTests {
         try await runClaude(under: state.pid)
 
         try await runCodex(in: terminal)
-        var asked: HandoffQuestion?
-        _ = await waitUntil {
-            for case .handoffAsked(let question) in await window.inbox.events { asked = question }
-            return asked != nil
-        }
-        let question = try #require(asked)
+        let question = try await question()
         #expect(question.terminal == terminal && question.from == [.claudeCode] && question.to == .codex)
         let isEarly = await window.text(terminal).contains(Self.said)
         #expect(!isEarly, "it went out before the answer")

@@ -104,6 +104,18 @@ private final class Processes {
         #expect(find(250) == .failure(.severalAgents))
     }
 
+    /// What an agent says of itself only counts from the one the terminal shows.
+    @Test func `an agent inside another of the same kind is told apart, and the shell of a hook is not one`() throws {
+        processes.add(210, parent: 200, .antigravity)
+        processes.add(215, parent: 210)
+        processes.add(220, parent: 215)
+        let hook = try find().get()
+        #expect(hook.agent == .antigravity && hook.run.pid == 210 && hook.isDirect)
+        processes.add(215, parent: 210, .antigravity)
+        let nested = try find().get()
+        #expect(nested.run.pid == 210 && !nested.isDirect)
+    }
+
     @Test func `someone who leaves on the way is a refusal`() {
         for pid in [210, 200] as [pid_t] {
             let before = processes.records

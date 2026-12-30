@@ -15,9 +15,9 @@ extension Server {
     /// `--store` keeps the terminals in the folder of `NEXO_HOME`, as the service of the app does. `--plugged-in` does not
     /// depend on where the Mac is plugged. All of them come before `--shell`.
     ///
-    /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones of
-    /// Claude Code in `home`. The file `known` in the folder of the service has the number of
-    /// the last process whose conversation the terminal already keeps.
+    /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones in
+    /// `home`. The file `known` in the folder of the service has the number of the last process that the service found a conversation
+    /// for, and the terminal already keeps.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {

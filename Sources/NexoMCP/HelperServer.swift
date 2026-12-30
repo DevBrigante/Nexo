@@ -140,6 +140,8 @@ public actor HelperServer {
             let notices = (wasCut ? [Texts.wasCut] : []) + (next.map { [Texts.next($0)] } ?? [])
             return result([text] + notices, isError: false)
         case .success(.nothingEarlier): return result(Texts.nothingEarlier, isError: false)
+        // Of another request, that this one never makes.
+        case .success(.noted): return result(Texts.failure(.lost), isError: true)
         case .success(.refused(let reason, let agent)): return result(Texts.refusal(reason, agent), isError: true)
         case .failure(let failure): return result(Texts.failure(failure), isError: true)
         }
