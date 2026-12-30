@@ -556,6 +556,7 @@ struct MarkdownQuitTests {
         #expect(await quitting.value)
         #expect(desk.text("a.md") == "theirs" && desk.draft?.drafts[file.elementID]?.isExpected == true)
         let next = try await FileDesk(after: desk), back = try await next.arrive()[0]
+        #expect(back.elementID == file.elementID && next.text("a.md") == "theirs")
         #expect(back.text.string == "my text" && back.state.note.other?.text.text == "theirs" && next.question == nil)
     }
 
@@ -595,11 +596,17 @@ struct MarkdownQuitTests {
         let file = try await desk.open("a.md")
         try await slow.settle()
         slow.hold()
+        let edit = ContinuousClock.now
+        engine.flow.now = { edit }
         desk.write("my ", in: file)
         engine.flow.runMenu()
         desk.scene.click(try await desk.scene.dialog("Nexo 1.2 disponível").confirmButton)
+        // With a recent edit the update waits for the person to start the installation.
+        let ready = try await desk.scene.notice("O Nexo 1.2 está pronto para instalar.")
+        desk.scene.click(try #require(ready.button))
         // The update waits for the file, and the Mac does not wait for the update.
         try #require(await waitUntil { slow.waiting > 0 && desk.leaving.waits.contains(.seconds(2)) })
+        try #require(engine.flow.isEnding)
         controller.environment.systemExitLimit = .zero
         #expect(await controller.quit(systemExit: true) && desk.text("a.md") == "text" && engine.installed.isEmpty)
         let draft = try #require(desk.draft?.drafts[file.elementID])

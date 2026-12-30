@@ -142,7 +142,10 @@ struct GroupCanvasTests {
         document.groups = [group]
         let again = try await scene.reopen(with: document)
         #expect(again.canvas.groupNodes.isEmpty && again.canvas.groupWires.isEmpty)
+        // Shift also takes the terminal that has the keyboard. Start on the empty canvas.
+        again.click(at: again.shown(300, 600))
         for id in frames.prefix(2).map(\.id) { again.shiftClick(try #require(again.canvas.frameView(id))) }
+        #expect(again.canvas.arrange.selectedTerminals == frames.prefix(2).map(\.elementID))
         #expect(again.actions == ["Alinhar acima"])
         again.click(again.canvas.arrange.bar.align)
         #expect(await waitUntil { again.notice == "Terminais alinhados." })
@@ -197,16 +200,17 @@ struct GroupCanvasTests {
 
     @Test func `a wire goes over a note, and ends in no note`() async throws {
         let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
-        let team = try await Team(notes: [note]), scene = team.scene, over = scene.shown(note.frame.midX, note.frame.midY)
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode], notes: [note]), scene = team.scene
+        let over = scene.shown(note.frame.midX, note.frame.midY)
         team.pull(from: 0, to: over)
-        #expect(team.canvas.wiring.overlay.target == nil)
+        #expect(team.canvas.wiring.overlay.line?.end == over && team.canvas.wiring.overlay.target == nil)
         scene.release(over)
         #expect(team.canvas.wirePanel == nil && scene.groupPanel == nil && !team.canvas.isBusy)
 
         let end = scene.shown(places[2].midX, places[2].midY)
         team.pull(from: 0, to: over)
         scene.mouse(.leftMouseDragged, end.x, end.y)
-        #expect(team.canvas.wiring.overlay.target != nil)
+        #expect(team.canvas.wiring.overlay.target?.area == team.canvas.shown(places[2]))
         scene.release(end)
         #expect(team.canvas.wirePanel != nil && team.canvas.elementView(note.id)?.frame == note.frame)
     }
@@ -248,13 +252,17 @@ struct GroupCanvasTests {
 
         let end = scene.drag(middle, by: 40, 30), moved = before.offsetBy(dx: 40, dy: 30)
         #expect(node.frame == moved && team.canvas.isBusy)
-        #expect(team.canvas.groupWires.map(\.path?.start) == starts)
+        // The node is now under the second terminal. Its line leaves from the bottom.
+        #expect(team.canvas.groupWires.map(\.path?.start) == [
+            CGPoint(x: places[0].maxX, y: places[0].midY), CGPoint(x: moved.midX, y: places[1].maxY),
+        ])
         #expect(team.canvas.groupWires.compactMap(\.path?.end) == team.frames.map { CanvasGroup.path(from: $0.frame, to: moved).end })
         // What the service tells in the middle of it does not take it out of the hand.
         team.groups.onChange?()
         #expect(node.frame == moved && team.canvas.groupNodes == [node])
         scene.esc()
         #expect(node.frame == before && scene.savedGroups.map(\.frame) == [before])
+        #expect(team.canvas.groupWires.map(\.path?.start) == starts)
         scene.release(end)
         #expect(node.frame == before && scene.groupPanel == nil && !team.canvas.isBusy)
 
@@ -420,9 +428,12 @@ struct GroupPanelTests {
 
     @Test func `two selected terminals become a group, by the bar and the card`() async throws {
         let team = try await Team(), scene = team.scene, item = try scene.item("Agrupar…", of: "Editar")
+        scene.click(at: scene.shown(300, 600))
         scene.shiftClick(team.frames[1])
+        #expect(team.canvas.arrange.selectedTerminals == [team.ids[1]])
         #expect(!scene.window.validateMenuItem(item))
         scene.shiftClick(team.frames[0])
+        #expect(team.canvas.arrange.selectedTerminals == Array(team.ids.prefix(2)))
         #expect(scene.actions == ["Agrupar…", "Alinhar acima"] && scene.window.validateMenuItem(item))
         scene.click(team.canvas.arrange.bar.group)
         #expect(scene.groupPanel?.page.title == "Agrupar terminais" && scene.titles == ["Cancelar", "Agrupar"])
@@ -557,11 +568,12 @@ struct GroupPanelTests {
 
     /// To undo brings back what was there, and allows nobody else.
     @Test func `another agent does not come back to the group before the person confirms it`() async throws {
-        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let team = try await Team(), scene = team.scene
         let id = try await team.make([0, 1, 2]).group.id, terminal = team.frames[2].id
+        let press = try #require(team.canvas.onGroupLineClick)
         func takeOut() async throws {
-            scene.controller.groups.open(id)
-            try scene.act(.remove(terminal.value))
+            press(terminal.value, id)
+            try scene.act(.disconnect)
             try #require(await waitUntil { scene.notice?.hasSuffix(" saiu de Filtros.") == true })
         }
         func put(_ agent: Agent?) async throws {
@@ -570,21 +582,22 @@ struct GroupPanelTests {
         }
         func undo() throws { scene.click(try #require(team.canvas.notice?.button)) }
 
-        // The person had not confirmed the one that was there.
-        try await put(.antigravity)
-        team.groups.put(.antigravity, in: terminal, of: id)
+        // The person had not confirmed the new agent on the outside line.
+        try await put(.claudeCode)
+        team.groups.put(.claudeCode, in: terminal, of: id)
         try await takeOut()
         try undo()
         #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.isEmpty)
         try scene.act(.join(isOutside: true))
         #expect(await waitUntil { scene.savedGroups.first?.outside == [terminal.value] && scene.groupPanel == nil })
-        #expect(team.groups.joined == [GroupMember(terminal: terminal, agent: .antigravity, isOutside: true)])
+        #expect(team.groups.joined == [GroupMember(terminal: terminal, agent: .claudeCode, isOutside: true)])
 
         // It changed between the two clicks.
         try await takeOut()
-        try await put(.claudeCode)
+        try await put(.antigravity)
         try undo()
         #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.count == 1)
+        #expect(scene.titles == ["Cancelar", "Ligar"])
         scene.esc()
         #expect(team.node?.group.count == 2 && scene.savedGroups.first?.outside.isEmpty == true && team.groups.joined.count == 1)
     }
@@ -723,7 +736,8 @@ struct GroupPanelTests {
         try scene.act(.showTerminals)
         try scene.act(.dissolve)
         let dialog = try #require(team.canvas.dialog)
-        #expect(dialog.title.text == "Desfazer o grupo Filtros?" && dialog.paragraphs.contains { $0.label.text.contains("é apagada deste") })
+        #expect(dialog.title.text == "Desfazer o grupo Filtros?")
+        #expect(dialog.paragraphs.map { $0.label.text } == ["As mensagens na fila são canceladas, e a conversa do grupo é apagada."])
     }
 
     @Test func `a conversation opens at its end, and stays there as it grows, below why it is paused`() async throws {

@@ -14,7 +14,7 @@ final class FileDesk {
     let writing = ManualClock(), leaving = ManualClock()
     private(set) var openedLinks: [URL] = []
 
-    /// With `previous`, it closes and this one opens on the same files. `placed` are already in the layout, by their names.
+    /// With `previous`, a new app and service open the same files. `placed` are already in the layout, by their names.
     init(
         _ files: [String: String] = [:], after previous: FileDesk? = nil, placed: [UUID: String] = [:], drafts: [Draft] = [],
         disk: MarkdownDisk = MarkdownDisk(), updates: UpdateFlow? = nil
@@ -22,11 +22,7 @@ final class FileDesk {
         previous?.scene.controller.shutDown()
         folder = try previous?.folder ?? Self.newFolder()
         let types = [NoteFrameView.type, MarkdownFrameView.type]
-        scene = if let previous {
-            Scene(service: previous.scene.service, base: previous.scene.base, home: folder, elementTypes: types)
-        } else {
-            Scene(home: folder, elementTypes: types, updates: updates)
-        }
+        scene = Scene(base: previous?.scene.base, home: folder, elementTypes: types, updates: updates)
         for (name, text) in files { try put(text, in: name) }
         for draft in drafts { try DraftsFolder(base: scene.base, project: Scene.project).write(draft) }
         if !placed.isEmpty {
