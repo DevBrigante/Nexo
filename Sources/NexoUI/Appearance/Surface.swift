@@ -135,6 +135,8 @@ struct Surface: Sendable, Equatable {
     var shadow: Shade?
     /// Drawn once for all the pieces with the same corners.
     var glow: Shade?
+    /// The same, added to the other one under the pointer.
+    var hoverGlow: Shade?
     /// Over all of it, under the pointer.
     var overlay: AlphaColor?
 
@@ -148,6 +150,8 @@ struct Surface: Sendable, Equatable {
             surface.spot = nil
             surface.glow = nil
         }
+        // It stays with less transparency, or nothing would answer to the pointer.
+        if state == .hovered, isBlue(kind) { surface.hoverGlow = Shade(color: AlphaColor(0x376EFC, 0.62), blur: 30) }
         if options.increasesContrast, kind != .window {
             let tokens = Tokens.of(theme, strong: true), isInFocus = kind == .focusedFrame
             let line = AlphaColor(color: isInFocus ? tokens.accent : tokens.secondary, alpha: 1)
@@ -160,16 +164,13 @@ struct Surface: Sendable, Equatable {
 
     private static func overlay(_ kind: Kind, _ theme: Theme, _ state: State) -> AlphaColor? {
         // As dark as anything else, it would leave the red letters of the light theme hard to read.
-        if kind == .destructive, theme == .light, state == .pressed { return AlphaColor(0x19285A, 0.08) }
-        // The blue ones are the same in both themes, and so is what the pointer does to them.
-        guard [.primary, .create].contains(kind) else { return pointer(state, theme) }
-        return switch state {
-        case .normal: nil
-        // The design has 0.05, and with it white letters on the violet end would be just below 4.5.
-        case .hovered: AlphaColor(0xFFFFFF, kind == .primary ? 0.04 : 0.05)
-        case .pressed: AlphaColor(0x000000, 0.16)
-        }
+        if kind == .destructive, theme == .light, state == .pressed { return AlphaColor(0x000000, 0.05) }
+        // Lighter under the pointer, the blue ones would leave their white letters hard to read. The glow answers instead.
+        return isBlue(kind) ? (state == .pressed ? AlphaColor(0x000000, 0.16) : nil) : pointer(state, theme)
     }
+
+    /// The buttons with a glow, the same in both themes.
+    private static func isBlue(_ kind: Kind) -> Bool { kind == .primary || kind == .create }
 
     /// What the pointer puts over anything but the blue buttons, also where there is no surface.
     static func pointer(_ state: State, _ theme: Theme) -> AlphaColor? {
@@ -340,7 +341,7 @@ struct Surface: Sendable, Equatable {
         case .create:
             return Surface(
                 fill: .radial(center: CGPoint(x: 0.5, y: 0.18), stops: [
-                    SurfaceGradient.Stop(color: AlphaColor(0x8CCBFF), at: 0), SurfaceGradient.Stop(color: AlphaColor(0x3B7DFF), at: 0.46),
+                    SurfaceGradient.Stop(color: AlphaColor(0x569CFF), at: 0), SurfaceGradient.Stop(color: AlphaColor(0x3B7DFF), at: 0.46),
                     SurfaceGradient.Stop(color: AlphaColor(0x1C46EE), at: 1),
                 ]),
                 inner: [Shade(color: AlphaColor(0x8CC8FF, 0.5), y: -5, blur: 9), Shade(color: AlphaColor(0xFFFFFF, 0.9), y: 1, blur: 2)],

@@ -104,6 +104,7 @@ struct Tokens: Sendable {
         let raised = color(0xFAFBFE, 0x25262B), subtle = color(0xECEFF8, 0x323338)
         let action = ColorValue(0x2456FA), field = color(0xEDF0F6, 0x0F1013), white = ColorValue(0xFFFFFF)
         let terminal = color(0xFBFCFE, 0x1B1C21), track = strong ? line : color(0xC9CFDD, 0x3A3C45)
+        let trackLine = color(0x7F8698, 0x747987)
         // Of a comparison, over the background of its lines.
         let added = AlphaColor(color: color(0x0F6E47, 0x50D28C), alpha: theme == .light ? 0.12 : 0.13).over(field)
         let removed = AlphaColor(color: color(0xB3292E, 0xFF6E6E), alpha: theme == .light ? 0.10 : 0.13).over(field)
@@ -155,13 +156,13 @@ struct Tokens: Sendable {
             cursorLines: ColorValue(0x14161D),
             cursorMiddle: ColorValue(0x2261F0),
             emptyAreaBorder: track,
-            mapSurface: raised,
+            mapSurface: field,
             mapTerminal: secondary,
-            mapInactiveTerminal: track,
+            mapInactiveTerminal: trackLine,
             dialogOverlay: AlphaColor(color: color(0xCDD4E4, 0x050508), alpha: opaque ? 0.92 : theme == .light ? 0.66 : 0.62),
             closeHighlight: AlphaColor(color: color(0x19285A, 0xFFFFFF), alpha: theme == .light ? 0.05 : 0.07),
             previewFill: AlphaColor(0x3781FC, 0.10),
-            emptyAreaFill: AlphaColor(color: color(0x2346A0, 0xFFFFFF), alpha: theme == .light ? 0.065 : 0.06),
+            emptyAreaFill: AlphaColor(color: color(0x2346A0, 0xFFFFFF), alpha: theme == .light ? 0.02 : 0.06),
             mapActiveFill: AlphaColor(0x3781FC, 0.10),
             shadow: AlphaColor(color: color(0x283C78, 0x000000), alpha: theme == .light ? 0.17 : 0.5),
             previousPlace: AlphaColor(color: accent, alpha: 0.45),
@@ -176,7 +177,7 @@ struct Tokens: Sendable {
             wireTyping: color(0xB05600, 0xFFC56B),
             wireText: ColorValue(0x101116),
             wireTypingText: color(0xFFFFFF, 0x101116),
-            trackBorder: strong ? secondary : color(0x7F8698, 0x747987),
+            trackBorder: strong ? secondary : trackLine,
             listEndFade: color(0xF9FAFD, 0x24252B)
         )
     }
