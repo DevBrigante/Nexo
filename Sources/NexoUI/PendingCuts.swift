@@ -45,6 +45,8 @@ final class PendingCuts {
     private var lastNumber = 0
     /// The window has nothing of this one from now on.
     var onCut: ((Cut) -> Void)?
+    /// This group is about to be cut as well: only one was left in it without the one that the person had taken out.
+    var onLastLeft: ((UUID) -> Void)?
 
     // MARK: What the person does
 
@@ -81,7 +83,20 @@ final class PendingCuts {
 
     // MARK: What the service has
 
-    /// There is a service again. Before anything that it says is shown, and before anything else is asked of it.
+    /// There is a service again, and whatever it holds goes on as soon as it takes this window as one that sees it. So this comes first.
+    /// True when it confirmed every one, also what the person cut meanwhile.
+    func confirm(_ send: @escaping Send) async -> Bool {
+        while !pending.isEmpty {
+            askAgain(send)
+            let last = lastNumber
+            await answers()
+            // It was asked, and it is still not cut.
+            if pending.values.contains(where: { $0.number <= last }) { return false }
+        }
+        return true
+    }
+
+    /// Before anything that the service says is shown, and before anything else is asked of it.
     func askAgain(_ send: @escaping Send) {
         for (cut, _) in pending.sorted(by: { $0.value.number < $1.value.number }) { owe(cut, send) }
     }
@@ -89,8 +104,13 @@ final class PendingCuts {
     /// What the person allows goes only after this, or an old cut could take away what is new. False when something of this wire or
     /// group is still to be cut.
     func settle(_ place: UUID) async -> Bool {
-        while !Task.isCancelled, let asking = pending.values.lazy.compactMap(\.asking).first { _ = await asking.value }
+        await answers()
         return !pending.keys.contains { $0.place == place }
+    }
+
+    /// Until there is nothing to wait for.
+    private func answers() async {
+        while !Task.isCancelled, let asking = pending.values.lazy.compactMap(\.asking).first { _ = await asking.value }
     }
 
     func isOwed(_ cut: Cut) -> Bool { pending[cut]?.isOwed == true }
@@ -131,6 +151,7 @@ final class PendingCuts {
         // Another terminal closed meanwhile. The person took this one out, and there is no group with only the other.
         case (.wouldEnd, .member(_, let group)):
             pending[cut] = nil
+            onLastLeft?(group)
             owe(.group(group), send)
         // The next service may say something else.
         case (.wouldEnd, _), (.refused, _): break

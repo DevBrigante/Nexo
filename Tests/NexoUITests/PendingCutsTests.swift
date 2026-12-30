@@ -131,6 +131,46 @@ struct PendingCutsTests {
         #expect(cuts.shown(live(1)) == nil)
     }
 
+    @Test func `nothing else is asked of a service before it confirms each cut, also one made meanwhile`() async {
+        _ = await cuts.make(.wire(wire), within: .seconds(60), nil)
+        line.isHeld = true
+        var isConfirmed = false
+        let confirming = Task {
+            #expect(await cuts.confirm(line.send))
+            isConfirmed = true
+        }
+        #expect(await waitUntil { line.asked.count == 1 })
+        _ = await cuts.make(member, within: .seconds(60), nil)
+        #expect(!isConfirmed)
+        line.release(.done)
+        await confirming.value
+        #expect(line.asked == [.wire(wire), member] && !cuts.isOwed(.wire(wire)) && !cuts.isOwed(member))
+        // With nothing to cut there is nothing to wait for.
+        #expect(await cuts.confirm(next.send))
+        #expect(next.asked.isEmpty)
+    }
+
+    @Test(arguments: [CutAnswer.refused, nil]) func `without the word of the service nothing is confirmed`(answer: CutAnswer?) async {
+        _ = await cuts.make(.wire(wire), within: .seconds(60), nil)
+        line.answer = answer
+        #expect(await !cuts.confirm(line.send))
+        #expect(line.asked == [.wire(wire)] && cuts.isOwed(.wire(wire)))
+        #expect(await cuts.confirm(next.send))
+        #expect(!cuts.isOwed(.wire(wire)))
+    }
+
+    @Test func `a group with only one left is confirmed after it is over, and told once`() async {
+        _ = await cuts.make(member, within: .seconds(60), nil)
+        var asked: [Cut] = [], told: [UUID] = []
+        cuts.onLastLeft = { told.append($0) }
+        let isConfirmed = await cuts.confirm { cut in
+            asked.append(cut)
+            return if case .member = cut { .wouldEnd } else { .done }
+        }
+        #expect(isConfirmed && asked == [member, .group(group)] && told == [group])
+        #expect(!cuts.isOwed(member) && !cuts.isOwed(.group(group)))
+    }
+
     @Test func `the window shows a group without the ones that were cut`() async {
         let inside = live(2), outside = live(2, terminalIsOutside: true)
         #expect(cuts.shown(inside) == inside)

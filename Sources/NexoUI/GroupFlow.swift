@@ -40,6 +40,8 @@ final class GroupFlow {
     /// The service did not answer when the person allowed these again. If it did it late, it undoes it, and they still wait for
     /// the person on the canvas.
     private var unanswered: Set<UUID> = []
+    /// Nothing is left of these, and the canvas may still have them. True when something had been said there.
+    private var undone: [UUID: Bool] = [:]
     /// The notice of each conversation that is still kept, until the person opens it. After that it is only in the menu.
     private var endings: [UUID: CanvasNotice] = [:]
     private var seen: Set<UUID> = []
@@ -63,6 +65,10 @@ final class GroupFlow {
         service = environment().groups?(connection)
         service?.onChange = { [weak self] in self?.refresh() }
         service?.onEnd = { [weak self] in self?.ended($0) }
+        connection.onGroupUndone = { [weak self] in
+            self?.undone[$0] = $1
+            self?.refresh()
+        }
         canvasView.arrange.offersGroups = service != nil
         refresh()
     }
@@ -93,6 +99,7 @@ final class GroupFlow {
     func refresh() {
         guard service != nil else { return }
         guard let canvas = window?.canvasOnScreen else { return clear() }
+        syncUndone(canvas)
         syncDocument(canvas)
         syncPanel(canvas)
         canvasView.show(groups: canvas.groups.map(display), joining: joining)
@@ -109,6 +116,15 @@ final class GroupFlow {
         endings = [:]
         closePanel()
         canvasView.show(groups: [], joining: nil)
+    }
+
+    /// The person had taken one out, and only another was left. They saw a group that went on, so they hear of this.
+    private func syncUndone(_ canvas: CanvasController) {
+        for group in canvas.groups {
+            guard let withTalk = undone.removeValue(forKey: group.id) else { continue }
+            canvas.removeGroup(group.id)
+            notices.notifyForAMoment(.groupGone(group.name, withTalk: withTalk))
+        }
     }
 
     /// The document has what the service says, and what it says nothing of.
@@ -185,21 +201,21 @@ final class GroupFlow {
         // Without the conversation, the ledger has nothing of it.
         canvas.removeGroup(group.id)
         refresh()
-        if group.reason == .terminalClosed, !group.hasConversation { notices.notifyForAMoment(.groupGone(group.name)) }
+        if group.reason == .terminalClosed, !group.hasConversation { notices.notifyForAMoment(.groupGone(group.name, withTalk: false)) }
     }
 
     /// A terminal closed, and the canvas does not have this group anymore. Of one that is active, the service tells.
     func gone(_ group: CanvasGroup) {
         guard service != nil, live(group.id) == nil, ledger.ended[group.id] == nil, !leaving.contains(group.id) else { return }
-        notices.notifyForAMoment(.groupGone(group.name))
+        notices.notifyForAMoment(.groupGone(group.name, withTalk: undone.removeValue(forKey: group.id) == true))
     }
 
     /// Another agent came to the terminal that the person took out, or the same one was closed: to undo gives it nothing.
     private func syncLeft() {
-        guard let notice = notices.temporary, case .groupLeft(var member, let group, let name, let who) = notice,
+        guard let notice = notices.temporary, case .groupLeft(var member, let group, let name, let who, let canUndo) = notice,
               let agent = member.agent, state(of: member.terminal.value)?.agent != agent else { return }
         member.agent = nil
-        notices.update(notice, to: .groupLeft(member, group, name, who: who))
+        notices.update(notice, to: .groupLeft(member, group, name, who: who, canUndo: canUndo))
     }
 
     /// The person clicked the action of this one.
@@ -211,7 +227,7 @@ final class GroupFlow {
         case .groupReady(let group, _, _, _):
             // With nothing said there is nothing to lose.
             if ledger.active[group]?.questions.isEmpty == false { askToDissolve(group) } else { dissolve(group) }
-        case .groupLeft(let member, let group, _, _): bringBack(member, to: group)
+        case .groupLeft(let member, let group, _, _, _): bringBack(member, to: group)
         default: break
         }
     }
@@ -647,9 +663,11 @@ final class GroupFlow {
         guard let row = rows.first(where: { $0.id == terminal }) else { return }
         // Only what the person had allowed comes back without asking them.
         let known = live(id)?.members.first { $0.terminal.value == terminal }, agent = known?.isAllowed == true ? known?.agent : nil
+        // A group that only the canvas has takes anyone back.
+        let isOnlyHere = connection.client != nil && live(id) == nil
         let left = CanvasNotice.groupLeft(
             GroupMember(terminal: TerminalID(terminal), agent: agent, isOutside: row.isOutside), id, group.name,
-            who: GroupText.who(row, among: rows)
+            who: GroupText.who(row, among: rows), canUndo: row.isOutside || isOnlyHere || role(of: terminal) != .onlyAsks
         )
         guard live(id) != nil else {
             // Only the canvas has this group, or there is no service to say what it has.

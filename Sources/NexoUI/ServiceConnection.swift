@@ -60,6 +60,10 @@ final class ServiceConnection {
     private(set) var groups = GroupLedger() { didSet { if groups != oldValue { onGroupsChange?() } } }
     /// What the person cut there, and no service has confirmed. It outlives the connection.
     private let cuts = PendingCuts()
+    /// The groups where something had been said when the connection fell. The next service tells of none that ends before its list.
+    private var groupsWithTalk: Set<UUID> = []
+    /// For `onGroupUndone`, once there is a connection.
+    private var undoneGroups: [(id: UUID, withTalk: Bool)] = []
     /// What Nexo last refused to an agent of each kind, and when.
     private(set) var handoffRefusals: [Agent: (refusal: HandoffRefusal, date: Date)] = [:]
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
@@ -92,6 +96,9 @@ final class ServiceConnection {
     var onGroupsChange: (() -> Void)?
     /// A group ended. `groups` already counts on it.
     var onGroupEnd: ((EndedGroup) -> Void)?
+    /// Only one was left in a group without the one that the person had taken out, and so nothing is left of it. True when something had
+    /// been said there.
+    var onGroupUndone: ((UUID, Bool) -> Void)?
     /// An agent asked, and got nothing without a question. Already in `handoffRefusals`.
     var onHandoffRefused: ((HandoffRefusal) -> Void)?
     /// About a Codex that is not linked to its terminal.
@@ -114,6 +121,11 @@ final class ServiceConnection {
         self.notices = notices
         self.questions = questions
         cuts.onCut = { [weak self] in self?.leaveOut($0) }
+        cuts.onLastLeft = { [weak self] in
+            guard let self else { return }
+            undoneGroups.append(($0, groupsWithTalk.contains($0) || groups.active[$0]?.questions.isEmpty == false))
+            if client != nil { tellUndoneGroups() }
+        }
     }
 
     var client: NexoClient? {
@@ -394,6 +406,12 @@ final class ServiceConnection {
         }
     }
 
+    private func tellUndoneGroups() {
+        let all = undoneGroups
+        undoneGroups = []
+        for one in all { onGroupUndone?(one.id, one.withTalk) }
+    }
+
     /// The service does not tell of what it had already ended.
     private func leaveOut(_ cut: Cut) {
         switch cut {
@@ -426,13 +444,14 @@ final class ServiceConnection {
         let openChannel = environment().connect
         let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
         let theme = theme(), list = openings.list
+        let cut: @MainActor @Sendable (NexoClient) async -> Bool = { [cuts] in await cuts.confirm(Self.cutting(on: $0)) }
 
         let found = await Self.withTimeout(environment().timeout) { [weak self] in
             while true {
                 let client = NexoClient(channel: try await openChannel(), receive: receive)
                 do {
                     let greeting = try await withTaskCancellationHandler {
-                        try await Self.handshake(client, theme, list)
+                        try await Self.handshake(client, theme, list, cut)
                     } onCancel: {
                         client.close()
                     }
@@ -476,6 +495,7 @@ final class ServiceConnection {
 
     private func begin(_ session: Session, _ client: NexoClient) {
         state = .connected(client)
+        // Of what the person cut while the list was on its way.
         cuts.askAgain(Self.cutting(on: client))
         terminals = session.terminals
         for event in earlyEvents {
@@ -492,6 +512,8 @@ final class ServiceConnection {
         isRecovering = false
         tellWhatWasLost(session)
         tell(session.stranded)
+        // Over the notices of what was lost, which stay, and before the canvas looks at who is still in each group.
+        tellUndoneGroups()
         onTerminalsChange?()
         onConnect?()
         // It may have stopped right behind the list, and nobody was there yet to hear of it.
@@ -553,10 +575,20 @@ final class ServiceConnection {
 
     /// Nothing else is asked of a service of another version, nor of one of another build with the same version. To end it,
     /// `OtherService` asks what its version understands.
-    private static func handshake(_ client: NexoClient, _ theme: Theme, _ list: Request) async throws -> Greeting {
+    ///
+    /// With the list, the service lets go the answers and the questions that waited for a window. What the person cut is over before that:
+    /// `cut` is false when the service did not confirm it, and then this connection is of no use. With no list everything stays held,
+    /// and the next connection tries again.
+    private static func handshake(
+        _ client: NexoClient, _ theme: Theme, _ list: Request, _ cut: @MainActor @Sendable (NexoClient) async -> Bool
+    ) async throws -> Greeting {
         let hello = try await client.hello()
         guard client.otherProcess == nil, hello.version == protocolVersion else { return .otherVersion(hello) }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
+        guard await cut(client) else {
+            client.close()
+            throw NexoError.channelClosed
+        }
         return .session(try await client.request(list, as: Session.self))
     }
 
@@ -771,6 +803,7 @@ final class ServiceConnection {
         client.close()
         state = .disconnected
         terminalsBefore = terminals
+        groupsWithTalk = Set(groups.active.filter { !$0.value.questions.isEmpty }.keys)
         terminals = []
         handoffs = []
         wires = WireLedger()

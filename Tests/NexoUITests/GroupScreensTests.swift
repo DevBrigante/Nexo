@@ -558,6 +558,17 @@ struct GroupPanelTests {
         #expect(scene.savedGroups.first?.inside.count == 3 && scene.savedGroups.first?.outside.isEmpty == true)
     }
 
+    @Test func `one inside that only asks leaves for good, and the notice offers nothing`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id
+        team.put(.antigravity, in: 2)
+        try #require(await waitUntil { team.frames[2].state.agent == .antigravity })
+        scene.controller.groups.open(id)
+        try scene.act(.remove(team.ids[2]))
+        try #require(await waitUntil { scene.savedGroups.first?.inside.count == 2 && scene.notice?.hasSuffix("saiu de Filtros.") == true })
+        #expect(team.canvas.notice != nil && team.canvas.notice?.button == nil)
+    }
+
     @Test func `after opening again the group waits for the person, who confirms all of it at once`() async throws {
         let team = try await Team([.claudeCode, .claudeCode])
         let id = try await team.make().group.id, frame = team.node?.frame
