@@ -455,7 +455,7 @@ final class AgentConnectionController {
         case .installFailed, .removeFailed, .claudePartialInstall, .claudePartialRemove,
              .antigravityPartialInstall, .antigravityPartialRemove, .antigravityIncompleteCopy,
              .foreignConflict, .configUnreadable, .versionCheckFailed, .appMoved,
-             .pluginFolderMissing, .cliMissing:
+             .pluginFolderMissing, .claudeOutdated, .cliMissing:
             let spoken: String?
             if let note = presentation.noteText, let detail = presentation.fullDetail, !detail.hasPrefix(note) {
                 spoken = "\(note) \(detail)"

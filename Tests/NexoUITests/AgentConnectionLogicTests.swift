@@ -853,11 +853,19 @@ struct AgentConnectionLogicTests {
         #expect(!FileManager.default.fileExists(atPath: hooks.path(percentEncoded: false)))
         #expect(AgentDiskInspector.claudePluginVersion(paths: paths) == "1.0.0")
         let entry = try #require(await service.discover().first)
-        #expect(entry.status == .pluginFolderMissing)
-        #expect(AgentRowPresentation.make(from: entry, paths: paths).primaryAction?.title == "Reinstalar…")
+        #expect(entry.status == .claudeOutdated)
+        let row = AgentRowPresentation.make(from: entry, paths: paths)
+        #expect(row.primaryAction?.action == .reinstall(.claudeCode) && row.noteTone == .warning && row.statusText == nil)
+        #expect(row.noteText == "Há uma versão nova do auxiliar do Claude Code. Reinstale para receber perguntas.")
+        #expect(row.capabilities.map(\.value) == ["Disponível", "Disponível", "Depois de reinstalar"])
+        let inspection = AgentDiskInspector.inspect(.claudeCode, paths: paths)
+        #expect(service.buildInstallPlan(for: .claudeCode, executable: "/fake/claude", inspection: inspection).isReinstall)
         // Also with the app in another place.
         let moved = box.paths(helperPath: "/Applications/Nexo2.app/Contents/MacOS/nexo-mcp")
-        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .pluginFolderMissing)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .claudeOutdated)
+        // A hook that cannot be read is another thing.
+        try box.writeFile(hooks.appending(path: "hooks.json"), text: "{}")
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .pluginFolderMissing)
 
         try AgentPluginWriter.writeClaudePlugin(paths: paths)
         #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .ready)
@@ -1391,7 +1399,8 @@ struct AgentConnectionLogicTests {
 
         let statuses: [AgentInstallStatus] = [
             .notInstalled(), .preparing, .installing, .ready(justInstalled: false), .disabledByUser, .removing, .appMoved,
-            .pluginFolderMissing, .foreignConflict, .configUnreadable(file: "f"), .installFailed(message: "m", detail: nil),
+            .pluginFolderMissing, .claudeOutdated, .foreignConflict, .configUnreadable(file: "f"),
+            .installFailed(message: "m", detail: nil),
             .removeFailed(message: "m", detail: nil), .versionUnrecognized(isInstalled: false), .versionUnrecognized(isInstalled: true),
             .versionTooOld(isInstalled: false), .versionTooOld(isInstalled: true), .cliMissing, .codexDefaultReady,
         ]
@@ -1473,6 +1482,7 @@ struct AgentConnectionLogicTests {
         #expect(!AgentInstallStatus.disabledByUser.isStickyOutcome)
         #expect(!AgentInstallStatus.appMoved.isStickyOutcome)
         #expect(!AgentInstallStatus.pluginFolderMissing.isStickyOutcome)
+        #expect(!AgentInstallStatus.claudeOutdated.isStickyOutcome)
         #expect(!AgentInstallStatus.foreignConflict.isStickyOutcome)
         #expect(!AgentInstallStatus.configUnreadable(file: "~/.claude/settings.json").isStickyOutcome)
         #expect(!AgentInstallStatus.antigravityIncompleteCopy(folderPath: "/tmp/p").isStickyOutcome)
