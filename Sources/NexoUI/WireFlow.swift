@@ -43,6 +43,10 @@ final class WireFlow {
     private var goneAnyway: Set<UUID> = []
     /// The notice of each wire that is in pause, also after it left the canvas.
     private var pauses: [UUID: CanvasNotice] = [:]
+    /// Of those, the ones that the panel of the wire, or what the person was asked about it, keeps off the canvas.
+    private var hushed: Set<UUID> = []
+    /// The person was asked whether to disconnect this one.
+    private var asking: UUID?
     /// The last one that was disconnected, while the person does nothing else on the canvas.
     private var left: CanvasWire?
     /// Those that are on their way out.
@@ -123,20 +127,34 @@ final class WireFlow {
         }
     }
 
-    /// Once for each pause. In the panel of the wire, the person already sees it.
+    /// Until the pause is over, or another notice takes its place. In the panel of the wire, the person already sees it.
     private func tellPauses(_ service: any WireService, _ canvas: CanvasController) {
         let paused = canvas.wires.filter { service.state(of: $0.id)?.access == .paused }
         for (id, notice) in pauses where !paused.contains(where: { $0.id == id }) {
             pauses[id] = nil
+            hushed.remove(id)
             if notices.has(notice) { notices.dismiss(notice) }
         }
-        let isInPanel = canvasView.wirePanel != nil ? subject?.wire.id : nil
-        if let isInPanel, let notice = pauses[isInPanel], notices.has(notice) { notices.dismiss(notice) }
-        for wire in paused where pauses[wire.id] == nil {
-            let notice = CanvasNotice.wirePaused(wire.id, route(of: wire, canvas))
+        for wire in paused {
+            let known = pauses[wire.id], notice = known ?? .wirePaused(wire.id, route(of: wire, canvas))
             pauses[wire.id] = notice
-            if wire.id != isInPanel { notices.notify(notice) }
+            if isInPanel(wire.id) || asking == wire.id || leaving.contains(wire.id) {
+                hushed.insert(wire.id)
+                if notices.has(notice) { notices.dismiss(notice) }
+            } else if hushed.remove(wire.id) != nil || known == nil {
+                notices.notify(notice)
+            }
         }
+    }
+
+    private func isInPanel(_ wire: UUID) -> Bool { canvasView.wirePanel != nil && subject?.wire.id == wire }
+
+    /// What the person wanted from this wire was not done. If it is in pause, it still is, and its notice comes after this one.
+    private func tell(_ failure: CanvasNotice, about wire: UUID) {
+        notices.notifyForAMoment(failure)
+        guard let pause = pauses[wire], !isInPanel(wire) else { return }
+        hushed.remove(wire)
+        notices.put(pause, under: failure)
     }
 
     private func clear() {
@@ -145,6 +163,7 @@ final class WireFlow {
         // They are told again when the project comes back.
         for notice in pauses.values where notices.has(notice) { notices.dismiss(notice) }
         pauses = [:]
+        hushed = []
         closePanel()
         canvasView.wiring.parties = [:]
         canvasView.wiring.wires = []
@@ -388,8 +407,11 @@ final class WireFlow {
         guard let service, let canvas = window?.canvasOnScreen, !subject.isDraft else { return }
         let wire = subject.wire
         guard let state = service.state(of: wire.id), !state.questions.isEmpty else { return disconnect(wire) }
+        asking = wire.id
         questions.show(.disconnecting(route(of: wire, canvas), state)) { [weak self] answer in
-            guard let self, let answer else { return }
+            guard let self else { return }
+            asking = nil
+            guard let answer else { return refresh() }
             if answer == 1 { disconnect(wire) } else { open(wire.id) }
         }
     }
@@ -400,7 +422,7 @@ final class WireFlow {
             let isDone = await service.disconnect(wire.id)
             guard let self else { return }
             leaving.remove(wire.id)
-            guard isDone else { return notices.notifyForAMoment(.wireNotRemoved) }
+            guard isDone else { return tell(.wireNotRemoved, about: wire.id) }
             if subject?.wire.id == wire.id { closePanel() }
             canvas.disconnect(wire.id)
             guard window?.canvasOnScreen === canvas else { return }
@@ -429,7 +451,7 @@ final class WireFlow {
     private func goOn(_ wire: UUID) {
         guard let service else { return }
         Task { [weak self] in
-            if await !service.goOn(wire) { self?.notices.notifyForAMoment(.wireNotResumed) }
+            if await !service.goOn(wire) { self?.tell(.wireNotResumed, about: wire) }
         }
     }
 

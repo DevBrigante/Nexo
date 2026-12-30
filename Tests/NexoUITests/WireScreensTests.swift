@@ -2,6 +2,7 @@ import AppKit
 import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoUI
+import NexoTestSupport
 import Testing
 
 private let pair = [CGRect(x: 52, y: 102, width: 482, height: 405), CGRect(x: 637, y: 147, width: 428, height: 299)]
@@ -319,6 +320,53 @@ struct WireScreensTests {
         try pair.act(.goOn)
         #expect(await waitUntil { pair.looks == [.active] && pair.conversation?.access == .open })
         #expect(pair.wires.resumed == [wire, wire])
+    }
+
+    @Test func `when it could not go on, the notice of the pause comes back`() async throws {
+        let pair = try await Pair(), scene = pair.scene, wire = try await pair.connect(), clock = ManualClock()
+        scene.controller.environment.noticeClock = clock
+        let paused = "10 mensagens sem você. O cabo entre Claude Code e Codex está em pausa."
+        pair.wires.change(wire, access: .paused)
+        pair.wires.canGoOn = false
+        scene.click(try #require(pair.canvas.notice?.button))
+        try #require(await waitUntil { scene.notice == "Não foi possível tirar o cabo da pausa. Tente de novo." })
+        try #require(await waitUntil { clock.waits == [.seconds(5)] })
+        clock.advance(by: .seconds(5))
+        #expect(await waitUntil { scene.notice == paused })
+        // VoiceOver had already read it.
+        #expect(scene.announcements.count { $0 == paused } == 1)
+        pair.wires.canGoOn = true
+        scene.click(try #require(pair.canvas.notice?.button))
+        #expect(await waitUntil { pair.looks == [.active] && scene.notice != paused })
+        #expect(pair.wires.resumed == [wire, wire])
+    }
+
+    @Test func `the notice of a pause comes back when the panel of its wire closes, while the pause goes on`() async throws {
+        let pair = try await Pair(), scene = pair.scene, wire = try await pair.connect()
+        var tellsPause: Bool { scene.notice?.contains("em pausa") == true }
+        try pair.open()
+        pair.wires.change(wire, [.sample(pair.claude.id, .waiting(.paused))], access: .paused)
+        #expect(pair.conversation?.access == .paused && !tellsPause)
+        scene.esc()
+        #expect(pair.model == nil && tellsPause)
+        try pair.open()
+        #expect(pair.model != nil && !tellsPause)
+        // Nor while they are asked whether to disconnect.
+        try pair.act(.disconnect)
+        #expect(pair.canvas.dialog != nil && !tellsPause)
+        try pair.answer(0)
+        #expect(pair.title == "Conversa" && !tellsPause)
+        pair.wires.canGoOn = false
+        try pair.act(.goOn)
+        try #require(await waitUntil { scene.notice == "Não foi possível tirar o cabo da pausa. Tente de novo." })
+        scene.esc()
+        #expect(tellsPause)
+        try pair.open()
+        pair.wires.canGoOn = true
+        try pair.act(.goOn)
+        try #require(await waitUntil { pair.conversation?.access == .open })
+        scene.esc()
+        #expect(pair.model == nil && !tellsPause)
     }
 
     @Test func `the notice of a pause leaves with the pause, and with its permission`() async throws {

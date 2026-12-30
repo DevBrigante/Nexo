@@ -417,6 +417,13 @@ final class NoticeBoard {
         }
     }
 
+    /// Comes back when `other` leaves, unless something else took its place by then. The person had already heard of it.
+    func put(_ notice: CanvasNotice, under other: CanvasNotice) {
+        guard !has(notice), let index = notices.firstIndex(of: other) else { return }
+        notices.insert(notice, at: index)
+        show()
+    }
+
     private func announce(_ notice: CanvasNotice) {
         if notice.tone == .error {
             environment().announceError(notice.wholeText)
