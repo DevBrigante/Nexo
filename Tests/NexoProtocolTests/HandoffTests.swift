@@ -40,6 +40,23 @@ import Testing
         }
     }
 
+    /// Foundation takes some of these, and makes another id of them.
+    @Test func `an id is its 36 characters, each in its place`() throws {
+        let id = "1a2b3c4d-2222-3333-4444-55555555ABCD"
+        #expect(UUID(exactly: id) == UUID(uuidString: id) && UUID(exactly: id) != nil)
+        for bad in [
+            "-1111111-2222-3333-4444-555555555555", "+1111111-2222-3333-4444-555555555555", " 1111111-2222-3333-4444-555555555555",
+            "\n1111111-2222-3333-4444-555555555555", "\t1111111-2222-3333-4444-555555555555", "0x111111-2222-3333-4444-555555555555",
+            "11111111--222-3333-4444-555555555555", "111111112-222-3333-4444-555555555555", "11111111-2222-3333-4444-55555555555g",
+            "11111111-2222-3333-4444-5555555555 5", "11111111-2222-3333-4444-5555555555é", "11111111-2222-3333-4444-55555555555",
+            "11111111-2222-3333-4444-5555555555555", "11111111222233334444555555555555----", "",
+        ] {
+            #expect(UUID(exactly: bad) == nil, "\(bad)")
+            let body = #"{"version":\#(protocolVersion),"conversation":{"id":\#(String(decoding: try JSONEncoder().encode(bad), as: UTF8.self)),"hasStarted":true}}"#
+            #expect(AgentMessage.readRequest(Frame(kind: .control, body: Data(body.utf8))) == .failure(AgentFailure(.invalidRequest)))
+        }
+    }
+
     @Test func `nothing else is a request`() throws {
         let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
         for json in [

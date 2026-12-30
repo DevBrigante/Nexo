@@ -52,12 +52,10 @@ enum ConversationReader {
     }
 
     static func claude(
-        _ file: URL,
+        _ opened: OpenedRegularFile,
         speechBudget: Int = HandoffLimits.standard.maxPackageBytes,
-        limits: HandoffLimits = .standard,
-        expectedUID: uid_t = geteuid()
+        limits: HandoffLimits = .standard
     ) throws(ConversationFailure) -> Conversation {
-        let opened = try OpenedRegularFile(file, expectedUID: expectedUID)
         if opened.fileSize == 0 { return Conversation(entries: []) }
         let budget = max(0, speechBudget)
 
@@ -634,12 +632,10 @@ enum ConversationReader {
     ]
 
     static func antigravity(
-        _ file: URL,
+        _ opened: OpenedRegularFile,
         speechBudget: Int = HandoffLimits.standard.maxPackageBytes,
-        limits: HandoffLimits = .standard,
-        expectedUID: uid_t = geteuid()
+        limits: HandoffLimits = .standard
     ) throws(ConversationFailure) -> Conversation {
-        let opened = try OpenedRegularFile(file, expectedUID: expectedUID)
         if opened.fileSize == 0 { return Conversation(entries: []) }
         let budget = max(0, speechBudget)
 

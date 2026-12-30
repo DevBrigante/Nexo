@@ -175,6 +175,20 @@ import Testing
         #expect(desk.expire(at: now + .seconds(600)).map(\.id) == [open.id] && desk.questions.isEmpty)
     }
 
+    @Test func `what an agent says of itself has a limit of its own, in each terminal`() {
+        var limits = HandoffDesk.Limits()
+        limits.requests = 1
+        limits.notices = 3
+        let desk = HandoffDesk(limits: limits), other = TerminalID()
+        for _ in 0..<3 { #expect(desk.admitNotice(terminal, at: now)) }
+        #expect(!desk.admitNotice(terminal, at: now + .seconds(59)))
+        #expect(desk.admitNotice(other, at: now) && desk.admit(terminal, at: now) && !desk.admit(terminal, at: now))
+        #expect(desk.admitNotice(terminal, at: now + .seconds(60)))
+        for _ in 0..<3 { _ = desk.admitNotice(terminal, at: now + .seconds(60)) }
+        desk.forget(terminal)
+        #expect(desk.admitNotice(terminal, at: now + .seconds(60)))
+    }
+
     @Test func `with the agent gone, everything of it is gone`() throws {
         let desk = HandoffDesk(), waiter = UUID(), far = asker(3, in: TerminalID())
         let first = try ask(desk, asker())

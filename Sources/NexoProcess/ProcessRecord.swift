@@ -15,6 +15,8 @@ public struct ProcessRun: Hashable, Sendable {
         self.microseconds = microseconds
     }
 
+    public var start: Date { Date(timeIntervalSince1970: TimeInterval(seconds) + TimeInterval(microseconds) / 1_000_000) }
+
     /// Whether it is still there.
     public var isAlive: Bool { ProcessRecord.read(pid)?.run == self }
 }

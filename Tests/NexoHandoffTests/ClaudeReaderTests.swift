@@ -286,8 +286,6 @@ import Testing
         #expect(throws: ConversationFailure.missing) {
             try ConversationReader.claude(fixture.directory.appendingPathComponent("absent.jsonl"))
         }
-        let link = try fixture.createSymlink("link.jsonl", to: surrogate)
-        #expect(throws: ConversationFailure.notRegularFile) { try ConversationReader.claude(link) }
         #expect(throws: ConversationFailure.notRegularFile) { try ConversationReader.claude(fixture.directory) }
         let fifo = try fixture.createFIFO("pipe.jsonl")
         #expect(throws: ConversationFailure.notRegularFile) { try ConversationReader.claude(fifo) }

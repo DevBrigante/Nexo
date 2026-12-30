@@ -102,6 +102,8 @@ public actor ServiceCore {
         /// How long an agent waits for the person. Whoever started it gives up on it after 3 minutes, and everything else that
         /// the request needs has to fit in them too.
         var handoffLimit = Duration.seconds(140)
+        /// An agent that was here for less than this, and never said a conversation, had none.
+        var shortestAgent = AgentTrail.shortest
         var handoffs = HandoffDesk.Limits()
     }
 
@@ -1291,6 +1293,7 @@ public actor ServiceCore {
     /// Keeps who is in front and the conversation it is in. The last look comes after the last output, and so after the last
     /// change of conversation.
     private func follow(_ terminal: LiveTerminal) {
+        terminal.trail.see(terminal.process == nil ? nil : terminal.agentInFront?.run, at: now())
         guard terminal.process != nil, let seen = terminal.agentInFront else { return }
         let id = terminal.state.id
         terminal.trail.note(seen, at: now(), .now)
@@ -1309,15 +1312,21 @@ public actor ServiceCore {
         terminal.trail.know(reading, of: seen.run)
     }
 
-    /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is not counted with the
+    /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
     /// requests, asks for nothing and gets nothing. Any other agent that says it is one inside of which someone ran the hook, and
     /// one Antigravity inside another would speak for the wrong one.
     func hear(_ conversation: UUID, hasStarted: Bool, from caller: AgentCaller) throws(AgentFailure) {
         guard phase != .ending else { throw AgentFailure(.serviceEnding) }
         guard caller.agent == .antigravity, caller.isDirect, let terminal = terminals[caller.terminal],
               terminal.process?.pid == caller.shell.pid else { throw AgentFailure(.unrecognized) }
+        let id = conversation.uuidString.lowercased()
+        guard desk.admitNotice(caller.terminal, at: .now) else {
+            terminal.trail.miss(id, from: caller.run)
+            throw AgentFailure(.tooMany)
+        }
+        // The hook is who asked. Between it and the agent there may be a shell of its own.
         terminal.trail.hear(
-            .found(id: conversation.uuidString.lowercased(), folder: nil, hasStarted: hasStarted),
+            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run,
             from: SeenAgent(agent: caller.agent, run: caller.run), at: now(), .now
         )
     }
@@ -1369,6 +1378,8 @@ public actor ServiceCore {
     struct EarlierWork: Sendable {
         /// From the oldest to the newest.
         let conversations: [PastConversation]
+        /// Where there may have been one that nobody knows.
+        let silent: [SilentSession]
         /// There were others before, and nobody remembers them.
         let hasLostOldest: Bool
         let folder: String
@@ -1383,7 +1394,8 @@ public actor ServiceCore {
         await findConversation(of: seen, in: terminal)
         guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
         return EarlierWork(
-            conversations: try terminal.trail.conversations(before: caller.chain), hasLostOldest: terminal.trail.hasLostOldest,
+            conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent),
+            silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent), hasLostOldest: terminal.trail.hasLostOldest,
             folder: terminal.state.folder
         )
     }

@@ -31,42 +31,38 @@ private func event(_ name: String = "Stop", _ conversation: String = id, root: S
         #expect(AntigravityHook.request(from: event().dropLast(4)) == nil)
     }
 
-    /// What was told and what came out, with `input` written and then the end of it, unless it never ends.
+    /// What was told by the time it came back and what came out, with `input` written and then the end of it, unless it never ends.
     private func run(
         _ input: Data, ends: Bool = true, within limit: Duration = .seconds(50),
         tell: @escaping @Sendable (AgentRequest) async -> Void = { _ in }
     ) async throws -> (told: [AgentRequest], output: String, hasTakenAll: Bool) {
         var entry: [Int32] = [0, 0], exit: [Int32] = [0, 0]
         try #require(pipe(&entry) == 0 && pipe(&exit) == 0)
+        // A side that closes too soon is an error of the writing, and not the end of the tests.
+        signal(SIGPIPE, SIG_IGN)
         let told = Mutex<[AgentRequest]>([]), hasWritten = DispatchSemaphore(value: 0), hasTakenAll = Mutex(false)
         Thread.detachNewThread { [side = entry[1]] in
-            let count = input.withUnsafeBytes { bytes in
-                var sent = 0
-                while sent < bytes.count {
-                    let count = write(side, bytes.baseAddress! + sent, bytes.count - sent)
-                    guard count > 0 else { break }
-                    sent += count
-                }
-                return sent
-            }
-            hasTakenAll.withLock { $0 = count == input.count }
+            let isTaken = writeAll(input, to: side)
+            hasTakenAll.withLock { $0 = isTaken }
             if ends { close(side) }
             hasWritten.signal()
         }
-        await withCheckedContinuation { done in
+        let atReturn = await withCheckedContinuation { done in
             Thread.detachNewThread { [side = entry[0], out = exit[1]] in
                 AntigravityHook.run(input: side, output: out, within: limit) { request in
                     told.withLock { $0.append(request) }
                     await tell(request)
                 }
+                let atReturn = told.withLock { $0 }
+                close(side)
                 hasWritten.wait()
-                done.resume()
+                done.resume(returning: atReturn)
             }
         }
         close(exit[1])
-        let output = try FileHandle(fileDescriptor: exit[0], closeOnDealloc: true).readToEnd() ?? Data()
         if !ends { close(entry[1]) }
-        return (told.withLock { $0 }, String(decoding: output, as: UTF8.self), hasTakenAll.withLock { $0 })
+        let output = try FileHandle(fileDescriptor: exit[0], closeOnDealloc: true).readToEnd() ?? Data()
+        return (atReturn, String(decoding: output, as: UTF8.self), hasTakenAll.withLock { $0 })
     }
 
     @Test func `the answer is empty whatever comes`() async throws {
@@ -89,8 +85,61 @@ private func event(_ name: String = "Stop", _ conversation: String = id, root: S
         #expect(AntigravityHook.patience < .seconds(1))
         let silent = try await run(event(), ends: false, within: .milliseconds(50))
         #expect(silent.told.isEmpty && silent.output == "{}\n")
+        // It ends because it is given up.
         let slow = try await run(event(), within: .milliseconds(300)) { _ in try? await Task.sleep(for: .seconds(3600)) }
         #expect(slow.output == "{}\n")
+    }
+
+    @Test func `nothing is told after the time is over, and what was being told then is given up`() async throws {
+        let request = try #require(AntigravityHook.request(from: event()))
+        let isTold = await withCheckedContinuation { done in
+            Thread.detachNewThread {
+                let isTold = Mutex(false)
+                AntigravityHook.deliver(request, until: .now(), { _ in isTold.withLock { $0 = true } }, wait: { told in
+                    told.wait()
+                    return .success
+                })
+                done.resume(returning: isTold.withLock { $0 })
+            }
+        }
+        #expect(!isTold)
+        let isGivenUp = await withCheckedContinuation { done in
+            Thread.detachNewThread {
+                let hasStarted = DispatchSemaphore(value: 0)
+                AntigravityHook.deliver(request, until: .distantFuture, { _ in
+                    hasStarted.signal()
+                    try? await Task.sleep(for: .seconds(3600))
+                    done.resume(returning: Task.isCancelled)
+                }, wait: { _ in
+                    hasStarted.wait()
+                    return .timedOut
+                })
+            }
+        }
+        #expect(isGivenUp)
+    }
+
+    @Test func `what is written goes out whole, also in parts and after a signal`() {
+        var taken: [Int] = [-1, 1, -1, 2], written = Data()
+        let isWhole = writeAll(Data("{}\n".utf8), to: 1) { _, bytes, count in
+            let part = taken.isEmpty ? count : taken.removeFirst()
+            guard part > 0, let bytes else {
+                errno = EINTR
+                return -1
+            }
+            written.append(Data(bytes: bytes, count: part))
+            return part
+        }
+        #expect(isWhole && taken.isEmpty && written == Data("{}\n".utf8))
+        for answer in [0, -1] {
+            var calls = 0
+            let isWhole = writeAll(Data("{}\n".utf8), to: 1) { _, _, _ in
+                calls += 1
+                errno = EPIPE
+                return answer
+            }
+            #expect(!isWhole && calls == 1)
+        }
     }
 
     @Test func `the tool does not take it for an answer of its own`() async throws {

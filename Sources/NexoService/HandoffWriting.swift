@@ -1,10 +1,12 @@
 import Foundation
+import NexoProcess
 import NexoProtocol
 
 /// One conversation that goes, already found.
 struct ConversationSource: Sendable {
     enum Content: Sendable {
-        case file(URL)
+        /// Looked for again as it is opened.
+        case file(SessionFile)
         /// Of an agent that has no file to read, and answers about itself. Each part comes as the agent gives it, from the most
         /// recent, and the cursor comes in the one before. Blocks its thread, and has to end by the deadline and as soon as the
         /// stop is asked for: an agent that does not answer would keep the place of others. Then it throws `CancellationError`.
@@ -45,6 +47,8 @@ struct HandoffPackage: Sendable {
     var leftOutBeginning: Bool
     /// What the text says of it, which the question repeats.
     var head: HandoffHead?
+    /// The sources where nothing was said, by their place. They are not in the text.
+    var emptySources: Set<Int> = []
     /// The part after a cursor, with at most so many bytes. `nil` when there is no such place. Only from memory, and all of them
     /// together have at most 256 KiB of what was said.
     var page: @Sendable (_ cursor: String?, _ limit: Int) -> HandoffPage?

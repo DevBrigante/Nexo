@@ -4,6 +4,33 @@ import Darwin
 import Glibc
 #endif
 import Foundation
+@testable import NexoHandoff
+
+/// As the service gives them: open, without waiting for a pipe.
+func opened(_ file: URL) throws -> FileHandle {
+    let descriptor = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else { throw CocoaError(.fileReadNoSuchFile) }
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+}
+
+extension HandoffSource.Kind {
+    static func claude(file: URL) -> Self { .claude { try opened(file) } }
+    static func antigravity(file: URL) -> Self { .antigravity { try opened(file) } }
+}
+
+extension ConversationReader {
+    static func claude(
+        _ file: URL, limits: HandoffLimits = .standard, expectedUID: uid_t = geteuid()
+    ) throws(ConversationFailure) -> Conversation {
+        try claude(OpenedRegularFile({ try opened(file) }, expectedUID: expectedUID), limits: limits)
+    }
+
+    static func antigravity(
+        _ file: URL, speechBudget: Int = HandoffLimits.standard.maxPackageBytes, expectedUID: uid_t = geteuid()
+    ) throws(ConversationFailure) -> Conversation {
+        try antigravity(OpenedRegularFile({ try opened(file) }, expectedUID: expectedUID), speechBudget: speechBudget)
+    }
+}
 
 struct TempFixture {
     let directory: URL
@@ -31,12 +58,6 @@ struct TempFixture {
             content.append("\n")
         }
         return try writeFile(name, content: content)
-    }
-
-    func createSymlink(_ name: String, to target: URL) throws -> URL {
-        let url = directory.appendingPathComponent(name)
-        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
-        return url
     }
 
     func createFIFO(_ name: String) throws -> URL {

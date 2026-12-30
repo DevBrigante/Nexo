@@ -9,9 +9,9 @@ public enum ClaudeSession {
     public struct Found: Equatable, Sendable {
         public let id: String
         /// `nil` while nothing was said in it.
-        public let conversation: URL?
+        public let conversation: SessionFile?
 
-        public init(id: String, conversation: URL?) {
+        public init(id: String, conversation: SessionFile?) {
             self.id = id
             self.conversation = conversation
         }
@@ -55,27 +55,25 @@ public enum ClaudeSession {
             throw (try? JSONSerialization.jsonObject(with: data)) == nil ? .unreadable : .unknownFormat
         }
         // It becomes the name of a file.
-        guard UUID(exactly: record.sessionId) != nil, record.cwd.hasPrefix("/") else { throw .unknownFormat }
+        guard let id = UUID(exactly: record.sessionId)?.uuidString.lowercased(), record.cwd.hasPrefix("/") else { throw .unknownFormat }
         guard record.pid == Int(run.pid) else { throw .otherProcess }
         guard let isSame = isStart(record.procStart, of: run) else { throw .unknownFormat }
         guard isSame else { throw .otherProcess }
         guard let said = OwnFolder.realPath(record.cwd), let real = OwnFolder.realPath(folder), said == real
         else { throw .otherFolder }
-        return Found(id: record.sessionId, conversation: try conversation(record.sessionId, in: record.cwd, home: home))
+        return Found(id: id, conversation: try conversation(id, in: record.cwd, home: home))
     }
 
     /// `nil` when there is none with this name, and never when there may be one that cannot be read. `folder` is where it most
     /// likely is. The path that comes has no links.
-    public static func conversation(_ id: String, in folder: String?, home: URL) throws(Failure) -> URL? {
-        guard UUID(exactly: id) != nil else { throw .unknownFormat }
-        let name = "\(id).jsonl"
+    public static func conversation(_ id: String, in folder: String?, home: URL) throws(Failure) -> SessionFile? {
+        guard let id = UUID(exactly: id) else { throw .unknownFormat }
+        let name = id.uuidString.lowercased() + ".jsonl"
         guard let projects = try OwnFolder.settings(".claude", in: home)?.folder("projects") else { return nil }
         if let folder, let found = try projects.folder(projectName(folder))?.file(name) { return found }
         // It stays where it began when the session goes to another folder, and a long name is cut in a way that only Claude knows.
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: projects.path), names.count <= maxProjects
-        else { throw .unreadable }
-        var found: [URL] = [], isUncertain = false
-        for project in names where !projects.hasFile(project) {
+        var found: [SessionFile] = [], isUncertain = false
+        for project in try projects.contents(limit: maxProjects) where !projects.hasFile(project) {
             do throws(Failure) {
                 if let file = try projects.folder(project)?.file(name) { found.append(file) }
             } catch {

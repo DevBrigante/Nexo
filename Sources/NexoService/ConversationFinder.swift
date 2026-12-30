@@ -42,8 +42,12 @@ struct ConversationFinder: Sendable {
         }
     }
 
-    /// Where these are now, in the same order. One where nothing was said has no file, and is left out. Blocks its thread.
-    func sources(of conversations: [PastConversation]) throws(AgentFailure) -> [ConversationSource] {
+    /// Where these are now, in the same order. One where nothing was said has no file, and is left out. Throws when one of the
+    /// `silent` may have had a conversation. Blocks its thread.
+    func sources(
+        of conversations: [PastConversation], silent: [SilentSession] = []
+    ) throws(AgentFailure) -> [ConversationSource] {
+        try check(silent)
         var sources: [ConversationSource] = []
         for conversation in conversations {
             if let file = try file(of: conversation) {
@@ -57,8 +61,24 @@ struct ConversationFinder: Sendable {
         return sources
     }
 
+    /// With no conversation that changed meanwhile, these had none. The times say only that, and never which one it was.
+    private func check(_ silent: [SilentSession]) throws(AgentFailure) {
+        guard let first = silent.first else { return }
+        let traces: [AntigravitySession.Trace]
+        do throws(SessionFailure) { traces = try AntigravitySession.traces(home: home) } catch {
+            throw AgentFailure(.conversationUnknown, agent: first.agent)
+        }
+        for session in silent {
+            // One that is still there, out of sight, is not over.
+            let end = session.run.isAlive ? .distantFuture : session.ended ?? .distantFuture
+            guard !traces.contains(where: { $0.mayBelong(from: session.began, to: end) }) else {
+                throw AgentFailure(.conversationUnknown, agent: session.agent)
+            }
+        }
+    }
+
     /// `nil` when there is none.
-    private func file(of conversation: PastConversation) throws(AgentFailure) -> URL? {
+    private func file(of conversation: PastConversation) throws(AgentFailure) -> SessionFile? {
         do throws(SessionFailure) {
             switch conversation.agent {
             case .claudeCode: return try ClaudeSession.conversation(conversation.id, in: conversation.folder, home: home)

@@ -203,9 +203,19 @@ public enum AgentMessage {
 }
 
 extension UUID {
-    /// Only the 36 characters of one, and nothing before or after them.
+    /// Only the 36 characters of one, each in its place. `UUID(uuidString:)` also takes a space, a sign or `0x` for digits, and
+    /// makes another id of them.
     public init?(exactly text: String) {
-        guard text.utf8.count == 36 else { return nil }
+        let bytes = Array(text.utf8)
+        guard bytes.count == 36 else { return nil }
+        for (i, byte) in bytes.enumerated() {
+            switch (i, byte) {
+            case (8, 0x2D), (13, 0x2D), (18, 0x2D), (23, 0x2D): continue
+            case (8, _), (13, _), (18, _), (23, _): return nil
+            case (_, 0x30...0x39), (_, 0x41...0x46), (_, 0x61...0x66): continue
+            default: return nil
+            }
+        }
         self.init(uuidString: text)
     }
 }

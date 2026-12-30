@@ -63,7 +63,17 @@ struct HelperInTerminalTests {
 
     /// Claude Code runs for a while and says which conversation it is in, as the real one does.
     private func runClaude(under shell: pid_t) async throws {
-        window.sendInput(terminal, "\(agents.bin)/claude\n")
+        try await startClaude(under: shell, in: Self.conversation, saying: Self.said)
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+    }
+
+    /// Returns the file it keeps about itself, once the service knows it. Without `said`, nothing was said in the conversation.
+    @discardableResult
+    private func startClaude(
+        under shell: pid_t, in conversation: String, saying said: String?, options: String = ""
+    ) async throws -> String {
+        window.sendInput(terminal, "'\(agents.bin)/claude' \(options)\n")
         try #require(try await isInFront(.claudeCode, of: terminal))
         let jobs = Foreground.jobs(of: shell) ?? []
         try #require(jobs.count == 1)
@@ -72,20 +82,21 @@ struct HelperInTerminalTests {
         for folder in [settings + "/sessions", project] {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
-        let line: [String: Any] = [
-            "type": "user", "uuid": UUID().uuidString, "parentUuid": NSNull(), "isSidechain": false, "promptSource": "typed",
-            "origin": ["kind": "human"], "message": ["role": "user", "content": Self.said],
-        ]
-        try JSONSerialization.data(withJSONObject: line).write(to: URL(filePath: "\(project)/\(Self.conversation).jsonl"))
+        if let said {
+            let line: [String: Any] = [
+                "type": "user", "uuid": UUID().uuidString, "parentUuid": NSNull(), "isSidechain": false, "promptSource": "typed",
+                "origin": ["kind": "human"], "message": ["role": "user", "content": said],
+            ]
+            try JSONSerialization.data(withJSONObject: line).write(to: URL(filePath: "\(project)/\(conversation).jsonl"))
+        }
         let record: [String: Any] = [
-            "pid": Int(run.pid), "sessionId": Self.conversation, "cwd": home, "procStart": String(run.seconds),
+            "pid": Int(run.pid), "sessionId": conversation, "cwd": home, "procStart": String(run.seconds),
         ]
-        try JSONSerialization.data(withJSONObject: record)
-            .write(to: URL(filePath: "\(settings)/sessions/\(run.pid).json"), options: .atomic)
+        let file = "\(settings)/sessions/\(run.pid).json"
+        try JSONSerialization.data(withJSONObject: record).write(to: URL(filePath: file), options: .atomic)
         let known = service.base.appending(path: "service/known")
         try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(run.pid)\n" })
-        window.sendInput(terminal, "\u{03}")
-        try #require(try await isInFront(nil, of: terminal))
+        return file
     }
 
     /// The real helper, called by a program that stands for Codex.
@@ -95,16 +106,17 @@ struct HelperInTerminalTests {
         window.sendInput(terminal, Self.call + "\n")
     }
 
-    /// Runs the hook as Antigravity does, for each conversation, and leaves what came out of it in a file at the end. More than once
-    /// for the last one, as in a talk of a few turns: on a busy Mac, one of them may not be in time.
-    private func hook(_ conversations: String..., marking end: String) throws -> String {
-        let told = conversations + Array(repeating: conversations.last ?? "", count: 4)
+    /// Runs the hook as Antigravity does, for each conversation, and leaves what came out of it in a file at the end. Five times for
+    /// each one, as in a talk of a few turns: on a busy Mac, one of them may not be in time. With `go`, only once that file is there.
+    private func hook(_ conversations: String..., marking end: String, after go: String? = nil) throws -> String {
+        let told = conversations.flatMap { Array(repeating: $0, count: 5) }
         let script = "\(home)/\(end).sh", output = "\(home)/\(end).partial"
         let lines = told.map { id in
             let event = #"{"hookEventName":"Stop","conversationId":"\#(id)","rootConversationId":"\#(id)","cwd":"/"}"#
             return "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
         }
-        let whole = ["export NEXO_HOME='\(service.base.path)'"] + lines + ["mv '\(output)' '\(home)/\(end)'"]
+        let wait = go.map { ["while [ ! -e '\($0)' ]; do sleep 0.1; done"] } ?? []
+        let whole = ["export NEXO_HOME='\(service.base.path)'"] + wait + lines + ["mv '\(output)' '\(home)/\(end)'"]
         try Data((whole.joined(separator: "\n") + "\n").utf8).write(to: URL(filePath: script))
         return script
     }
@@ -141,7 +153,7 @@ struct HelperInTerminalTests {
         try write(Self.said, as: Self.conversation)
         window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(before, Self.conversation, marking: "told"))'\n")
         try #require(try await isInFront(.antigravity, of: terminal))
-        try #require(await hasEnded("told", times: 6))
+        try #require(await hasEnded("told", times: 10))
         window.sendInput(terminal, "\u{03}")
         try #require(try await isInFront(nil, of: terminal))
 
@@ -161,7 +173,7 @@ struct HelperInTerminalTests {
     }
 
     @Test func `the hook outside Antigravity changes nothing, and says nothing about it`() async throws {
-        _ = try await open(terminal)
+        let state = try await open(terminal)
         let forged = UUID().uuidString.lowercased(), saidThere = UUID().uuidString.lowercased(), neighbor = TerminalID()
         _ = try await open(neighbor)
         try write(saidThere, as: forged)
@@ -169,23 +181,31 @@ struct HelperInTerminalTests {
         window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(Self.conversation, marking: "told"))'\n")
         try #require(try await isInFront(.antigravity, of: terminal))
         try #require(await hasEnded("told", times: 5))
-        // From another terminal while it runs, from no terminal, from the shell it was in, and then from inside another agent.
-        window.sendInput(neighbor, "sh '\(try hook(forged, marking: "neighbor"))'\n")
+        // Of the one in another terminal while it runs, from no terminal, from the shell it was in, and then from inside another
+        // agent.
+        window.sendInput(neighbor, "'\(agents.bin)/agy' --hook '\(try hook(forged, marking: "neighbor"))'\n")
+        try #require(try await isInFront(.antigravity, of: neighbor))
         #expect(await hasEnded("neighbor", times: 5))
+        window.sendInput(neighbor, "\u{03}")
+        #expect(try await isInFront(nil, of: neighbor))
         _ = try await run("/bin/sh", [hook(forged, marking: "outside")])
         #expect(await hasEnded("outside", times: 5))
         window.sendInput(terminal, "\u{03}")
         try #require(try await isInFront(nil, of: terminal))
         window.sendInput(terminal, "sh '\(try hook(forged, marking: "shell"))'\n")
         #expect(await hasEnded("shell", times: 5))
-        window.sendInput(
-            terminal,
-            "NEXO_HOME='\(service.base.path)' '\(agents.nativeCodex)' --child '\(helper.path)' --hook '\(try hook(forged, marking: "inside"))'\n"
+        // Nothing was said in the conversation of this one, and it does not say it again: it would hide the other.
+        let go = home + "/go", script = try hook(forged, marking: "inside", after: go)
+        let file = try await startClaude(
+            under: state.pid, in: UUID().uuidString.lowercased(), saying: nil, options: "--hook '\(script)'"
         )
-        try #require(try await isInFront(.codex, of: terminal))
+        try FileManager.default.removeItem(atPath: file)
+        try Data().write(to: URL(filePath: go))
         #expect(await hasEnded("inside", times: 5))
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
 
-        window.sendInput(terminal, Self.call + "\n")
+        try await runCodex(in: terminal)
         let question = try await question()
         #expect(question.terminal == terminal && question.from == [.antigravity] && question.to == .codex)
         #expect(try await window.client.answer(question, allow: true))
@@ -199,10 +219,19 @@ struct HelperInTerminalTests {
 
     @Test func `without a service the hook ends the same way`() async throws {
         let event = #"{"hookEventName":"Stop","conversationId":"\#(Self.conversation)","rootConversationId":"\#(Self.conversation)"}"#
-        for input in ["printf '%s' '\(event)'", "printf '{'", "head -c 3000000 /dev/zero"] {
-            let result = try await run("/bin/sh", ["-c", "\(input) | NEXO_HOME='\(home)/nobody' '\(helper.path)' antigravity-hook 2>&1"])
+        let hook = "NEXO_HOME='\(home)/nobody' '\(helper.path)' antigravity-hook 2>&1", written = home + "/written"
+        for input in ["printf '%s' '\(event)'", "printf '{'"] {
+            let result = try await run("/bin/sh", ["-c", "\(input) | \(hook)"])
             #expect(result.code == 0 && result.output == "{}\n")
         }
+        // Whoever writes more than what it keeps gets to the end too. On a busy Mac the time may be over before that.
+        var isWritten = false
+        for _ in 0..<5 where !isWritten {
+            let result = try await run("/bin/sh", ["-c", "{ head -c 3000000 /dev/zero; echo $? > '\(written)'; } | \(hook)"])
+            #expect(result.code == 0 && result.output == "{}\n")
+            isWritten = try String(contentsOfFile: written, encoding: .utf8) == "0\n"
+        }
+        #expect(isWritten)
     }
 
     private func hasAsked() async -> Bool {
@@ -265,7 +294,7 @@ struct HelperInTerminalTests {
     }
 
     @Test func `the helper takes no option, and leaves when its input ends`() async throws {
-        for (arguments, code) in [(["--probe"], EX_USAGE), ([], 0)] {
+        for (arguments, code) in [(["--probe"], EX_USAGE), (["antigravity-hook", "x"], EX_USAGE), ([], 0)] {
             let process = try ChildProcess(helper, arguments, environment: environment)
             #expect(await waitUntil { process.exitCode() != nil })
             #expect(process.exitCode() == code)

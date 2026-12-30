@@ -33,7 +33,9 @@ struct ConversationWriter: HandoffWriting {
             guard case .sourceFailed(let name, _) = error else { throw AgentFailure(.conversationUnreadable) }
             throw AgentFailure(.conversationUnreadable, agent: sources.first { $0.agent.displayName == name }?.agent)
         }
-        return HandoffPackage(leftOutBeginning: prepared.leftOutBeginning, head: head) { cursor, limit in
+        return HandoffPackage(
+            leftOutBeginning: prepared.leftOutBeginning, head: head, emptySources: prepared.emptySources
+        ) { cursor, limit in
             guard let page = try? prepared.page(after: cursor, limit: limit) else { return nil }
             return HandoffPage(text: page.text, next: page.next, wasCut: page.wasCut)
         }
@@ -50,8 +52,8 @@ struct ConversationWriter: HandoffWriting {
         of source: ConversationSource, until deadline: GitCommand.Deadline, stop: GitCommand.Stop, _ late: Late
     ) throws(AgentFailure) -> HandoffSource.Kind {
         switch (source.agent, source.content) {
-        case (.claudeCode, .file(let file)): .claude(file: file)
-        case (.antigravity, .file(let file)): .antigravity(file: file)
+        case (.claudeCode, .file(let file)): .claude { try file.open() }
+        case (.antigravity, .file(let file)): .antigravity { try file.open() }
         case (.codex, .parts(let read)):
             .codex { request in
                 func isOver() -> Bool { stop.isAsked || deadline.remaining() <= 0 }

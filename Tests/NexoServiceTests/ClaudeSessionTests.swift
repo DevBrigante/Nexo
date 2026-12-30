@@ -61,7 +61,7 @@ private final class Home {
         try home.write()
         #expect(home.find() == .success(.init(id: Home.id, conversation: nil)))
         let file = try home.addConversation()
-        #expect(try home.find().get().conversation?.path == file.path)
+        #expect(try home.find().get().conversation?.url.path == file.path)
         // After `/clear`.
         let next = "99999999-2222-3333-4444-555555555555"
         try home.write(id: next)
@@ -160,6 +160,33 @@ private final class Home {
         }
     }
 
+    @Test func `a folder that became a link after the conversation was found is not followed`() throws {
+        for name in ["", "/projects", "/projects/project", "/projects/project/\(Home.id).jsonl"] {
+            let home = try Home()
+            try home.addConversation()
+            let found = try #require(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url))
+            #expect(try found.open().readToEnd() == Data("{}\n".utf8))
+            let link = home.settings + name.replacing("/project/", with: "/" + ClaudeSession.projectName(home.project) + "/")
+                .replacing(/\/project$/, with: "/" + ClaudeSession.projectName(home.project))
+            try FileManager.default.moveItem(atPath: link, toPath: home.url.path + "/elsewhere")
+            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: home.url.path + "/elsewhere")
+            #expect(throws: ClaudeSession.Failure.unreadable, "\(name)") { _ = try found.open() }
+        }
+    }
+
+    @Test func `the id is one, and its file is always in small letters`() throws {
+        let home = try Home(), id = "aaaaaaaa-2222-3333-4444-bbbbbbbbbbbb"
+        let file = try home.addConversation(id)
+        try home.write(id: id.uppercased())
+        let found = try home.find().get()
+        #expect(found.id == id && found.conversation?.url.path == file.path)
+        for bad in ["\n1111111-2222-3333-4444-555555555555", "0x111111-2222-3333-4444-555555555555"] {
+            try home.write(id: bad)
+            #expect(home.find() == .failure(.unknownFormat))
+            #expect(throws: ClaudeSession.Failure.unknownFormat) { try ClaudeSession.conversation(bad, in: nil, home: home.url) }
+        }
+    }
+
     @Test func `a link in the place of the conversation is not one without anything said`() throws {
         let home = try Home(), file = try home.addConversation(), elsewhere = home.url.appending(path: "elsewhere.jsonl")
         try FileManager.default.moveItem(at: file, to: elsewhere)
@@ -175,7 +202,7 @@ private final class Home {
         try FileManager.default.moveItem(atPath: home.settings, toPath: real)
         try FileManager.default.createSymbolicLink(atPath: home.settings, withDestinationPath: real)
         let found = try home.find().get()
-        #expect(found.conversation?.path == "\(real)/projects/\(ClaudeSession.projectName(home.project))/\(Home.id).jsonl")
+        #expect(found.conversation?.url.path == "\(real)/projects/\(ClaudeSession.projectName(home.project))/\(Home.id).jsonl")
         // And not to a folder of someone else.
         try FileManager.default.removeItem(atPath: home.settings)
         try FileManager.default.createSymbolicLink(atPath: home.settings, withDestinationPath: "/")
@@ -189,13 +216,13 @@ private final class Home {
         try Data().write(to: URL(filePath: home.settings + "/projects/.DS_Store"))
         #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url) == nil)
         let far = try home.addConversation(in: "-somewhere-else")
-        #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url)?.path == far.path)
-        #expect(try ClaudeSession.conversation(Home.id, in: nil, home: home.url)?.path == far.path)
+        #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url)?.url.path == far.path)
+        #expect(try ClaudeSession.conversation(Home.id, in: nil, home: home.url)?.url.path == far.path)
         try home.addConversation(in: "-another")
         #expect(throws: ClaudeSession.Failure.ambiguous) { try ClaudeSession.conversation(Home.id, in: nil, home: home.url) }
         // Unless one is where it should be.
         let near = try home.addConversation()
-        #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url)?.path == near.path)
+        #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url)?.url.path == near.path)
         #expect(throws: ClaudeSession.Failure.unknownFormat) { try ClaudeSession.conversation("../x", in: nil, home: home.url) }
     }
 
@@ -229,6 +256,6 @@ private final class Home {
             Issue.record("no file")
             return
         }
-        #expect(found.path == file.path)
+        #expect(found.url.path == file.path)
     }
 }
