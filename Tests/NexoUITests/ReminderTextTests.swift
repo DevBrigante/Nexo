@@ -57,7 +57,13 @@ private func day(_ month: Int, _ day: Int, year: Int = 2027) -> WallTime { WallT
 
     @Test func `the question starts from the title of the note`() {
         #expect(ReminderText.question(about: "Revisar o checkout") == "Lembrar de revisar o checkout")
-        #expect(ReminderText.question(about: "API nova") == "Lembrar de API nova")
+        #expect(ReminderText.question(about: "Vender, hoje") == "Lembrar de vender, hoje")
+        #expect(ReminderText.question(about: "Imprimir") == "Lembrar de imprimir")
+        #expect(ReminderText.question(about: "REVISAR tudo") == "Lembrar de REVISAR tudo")
+        // Nothing to do in the first word.
+        for title in ["Antes de publicar", "API nova", "Reunião: revisar", "9h revisar"] {
+            #expect(ReminderText.question(about: title) == "Lembrete: \(title)")
+        }
         #expect(ReminderText.question(about: "") == "Novo lembrete")
     }
 

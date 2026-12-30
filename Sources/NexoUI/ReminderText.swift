@@ -50,9 +50,11 @@ enum ReminderText {
         }
     }
 
-    /// `Lembrar de revisar o checkout`
+    /// `Lembrar de revisar o checkout` when the title says something to do, and `Lembrete: Antes de publicar` when it does not.
     static func question(about title: String) -> String {
         guard let first = title.first else { return "Novo lembrete" }
+        let word = title.prefix { $0.isLetter }.lowercased()
+        guard ["ar", "er", "ir"].contains(where: word.hasSuffix) else { return "Lembrete: " + title }
         // The first letter of a name in capitals is not the one of a sentence.
         let isName = title.dropFirst().first?.isUppercase == true
         return "Lembrar de " + (isName ? String(first) : first.lowercased()) + title.dropFirst()
