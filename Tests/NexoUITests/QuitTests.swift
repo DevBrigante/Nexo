@@ -173,6 +173,9 @@ struct QuitFlowTests {
     @MainActor private final class Script {
         var layout: [Bool] = []
         var notes: [Bool] = []
+        var files: [QuitFlow.FilesLeft] = []
+        /// Each time the files were asked for, whether the person had said to wait for them.
+        var insisted: [Bool] = []
         /// How many of `ends` had come when the notes were last saved.
         var endsBeforeNotes: Int?
         var ends: [QuitFlow.EndResult] = []
@@ -188,6 +191,10 @@ struct QuitFlowTests {
                 saveNotes: {
                     self.endsBeforeNotes = self.requests.count
                     return self.notes.isEmpty ? true : self.notes.removeFirst()
+                },
+                saveFiles: {
+                    self.insisted.append($0)
+                    return self.files.isEmpty ? .none : self.files.removeFirst()
                 }
             ).run()
         }
@@ -220,6 +227,47 @@ struct QuitFlowTests {
         script.answers = [answer]
         #expect(await script.run() == leaves)
         #expect(script.requests.count == 1)
+    }
+
+    @Test func `a file that is late is waited for once more, and then only the person says that it may stay in a draft`() async {
+        let script = Script()
+        script.files = [.late(["a.md"]), .none]
+        script.answers = [.saveAndLeave]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.filesLate(["a.md"])] && script.insisted == [false, true])
+
+        let stuck = Script()
+        stuck.files = [.late(["a.md"]), .late(["a.md"])]
+        stuck.answers = [.saveAndLeave, .leaveWithoutSaving]
+        stuck.ends = [.ended]
+        #expect(await stuck.run())
+        #expect(stuck.asked == [.filesLate(["a.md"]), .filesUndecided(["a.md"])] && stuck.requests.count == 1)
+    }
+
+    @Test(arguments: [.late(["a.md"]), .undecided(["a.md", "b.md"]), .lost] as [QuitFlow.FilesLeft])
+    func `a file without what the person wrote holds the exit, and giving up ends nothing`(left: QuitFlow.FilesLeft) async {
+        let script = Script()
+        script.files = [left]
+        script.answers = [.cancel]
+        #expect(await !script.run())
+        #expect(script.asked.count == 1 && script.requests.isEmpty)
+    }
+
+    @Test func `with a file that waits for the person, leaving keeps the draft`() async {
+        let script = Script()
+        script.files = [.undecided(["a.md"])]
+        script.answers = [.leaveWithoutSaving]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.filesUndecided(["a.md"])] && script.insisted == [false])
+        // What the buttons say is what they do.
+        #expect(QuitFlow.Question.filesLate([]).answers == [.cancel, .saveAndLeave])
+        #expect(DialogContent.question(.filesLate(["a.md"]), home: "/").buttons.map(\.title) == ["Cancelar", "Salvar e sair"])
+        #expect(QuitFlow.Question.filesUndecided([]).answers == [.cancel, .leaveWithoutSaving])
+        let content = DialogContent.question(.filesUndecided(["a.md", "b.md"]), home: "/")
+        #expect(content.title == "Sair sem salvar 2 notas?")
+        #expect(content.buttons.map(\.title) == ["Cancelar", "Sair e manter rascunho"])
     }
 
     @Test func `a layout that is not saved holds the exit until it is`() async {

@@ -421,6 +421,56 @@ struct MarkdownFlowTests {
     }
 }
 
+/// The whole window, up to its last question.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct MarkdownQuitTests {
+    @Test func `leaving with two versions asks, and the next window still has both`() async throws {
+        let desk = try await FileDesk(["a.md": "text"]), file = try await desk.open("a.md"), scene = desk.scene
+        desk.write("my ", in: file)
+        try desk.change("a.md", to: "theirs")
+        try #require(await waitUntil { file.state.note.other != nil })
+
+        var quitting = scene.startQuitting(), dialog = try await scene.dialog("Sair sem salvar a.md?")
+        #expect(!file.text.isEditable)
+        scene.click(dialog.buttons[0])
+        #expect(await quitting.value == false)
+        #expect(file.text.isEditable && file.text.string == "my text" && desk.text("a.md") == "theirs")
+
+        quitting = scene.startQuitting()
+        dialog = try await scene.dialog("Sair sem salvar a.md?")
+        scene.click(dialog.buttons[1])
+        #expect(await quitting.value)
+        #expect(desk.text("a.md") == "theirs" && desk.draft?.drafts[file.elementID]?.isExpected == true)
+        let next = try await FileDesk(after: desk), back = try await next.arrive()[0]
+        #expect(back.text.string == "my text" && back.state.note.other?.text.text == "theirs" && next.question == nil)
+    }
+
+    @Test func `leaving puts in the file what was just written, without a question`() async throws {
+        let desk = try await FileDesk(["a.md": "text"]), file = try await desk.open("a.md")
+        desk.write("my ", in: file)
+        #expect(await desk.scene.controller.quit())
+        #expect(desk.text("a.md") == "my text" && desk.draft?.drafts.isEmpty == true)
+    }
+
+    @Test func `when the Mac turns off nothing is asked, and the draft has what the disk did not take`() async throws {
+        let slow = SlowMarkdown(), desk = try await FileDesk(["a.md": "text"], disk: slow.disk)
+        let file = try await desk.open("a.md"), clock = ManualClock()
+        desk.scene.controller.environment.systemExitClock = clock
+        try await slow.settle()
+        slow.hold()
+        desk.write("my ", in: file)
+        let quitting = Task { await desk.scene.controller.quit(systemExit: true) }
+        try #require(await waitUntil { desk.draft?.drafts[file.elementID]?.isExpected == true })
+        // The service ends by itself, and only the file is waited for.
+        let limit = desk.scene.controller.environment.systemExitLimit
+        try #require(await waitUntil { slow.waiting > 0 && clock.waits.contains(limit) })
+        clock.advance(by: limit)
+        #expect(await quitting.value && desk.question == nil && desk.text("a.md") == "text")
+        slow.letGo()
+    }
+}
+
 /// A disk that answers when the test says so.
 final class SlowMarkdown: Sendable {
     private let state = Mutex<(isHeld: Bool, waiting: [@Sendable () -> Void])>((false, []))
