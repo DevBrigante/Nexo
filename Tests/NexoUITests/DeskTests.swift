@@ -172,34 +172,42 @@ struct DeskTests {
 @MainActor
 private final class DrawSpy {
     private(set) var drawn: Set<ObjectIdentifier> = []
-    private var originals: [(Method, IMP)] = []
+    private var originals: [(Method, IMP, IMP)] = []
 
     init(_ views: [NSView]) {
         let selector = #selector(NSView.draw(_:))
         let watched = Set(views.map(ObjectIdentifier.init))
+        let base = class_getInstanceMethod(NSView.self, selector)
         var seen: Set<OpaquePointer> = []
         for view in views {
             // A class without its own `draw(_:)` shares the method of the one above it, so each method only once.
-            guard let method = class_getInstanceMethod(type(of: view), selector), seen.insert(method).inserted else { continue }
+            // That of `NSView` is left alone: every view without one, in other suites too, goes through it.
+            guard let method = class_getInstanceMethod(type(of: view), selector), method != base,
+                seen.insert(method).inserted
+            else { continue }
             typealias Draw = @convention(c) (NSView, Selector, NSRect) -> Void
             let original = method_getImplementation(method)
             let call = unsafeBitCast(original, to: Draw.self)
-            let spy: @convention(block) (NSView, NSRect) -> Void = { [unowned self] view, rect in
+            let spy: @convention(block) (NSView, NSRect) -> Void = { [weak self] view, rect in
                 // Other suites draw through the same method, and those watched only draw on the main thread.
                 if Thread.isMainThread {
                     MainActor.assumeIsolated {
-                        if watched.contains(ObjectIdentifier(view)) { _ = drawn.insert(ObjectIdentifier(view)) }
+                        if watched.contains(ObjectIdentifier(view)) { self?.drawn.insert(ObjectIdentifier(view)) }
                     }
                 }
                 call(view, selector, rect)
             }
-            originals.append((method, original))
-            method_setImplementation(method, imp_implementationWithBlock(spy))
+            let replacement = imp_implementationWithBlock(spy)
+            originals.append((method, original, replacement))
+            method_setImplementation(method, replacement)
         }
     }
 
     func restore() {
-        for (method, original) in originals { method_setImplementation(method, original) }
+        for (method, original, replacement) in originals {
+            method_setImplementation(method, original)
+            imp_removeBlock(replacement)
+        }
         originals = []
     }
 }
