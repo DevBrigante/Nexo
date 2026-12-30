@@ -158,9 +158,19 @@ public final class CanvasModel {
     // MARK: Elements
 
     /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
-    public func add(_ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil) {
+    public func add(
+        _ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil, file: FileReference? = nil
+    ) {
         guard !document.nodes.contains(where: { $0.id == id }) else { return }
-        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id))
+        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id, file: file))
+    }
+
+    /// The file has another name or is somewhere else, and its place here is the same. `true` if that changed something.
+    @discardableResult
+    public func setFile(_ file: FileReference, of id: UUID) -> Bool {
+        guard let i = document.nodes.firstIndex(where: { $0.id == id }), document.nodes[i].file != file else { return false }
+        document.nodes[i].file = file
+        return true
     }
 
     /// `true` if the order changed.

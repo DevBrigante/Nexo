@@ -3,7 +3,7 @@ import Foundation
 /// The readers and the check of a damaged marker must agree about each file.
 package enum StorageFileVersion {
     package static let workspaces = 1
-    package static let layout = 3
+    package static let layout = 4
     package static let terminals = 1
     package static let removal = 1
     package static let notes = 1

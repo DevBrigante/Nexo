@@ -203,7 +203,7 @@ private let visible = CGRect(x: 0, y: 62, width: 1120, height: 718)
         try file.write(document)
         #expect(file.read() == .current(document))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["version"] as? Int == 3)
+        #expect(json["version"] as? Int == 4)
     }
 
     @Test(arguments: [1, 2]) func `a file from before them opens the same`(version: Int) throws {

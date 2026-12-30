@@ -132,8 +132,9 @@ public struct LayoutFile: Sendable {
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > CanvasDocument.currentVersion { return .newer }
         switch header.version {
-        // Version 2 added optional areas and more kinds of nodes to the same record, and version 3, optional wires.
-        case 1, 2, 3: return readPlaces(data, with: decoder)
+        // Version 2 added optional areas and more kinds of nodes to the same record, version 3, optional wires, and version 4,
+        // the file of a node.
+        case 1, 2, 3, 4: return readPlaces(data, with: decoder)
         default: return .damaged(data)
         }
     }
