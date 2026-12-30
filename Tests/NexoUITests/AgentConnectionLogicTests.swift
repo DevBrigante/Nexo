@@ -392,7 +392,12 @@ struct AgentConnectionLogicTests {
         let logLines = try String(contentsOf: probeLog, encoding: .utf8).split(separator: "\n").map(String.init)
         #expect(logLines.contains("FLAGS:-l|-i|-c"))
         #expect(logLines.contains { $0.hasPrefix("ENV:\(homePath)|") && !$0.hasSuffix("||") })
-        #expect(logLines.contains("PWD:\(homePath)"))
+        // The shell says the real folder, and the temporary one of macOS is behind a link.
+        let realHome = realpath(homePath, nil).map { pointer in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        }
+        #expect(try logLines.contains("PWD:\(#require(realHome))"))
         #expect(logLines.contains("STDIN:notty"))
 
         // Slow shell that prints markers + PATH and then hangs -> salvaged on timeout!
