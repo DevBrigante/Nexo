@@ -73,7 +73,13 @@ class ElementFrameView: NSView {
     // MARK: State
 
     /// Whether the keyboard is inside. The subclass says so.
-    var isFocused = false { didSet { updateOutline() } }
+    var isFocused = false {
+        didSet {
+            updateOutline()
+            if isFocused != oldValue { onFocusChange?() }
+        }
+    }
+    var onFocusChange: (() -> Void)?
     /// Whether the next action of the canvas is about it.
     var isSelected = false {
         didSet {

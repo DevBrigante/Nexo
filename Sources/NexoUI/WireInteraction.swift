@@ -21,7 +21,7 @@ final class WireInteraction {
     let overlay: WireOverlayView
     private unowned let canvas: CanvasView
     private var gesture: Gesture?
-    /// The one under the pointer, which shows its port.
+    /// The one under the pointer, which shows its port. So does the one with the keyboard.
     private var hovered: UUID?
 
     private enum Gesture {
@@ -128,6 +128,10 @@ final class WireInteraction {
         canvas.elementViews.last { canvas.shownFrame(of: $0).contains(point) }
     }
 
+    /// The one that gets the wire if the person lets go here. `nil` over what is on top of the canvas, also with a
+    /// terminal below.
+    private func target(at point: CGPoint) -> ElementFrameView? { canvas.reachesElements(at: point) ? frame(at: point) : nil }
+
     // MARK: Gesture
 
     func press(_ source: ElementFrameView, at point: CGPoint) {
@@ -141,10 +145,10 @@ final class WireInteraction {
         refresh()
     }
 
-    /// On the empty canvas it leaves nothing behind.
+    /// On the empty canvas, or on what is over it, it leaves nothing behind.
     func release() {
         guard case .pulling(let source, _, let point, let isClick) = gesture else { return }
-        let target = isClick ? source : frame(at: point)?.elementID
+        let target = isClick ? source : target(at: point)?.elementID
         gesture = nil
         refresh()
         if let target, parties[target] != nil { onDrop?(source, target) }
@@ -226,11 +230,12 @@ final class WireInteraction {
 
     func apply(_ theme: Theme) { overlay.apply(theme) }
 
-    /// After any change to the gesture, or to where the frames are on the canvas.
+    /// After any change to the gesture, to who has the keyboard, or to where the frames are on the canvas.
     func refresh() {
         guard let gesture else {
             let isAway = canvas.isCovered || canvas.enlarged != nil
-            overlay.port = isAway ? nil : hovered.flatMap(canvas.elementView).flatMap(port)
+            let pointed = hovered.flatMap(canvas.elementView), focused = canvas.elementViews.first(where: \.isFocused)
+            overlay.ports = isAway ? [] : [pointed, focused === pointed ? nil : focused].compactMap { $0.flatMap(port) }
             overlay.target = nil
             overlay.line = nil
             return
@@ -239,14 +244,14 @@ final class WireInteraction {
         switch gesture {
         case .pulling(_, _, _, isClick: true): show(from: source, to: nil, or: nil)
         case .pulling(let id, _, let point, _):
-            show(from: source, to: frame(at: point).flatMap { refusal(from: id, to: $0.elementID) == nil ? $0 : nil }, or: point)
+            show(from: source, to: target(at: point).flatMap { refusal(from: id, to: $0.elementID) == nil ? $0 : nil }, or: point)
         case .choosing(_, let target): show(from: source, to: canvas.elementView(target), or: nil)
         }
     }
 
     private func show(from source: ElementFrameView, to target: ElementFrameView?, or free: CGPoint?) {
         let start = canvas.shownPoint(Self.port.point(on: source.frame))
-        overlay.port = start
+        overlay.ports = [start]
         guard let target else {
             overlay.target = nil
             overlay.line = free.map { WireOverlayView.Line(start: start, end: $0, isJoined: false) }
@@ -272,8 +277,8 @@ final class WireOverlayView: NSView {
         var radius: CGFloat
     }
 
-    /// The middle of it.
-    var port: CGPoint? { didSet { if port != oldValue { needsDisplay = true } } }
+    /// The middle of each one: of the terminal under the pointer, and of the one with the keyboard.
+    var ports: [CGPoint] = [] { didSet { if ports != oldValue { needsDisplay = true } } }
     var line: Line? { didSet { if line != oldValue { needsDisplay = true } } }
     var target: Target? { didSet { if target != oldValue { needsDisplay = true } } }
     private var tokens: Tokens
@@ -313,7 +318,7 @@ final class WireOverlayView: NSView {
             path.setLineDash(W.previewDash, count: W.previewDash.count, phase: 0)
             path.stroke()
         }
-        if let port { drawDot(at: port, side: W.port, fill: tokens.toolbarBackground, border: tokens.blue) }
+        for port in ports { drawDot(at: port, side: W.port, fill: tokens.toolbarBackground, border: tokens.blue) }
         if let line, line.isJoined {
             drawDot(at: line.end, side: W.targetDot, fill: tokens.primaryButtonBackground, border: tokens.primaryButtonText)
         }

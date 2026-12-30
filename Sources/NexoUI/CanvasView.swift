@@ -211,6 +211,7 @@ final class CanvasView: NSView {
             if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
             for view in newValue where view.moreActions == nil {
                 view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
+                view.onFocusChange = { [weak self] in self?.wiring.refresh() }
             }
             hideOtherFrames()
             placeWires()
@@ -1702,9 +1703,14 @@ final class CanvasView: NSView {
 
     /// Whether a press here may be for the port of a terminal.
     func canPullWire(at point: CGPoint) -> Bool {
-        guard !isCovered, !isOpeningData, enlarged == nil, !isToolActive, !isControl(point) else { return false }
-        if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
-        guard let found = view(at: point), !(found is IconButton) else { return false }
+        guard !isToolActive, reachesElements(at: point), !(view(at: point) is IconButton) else { return false }
+        return (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) ?? .canvas == .canvas
+    }
+
+    /// Whether the canvas and its elements are what is here, with no bar, notice, panel or button of the window on top.
+    func reachesElements(at point: CGPoint) -> Bool {
+        guard !isCovered, !isOpeningData, enlarged == nil, !isControl(point), let found = view(at: point),
+              (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) != .macButton else { return false }
         // Another wire may leave from right there.
         return found === self || found is WireView || found.isDescendant(of: framesLayer)
     }

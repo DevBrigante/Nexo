@@ -49,10 +49,20 @@ private extension Scene {
         mouse(.leftMouseDragged, end.x, end.y)
     }
 
+    /// The middle of each port that shows.
+    var ports: [CGPoint] { wiring.overlay.ports }
+
+    /// Puts this terminal, in front of the others, below what covers this point of the canvas.
+    func put(_ frameView: TerminalFrameView, below point: CGPoint) {
+        let middle = canvas.camera.toDocument(point)
+        canvas.place([frameView.id: CGRect(x: middle.x - 100, y: middle.y - 50, width: 200, height: 100)])
+    }
+
     var showsNothing: Bool { wiring.overlay.line == nil && wiring.overlay.target == nil }
 }
 
 private func isClose(_ a: CGPoint?, _ b: CGPoint) -> Bool { a.map { hypot($0.x - b.x, $0.y - b.y) < 0.001 } ?? false }
+private func areClose(_ a: [CGPoint], _ b: [CGPoint]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { isClose($0, $1) } }
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
@@ -62,7 +72,7 @@ struct WireGestureTests {
         let (scene, frames) = try await openScene(trio, camera(1))
         let a = frames[0], port = scene.port(a)
         scene.move(to: port)
-        #expect(scene.wiring.overlay.port == nil && scene.wiring.source(at: port) == nil)
+        #expect(scene.ports.isEmpty && scene.wiring.source(at: port) == nil)
         #expect(a.accessibilityCustomActions()?.isEmpty != false)
         #expect(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.item(withTitle: "Conectar a outro terminal…") == nil)
         scene.dragAndDrop(port, by: 40, 0)
@@ -73,19 +83,45 @@ struct WireGestureTests {
     func `the port comes with the pointer, only where an agent may ask`(scale: CGFloat) async throws {
         let (scene, frames) = try await openScene(trio, camera(scale)), (a, b, c) = (frames[0], frames[1], frames[2])
         scene.setParties([(a, .onlyAsks), (b, .notLinked), (c, .plainShell)])
-        #expect(scene.wiring.overlay.port == nil)
+        #expect(scene.ports.isEmpty)
         scene.move(to: scene.middle(a))
-        #expect(isClose(scene.wiring.overlay.port, scene.port(a)) && scene.showsNothing)
+        #expect(areClose(scene.ports, [scene.port(a)]) && scene.showsNothing)
         for other in [b, c] {
             scene.move(to: scene.middle(other))
-            #expect(scene.wiring.overlay.port == nil && scene.wiring.source(at: scene.port(other)) == nil)
+            #expect(scene.ports.isEmpty && scene.wiring.source(at: scene.port(other)) == nil)
         }
         // Outside the frame it still takes the press.
         let outside = CGPoint(x: scene.port(a).x + 8, y: scene.port(a).y)
         scene.move(to: outside)
-        #expect(scene.wiring.overlay.port != nil && scene.wiring.source(at: outside) === a)
+        #expect(areClose(scene.ports, [scene.port(a)]) && scene.wiring.source(at: outside) === a)
         scene.move(to: scene.shown(310, 390))
-        #expect(scene.wiring.overlay.port == nil)
+        #expect(scene.ports.isEmpty)
+    }
+
+    @Test(arguments: scales)
+    func `the terminal with the keyboard shows its port too, wherever the pointer is`(scale: CGFloat) async throws {
+        let (scene, frames) = try await openScene(trio, camera(scale)), (a, b, c) = (frames[0], frames[1], frames[2])
+        scene.setParties([(a, .asksAndAnswers), (b, .plainShell), (c, .asksAndAnswers)])
+        #expect(c.isFocused && areClose(scene.ports, [scene.port(c)]) && scene.wiring.source(at: scene.port(c)) === c)
+        scene.move(to: scene.middle(a))
+        #expect(areClose(scene.ports, [scene.port(a), scene.port(c)]))
+        scene.move(to: scene.middle(c))
+        #expect(areClose(scene.ports, [scene.port(c)]))
+        scene.move(to: scene.shown(310, 390))
+        a.takeKeyboard()
+        #expect(a.isFocused && areClose(scene.ports, [scene.port(a)]))
+        // Only the one it leaves from, while the person pulls.
+        scene.pull(c, to: scene.shown(310, 360))
+        #expect(areClose(scene.ports, [scene.port(c)]))
+        scene.esc()
+        scene.release(scene.shown(310, 360))
+        // One that cannot ask has none, and neither has the canvas.
+        b.takeKeyboard()
+        #expect(b.isFocused && scene.ports.isEmpty)
+        a.takeKeyboard()
+        #expect(areClose(scene.ports, [scene.port(a)]))
+        scene.window.makeFirstResponder(scene.canvas)
+        #expect(!a.isFocused && scene.ports.isEmpty)
     }
 
     @Test(arguments: scales)
@@ -138,6 +174,34 @@ struct WireGestureTests {
         #expect(frames.map(\.frame) == trio && scene.service.shells.allSatisfy { $0.typed.isEmpty })
     }
 
+    @Test func `on a bar, a notice or a panel it leaves nothing, also with a terminal below`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b) = (frames[0], frames[1])
+        let drops = Drops(scene)
+        scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers)])
+        scene.canvas.show(notice: .reconnecting)
+        try #require(scene.controller.openMapPanel())
+        scene.window.layoutIfNeeded()
+        let covers: [(name: String, view: NSView)] = [
+            ("toolbar", scene.canvas.toolbar), ("projects", scene.canvas.workspaceBar), ("zoom", scene.canvas.zoomControls),
+            ("notice", try #require(scene.canvas.notice)), ("map", try #require(scene.canvas.mapPanel)),
+        ]
+        for cover in covers {
+            let point = scene.center(cover.view)
+            scene.put(b, below: point)
+            try #require(scene.shownFrame(b).contains(point), "\(cover.name)")
+            scene.pull(a, to: point)
+            #expect(isClose(scene.wiring.overlay.line?.end, point) && scene.wiring.overlay.target == nil, "\(cover.name)")
+            scene.release(point)
+            #expect(drops.pairs.isEmpty && scene.showsNothing && !scene.canvas.isBusy, "\(cover.name)")
+        }
+        // The same terminal takes it where nothing is over it.
+        scene.canvas.place([b.id: trio[1]])
+        scene.pull(a, to: scene.middle(b))
+        #expect(scene.wiring.overlay.target != nil)
+        scene.release(scene.middle(b))
+        #expect(drops.pairs == [[a.id.value, b.id.value]])
+    }
+
     /// Whoever listens says why.
     @Test func `what cannot be joined is still told, and so is a click on the port`() async throws {
         let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
@@ -152,7 +216,7 @@ struct WireGestureTests {
         #expect(drops.pairs == [b, c, a, a].map { [a.id.value, $0.id.value] })
     }
 
-    @Test func `it goes with the wire that exists, and away with its terminal`() async throws {
+    @Test func `two terminals with a wire are not joined again, and without its agent the gesture leaves`() async throws {
         let (scene, frames) = try await openScene(trio, camera(1)), (a, b) = (frames[0], frames[1])
         scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers)])
         #expect(scene.wiring.targets(from: a.id.value) == [b.id.value])
@@ -169,15 +233,72 @@ struct WireGestureTests {
         #expect(!scene.canvas.isBusy)
     }
 
+    @Test func `it leaves with the terminal it came from, when that one closes`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b) = (frames[0], frames[1])
+        let drops = Drops(scene), point = scene.middle(b)
+        scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers)])
+        scene.pull(a, to: point)
+        #expect(scene.wiring.overlay.target != nil)
+        scene.service.shells[0].exit()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.showsNothing && !scene.canvas.isBusy)
+        // The rest of the press is for nobody.
+        scene.mouse(.leftMouseDragged, point.x + 4, point.y)
+        #expect(scene.showsNothing)
+        scene.release(point)
+        #expect(drops.pairs.isEmpty && b.frame == trio[1])
+    }
+
+    @Test func `without the terminal below it, it goes on, and there is nobody to join`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
+        let drops = Drops(scene), point = scene.middle(b)
+        scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers), (c, .asksAndAnswers)])
+        scene.pull(a, to: point)
+        #expect(scene.wiring.overlay.target != nil)
+        scene.service.shells[1].exit()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.wiring.overlay.target == nil && scene.wiring.overlay.line?.isJoined == false)
+        #expect(isClose(scene.wiring.overlay.line?.end, point) && scene.canvas.isBusy)
+        scene.release(point)
+        #expect(drops.pairs.isEmpty && scene.showsNothing && !scene.canvas.isBusy)
+        // Nothing of that gesture is left for the next one.
+        scene.pull(a, to: scene.middle(c))
+        scene.release(scene.middle(c))
+        #expect(drops.pairs == [[a.id.value, c.id.value]])
+    }
+
+    @Test(arguments: scales)
+    func `it goes along with a terminal that takes another size in the middle of it`(scale: CGFloat) async throws {
+        let (scene, frames) = try await openScene(trio, camera(scale)), (a, b) = (frames[0], frames[1])
+        let drops = Drops(scene), point = scene.middle(b)
+        scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers)])
+        scene.pull(a, to: point)
+        scene.canvas.place([a.id: CGRect(x: 100, y: 200, width: 200, height: 160)])
+        #expect(areClose(scene.ports, [scene.shown(300, 280)]) && isClose(scene.wiring.overlay.line?.start, scene.shown(300, 280)))
+        #expect(scene.wiring.overlay.target?.area == scene.shownFrame(b))
+        scene.canvas.place([b.id: CGRect(x: 320, y: 180, width: 240, height: 200)])
+        #expect(scene.wiring.overlay.target?.area == scene.shownFrame(b))
+        #expect(isClose(scene.wiring.overlay.line?.end, scene.shown(320, 280)) && scene.wiring.overlay.line?.isJoined == true)
+        // No longer below the pointer.
+        scene.canvas.place([b.id: CGRect(x: 320, y: 180, width: 80, height: 200)])
+        #expect(scene.wiring.overlay.target == nil && isClose(scene.wiring.overlay.line?.end, point))
+        scene.canvas.place([b.id: CGRect(x: 320, y: 180, width: 240, height: 200)])
+        scene.release(point)
+        #expect(drops.pairs == [[a.id.value, b.id.value]] && scene.showsNothing && !scene.canvas.isBusy)
+    }
+
     /// Two that touch: the port is under the one in front.
     @Test func `a port behind another terminal takes nothing`() async throws {
         let places = [CGRect(x: 100, y: 200, width: 180, height: 120), CGRect(x: 260, y: 200, width: 180, height: 120)]
         let (scene, frames) = try await openScene(places, camera(1)), (a, b) = (frames[0], frames[1])
         scene.setParties([(a, .asksAndAnswers), (b, .asksAndAnswers)])
         scene.move(to: scene.shown(150, 260))
-        #expect(scene.wiring.overlay.port == nil && scene.wiring.source(at: scene.port(a)) == nil)
+        // The one that shows is of the terminal with the keyboard.
+        #expect(b.isFocused && areClose(scene.ports, [scene.port(b)]) && scene.wiring.source(at: scene.port(a)) == nil)
+        scene.window.makeFirstResponder(scene.canvas)
+        #expect(scene.ports.isEmpty)
         scene.move(to: scene.shown(400, 260))
-        #expect(isClose(scene.wiring.overlay.port, scene.port(b)))
+        #expect(areClose(scene.ports, [scene.port(b)]))
     }
 
     @Test(arguments: scales)

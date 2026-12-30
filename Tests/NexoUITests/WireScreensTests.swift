@@ -77,7 +77,7 @@ struct WireScreensTests {
         let again = try await scene.reopen(with: document)
         #expect(again.canvas.wireViews.isEmpty && again.canvas.wiring.parties.isEmpty)
         again.canvas.pointerMoved(again.pointer(.mouseMoved, again.shown(534, 244)))
-        #expect(again.canvas.wiring.overlay.port == nil)
+        #expect(again.canvas.wiring.overlay.ports.isEmpty)
         #expect(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.item(withTitle: "Conectar a outro terminal…") == nil)
         let frame = try #require(again.canvas.frameViews.first)
         again.dragAndDrop(again.header(frame), by: 0, 40, .command)
