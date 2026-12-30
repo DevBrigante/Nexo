@@ -113,7 +113,7 @@ final class NoteFrameView: ElementFrameView {
     }
 
     /// Nothing can be done to a file that this version cannot read.
-    var hasOptions: Bool { problem != .newerVersion && problem != .unreadable }
+    var hasOptions: Bool { problem == nil || problem == .damaged }
 
     private var isUntitled: Bool { problem == nil && note.kind == .text && note.isBlank }
 
@@ -137,6 +137,7 @@ final class NoteFrameView: ElementFrameView {
     // MARK: Of the canvas
 
     override var spokenName: String {
+        if problem == .notReadYet { return "Nota sendo aberta" }
         guard problem == nil else { return "Nota que não pôde ser lida" }
         let title = note.shownTitle, progress = note.progress
         let count = note.kind == .tasks && progress.total > 0 ? "\(progress.done) de \(progress.total) concluídas" : nil

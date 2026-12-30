@@ -64,6 +64,7 @@ final class NotePaper: NSView {
         message.text = switch problem {
         case .damaged: "O arquivo desta nota está danificado. Ele foi guardado como estava."
         case .unreadable: "O Mac não deixou ler esta nota. Nada foi apagado."
+        case .notReadYet: "Abrindo a nota…"
         case .newerVersion: "Esta nota é de uma versão mais nova do Nexo. Nada foi alterado."
         case nil: ""
         }

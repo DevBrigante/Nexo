@@ -1,5 +1,6 @@
 import Foundation
 import NexoTestSupport
+import Synchronization
 import Testing
 @testable import NexoCanvas
 
@@ -422,6 +423,10 @@ private struct Files {
     }
 }
 
+private extension NoteBook {
+    @discardableResult func read() -> Findings? { take(reading()) }
+}
+
 @MainActor
 @Suite struct NoteBookTests {
     private func book(_ files: Files) -> NoteBook {
@@ -483,7 +488,6 @@ private struct Files {
         let files = Files()
         try files.put("{", in: files.current)
         let book = NoteBook(folder: files.folder)
-        #expect(book.problem(of: files.id) == .unreadable && book.isUnreadable)
         #expect(book.read()?.damaged == 1 && book.read() == nil)
         #expect(book.problem(of: files.id) == .damaged && book.note(files.id) == nil)
         // Asking the system again would not help.
@@ -492,6 +496,36 @@ private struct Files {
         // Taken off the canvas, the file stays with another name.
         #expect(book.remove(files.id) == nil && files.text(files.corrupted) == "{" && files.folder.ids() == [])
     }
+
+    @Test func `a note that was not read yet is not an empty one, and nothing is written over it`() throws {
+        let files = Files()
+        try files.folder.write(files.note("um"))
+        let written = files.text(files.current), book = NoteBook(folder: files.folder), reading = book.reading
+        #expect(book.problem(of: files.id) == .notReadYet && book.note(files.id) == nil && book.needsReading)
+        // Nobody refused anything.
+        #expect(!book.isUnreadable && book.lost(from: []) == [])
+        #expect(!book.change(files.id) { $0.write("a") } && !book.mayRemove(files.id) && book.remove(files.id) == nil)
+        #expect(book.save() && files.text(files.current) == written)
+        book.take(reading())
+        #expect(book.note(files.id) == files.note("um") && !book.needsReading && book.lost(from: []) == [files.id])
+    }
+
+    @Test(.enabled(if: getuid() != 0)) func `however many files the system refuses, it is asked again only a few times`() throws {
+        let files = Files(), waits = Waits()
+        let folder = NotesFolder(base: files.base, project: files.project) { waits.count.withLock { $0 += 1 } }
+        let ids = (0..<30).map { _ in UUID() }
+        for id in ids {
+            try folder.write(Note(id: id, text: "a"))
+            chmod(files.place.appendingPathComponent(id.uuidString.lowercased() + ".json").path, 0)
+        }
+        let book = NoteBook(folder: folder)
+        #expect(book.read()?.unreadable == 30 && book.isUnreadable && waits.count.withLock { $0 } == 4)
+        for id in ids { chmod(files.place.appendingPathComponent(id.uuidString.lowercased() + ".json").path, 0o600) }
+        book.read()
+        #expect(!book.isUnreadable && book.lost(from: []).count == 30)
+    }
+
+    private final class Waits: Sendable { let count = Mutex(0) }
 
     @Test func `the text of before a damage comes back, and the damaged file stays`() throws {
         let files = Files()

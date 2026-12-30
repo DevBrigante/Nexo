@@ -15,7 +15,14 @@ public enum NoteReadResult: Equatable, Sendable {
     case newerVersion
 }
 
+/// What the disk had of the notes of a project, for `NoteBook.take`.
+public struct NotesReading: Sendable {
+    /// `nil` when the system does not tell which ones there are.
+    let results: [UUID: NoteReadResult]?
+}
+
 private let readLimit = 8 * 1024 * 1024
+/// For all that is read at once, however many files the system refuses.
 private let maxRetries = 4
 
 /// What is written in the notes of a project, one file for each. They are of Nexo, and out of the folder of the project.
@@ -39,6 +46,15 @@ public struct NotesFolder: Sendable {
     private static let current = ".json", previous = ".json.previous"
     private func current(_ id: UUID) -> String { id.uuidString.lowercased() + Self.current }
     private func previous(_ id: UUID) -> String { id.uuidString.lowercased() + Self.previous }
+
+    /// The disk may take its time with this, so it is never for the main actor. Without `wanted` it is the first time that this
+    /// window reads them, before it writes anything.
+    func reading(_ wanted: Set<UUID>?) -> NotesReading {
+        if wanted == nil { removeLeftovers() }
+        guard let ids = wanted ?? ids() else { return NotesReading(results: nil) }
+        var retriesLeft = maxRetries
+        return NotesReading(results: Dictionary(uniqueKeysWithValues: ids.map { ($0, read($0, retriesLeft: &retriesLeft)) }))
+    }
 
     /// All the ones with something to read. `nil` when the system refuses to tell.
     public func ids() -> Set<UUID>? {
@@ -72,6 +88,10 @@ public struct NotesFolder: Sendable {
     /// Changes nothing on the disk.
     public func read(_ id: UUID) -> NoteReadResult {
         var retriesLeft = maxRetries
+        return read(id, retriesLeft: &retriesLeft)
+    }
+
+    private func read(_ id: UUID, retriesLeft: inout Int) -> NoteReadResult {
         func mayRetry() -> Bool {
             guard retriesLeft > 0 else { return false }
             retriesLeft -= 1

@@ -24,7 +24,6 @@ final class NoteFlow {
     private let questions: QuestionBoard
     private let notices: NoticeBoard
     private let environment: () -> WindowEnvironment
-    /// The ones that were already read.
     private var books: [UUID: NoteBook] = [:]
     /// What the files of a project had to tell, until it comes to the screen.
     private var findings: [UUID: NoteBook.Findings] = [:]
@@ -52,6 +51,7 @@ final class NoteFlow {
         guard !isOpen, environment().elementTypes.contains(where: { $0.element == NoteFrameView.element }) else { return }
         isOpen = true
         window?.projectsWithNotes.forEach { _ = book(of: $0) }
+        if let project = window?.projectOnScreen { hurry(project) }
         listenToClock()
         checkReminders()
     }
@@ -61,7 +61,7 @@ final class NoteFlow {
         guard isOpen else { return }
         isOpen = false
         books.values.forEach { $0.close() }
-        [pause, limit, nextCheck].forEach { $0?.cancel() }
+        [pause, limit, nextCheck, reader].forEach { $0?.cancel() }
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
         canvasView.show(reminder: nil)
@@ -75,6 +75,7 @@ final class NoteFlow {
     func release() {
         guard isHeld else { return }
         setHeld(false)
+        readNext()
         checkReminders()
     }
 
@@ -87,10 +88,52 @@ final class NoteFlow {
         if let book = books[project] { return book }
         let book = NoteBook(folder: NotesFolder(base: environment().base, project: project))
         books[project] = book
-        findings[project] = book.read()
+        toRead.append(project)
+        readNext()
+        return book
+    }
+
+    // MARK: Reading
+
+    /// One at a time, and the one on the screen first: a disk that is slow for one is slow for all of them.
+    private var toRead: [UUID] = []
+    private var reader: Task<Void, Never>?
+    /// Something that the disk was asked for did not come yet.
+    var isReading: Bool { reader != nil }
+
+    private func hurry(_ project: UUID) {
+        guard let i = toRead.firstIndex(of: project) else { return }
+        toRead.remove(at: i)
+        toRead.insert(project, at: 0)
+    }
+
+    private func readNext() {
+        guard isOpen, !isHeld, reader == nil, !toRead.isEmpty else { return }
+        let project = toRead.removeFirst()
+        guard let read = books[project]?.reading else { return readNext() }
+        reader = Task { [weak self, readNotes = environment().readNotes] in
+            let reading = await readNotes(read)
+            self?.wasRead(project, reading)
+        }
+    }
+
+    private func wasRead(_ project: UUID, _ reading: NotesReading) {
+        reader = nil
+        guard isOpen, let book = books[project] else { return }
+        // What it brings may have to be saved, and the last time for that has been.
+        guard !isHeld else { return toRead.insert(project, at: 0) }
+        findings[project] = book.take(reading)
         // One that came back from the previous write.
         if book.hasUnsaved { saveSoon() }
-        return book
+        if project == window?.projectOnScreen {
+            for case let view as NoteFrameView in canvasView.elementViews { refresh(view, of: project) }
+            if !book.isUnreadable { notices.dismiss(.notes(.unreadable)) }
+            window?.canvasOnScreen?.showLostElements()
+            projectCame(project)
+        } else {
+            checkReminders()
+        }
+        readNext()
     }
 
     // MARK: On the screen
@@ -122,6 +165,7 @@ final class NoteFlow {
     func projectCame(_ project: UUID) {
         guard isOpen else { return }
         let book = book(of: project)
+        hurry(project)
         if let found = findings.removeValue(forKey: project) {
             if found.newer > 0 { notices.notify(.notes(.newer)) }
             if found.recovered > 0 { notices.notify(.notes(.recovered(found.recovered))) }
@@ -215,8 +259,9 @@ final class NoteFlow {
 
     /// The place goes first: a window that ends in the middle leaves a note without one, which gets another.
     private func delete(_ id: UUID, of project: UUID) {
-        guard !isHeld, let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
-        let book = book(of: project), note = book.remove(id)
+        let book = book(of: project)
+        guard !isHeld, book.mayRemove(id), let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
+        let note = book.remove(id)
         // Its file is still there, and would bring it back.
         if book.hasUnsaved { saveSoon() }
         checkReminders()
@@ -263,12 +308,9 @@ final class NoteFlow {
     }
 
     private func readAgain() {
-        guard let project = window?.projectOnScreen else { return }
-        let book = book(of: project)
-        if let found = book.read() { findings[project] = found }
-        for case let view as NoteFrameView in canvasView.elementViews { refresh(view, of: project) }
-        if !book.isUnreadable { notices.dismiss(.notes(.unreadable)) }
-        projectCame(project)
+        guard let project = window?.projectOnScreen, book(of: project).needsReading, !toRead.contains(project) else { return }
+        toRead.insert(project, at: 0)
+        readNext()
     }
 
     // MARK: Disk

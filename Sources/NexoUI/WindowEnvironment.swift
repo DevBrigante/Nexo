@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import NexoCanvas
 import NexoProcess
 import NexoProtocol
 import NexoStorage
@@ -30,6 +31,10 @@ struct WindowEnvironment {
     var elementTypes: [ElementType] = []
     /// Opens an address the person clicked in a note. False when nothing took it.
     var openLink: @MainActor (URL) -> Bool = { _ in false }
+    /// Reads the notes of a project away from the main actor, where the window and the terminals are. The tests may hold it.
+    var readNotes: @Sendable (@escaping @Sendable () -> NotesReading) async -> NotesReading = { read in
+        await Task.detached(priority: .userInitiated) { read() }.value
+    }
     /// Where a reminder also shows when the person asks for that.
     var macNotifications: any MacNotifications = NoMacNotifications()
     var revealFolder: @MainActor (String) -> Void = { folder in

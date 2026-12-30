@@ -6,6 +6,8 @@ public final class NoteBook {
     /// Why the text of a note does not show. Its file stays as it is.
     public enum Problem: Equatable, Sendable {
         case damaged, unreadable, newerVersion
+        /// The disk did not answer yet. Until then nobody knows what is in it, and nothing is written over it.
+        case notReadYet
     }
 
     /// What there is to tell about the files, once.
@@ -26,31 +28,34 @@ public final class NoteBook {
     /// The person took them away, and their files are still there.
     private var leaving: Set<UUID> = []
     private var isRead = false
+    private var wasTried = false
     /// The files stay as they are from here on.
     private var isClosed = false
 
     public init(folder: NotesFolder) { self.folder = folder }
 
-    /// Reads the files the first time, and later only the ones the system had refused to read. `nil` with nothing new.
-    @discardableResult
-    public func read() -> Findings? {
-        var findings = Findings(), wanted: Set<UUID>
-        if isRead {
-            wanted = Set(problems.filter { $0.value == .unreadable }.keys)
-        } else {
-            folder.removeLeftovers()
-            guard let ids = folder.ids() else { return nil }
-            isRead = true
-            wanted = ids
-        }
-        let isFirst = problems.isEmpty
-        for id in wanted where notes[id] == nil { find(id, &findings) }
-        return findings == Findings() || (!isFirst && findings.unreadable == wanted.count) ? nil : findings
+    /// Reads the files the first time, and later only the ones the system had refused to read. It may take long: whoever calls
+    /// it does that away from the main actor, and gives the result to `take`.
+    public var reading: @Sendable () -> NotesReading {
+        let wanted = isRead ? Set(problems.filter { $0.value == .unreadable }.keys) : nil
+        return { [folder] in folder.reading(wanted) }
     }
 
-    private func find(_ id: UUID, _ findings: inout Findings) {
+    /// What came of `reading`. `nil` with nothing new to tell.
+    @discardableResult
+    public func take(_ reading: NotesReading) -> Findings? {
+        wasTried = true
+        guard !isClosed, let results = reading.results else { return nil }
+        var findings = Findings()
+        let isFirst = problems.isEmpty
+        isRead = true
+        for (id, result) in results where notes[id] == nil { take(result, of: id, &findings) }
+        return findings == Findings() || (!isFirst && findings.unreadable == results.count) ? nil : findings
+    }
+
+    private func take(_ result: NoteReadResult, of id: UUID, _ findings: inout Findings) {
         problems[id] = nil
-        switch folder.read(id) {
+        switch result {
         case .missing: break
         case .current(let note): notes[id] = note
         case .recovered(let note):
@@ -74,10 +79,13 @@ public final class NoteBook {
         }
     }
 
-    /// The system did not let Nexo read some of them, and `read` asks again.
-    public var isUnreadable: Bool { !isRead || problems.values.contains(.unreadable) }
+    /// There is something that `reading` would ask the system for.
+    public var needsReading: Bool { !isRead || problems.values.contains(.unreadable) }
 
-    public func problem(of id: UUID) -> Problem? { problems[id] ?? (isRead ? nil : .unreadable) }
+    /// The system did not let Nexo read some of them, and `reading` asks again.
+    public var isUnreadable: Bool { wasTried && needsReading }
+
+    public func problem(of id: UUID) -> Problem? { problems[id] ?? (isRead ? nil : wasTried ? .unreadable : .notReadYet) }
 
     /// A blank one, for a place where nothing was written yet. `nil` when what is there cannot be read.
     public func note(_ id: UUID) -> Note? { problem(of: id) == nil ? notes[id] ?? Note(id: id) : nil }
@@ -103,12 +111,15 @@ public final class NoteBook {
         return true
     }
 
+    /// Whether `remove` would do something: what nobody could read yet may be a good note.
+    public func mayRemove(_ id: UUID) -> Bool { note(id) != nil || problems[id] == .damaged }
+
     /// Takes the note away, with its file. Returns what it had. One that could not be read leaves the canvas, and its file
     /// stays with another name.
     @discardableResult
     public func remove(_ id: UUID) -> Note? {
         guard let note = note(id) else {
-            guard problems[id] == .damaged else { return nil }
+            guard mayRemove(id) else { return nil }
             problems[id] = nil
             if !isClosed { folder.remove(id) }
             return nil

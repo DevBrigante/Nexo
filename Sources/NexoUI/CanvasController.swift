@@ -1651,6 +1651,16 @@ final class CanvasController {
         return true
     }
 
+    /// They were only found after the canvas came to the screen. Before that, `showTerminals` looks for them.
+    func showLostElements() {
+        guard isOnScreen, addLostElements() else { return }
+        model.document.nodes.forEach(showElement)
+        reorder()
+        showAreas()
+        onWorktreesChange?()
+        save()
+    }
+
     /// Only once, and only of the types that the service knows nothing about.
     private func showElement(_ node: CanvasNode) {
         guard canvasView.elementView(node.id) == nil,

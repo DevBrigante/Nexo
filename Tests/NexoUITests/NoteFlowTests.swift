@@ -24,6 +24,23 @@ private final class FakeMacNotifications: MacNotifications {
     }
 }
 
+/// The disk answers only when the test says so.
+private actor SlowDisk {
+    private var isSlow = true
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func read(_ read: @Sendable () -> NotesReading) async -> NotesReading {
+        if isSlow { await withCheckedContinuation { waiting.append($0) } }
+        return read()
+    }
+
+    func answer() {
+        isSlow = false
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
 /// A window with the notes of the app, and with clocks that only the test moves.
 @MainActor
 private final class NoteDesk {
@@ -36,15 +53,23 @@ private final class NoteDesk {
     var now = Date(timeIntervalSince1970: 1_799_067_600)
     static let area = CGRect(x: 300, y: 200, width: 320, height: 240)
 
-    /// With `previous`, it closes and this one opens on the same files, `later` seconds after.
-    init(after previous: NoteDesk? = nil, later: TimeInterval = 0) async {
+    /// With `previous`, it closes and this one opens on the same files, `later` seconds after. `written` is what the disk of a
+    /// new one has. It comes with everything read, unless the disk is slow.
+    init(
+        after previous: NoteDesk? = nil, later: TimeInterval = 0, projects: [Workspace]? = nil,
+        written: [(project: UUID, note: Note)] = [], disk: SlowDisk? = nil
+    ) async {
         previous?.scene.controller.shutDown()
         if let previous {
             now = previous.now.addingTimeInterval(later)
             scene = Scene(service: previous.scene.service, base: previous.scene.base, elementTypes: [NoteFrameView.type])
         } else {
-            scene = Scene(elementTypes: [NoteFrameView.type])
+            scene = Scene(
+                projects: projects ?? [Workspace(id: Scene.project, folder: Scene.home)], elementTypes: [NoteFrameView.type]
+            )
         }
+        for (project, note) in written { try! NotesFolder(base: scene.base, project: project).write(note) }
+        if let disk { scene.controller.environment.readNotes = { await disk.read($0) } }
         scene.controller.environment.noteSaveClock = saving
         scene.controller.environment.reminderClock = waiting
         scene.controller.environment.macNotifications = mac
@@ -55,6 +80,7 @@ private final class NoteDesk {
             return true
         }
         await scene.controller.start()
+        if disk == nil { _ = await waitUntil { !self.scene.controller.notes.isReading } }
     }
 
     var notes: [NoteFrameView] { scene.canvas.elementViews.compactMap { $0 as? NoteFrameView } }
@@ -168,6 +194,38 @@ struct NoteFlowTests {
         desk.write("\nRevisar", in: note)
         let again = await NoteDesk(after: desk)
         #expect(again.notes.map(\.text.string) == ["Antes de publicar\nRevisar"])
+    }
+
+    // MARK: Reading
+
+    @Test func `a slow disk holds only its notes, which are not empty nor may be written`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID, disk = SlowDisk()
+        desk.write("um", in: note)
+        // One of them lost its place.
+        let lost = Note(id: UUID(), text: "perdida")
+        let again = await NoteDesk(after: desk, written: [(Scene.project, lost)], disk: disk)
+        let waiting = try #require(again.notes.first), before = again.scene.controller.notes
+        #expect(again.notes.count == 1 && waiting.problem == .notReadYet && !waiting.text.isEditable)
+        #expect(waiting.paper.message.text == "Abrindo a nota…" && waiting.paper.placeholder.isHidden && waiting.dotsButton.isHidden)
+        again.write("por cima", in: waiting)
+        waiting.onAction?(.write("por cima"))
+        #expect(before.save() && again.onDisk(id)?.text == "um" && again.notice == nil)
+        // The terminals do not wait for it.
+        try await again.scene.open(at: 650, 450)
+
+        await disk.answer()
+        try #require(await waitUntil { !before.isReading })
+        #expect(waiting.problem == nil && waiting.text.string == "um" && waiting.text.isEditable && again.notes.count == 2)
+        #expect(Set(again.notes.map(\.text.string)) == ["um", "perdida"])
+    }
+
+    @Test func `the app may leave before the disk answers`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID, disk = SlowDisk()
+        desk.write("um", in: note)
+        let again = await NoteDesk(after: desk, disk: disk)
+        #expect(await again.scene.controller.quit())
+        await disk.answer()
+        #expect(again.onDisk(id)?.text == "um")
     }
 
     @Test func `what is pasted is only letters, and one that does not fit changes nothing`() async throws {
@@ -688,7 +746,7 @@ struct NoteFlowTests {
             let node = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: NoteDesk.area)
             let note = NoteFrameView(node, .light)
             note.show(Note(id: node.id, kind: .tasks, text: "Lista\num"), now: WallTime(year: 2027, month: 1, day: 4))
-            return (note, [note.paper, note.text, note.tools] + note.tools.buttons + note.paper.buttons)
+            return (note, [note.paper, note.tools] + note.tools.buttons + note.paper.buttons)
         } == 0)
     }
 
