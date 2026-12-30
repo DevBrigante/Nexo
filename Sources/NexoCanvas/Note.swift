@@ -118,25 +118,55 @@ public struct NoteLink: Equatable, Sendable {
     public let range: Range<String.Index>
     public let url: URL
 
+    /// In UTF-8. Nobody reads one longer than this, to know where it goes.
+    static let byteLimit = 8 * 1024
+
+    /// Goes through the text once, whatever is in it: this runs with each letter that the person writes.
     public static func all(in text: String) -> [NoteLink] {
         guard text.contains("://") else { return [] }
-        return text.matches(of: /[hH][tT][tT][pP][sS]?:\/\/[^\s<>"“”]+/).compactMap { match in
-            var end = match.range.upperBound
-            // A sentence may end right after it.
-            while end > match.range.lowerBound {
-                let last = text.index(before: end), character = text[last]
-                let closes = character == ")" && !text[match.range.lowerBound..<last].contains("(")
-                guard ".,;:!?'…".contains(character) || closes else { break }
-                end = last
+        let scalars = text.unicodeScalars
+        var links: [NoteLink] = [], place = scalars.startIndex
+        while place < scalars.endIndex {
+            guard let address = afterScheme(in: scalars[place...]) else {
+                scalars.formIndex(after: &place)
+                continue
             }
-            let range = match.range.lowerBound..<end, address = String(text[range])
-            // One of these changes how the rest reads.
-            guard address.unicodeScalars.allSatisfy({ ![.format, .control].contains($0.properties.generalCategory) }),
-                  let url = URL(string: address), let host = url.host(), !host.isEmpty,
-                  // What comes before an @ looks like the site, and is not.
-                  url.user() == nil, url.password() == nil
-            else { return nil }
-            return NoteLink(range: range, url: url)
+            let start = place
+            place = scalars[address...].firstIndex(where: endsAddress) ?? scalars.endIndex
+            if let link = link(in: text, start..<place) { links.append(link) }
         }
+        return links
+    }
+
+    private static func afterScheme(in text: Substring.UnicodeScalarView) -> String.Index? {
+        var rest = text
+        for letter in "http".unicodeScalars where rest.popFirst()?.properties.lowercaseMapping != String(letter) { return nil }
+        if rest.first == "s" || rest.first == "S" { rest.removeFirst() }
+        for sign in "://".unicodeScalars where rest.popFirst() != sign { return nil }
+        return rest.startIndex
+    }
+
+    private static func endsAddress(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || ["<", ">", "\"", "“", "”"].contains(scalar)
+    }
+
+    private static func link(in text: String, _ whole: Range<String.Index>) -> NoteLink? {
+        let scalars = text.unicodeScalars, opens = scalars[whole].contains("(")
+        var end = whole.upperBound
+        // A sentence may end right after it.
+        while end > whole.lowerBound {
+            let last = scalars.index(before: end), sign = scalars[last]
+            guard ".,;:!?'…".unicodeScalars.contains(sign) || (sign == ")" && !opens) else { break }
+            end = last
+        }
+        let range = whole.lowerBound..<end, address = String(scalars[range])
+        guard address.utf8.count <= byteLimit,
+              // One of these changes how the rest reads.
+              address.unicodeScalars.allSatisfy({ ![.format, .control].contains($0.properties.generalCategory) }),
+              let url = URL(string: address), let host = url.host(), !host.isEmpty,
+              // What comes before an @ looks like the site, and is not.
+              url.user() == nil, url.password() == nil
+        else { return nil }
+        return NoteLink(range: range, url: url)
     }
 }

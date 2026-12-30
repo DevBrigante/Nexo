@@ -93,6 +93,28 @@ import Testing
     }
 }
 
+@Suite struct NoteLinkTimeTests {
+    /// Each one fills a note. Nothing of this takes a second, and one that looks back at each letter takes many minutes.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "(", ")", "()", "http://", "http://a.b)", "http://a.b/( ", "h", "://", ".", "http://a.b/ ", "http://a.b\n",
+    ])
+    func `a whole note of anything is gone through once`(piece: String) {
+        let count = Note.byteLimit / piece.utf8.count
+        for text in [String(repeating: piece, count: count), "http://a.b/" + String(repeating: piece, count: count)] {
+            var found = 0
+            let time = ContinuousClock().measure { found = NoteLink.all(in: text).count }
+            #expect(time < .seconds(10), "\(piece)")
+            #expect(found <= count + 1)
+        }
+    }
+
+    @Test func `an address too long to be read is no link`() {
+        let fits = "https://a.example/" + String(repeating: "x", count: 8 * 1024 - 18)
+        #expect(NoteLink.all(in: fits).count == 1 && NoteLink.all(in: fits + "x").isEmpty)
+        #expect(NoteLink.all(in: fits + "x https://b.example").count == 1)
+    }
+}
+
 @Suite struct NoteReminderTests {
     private let zone = TimeZone(identifier: "America/Sao_Paulo")!
     private let lisbon = TimeZone(identifier: "Europe/Lisbon")!

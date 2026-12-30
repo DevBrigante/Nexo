@@ -145,7 +145,9 @@ final class NoteTextView: NSTextView {
                 textStorage.setAttributes(attributes(of: line, isDone: true), range: lines.range(of: line))
             }
         }
-        let text = (textStorage.string as NSString).substring(with: range)
+        var text = (textStorage.string as NSString).substring(with: range)
+        // As AppKit has it, each step through the letters takes much longer.
+        text.makeContiguousUTF8()
         for link in NoteLink.all(in: text) {
             var place = NSRange(link.range, in: text)
             place.location += range.location
