@@ -16,7 +16,7 @@ struct ScrollTests {
     private func twoTerminals() async throws -> (Scene, TerminalFrameView, TerminalFrameView) {
         let scene = Scene()
         await scene.controller.start()
-        let a = try await scene.open(at: 20, 100), b = try await scene.open(at: 570, 100)
+        let a = try await scene.open(at: 100, 76), b = try await scene.open(at: 560, 420)
         for (shell, frameView) in zip(scene.service.shells, [a, b]) { try await scene.print(1...200, in: shell, frameView) }
         scene.click(a.folder)
         try #require(a.isFocused && !b.isFocused)
@@ -38,16 +38,16 @@ struct ScrollTests {
             scene.click(at: CGPoint(x: 600, y: 760))
             #expect(!a.isFocused)
         }
-        let grid = CGPoint(x: 600, y: 700)
+        let grid = CGPoint(x: 300, y: 600)
         let start = switch place {
-        case .grid, .besideEnlarged: place == .grid ? grid : CGPoint(x: 10, y: 400)
+        case .grid, .besideEnlarged: place == .grid ? grid : CGPoint(x: 104, y: 400)
         case .unfocused: scene.center(b.surface)
         case .toolbar: scene.center(scene.canvas.toolbar)
         case .text, .enlarged, .enlargedWithoutKeyboard: scene.center(a.surface)
         case .header: scene.center(a.name)
         }
         // Later the pointer is over someone else.
-        let later = [.grid, .unfocused, .toolbar, .besideEnlarged].contains(place) ? scene.center(a.surface) : CGPoint(x: 10, y: 700)
+        let later = [.grid, .unfocused, .toolbar, .besideEnlarged].contains(place) ? scene.center(a.surface) : Scene.empty
         let camera = scene.canvas.camera
         scene.fingers(0, 0, at: start, .began)
         for _ in 0..<10 { scene.fingers(3, 10, at: later) }
@@ -74,7 +74,7 @@ struct ScrollTests {
 
     @Test func `the steps of a wheel are one gesture while they come close together`() async throws {
         let (scene, a, _) = try await twoTerminals()
-        let text = scene.center(a.surface), grid = CGPoint(x: 600, y: 700), camera = scene.canvas.camera
+        let text = scene.center(a.surface), grid = CGPoint(x: 300, y: 600), camera = scene.canvas.camera
         func step(_ time: TimeInterval, _ point: CGPoint) {
             scene.canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: 0, height: 19)), point: point, time: time))
         }
@@ -95,7 +95,7 @@ struct ScrollTests {
     ) async throws {
         let (scene, a, b) = try await twoTerminals()
         if interruption == .leaving { scene.click(a.enlargeButton) }
-        let point = overTerminal ? scene.center(a.surface) : CGPoint(x: 600, y: 700)
+        let point = overTerminal ? scene.center(a.surface) : CGPoint(x: 300, y: 600)
         scene.fingers(0, 0, at: point, .began)
         scene.fingers(0, 19, at: point)
         scene.canvas.navigate(PointerGesture(kind: .magnify(1), point: point, phase: .began, time: 0))
@@ -150,7 +150,7 @@ struct ScrollTests {
         return (scene, frameView, shell)
     }
 
-    private let terminal = CGPoint(x: 960, y: 300), grid = CGPoint(x: 600, y: 700)
+    private let terminal = CGPoint(x: 1005, y: 300), grid = CGPoint(x: 200, y: 700)
 
     private func show(_ card: Card, in scene: Scene) throws -> NSView {
         switch card {
@@ -206,7 +206,7 @@ struct ScrollTests {
 
         let view = try show(card, in: scene), list = firstList(in: view)
         #expect((list == nil) == (card == .reading))
-        let start = card == .panel ? CGPoint(x: 170, y: 400) : CGPoint(x: 700, y: 400)
+        let start = CGPoint(x: 700, y: 400)
         for phase in [1, 2, 2] as [Int64] {
             let event = try fingers(scene, points, at: start, phase: phase)
             #expect(!scene.window.keeps(event))
@@ -256,7 +256,7 @@ struct ScrollTests {
     @Test(arguments: Meanwhile.allCases)
     func `a card that comes or goes in the middle of a gesture does not change whose it is`(meanwhile: Meanwhile) async throws {
         let (scene, frameView, shell) = try await fullScreenProgram(), camera = scene.canvas.camera
-        let panel = CGPoint(x: 170, y: 400)
+        let panel = CGPoint(x: 560, y: 400)
         switch meanwhile {
         case .panelCloses, .questionComes:
             _ = try show(.panel, in: scene)
@@ -295,7 +295,7 @@ struct ScrollTests {
             scene.canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: 0, height: 19)), point: point, time: time))
         }
         _ = try show(.panel, in: scene)
-        #expect(!step(10, CGPoint(x: 170, y: 400)))
+        #expect(!step(10, CGPoint(x: 560, y: 400)))
         #expect(step(10.2, terminal) && step(10.4, grid))
         scene.esc()
         #expect(step(10.6, terminal))
@@ -329,16 +329,16 @@ struct ScrollTests {
         await scene.controller.start()
         let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         try await scene.print(1...200, in: shell, frameView)
-        scene.pinch(to: view.scale, at: .zero)
+        scene.pinch(to: view.scale, at: CGPoint(x: 100, y: 100))
         if view.isEnlarged {
             scene.click(frameView.enlargeButton)
-            try #require(await waitUntil { frameView.columns == 125 })
+            try #require(await waitUntil { frameView.columns == Scene.enlargedGrid.columns })
         }
         shell.emit(asked.modes + "\r\nready")
         try #require(await waitUntil { frameView.text.contains("ready") })
 
         // The third column of the second line.
-        let place = frameView.surface.convert(CGPoint(x: 15 + 20, y: 15 + 28), to: scene.canvas)
+        let place = frameView.surface.convert(CGPoint(x: 19 + 20, y: 2 + 28), to: scene.canvas)
         scene.fingers(0, 0, at: place, .began)
         for _ in 0..<Int(view.points / 10) { scene.fingers(0, 10, at: place) }
         scene.fingers(0, view.points.truncatingRemainder(dividingBy: 10), at: place)
@@ -369,7 +369,7 @@ struct ScrollTests {
         await scene.controller.start()
         let frameView = try await scene.open(at: 100, 100)
         try await scene.print(1...200, in: scene.service.shells[0], frameView)
-        scene.pinch(to: scale, at: .zero)
+        scene.pinch(to: scale, at: CGPoint(x: 100, y: 100))
         scene.scroll(0, 19, at: scene.center(frameView.surface))
         #expect(frameView.lastLine == line)
     }
@@ -378,9 +378,9 @@ struct ScrollTests {
     @Test func `slow steps of a wheel add up`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 20, 100)
+        let frameView = try await scene.open(at: 100, 76)
         try await scene.print(1...200, in: scene.service.shells[0], frameView)
-        scene.pinch(to: 3, at: .zero)
+        scene.pinch(to: 3, at: CGPoint(x: 100, y: 100))
         for _ in 0..<6 { scene.scroll(0, 19, at: CGPoint(x: 300, y: 500)) }
         #expect(frameView.lastLine == 198)
     }
@@ -428,9 +428,9 @@ struct ScrollTests {
         // Thirteen lines on the screen, and 5000 above.
         #expect(frameView.firstLine == 988)
         #expect(scene.canvas.camera == camera)
-        #expect(!bar.isHidden && bar.frame.width == 4 && bar.frame.maxX == 534 && bar.frame.minY == 15)
+        #expect(!bar.isHidden && bar.frame.width == 4 && bar.frame.maxX == 532 && bar.frame.minY == 10)
         #expect(bar.frame.minX > frameView.surface.screen.frame.maxX)
-        #expect(frameView.columns == 63 && frameView.rows == 13)
+        #expect(frameView.columns == Scene.grid.columns && frameView.rows == Scene.grid.rows)
         // It answers at once on the way back.
         scene.fingers(0, -19, at: place)
         #expect(frameView.firstLine == 989)
@@ -445,8 +445,8 @@ struct ScrollTests {
     func `new output and another focus leave the text where it is, and typing or pasting goes to the end`(lines: Int) async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 20, 100), shell = scene.service.shells[0]
-        let other = try await scene.open(at: 570, 100)
+        let frameView = try await scene.open(at: 100, 76), shell = scene.service.shells[0]
+        let other = try await scene.open(at: 560, 420)
         try await scene.print(1...lines, in: shell, frameView)
         scene.click(frameView.folder)
         func goUp() { scene.scroll(0, 19 * 100, at: scene.center(frameView.surface)) }
@@ -517,14 +517,14 @@ struct ScrollTests {
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
         scene.type("seq 1 6000; echo \"<$(stty size)>\"")
-        let printed = await waitUntil { frameView.text.contains("<13 63>") }
+        let printed = await waitUntil { frameView.text.contains("<13 62>") }
         #expect(printed)
         scene.scroll(0, 200_000, at: scene.center(frameView.surface))
         let first = try #require(frameView.firstLine)
         #expect((980...1000).contains(first))
         #expect(!frameView.surface.historyBar.isHidden)
         scene.type("echo \"[$(stty size)]\"")
-        let same = await waitUntil { frameView.text.contains("[13 63]") }
+        let same = await waitUntil { frameView.text.contains("[13 62]") }
         #expect(same)
     }
 }

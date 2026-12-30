@@ -354,7 +354,7 @@ struct FolderProblemTests {
         try disk.close(disk.base + "/Fechada")
         let scene = scene([current, site, slow, library, closed])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         scene.window.setContentSize(Metrics.minWindow)
         scene.pinch(to: 0.8, at: CGPoint(x: 200, y: 200))
         let camera = scene.canvas.camera, others = [site, slow, library, closed]

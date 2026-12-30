@@ -136,7 +136,7 @@ struct WorktreeCompareViewTests {
 
         // Area label shows `+24  −8` once the area has a terminal.
         scene.project.choose(linked)
-        _ = try await scene.open(at: 80, 120)
+        _ = try await scene.open(at: 100, 120)
         let areaID = try #require(scene.controller.document.areas.first(where: { $0.folder == linked.path })?.id)
         let areaView = try #require(scene.canvas.areaViews.first(where: { $0.areaID == areaID }))
         #expect(!areaView.diffLabel.isHidden && areaView.diffLabel.text == "+24  \u{2212}8")
@@ -395,6 +395,32 @@ struct WorktreeCompareViewTests {
                 return abs(code.maxY - (modal.card.frame.height - bottom)) <= 0.5
             }, "\(code) in \(modal.card.frame)")
             #expect(abs(code.minY - top) <= 0.5 && code.height >= rows * Metrics.Diff.codeLineHeight, "\(code)")
+        }
+    }
+
+    @Test func `a file that is no text is in a field of its own only in a low window`() async throws {
+        let scene = Scene(), file = DiffFile(path: "logo.png", change: .modified, kind: .binary, oldBytes: 32768, newBytes: 41984)
+        var state = compared([])
+        let header = try #require(state.diff?.header)
+        state.content = .diff(
+            WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [file]), selectedIndex: 0
+        )
+        let modal = WorktreeCompareView(state: state, theme: .light) { _ in }
+        scene.canvas.show(dialog: modal)
+        func fields(_ view: NSView) -> [CGRect] {
+            view.subviews.flatMap { child in
+                ((child as? SurfaceView)?.kind == .field ? [modal.card.convert(child.bounds, from: child)] : []) + fields(child)
+            }
+        }
+        for (size, count) in [(Metrics.minWindow, 1), (Metrics.window, 0)] {
+            scene.window.setContentSize(size)
+            #expect(await waitUntil {
+                scene.window.layoutIfNeeded()
+                return fields(modal.card).count == count
+            })
+            #expect(fields(modal.card).allSatisfy {
+                modal.card.bounds.contains($0) && $0.maxY <= modal.backButton.frame.minY && $0.height > 200
+            })
         }
     }
 
@@ -750,7 +776,7 @@ struct WorktreeCompareViewTests {
 
         scene.click(scene.canvas.worktreeBar)
         let panel = try #require(scene.canvas.worktreePanel)
-        #expect(panel.model.showsCreate && panel.model.desiredHeight == 62 + 60 * 2 + 10)
+        #expect(panel.model.showsCreate && panel.model.desiredHeight == 10 + 60 * 2 + 10)
         #expect(WorktreePresentation.subtitle(
             of: main, isOnly: true, isCleanOnly: panel.model.isOnlyWorktreeClean
         ) == "Principal  ·  sem alterações")

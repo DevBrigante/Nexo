@@ -251,11 +251,11 @@ struct ExactStrokeTests {
         (CGPoint(x: 760, y: 540), CGPoint(x: 600, y: 400), CGRect(x: 600, y: 400, width: 160, height: 140), Grid(columns: 15, rows: 2)),
         (CGPoint(x: 100, y: 100), CGPoint(x: 250, y: 700), CGRect(x: 100, y: 100, width: 150, height: 600), Grid(columns: 13, rows: 26)),
         (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 335), CGRect(x: 100, y: 200, width: 800, height: 135), Grid(columns: 95, rows: 2)),
-        (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), Grid(columns: 132, rows: 32)),
+        (CGPoint(x: 100, y: 76), CGPoint(x: 1100, y: 760), CGRect(x: 100, y: 76, width: 1000, height: 684), Grid(columns: 120, rows: 31)),
         (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 140, height: 130), Grid(columns: 12, rows: 2)),
         (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 460, y: 270, width: 140, height: 130), Grid(columns: 12, rows: 2)),
         (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 130), Grid(columns: 32, rows: 2)),
-        (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 650, width: 220, height: 130), Grid(columns: 22, rows: 2)),
+        (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 634, width: 204, height: 130), Grid(columns: 20, rows: 2)),
     ] as [(CGPoint, CGPoint, CGRect, Grid)])
     func `S1 every stroke in the contract creates the exact frame and grid`(
         start: CGPoint, end: CGPoint, expectedFrame: CGRect, expectedGrid: Grid
@@ -276,8 +276,7 @@ struct ExactStrokeTests {
 
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let previewFrame = try #require(scene.canvas.preview?.frame)
-        #expect(previewFrame.minY >= CanvasMetrics.topInset)
-        #expect(scene.canvas.bounds.contains(previewFrame))
+        #expect(scene.canvas.desk.contains(previewFrame))
 
         let matchesPreview = previewFrame.width >= CanvasElement.terminal.minimumSize.width
             && previewFrame.height >= CanvasElement.terminal.minimumSize.height
@@ -362,7 +361,7 @@ struct ExactStrokeTests {
         scene.mouse(.leftMouseUp, 900, 500)
         try verifyUnchanged()
 
-        // (d) Click toolbar icon again: tool turns off.
+        // (d) Click the button that creates again: tool turns off.
         scene.pickTool()
         #expect(scene.canvas.isToolActive)
         scene.pickTool()
@@ -379,7 +378,7 @@ struct ExactStrokeTests {
         scene.mouse(.leftMouseUp, 900, 500)
         try verifyUnchanged()
 
-        // (f) Drag onto toolbar and release there: preview hides over toolbar, tool turns off, nothing created.
+        // (f) Drag onto the button that creates and release there: preview hides over it, tool turns off, nothing created.
         scene.pickTool()
         scene.mouse(.leftMouseDown, 800, 400)
         scene.mouse(.leftMouseDragged, 700, 300)
@@ -390,7 +389,7 @@ struct ExactStrokeTests {
         #expect(!scene.canvas.isToolActive)
         try verifyUnchanged()
 
-        // (g) Drag onto toolbar and leave back to (900, 600): preview hides over toolbar and returns at stroke size.
+        // (g) Drag onto the button that creates and leave back to (900, 600): preview hides over it and returns at stroke size.
         scene.pickTool()
         scene.mouse(.leftMouseDown, 800, 400)
         scene.mouse(.leftMouseDragged, Scene.icon.x, Scene.icon.y)
@@ -934,8 +933,8 @@ struct DestinationNoticeCloseTests {
         for method in ["x", "cmdW", "exit"] {
             let scene = Scene()
             await scene.controller.start()
-            let api = try await scene.open(at: 80, 100)
-            let filters = try await scene.open(at: 520, 100)
+            let api = try await scene.open(at: 100, 100)
+            let filters = try await scene.open(at: 540, 100)
             scene.service.shells[0].emit("\r\napi-kept")
             try #require(await waitUntil { api.text.contains("api-kept") })
             let apiPID = api.state.pid, apiFrame = api.frame
@@ -958,8 +957,8 @@ struct DestinationNoticeCloseTests {
         for useShortcut in [false, true] {
             let scene = Scene()
             await scene.controller.start()
-            let api = try await scene.open(at: 80, 100)
-            let filters = try await scene.open(at: 520, 100)
+            let api = try await scene.open(at: 100, 100)
+            let filters = try await scene.open(at: 540, 100)
             scene.service.shells[0].folder = Scene.home + "/projects/api"
             scene.service.shells[0].inForeground = .unknown
             scene.service.shells[1].folder = Scene.home + "/projects/filtros"

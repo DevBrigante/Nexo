@@ -84,12 +84,13 @@ struct DisplayIconView: View {
 /// The Nexo brand mark (João-de-barro) for the active channel.
 struct BrandMarkView: View {
     let tokens: Tokens
+    var side = Metrics.Welcome.brandSize
     var channel: AppChannel = .current
     var store: VectorArtStore = .shared
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let size = Metrics.Welcome.brandSize
+        let size = side, radius = side * Metrics.Welcome.brandRadius / Metrics.Welcome.brandSize
         let pixels = VectorDrawing.snapDimension(size * displayScale)
         Group {
             if let cgImage = BrandArtwork.cgImage(for: channel, pixelSize: pixels, store: store) {
@@ -98,14 +99,14 @@ struct BrandMarkView: View {
                     .interpolation(.high)
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius)
+                    RoundedRectangle(cornerRadius: radius)
                         .fill(tokens.frameHeader.swiftUI)
                     SwiftUIIcon(icon: .terminal, size: size / 2, color: tokens.frameIcons)
                 }
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius))
+        .clipShape(RoundedRectangle(cornerRadius: radius))
         .accessibilityHidden(true)
     }
 }
@@ -260,12 +261,21 @@ struct IndeterminateBar: View {
     let tokens: Tokens
     var maxWidth: CGFloat = Metrics.Opening.barWidth
     var segmentRatio: CGFloat = Metrics.Opening.barSegmentRatio
+    /// The thin one is of a single color.
+    var height: CGFloat = Metrics.Opening.barHeight
     /// Override for tests; `nil` follows the system Reduce Motion setting.
     var reduceMotion: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var phase: CGFloat = 0
 
     private var isMotionReduced: Bool { reduceMotion ?? systemReduceMotion }
+
+    private var fill: AnyShapeStyle {
+        guard height >= Metrics.Progress.height else { return AnyShapeStyle(tokens.accent.swiftUI) }
+        return AnyShapeStyle(LinearGradient(
+            colors: Surface.progressFill.stops.map(\.color.swiftUI), startPoint: .leading, endPoint: .trailing
+        ))
+    }
 
     static func segmentOffset(width: CGFloat, segment: CGFloat, phase: CGFloat, reduceMotion: Bool) -> CGFloat {
         reduceMotion ? 0 : phase * (width - segment)
@@ -279,12 +289,12 @@ struct IndeterminateBar: View {
                 Capsule()
                     .fill(tokens.progressTrack.swiftUI)
                 Capsule()
-                    .fill(tokens.accent.swiftUI)
+                    .fill(fill)
                     .frame(width: segment)
                     .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
         }
-        .frame(maxWidth: maxWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
+        .frame(maxWidth: maxWidth, minHeight: height, maxHeight: height)
         .onAppear {
             updateAnimation()
         }
@@ -307,14 +317,14 @@ struct IndeterminateBar: View {
     }
 }
 
-/// A 6 pt blue indicator dot for running programs.
+/// Tells that a project has programs running.
 struct RunningDot: View {
     let tokens: Tokens
     var accessibilityLabelText: String? = nil
 
     var body: some View {
         Circle()
-            .fill(tokens.blue.swiftUI)
+            .fill(tokens.progress.swiftUI)
             .frame(width: Metrics.WorkspacePanel.dot, height: Metrics.WorkspacePanel.dot)
             .accessibilityLabel(accessibilityLabelText ?? "")
             .accessibilityHidden(accessibilityLabelText == nil)

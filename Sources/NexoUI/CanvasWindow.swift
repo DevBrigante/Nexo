@@ -26,6 +26,7 @@ class CanvasWindow: NSWindow {
 
     init(channel: AppChannel = .current, screenArea: CGRect? = nil, notifications: NotificationCenter = .default) {
         fixedScreenArea = screenArea
+        DisplayOptions.refresh()
         canvasView = CanvasView(theme: Theme(NSApplication.shared.effectiveAppearance), notifications: notifications)
         super.init(
             contentRect: CGRect(origin: .zero, size: Metrics.window),
@@ -55,6 +56,15 @@ class CanvasWindow: NSWindow {
             (NSApplication.didBecomeActiveNotification, #selector(appBecameActive)),
             (NSApplication.didResignActiveNotification, #selector(appResignedActive)),
         ] { notifications.addObserver(self, selector: action, name: name, object: nil) }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(displayOptionsChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
+    }
+
+    @objc private func displayOptionsChanged() {
+        DisplayOptions.refresh()
+        canvasView.apply(canvasView.theme)
     }
 
     /// Whoever asked for the sheet may have its answer before the sheet leaves.

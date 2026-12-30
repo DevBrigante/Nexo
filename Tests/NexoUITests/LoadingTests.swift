@@ -66,7 +66,7 @@ struct LoadingTests {
         let scene = Scene()
         await scene.controller.start()
         for index in 0..<count {
-            let frameView = try await scene.open(at: 40 + CGFloat(index) * 300, 120)
+            let frameView = try await scene.open(at: 100 + CGFloat(index) * 300, 120)
             scene.service.shells[index].emit("terminal-\(index)")
             try #require(await waitUntil { frameView.text.contains("terminal-\(index)") })
         }
@@ -174,7 +174,7 @@ struct LoadingTests {
         ) {
             try await gate.connect(to: first.service)
         }
-        reopened.mouse(.leftMouseDown, 20, 700)
+        reopened.mouse(.leftMouseDown, 110, 700)
         reopened.mouse(.leftMouseDragged, 300, 500)
         #expect(reopened.canvas.arrange.overlay.lasso != nil)
         let start = Task { await reopened.controller.start() }
@@ -291,16 +291,21 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
 
         // `TextPositionTests` checks the texts.
-        #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
+        #expect(loading.progressBar.frame == CGRect(x: 343, y: 342, width: 322, height: 8))
         #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
 
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
-        #expect(image.color(10, 410).isClose(tokens.canvas))
-        // The loading screen hides the toolbar behind it, as in restoreLoading.
-        #expect(image.color(550, 15).isClose(tokens.canvas))
-        #expect(image.color(450, 393).isClose(tokens.blue))
-        #expect(image.color(710, 393).isClose(tokens.progressTrack))
+        #expect(Surface.of(.well, theme).paints(image.color(150, 420)))
+        // It covers the desk up to its round corners, and nothing around it.
+        #expect(loading.frame == scene.canvas.desk)
+        #expect(Surface.of(.window, theme).paints(image.color(98, 74)))
+        // The part that is done has a gradient of its own.
+        let done = CGRect(x: 0, y: 0, width: 232, height: 8)
+        for x in [20, 200] {
+            #expect(image.color(439 + x, 418).isClose(Surface.progressFill.color(at: CGPoint(x: CGFloat(x) + 0.5, y: 4), in: done).color))
+        }
+        #expect(image.color(750, 418).isClose(tokens.progressTrack))
 
         // VoiceOver sees only the loading view and its progress indicator, nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -325,7 +330,7 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
         #expect(long.title.naturalWidth > long.title.frame.width)
         #expect(long.title.frame == loading.title.frame)
-        #expect(try scene.screenshot().has(tokens.text, in: long.title.frame))
+        #expect(try scene.screenshot().has(tokens.text, in: scene.canvas.convert(long.title.frame, from: long)))
         #expect(long.title.accessibilityValue() as? String == "Reabrindo \(name)")
     }
 }
@@ -386,7 +391,7 @@ struct ScreenPolishTests {
         let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
         version.frame = CGRect(origin: .zero, size: Metrics.window)
         version.layout()
-        #expect(abs(version.card.frame.width - 619) <= 2, "\(version.card.frame.width)")
+        #expect(abs(version.card.frame.width - 615) <= 2, "\(version.card.frame.width)")
         // The ones on the canvas are lighter.
         for style in [ActionButton.Style.canvas, .canvasPrimary] {
             #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))
@@ -458,8 +463,11 @@ struct ScreenPolishTests {
         let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
         let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
         let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        var withGroup = DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/")
+        withGroup.note = "Os 32 cabos deste terminal saem, e as conversas são apagadas. " + GroupText.ends(long, sayingItKeeps: true)
         for content in [
             DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/"),
+            withGroup,
             .question(.running(many), home: "/"),
             .question(.layoutNotSaved, home: "/"),
             .question(.textNotSaved, home: "/"),
@@ -537,8 +545,8 @@ struct ScreenPolishTests {
             #expect(await waitUntil { reopened.canvas.theme == theme })
             let image = try reopened.screenshot(frameView.surface)
             let palette = TerminalPalette.of(theme)
-            #expect(image.has(palette.ansi[8], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
-            #expect(!image.has(palette.ansi[2], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
+            #expect(image.has(palette.ansi[8], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
+            #expect(!image.has(palette.ansi[2], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
         }
     }
 
@@ -572,7 +580,7 @@ struct ScreenPolishTests {
         let first = Scene(connect: service.connect)
         first.window.appearance = appearance
         await first.controller.start()
-        first.drawArea(CGRect(x: 56, y: 112, width: 492, height: 360))
+        first.drawArea(CGRect(x: 100, y: 112, width: 460, height: 360))
         try #require(await waitUntil { first.canvas.frameViews.count == 1 })
         first.drawArea(CGRect(x: 590, y: 112, width: 474, height: 340))
         try #require(await waitUntil { first.canvas.frameViews.count == 2 })

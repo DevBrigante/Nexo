@@ -41,10 +41,8 @@ public struct Camera: Equatable, Sendable {
         )
     }
 
-    /// Whether any part of this document area shows in a canvas of this size.
-    public func shows(_ rect: CGRect, in viewport: CGSize) -> Bool {
-        toDocument(CGRect(origin: .zero, size: viewport)).intersects(rect)
-    }
+    /// Whether any part of this document area shows in this part of the canvas.
+    public func shows(_ rect: CGRect, in area: CGRect) -> Bool { toDocument(area).intersects(rect) }
 
     // MARK: Movement
 

@@ -468,14 +468,12 @@ private struct WorktreeCompareBodyView: View {
             }
         case .diff(let diff, let selectedIndex):
             if state.isSingleBinary, let file = diff.files.first {
-                CenteredState(
-                    mark: .icon(.folder),
-                    title: WorktreePresentation.binaryTitle(
-                        path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
-                    ),
-                    subtitle: "A comparação em texto não está disponível.", room: .card(model.shape), tokens: tokens
-                ) {
-                    sourceStatusNote(diff.header.sourceStatus)
+                if model.shape == .compact {
+                    binaryState(file, of: diff, isInWell: true)
+                        .padding(.horizontal, D.codeTextInset)
+                        .surface(.field, radius: D.codeRadius, theme: tokens.theme)
+                } else {
+                    binaryState(file, of: diff, isInWell: false)
                 }
             } else {
                 splitDiff(diff, selectedIndex: selectedIndex)
@@ -485,6 +483,16 @@ private struct WorktreeCompareBodyView: View {
             CenteredState(mark: .warning, title: copy.title, subtitle: copy.subtitle, room: .smallCard, tokens: tokens) {
                 EmptyView()
             }
+        }
+    }
+
+    private func binaryState(_ file: DiffFile, of diff: WorktreeDiff, isInWell: Bool) -> some View {
+        CenteredState(
+            mark: .file,
+            title: WorktreePresentation.binaryTitle(path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes),
+            subtitle: "A comparação em texto não está disponível.", room: isInWell ? .pane : .card(model.shape), tokens: tokens
+        ) {
+            sourceStatusNote(diff.header.sourceStatus)
         }
     }
 

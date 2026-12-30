@@ -108,6 +108,31 @@ struct SurfaceTests {
     }
 
     @Test(arguments: Theme.allCases)
+    func `under the pointer the blue buttons keep their color and only glow more`(theme: Theme) throws {
+        for kind in [Surface.Kind.primary, .create] {
+            let normal = Surface.of(kind, theme), hovered = Surface.of(kind, theme, state: .hovered)
+            #expect(hovered.fill == normal.fill && hovered.overlay == nil && hovered.glow == normal.glow)
+            #expect(hovered.hoverGlow != nil && normal.hoverGlow == nil && Surface.of(kind, theme, state: .pressed).hoverGlow == nil)
+            #expect(Surface.of(kind, theme, state: .hovered, options: DisplayOptions(reducesTransparency: true)).hoverGlow != nil)
+        }
+        #expect(Surface.of(.subtle, theme, state: .hovered).hoverGlow == nil)
+        // The top of the plus is where the button is lightest behind it.
+        guard case .radial(let center, let stops) = Surface.of(.create, theme).fill else { Issue.record("no gradient"); return }
+        let side = Metrics.Button.create, middle = CGPoint(x: side * center.x, y: side * center.y)
+        let at = (side / 2 - Metrics.Button.roundIcon / 2 - middle.y) / hypot(side / 2, side - middle.y)
+        let behind = stops[0].color.mixed(with: stops[1].color, at / stops[1].at).color
+        #expect(Contrast.ratio(ColorValue(0xFFFFFF), behind) >= 3)
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `a map tells its terminals apart, also with more contrast`(theme: Theme) {
+        for strong in [false, true] {
+            let t = Tokens.of(theme, strong: strong, opaque: false)
+            #expect(t.mapTerminal != t.mapInactiveTerminal && Contrast.ratio(t.mapInactiveTerminal, t.mapSurface) >= 3)
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
     func `a switch that is off shows its track on a dialog and on the window`(theme: Theme) throws {
         let off = Surface.of(.switchOff, theme), line = try #require(off.edge?.gradient.stops.first).color.color
         #expect(off.edge?.width == 1 && off.fill == .solid(AlphaColor(color: Tokens.of(theme).progressTrack, alpha: 1)))
@@ -229,6 +254,13 @@ struct SurfacePaintingTests {
         let narrow = view(.primary, CGSize(width: 100, height: 32)), wide = view(.primary, CGSize(width: 260, height: 32))
         let pictures = try [narrow, wide].map { try #require($0.layer?.sublayers?.first?.contents) as AnyObject }
         #expect(pictures[0] === pictures[1])
+        // The pointer adds one more picture, still and shared, and takes it away.
+        for piece in [narrow, wide] { piece.state = .hovered }
+        let added = try [narrow, wide].map { try #require($0.layer?.sublayers?.last?.contents) as AnyObject }
+        #expect(narrow.layer?.sublayers?.count == 2 && added[0] === added[1] && added[0] !== pictures[0])
+        #expect(narrow.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
+        for piece in [narrow, wide] { piece.state = .normal }
+        #expect(narrow.layer?.sublayers?.count == 1)
         narrow.isEnabled = false
         #expect(narrow.layer?.sublayers?.isEmpty != false && narrow.alphaValue == Surface.disabledOpacity)
         narrow.isEnabled = true

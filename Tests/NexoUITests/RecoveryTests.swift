@@ -17,7 +17,7 @@ private func open(
     let scene = Scene(base: base, projects: projects, connect: service.connect)
     await scene.controller.start()
     for (index, folder) in folders.enumerated() {
-        scene.drawArea(CGRect(x: 20 + CGFloat(index) * 220, y: 100, width: 400, height: 250))
+        scene.drawArea(CGRect(x: 100 + CGFloat(index) * 200, y: 100, width: 400, height: 250))
         try #require(await waitUntil { scene.canvas.frameViews.count == index + 1 })
         let shell = service.current.shells[index]
         shell.folder = folder
@@ -92,7 +92,7 @@ struct ServiceStopTests {
             let contents = try String(contentsOf: list, encoding: .utf8)
             try contents.replacing(ids[1].value.uuidString, with: "damaged").write(to: list, atomically: true, encoding: .utf8)
         }
-        if inUse == .clickedWhileWaiting { scene.click(at: CGPoint(x: 60, y: 200)) }
+        if inUse == .clickedWhileWaiting { scene.click(at: CGPoint(x: 140, y: 200)) }
         if inUse == .canvasClickedWhileWaiting { scene.click(at: empty) }
         scene.key("x")
         service.isDown = false
@@ -131,7 +131,7 @@ struct ServiceStopTests {
         _ = try await scene.notice("Reconectando…")
         scene.drawArea(CGRect(x: 700, y: 450, width: 300, height: 200))
         switch gesture {
-        case .otherClicked: scene.click(at: CGPoint(x: 60, y: 200))
+        case .otherClicked: scene.click(at: CGPoint(x: 140, y: 200))
         case .terminalInUseClicked: scene.click(at: CGPoint(x: 600, y: 200))
         case .canvasClicked: scene.click(at: CGPoint(x: 600, y: 500))
         case .nothing: break
@@ -1009,7 +1009,7 @@ struct OtherVersionTests {
             return try await other.connect()
         }
         await scene.controller.start()
-        try await scene.open(at: 20, 100)
+        try await scene.open(at: 100, 100)
         let front = try await scene.open(at: 300, 100).id
         if !hadIt { scene.click(at: CGPoint(x: 600, y: 600)) }
 

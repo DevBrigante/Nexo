@@ -70,7 +70,7 @@ final class WorkspacePanelModel {
     var folderBadges: [UUID: FolderBadge] = [:]
     /// Without the main one, which the bar of the worktrees leads to.
     var worktrees: [Worktree] = [] { didSet { syncSelection() } }
-    var worktreesTruncated = false
+    var worktreesTruncated = false { didSet { onRowsChange() } }
     var onCanvasFolders: Set<String> = [] { didSet { syncSelection() } }
     /// Projects whose folder may be closed to Nexo. What the list says of their Git waits until Git says it again.
     var unconfirmed: Set<UUID> = []
@@ -113,6 +113,8 @@ final class WorkspacePanelModel {
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
     /// Moves the keyboard back to the filter field when the focused stop disappears.
     @ObservationIgnored var onFocusFilter: () -> Void = {}
+    /// The rows are not the same any more, and the panel is as tall as they are.
+    @ObservationIgnored var onRowsChange: () -> Void = {}
     /// Of the last key. The Esc that came with one takes only it away, and the panel stays.
     @ObservationIgnored var pendingAccent: PendingAccent?
 
@@ -165,11 +167,21 @@ final class WorkspacePanelModel {
         return items
     }
 
-    var hasDuplicateNames: Bool {
-        Set(list.workspaces.map(\.name)).count < list.workspaces.count
-    }
+    /// Of the size of the window.
+    var look = Metrics.WorkspacePanel.Look.regular
 
-    var shape: Metrics.WorkspacePanel.Shape { hasDuplicateNames ? .wide : .regular }
+    /// As tall as the rows, the titles and what the filter did not find.
+    func listHeight(_ look: Metrics.WorkspacePanel.Look) -> CGFloat {
+        typealias P = Metrics.WorkspacePanel
+        var height = results.isEmpty ? look.messageHeight : CGFloat(results.count) * look.row.height
+        let background = backgroundProjects.count
+        if background > 0 { height += look.divider + P.sectionTitle + CGFloat(background) * look.row.height }
+        if showsWorktrees {
+            height += look.divider + P.sectionTitle + CGFloat(worktrees.count) * look.worktree
+            if worktreesTruncated { height += P.truncatedLine }
+        }
+        return height
+    }
 
     func isDuplicateName(_ workspace: Workspace) -> Bool {
         list.workspaces.filter { $0.name == workspace.name }.count > 1
@@ -240,7 +252,8 @@ final class WorkspacePanelModel {
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen != selection
         selection = chosen
-        scroll(to: chosen)
+        // The end of the list fades, and the one before the next row is out of that.
+        scroll(to: ListMove.target(from: index.map { items[$0] }, to: chosen, in: items))
         if isAnother || enteredList, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
 
@@ -305,6 +318,7 @@ final class WorkspacePanelModel {
     }
 
     private func syncSelection(reset: Bool = false) {
+        defer { onRowsChange() }
         let items = navigableItems
         let defaultSelection = activeID.map(Selection.project) ?? items.first
         if !focusOrder.contains(focus) {
@@ -356,6 +370,7 @@ final class WorkspacePanelHostView: NSView {
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
         model.onFocusFilter = { [weak self] in self?.focusFilter() }
+        model.onRowsChange = { [weak self] in self?.placeAgain() }
     }
 
     @available(*, unavailable)
@@ -423,8 +438,8 @@ final class WorkspacePanelHostView: NSView {
     }
 
     private func box(of field: NSTextField) -> CGRect {
-        let text = convert(field.bounds, from: field), height = Metrics.WorkspacePanel.fieldHeight
-        return text.insetBy(dx: -Metrics.WorkspacePanel.fieldHorizontalPadding, dy: (text.height - height) / 2)
+        let text = convert(field.bounds, from: field), height = Metrics.Field.height, side = model.look.padding
+        return CGRect(x: side, y: text.midY - height / 2, width: bounds.width - side * 2, height: height)
     }
 
     /// What is typed on the list or on a button goes on with the text of the field.
@@ -446,16 +461,18 @@ final class WorkspacePanelHostView: NSView {
         return true
     }
 
-    /// Below the workspace bar, smaller where the window is narrow or short.
+    /// As tall as its rows. Without room for all of them the list scrolls.
     func frame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.WorkspacePanel
-        let desired = model.shape.frame
-        let width = min(desired.width, max(0, area.width - desired.minX * 2))
-        let height = min(desired.height, max(0, area.height - desired.minY - P.margin))
-        return CGRect(origin: desired.origin, size: CGSize(width: width, height: height))
+        let look = P.Look.of(area), room = max(0, area.height - look.y - P.margin - look.aroundList)
+        let rows = model.listHeight(look), list = rows > room ? look.row.shown(in: room) : rows
+        let width = min(look.width, max(0, area.width - P.margin * 2))
+        return CGRect(x: P.x(in: area, width: width), y: look.y, width: width, height: look.aroundList + list)
     }
 
     func place(in area: CGRect) {
+        let look = Metrics.WorkspacePanel.Look.of(area)
+        if model.look != look { model.look = look }
         frame = frame(fitting: area)
         hosting.frame = bounds
     }
@@ -463,6 +480,15 @@ final class WorkspacePanelHostView: NSView {
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override var acceptsFirstResponder: Bool { true }
+}
+
+extension NSView {
+    /// For a panel as tall as what is in it. Whatever else is on the canvas, such as a notice, may have to give it room.
+    func placeAgain() {
+        var view = superview
+        while let current = view, !(current is CanvasView) { view = current.superview }
+        view?.needsLayout = true
+    }
 }
 
 private struct WorkspacePanelView: View {
@@ -473,48 +499,43 @@ private struct WorkspacePanelView: View {
     let onTab: (Int) -> Void
 
     private var tokens: Tokens { Tokens.of(model.theme) }
-    private var shape: P.Shape { model.shape }
+    private var look: P.Look { model.look }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            PanelDivider(color: tokens.frameBorder)
+        VStack(alignment: .leading, spacing: 0) {
             filterSection
             listSection
+            divider
+                .padding(.horizontal, look.padding)
             footer
         }
+        .padding(look.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .surface(.menu, radius: look.radius, theme: model.theme)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspaces")
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            Text("Workspaces")
-                .font(Fonts.workspacePanelTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: model.onClose) {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
-                    .frame(width: P.closeHit, height: P.closeHit)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.clickable)
-            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel(WorkspacePanelModel.closeTitle)
-        }
-        .padding(.leading, P.headerLeading)
-        .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
+    private var divider: some View {
+        PanelDivider(color: tokens.dialogBorder)
+            .padding(.vertical, look.dividerGap)
+    }
+
+    @ViewBuilder
+    private func sectionTitle(_ text: String) -> some View {
+        divider
+        Text(text)
+            .font(Fonts.strongCaption.swiftUI)
+            .foregroundStyle(tokens.secondary.swiftUI)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, look.row.padding)
+            .frame(height: P.sectionTitle)
     }
 
     private var filterSection: some View {
-        VStack(alignment: .leading, spacing: P.fieldSpacing) {
-            Text("Filtrar projetos")
-                .font(Fonts.fieldLabel.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
+        HStack(spacing: P.searchIconGap) {
+            SwiftUIIcon(icon: .find, size: P.searchIcon, color: tokens.secondary)
             FilterField(
                 text: $model.query,
                 theme: model.theme,
@@ -533,16 +554,14 @@ private struct WorkspacePanelView: View {
                 },
                 onReady: onFieldReady
             )
-            .frame(height: P.fieldHeight)
-            .padding(.horizontal, P.fieldHorizontalPadding)
-            .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
-            .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
-            .focusOutline(model.showsFocusRing && model.focus == .filter && model.isFilterFocused, radius: P.fieldRadius, tokens: tokens)
         }
-        .padding(.leading, shape.fieldLeading)
-        .padding(.trailing, shape.fieldTrailing)
-        .padding(.top, shape.fieldTop)
-        .padding(.bottom, shape.fieldBottom)
+        .padding(.horizontal, Metrics.Field.padding)
+        .frame(height: Metrics.Field.height)
+        .surface(.field, theme: model.theme)
+        .focusOutline(
+            model.showsFocusRing && model.focus == .filter && model.isFilterFocused, radius: Metrics.Field.height / 2, tokens: tokens
+        )
+        .padding(.bottom, look.fieldGap)
     }
 
     private static let listTop = "top"
@@ -552,7 +571,7 @@ private struct WorkspacePanelView: View {
         let background = model.backgroundProjects
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: P.rowSpacing) {
+                VStack(alignment: .leading, spacing: 0) {
                     if results.isEmpty {
                         emptyResults
                     } else {
@@ -562,33 +581,19 @@ private struct WorkspacePanelView: View {
                         }
                     }
                     if !background.isEmpty {
-                        PanelDivider(color: tokens.frameBorder)
-                            .padding(.leading, shape.sectionLeading)
-                            .padding(.trailing, shape.sectionTrailing)
-                            .padding(.top, P.sectionTop)
-                        Text("Em segundo plano")
-                            .font(Fonts.sectionHeader.swiftUI)
-                            .foregroundStyle(tokens.secondary.swiftUI)
-                            .accessibilityAddTraits(.isHeader)
-                            .padding(.leading, shape.sectionLeading)
-                            .padding(.trailing, shape.sectionTrailing)
-                            .padding(.top, P.sectionTitleTop)
-                            .padding(.bottom, P.sectionTitleBottom)
+                        sectionTitle("Em segundo plano")
                         ForEach(background) { workspace in
                             workspaceRow(workspace)
-                                .padding(.trailing, shape.sectionRowTrailing)
                                 .id(WorkspacePanelModel.Selection.project(workspace.id))
                         }
                     }
                     if model.showsWorktrees { worktreesSection }
                 }
-                .padding(.leading, shape.listLeading)
-                .padding(.trailing, shape.listTrailing)
-                .padding(.vertical, P.rowSpacing)
                 .id(Self.listTop)
             }
             // A bar that always shows, as with a mouse, would take its width from the rows.
             .scrollIndicators(.never)
+            .fadedEnd(tokens.listEnd, height: Metrics.ListRow.fade)
             .onChange(of: model.scroll) { _, scroll in
                 if let target = scroll.target {
                     proxy.scrollTo(target)
@@ -601,14 +606,8 @@ private struct WorkspacePanelView: View {
     }
 
     private var worktreesSection: some View {
-        VStack(alignment: .leading, spacing: P.worktreeSpacing) {
-            Text("Neste workspace")
-                .font(Fonts.worktreesHeader.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.leading, P.rowLeading)
-                .padding(.top, P.worktreesTitleTop)
-                .padding(.bottom, P.worktreesTitleBottom)
+        VStack(alignment: .leading, spacing: 0) {
+            sectionTitle("Neste workspace")
             ForEach(model.worktrees, id: \.path) { worktree in
                 WorktreeRowView(
                     worktree: worktree,
@@ -616,42 +615,47 @@ private struct WorkspacePanelView: View {
                     isEnabled: model.isWorktreeEnabled(worktree),
                     isOnly: false,
                     selectedTitle: tokens.text,
+                    ending: .nothing,
+                    isCompact: look == .compact,
+                    margins: PanelRow.Margins(leading: look.row.padding, iconGap: look.row.iconGap),
                     tokens: tokens
                 ) {
                     model.onSelectWorktree(worktree)
                 }
                 .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
-                .padding(.trailing, shape.sectionRowTrailing)
                 .id(WorkspacePanelModel.Selection.worktree(worktree.path))
             }
             if model.worktreesTruncated {
                 Text(WorktreePresentation.truncatedNotice(count: model.worktrees.count))
-                    .font(Fonts.rowSubtitle.swiftUI)
+                    .font(Fonts.caption.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
                     .lineLimit(1)
-                    .padding(.leading, P.rowLeading)
-                    .padding(.top, P.rowSpacing)
+                    .padding(.leading, look.row.padding)
+                    .frame(height: P.truncatedLine, alignment: .bottomLeading)
             }
         }
     }
 
     private var emptyResults: some View {
-        VStack(alignment: .leading, spacing: P.emptyButtonGap) {
+        VStack(alignment: .leading, spacing: P.messageGap) {
             Text("Nenhum projeto encontrado.")
-                .font(Fonts.emptyPanel.swiftUI)
+                .font(Fonts.strongControl.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
-            SwiftUIButton(
-                title: WorkspacePanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
-            ) {
+                .frame(height: P.messageLine)
+            CapsuleButton(title: WorkspacePanelModel.clearTitle, height: Metrics.Button.smallHeight, tokens: tokens) {
                 model.clearFilter()
                 onClearFocus()
             }
-            .focusOutline(model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
+            .focusOutline(
+                model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Button.smallHeight / 2,
+                gap: Metrics.Button.ringGap, tokens: tokens
+            )
         }
         // Otherwise the list, with nothing as wide as itself, puts it in the middle.
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, P.emptyLeading)
-        .padding(.top, P.emptyTop)
+        .padding(.leading, look.row.padding)
+        .padding(.top, P.messageTop)
+        .padding(.bottom, P.messageBottom)
     }
 
     private func workspaceRow(_ workspace: Workspace) -> some View {
@@ -659,66 +663,72 @@ private struct WorkspacePanelView: View {
         let isRunning = model.hasRunning(workspace.id)
         let title = model.displayName(of: workspace)
         let subtitle = model.subtitle(of: workspace), parts = model.subtitleParts(of: workspace)
-        return Button(action: { model.onSelect(workspace.id) }) {
+        return FolderRow(title: title, isSelected: isSelected, look: look.row, tokens: tokens) {
+            model.onSelect(workspace.id)
+        } detail: {
             HStack(spacing: 0) {
-                SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
-                    .padding(.trailing, P.rowIconGap)
-                    .padding(.bottom, P.rowLift * 2)
-                VStack(alignment: .leading, spacing: P.rowTextGap) {
-                    Text(title)
-                        .font(Fonts.rowTitle.swiftUI)
-                        .foregroundStyle(tokens.text.swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    HStack(spacing: 0) {
-                        if let descriptor = parts.descriptor {
-                            // The end of a path is the name of the folder.
-                            Text(descriptor)
-                                .truncationMode(.middle)
-                        }
-                        Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count)
-                            .fixedSize()
-                    }
-                    .font(Fonts.rowSubtitle.swiftUI)
-                    .foregroundStyle(tokens.secondary.swiftUI)
-                    .lineLimit(1)
+                if let descriptor = parts.descriptor {
+                    // The end of a path is the name of the folder.
+                    Text(descriptor)
+                        .truncationMode(.middle)
                 }
-                .padding(.bottom, P.rowLift * 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if isRunning {
-                    RunningDot(tokens: tokens)
-                        .padding(.leading, P.dotGap)
-                }
-                SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
-                    .padding(.leading, isRunning ? P.dotToArrow : P.dotGap)
+                Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count)
+                    .fixedSize()
             }
-            .padding(.leading, P.rowLeading)
-            .padding(.trailing, P.rowTrailing)
-            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: P.rowRadius)
-                    .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
-            )
-            .contentShape(Rectangle())
+        } ending: {
+            if isRunning {
+                RunningDot(tokens: tokens)
+                    .padding(.leading, Metrics.ListRow.dotGap)
+            }
         }
-        .buttonStyle(.clickable)
         .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
     }
 
     private var footer: some View {
-        SwiftUIButton(
-            title: WorkspacePanelModel.openFolderTitle, style: .normal, tokens: tokens,
-            width: shape.buttonWidth
-        ) {
-            model.onOpenFolder()
+        HStack(spacing: 0) {
+            FooterRow(tokens: tokens, action: model.onOpenFolder)
+                .focusOutline(
+                    model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Menu.row / 2, tokens: tokens
+                )
+            Button(action: model.onClose) {
+                Text("Esc  \(WorkspacePanelModel.closeTitle)")
+                    .font(Fonts.caption.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, look.row.padding)
+                    .frame(height: Metrics.Menu.row)
+            }
+            .buttonStyle(SurfaceButtonStyle(kind: nil, theme: model.theme))
+            .focusOutline(
+                model.showsFocusRing && model.focus == .close, radius: Metrics.Menu.row / 2, tokens: tokens
+            )
+            .accessibilityLabel(WorkspacePanelModel.closeTitle)
         }
-        .focusOutline(model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, shape.footerPadding)
-        .padding(.top, P.footerTop)
-        .padding(.bottom, shape.footerBottom)
+    }
+}
+
+/// "Abrir outra pasta…", as an item of a menu.
+private struct FooterRow: View {
+    let tokens: Tokens
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Metrics.Menu.iconGap) {
+                FolderIcon(size: Metrics.Menu.icon, color: tokens.secondary)
+                Text(WorkspacePanelModel.openFolderTitle)
+                    .font(Fonts.control.swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Metrics.Menu.rowPadding)
+            .frame(height: Metrics.Menu.row)
+        }
+        .buttonStyle(SurfaceButtonStyle(kind: nil, theme: tokens.theme))
     }
 }
 
@@ -747,6 +757,8 @@ private struct FilterField: NSViewRepresentable {
     let onFocusChange: (Bool) -> Void
     let onReady: (NSTextField) -> Void
 
+    private static let name = "Filtrar projetos"
+
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> FocusTrackingTextField {
@@ -758,7 +770,7 @@ private struct FilterField: NSViewRepresentable {
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.font = Fonts.fieldText
+        field.font = Fonts.body
         field.delegate = context.coordinator
         field.onClick = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onClick()
@@ -766,7 +778,7 @@ private struct FilterField: NSViewRepresentable {
         field.onFocusChange = { [weak coordinator = context.coordinator] isFocused in
             coordinator?.parent.onFocusChange(isFocused)
         }
-        field.setAccessibilityLabel("Filtrar projetos")
+        field.setAccessibilityLabel(Self.name)
         applyTheme(to: field)
         onReady(field)
         return field
@@ -783,8 +795,8 @@ private struct FilterField: NSViewRepresentable {
         let tokens = Tokens.of(theme)
         field.textColor = tokens.text.ns
         field.placeholderAttributedString = NSAttributedString(
-            string: "Buscar…",
-            attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.text.ns]
+            string: Self.name,
+            attributes: [.font: Fonts.body, .foregroundColor: tokens.secondary.ns]
         )
     }
 

@@ -254,6 +254,11 @@ public struct UserFile: Equatable, Sendable {
         }
     }
 
+    /// Another name for it, which no window uses for a new version. It keeps the one it has when that is taken.
+    public func keepLeftover(_ temporary: String, as kept: String) {
+        try? inFolder { folder throws(Problem) in try move(temporary, to: kept, in: folder) }
+    }
+
     /// Permissions, owner, labels and the time it was made. The time of the last change is now.
     private static func copyAttributes(from: Int32, to: Int32) -> Bool {
         var info = stat()

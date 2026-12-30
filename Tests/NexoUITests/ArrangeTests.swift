@@ -203,18 +203,23 @@ struct MoveTests {
         #expect(scene.savedFrames == [other, place])
     }
 
-    @Test func `under the title bar the header still moves the terminal, and the strip, the window`() async throws {
-        let (scene, frames) = try await openScene([place], Camera(origin: CGPoint(x: -100, y: 180)))
+    @Test func `on the desk the header moves the terminal, and beyond it, the window`() async throws {
+        let (scene, frames) = try await openScene([place], Camera(origin: CGPoint(x: -100, y: 150)))
         let a = frames[0]
-        #expect(scene.shownFrame(a).minY == 20)
-        scene.dragAndDrop(scene.header(a), by: 30, 5)
+        #expect(scene.shownFrame(a).minY == 50)
+        scene.dragAndDrop(CGPoint(x: 400, y: 90), by: 30, 5)
         #expect(a.frame == place.offsetBy(dx: 30, dy: 5) && scene.window.actions.isEmpty)
-        // Outside the frame, its edge does not count in the strip.
+        // Neither the header nor the edges of the frame count where the desk ends.
         let area = scene.shownFrame(a)
-        scene.dragAndDrop(CGPoint(x: area.maxX + 3, y: 45), by: 30, 0)
-        #expect(a.frame.width == 540 && scene.window.actions == [.move])
-        scene.dragAndDrop(CGPoint(x: area.maxX - 2, y: 45), by: 30, 0)
-        #expect(a.frame.width == 570 && scene.window.actions == [.move])
+        for x in [400, area.maxX - 2, area.maxX + 3] {
+            scene.window.actions = []
+            scene.dragAndDrop(CGPoint(x: x, y: 62), by: 30, 0)
+            #expect(scene.window.actions == [.move], "\(x)")
+        }
+        #expect(a.frame == place.offsetBy(dx: 30, dy: 5))
+        scene.window.actions = []
+        scene.dragAndDrop(CGPoint(x: area.maxX + 3, y: 90), by: 30, 0)
+        #expect(a.frame.width == 570 && scene.window.actions.isEmpty)
     }
 }
 
@@ -338,7 +343,7 @@ struct ResizeTests {
     }
 
     @Test func `the size can always be read, even with the corner out of the window`() async throws {
-        let (scene, frames) = try await openScene([CGRect(x: 0, y: 100, width: 1500, height: 900)], Camera())
+        let (scene, frames) = try await openScene([CGRect(x: 100, y: 100, width: 1500, height: 900)], Camera())
         scene.drag(scene.corner(.left, of: frames[0]).applying(.init(translationX: 5, y: 0)), by: 0, 0, steps: 1)
         scene.release(.zero)
         for (handle, x, y) in [(ResizeHandle.top, 0, 90), (.top, 0, -300)] as [(ResizeHandle, CGFloat, CGFloat)] {
@@ -671,12 +676,12 @@ struct CancelTests {
             scene.scroll(0, 30, at: scene.center(a.surface))
             scene.pinch(to: 2, at: CGPoint(x: 600, y: 400))
             _ = scene.canvas.zoomControls.zoomIn.accessibilityPerformPress()
-            _ = scene.canvas.toolbar.terminalButton.accessibilityPerformPress()
+            _ = scene.canvas.createButton.accessibilityPerformPress()
             scene.key("+", .command)
             scene.key(String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option, .function, .numericPad], code: 124)
             scene.key("x")
             scene.key("\r", code: 36)
-            #expect(scene.canvas.camera == camera && a.frame == during && !scene.canvas.isToolActive)
+            #expect(scene.canvas.camera == camera && a.frame == during && !scene.canvas.isToolActive && scene.canvas.createMenu == nil)
         }
         scene.mouse(.leftMouseDragged, header.x + 100, header.y)
         scene.release(CGPoint(x: header.x + 100, y: header.y))
@@ -730,7 +735,7 @@ struct CancelTests {
         case .letter: ("x", 7)
         }
         if key == .letter {
-            scene.click(at: CGPoint(x: 50, y: 700))
+            scene.click(at: Scene.empty)
             #expect(!a.isFocused)
             scene.key(text, code: code)
             scene.click(at: scene.header(a))
@@ -763,7 +768,7 @@ struct LayoutMessageTests {
             scene.dragAndDrop(scene.header(a), by: 20, 20)
             #expect(scene.notice != nil)
             if isDrawing { scene.pickTool() }
-            let point = isDrawing ? CGPoint(x: 50, y: 700) : scene.header(a)
+            let point = isDrawing ? Scene.empty : scene.header(a)
             scene.press(point)
             #expect(scene.notice == nil)
             scene.release(point)

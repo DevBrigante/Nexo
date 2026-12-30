@@ -124,7 +124,7 @@ final class BranchListView: WorktreeCardView {
         super.layout()
         typealias L = Metrics.BranchList
         measureWindow()
-        let measures = measures, isLow = measures == .compact, width = min(L.width, room.width)
+        let measures = measures, isLow = measures == .compact, width = min(measures.scaled(L.width), room.width)
         // Without a branch to tell about, there is no line for it.
         let hasFooter = state.footer != nil || !state.rows.isEmpty
         let toFooter = hasFooter ? (isLow ? L.compactToFooter : L.toFooter) : 0
@@ -227,7 +227,7 @@ private struct BranchRowsView: View {
                                 PanelRow(
                                     icon: nil, title: WorktreePresentation.cleanBranch(row.branch),
                                     detail: WorktreePresentation.subtitle(of: row.place),
-                                    isSelected: row.branch == model.state.selected, selectedTitle: tokens.text,
+                                    isSelected: row.branch == model.state.selected, selectedTitle: tokens.blue,
                                     isCompact: model.isCompact, tokens: tokens
                                 )
                             }

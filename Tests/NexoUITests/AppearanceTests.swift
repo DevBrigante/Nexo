@@ -60,7 +60,7 @@ struct ContrastTests {
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
-            ("filter field placeholder", t.text, t.fieldBackground),
+            ("filter field placeholder", t.secondary, t.fieldBackground),
             ("search placeholder", t.secondary, t.fieldBackground),
             ("map active branch", t.blue, t.dialogBackground),
             ("map empty label", t.secondary, t.mapSurface),
@@ -146,6 +146,7 @@ struct ContrastTests {
             ("ring of the keyboard", t.accent, t.dialogBackground),
             ("ring of the keyboard on the canvas", t.accent, t.canvas),
             ("switch that is off", t.trackBorder, t.dialogBackground),
+            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
             ("wire", t.wire, t.canvas),
             ("paused wire", t.wirePaused, t.canvas),
             ("wire that may type", t.wireTyping, t.canvas),
@@ -217,7 +218,7 @@ struct FontTests {
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
-        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
+        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.heading] {
             #expect(font.familyName?.hasPrefix("Instrument Sans") == true)
         }
         #expect(Fonts.terminal.familyName == "Geist Mono" && Fonts.terminalReserve.familyName == "JetBrains Mono")
@@ -279,11 +280,11 @@ struct FontTests {
         }
     }
 
-    @Test("the zoom percentage uses weight 600 and fits its label width")
+    @Test("the zoom percentage uses weight 500 and fits its label width")
     func zoomPercentageFits() {
-        #expect(Fonts.zoom == Fonts.inter(13, weight: 600))
+        #expect(Fonts.zoom == Fonts.inter(15, weight: 500))
         let zoom = ZoomControls(theme: .light) { _ in }
-        zoom.place(in: CGRect(origin: .zero, size: Metrics.window))
+        zoom.frame = CGRect(x: 0, y: 0, width: Metrics.Map.mini.width, height: Metrics.Map.zoomRow)
         zoom.layout()
         zoom.percentage.layout()
         let label = zoom.percentage.label

@@ -132,17 +132,17 @@ struct VoiceOverAccessibilityTests {
         #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
 
         // Map panel exposes only panel, clickable bars, and visible notice, and updates mapButton expanded state.
-        #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
+        #expect(!scene.canvas.toolbar.mapButton.isAccessibilityExpanded())
         scene.controller.openMapPanel()
         let mapPanel = try #require(scene.canvas.mapPanel)
-        #expect(scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
+        #expect(scene.canvas.toolbar.mapButton.isAccessibilityExpanded())
         let mapChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(mapChildren == [
             mapPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton,
-            scene.canvas.toolbar, scene.canvas.zoomControls, notice,
+            scene.canvas.zoomControls, scene.canvas.toolbar, scene.canvas.createButton, notice,
         ])
         scene.controller.closeMapPanel()
-        #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
+        #expect(!scene.canvas.toolbar.mapButton.isAccessibilityExpanded())
 
         // Worktree form, branch list and local files isolate VoiceOver to the modal card alone.
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
@@ -234,7 +234,7 @@ struct VoiceOverAccessibilityTests {
         try #require(await waitUntil {
             if case .repository = project.worktrees.report { !project.worktrees.isReading } else { false }
         })
-        _ = try await scene.open(at: 60, 100)
+        _ = try await scene.open(at: 100, 100)
         project.choose(other)
         project.choose(main)
         scene.canvas.request(.fitAll)
@@ -424,7 +424,7 @@ struct KeyboardAccessibilityTests {
         // Freshly opened panel keeps the gray field border with no blue focus ring until Tab/Shift+Tab.
         #expect(!panel.model.showsFocusRing)
         let tokens = Tokens.of(.light)
-        let filterLeftRing = CGRect(x: 16, y: 104, width: 3, height: 20)
+        let filterLeftRing = CGRect(x: 11, y: 33, width: 4, height: 8)
         let initialShot = try scene.screenshot(panel)
         #expect(!initialShot.has(tokens.accent, in: filterLeftRing))
 
@@ -451,7 +451,7 @@ struct KeyboardAccessibilityTests {
         panel.model.query = ""
         scene.key("\t", .shift, code: 48)
         #expect(panel.model.showsFocusRing)
-        scene.click(at: CGPoint(x: panel.frame.minX + 40, y: panel.frame.minY + 115))
+        scene.click(at: CGPoint(x: panel.frame.minX + 24, y: panel.frame.minY + 37))
         #expect(!panel.model.showsFocusRing)
 
         func tab(to target: WorkspacePanelModel.Focus, in host: WorkspacePanelHostView) throws {
@@ -564,10 +564,11 @@ struct KeyboardAccessibilityTests {
         return areas(panel).map { panel.convert($0.bounds, from: $0) }
     }
 
-    /// Whether the ring is drawn at the left of this button.
+    /// Whether the ring is drawn at the left of this button, next to it or with the gap of the buttons in between.
     private func hasRing(_ scene: Scene, _ panel: NSView, _ button: CGRect) throws -> Bool {
-        let strip = CGRect(x: button.minX - Metrics.focus, y: button.midY - 4, width: Metrics.focus, height: 8)
-        return try scene.screenshot(panel).has(Tokens.of(.light).blue, in: strip)
+        let reach = Metrics.Button.ringGap + Metrics.focus
+        let strip = CGRect(x: button.minX - reach, y: button.midY - 4, width: reach, height: 8)
+        return try scene.screenshot(panel).has(Tokens.of(.light).accent, in: strip)
     }
 
     @Test func `in the search, the ring and the keys stay with what Tab got to`() async throws {
@@ -590,7 +591,8 @@ struct KeyboardAccessibilityTests {
         for letter in "fea" { scene.key(String(letter)) }
         await settle(scene)
         try #require(model.query == "fea" && model.results.count == 2)
-        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
+        // The button that closes is the last thing in the card, below the rows.
+        let close = try #require(buttons(in: panel).max { $0.minY < $1.minY })
 
         scene.key("\t", code: 48)
         await settle(scene)
@@ -628,7 +630,7 @@ struct KeyboardAccessibilityTests {
         scene.key("x")
         await settle(scene)
         try #require(model.results.isEmpty)
-        let clear = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+        let clear = try #require(buttons(in: panel).min { $0.minY < $1.minY })
         scene.key("\t", code: 48)
         await settle(scene)
         #expect(scene.window.firstResponder === panel)
@@ -651,8 +653,11 @@ struct KeyboardAccessibilityTests {
         scene.canvas.show(panel: panel)
         try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
         await settle(scene)
-        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
-        let openFolder = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+        // Both are below the list, and "Fechar" at the end.
+        let bottom = try #require(buttons(in: panel).map(\.midY).max())
+        let last = buttons(in: panel).filter { abs($0.midY - bottom) <= 1 }.sorted { $0.minX < $1.minX }
+        try #require(last.count == 2)
+        let openFolder = last[0], close = last[1]
 
         scene.key("\t", code: 48)
         await settle(scene)
@@ -1334,8 +1339,8 @@ struct KeyboardAccessibilityTests {
         #expect(shell.typed.isEmpty)
 
         // Click inside card hides focus ring; Shift+Tab brings it back on Close; Space activates Close.
-        scene.click(at: CGPoint(x: panel.cardFrame.midX, y: panel.cardFrame.midY))
-        #expect(!model.showsFocusRing)
+        scene.click(at: CGPoint(x: panel.cardFrame.midX, y: panel.cardFrame.maxY - model.layout.padding / 2))
+        #expect(!model.showsFocusRing && opened.isEmpty && closed == 0)
         scene.key("\t", .shift, code: 48)
         #expect(model.focus == .close && model.showsFocusRing)
         scene.key(" ", code: 49)
@@ -1387,7 +1392,7 @@ struct KeyboardAccessibilityTests {
         try #require(await waitUntil {
             if case .repository = project.worktrees.report { !project.worktrees.isReading } else { false }
         })
-        let frameView = try await scene.open(at: 80, 100)
+        let frameView = try await scene.open(at: 100, 100)
         let shell = try #require(scene.service.shells.first)
 
         // Open map: canvas has keyboard, Tab moves between list and Close with blue ring, click hides ring.
@@ -1396,8 +1401,8 @@ struct KeyboardAccessibilityTests {
         #expect(map.model.focusOrder == [.list, .close] && map.model.focus == .list && !map.model.showsFocusRing)
         scene.key("\t", code: 48)
         #expect(map.model.focus == .close && map.model.showsFocusRing)
-        // On the header: a click in the miniature goes to an area and closes the map.
-        scene.click(at: CGPoint(x: map.frame.midX, y: map.frame.minY + Metrics.MapPanel.header / 2))
+        // On its margin: a click in the miniature goes to an area and closes the map.
+        scene.click(at: CGPoint(x: map.frame.midX, y: map.frame.minY + Metrics.Map.padding / 2))
         #expect(scene.canvas.mapPanel === map && !map.model.showsFocusRing)
 
         // When terminal takes keyboard while map is open, Tab and Space go to the terminal.
@@ -1544,48 +1549,46 @@ struct ReduceMotionTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct NarrowWindowLayoutTests {
-    @Test func `empty canvas footnote clears worktree bar and visible notice in short windows and stays put at 1120x780`() throws {
+    @Test func `empty canvas footnote clears the end of the desk and visible notice in short windows and stays put at 1120x780`() throws {
         for gitHint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
             let scene = Scene()
             scene.canvas.emptyCanvasView.show(name: "biblioteca", folder: "/private/tmp/biblioteca", home: "/private/tmp", gitHint: gitHint)
-            let expectedGap = gitHint == .noCommits ? Metrics.EmptyCanvas.noCommitsGap : Metrics.EmptyCanvas.noGitGap
+            func shown(_ frame: CGRect) -> CGRect { scene.canvas.convert(frame, from: scene.canvas.emptyCanvasView) }
 
             // At 1120×780, footnote stays at its exact design offset from the hint, with or without a notice.
             scene.window.setContentSize(Metrics.window)
             scene.window.layoutIfNeeded()
             let regularHintMidY = scene.canvas.emptyCanvasView.hint.frame.midY
             let regularFootnote = scene.canvas.emptyCanvasView.footnote.frame
-            #expect(abs((regularFootnote.midY - regularHintMidY) - expectedGap) <= 1)
+            #expect(abs((regularFootnote.midY - regularHintMidY) - Metrics.EmptyCanvas.footnoteGap) <= 1)
 
             scene.canvas.show(notice: .layoutNotSaved)
             scene.window.layoutIfNeeded()
             let regularNotice = try #require(scene.canvas.notice)
             #expect(scene.canvas.emptyCanvasView.footnote.frame == regularFootnote)
-            #expect(!regularFootnote.intersects(regularNotice.frame))
+            #expect(!shown(regularFootnote).intersects(regularNotice.frame))
             scene.canvas.show(notice: nil)
             scene.window.layoutIfNeeded()
             #expect(scene.canvas.emptyCanvasView.footnote.frame == regularFootnote)
 
-            // At 640×580 and 640×480, footnote clears the worktree bar and repositions when a notice appears or leaves.
+            // At 640×580 and 640×480, footnote stays on the desk, and clears a notice that appears or leaves.
             for size in [CGSize(width: 640, height: 580), Metrics.minWindow] {
                 scene.window.setContentSize(size)
                 scene.window.layoutIfNeeded()
                 let withoutNotice = scene.canvas.emptyCanvasView.footnote.frame
                 let hint = scene.canvas.emptyCanvasView.hint.frame
-                let worktreeBar = scene.canvas.worktreeBar.frame
-                #expect(withoutNotice.maxY < worktreeBar.minY)
+                #expect(shown(withoutNotice).maxY < scene.canvas.desk.maxY)
                 #expect(withoutNotice.minY > hint.maxY)
-                #expect(!withoutNotice.intersects(worktreeBar))
 
                 scene.canvas.show(notice: .layoutNotSaved)
                 scene.window.layoutIfNeeded()
                 let notice = try #require(scene.canvas.notice)
                 let withNotice = scene.canvas.emptyCanvasView.footnote.frame
-                #expect(withNotice.maxY < notice.frame.minY)
+                #expect(shown(withNotice).maxY < notice.frame.minY)
                 #expect(withNotice.minY > hint.maxY)
-                #expect(!withNotice.intersects(notice.frame))
+                #expect(!shown(withNotice).intersects(notice.frame))
                 #expect(!withNotice.intersects(hint))
-                #expect(withNotice.minY < withoutNotice.minY)
+                #expect(withNotice.minY <= withoutNotice.minY)
 
                 scene.canvas.show(notice: nil)
                 scene.window.layoutIfNeeded()

@@ -31,17 +31,19 @@ class SidePanelHostView: NSView {
     /// What is typed goes to a field in it.
     var isEditingText: Bool { false }
 
+    /// The most it takes in this area.
+    func size(in area: CGRect) -> CGSize { CGSize(width: Metrics.AgentPanel.width, height: Metrics.AgentPanel.maxHeight) }
+
     /// `(670, 70, 430, 636)` at `1120 × 780` and `(190, 62, 430, 352)` at `640 × 480`.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.AgentPanel
-        typealias Z = Metrics.ZoomControls
         let isCompact = area.height < P.narrowWindowHeight
         let top = isCompact ? P.narrowTop : P.regularTop
-        let bottomGap = isCompact ? P.narrowBottomGap : P.regularBottomGap
-        let defaultBottom = area.height - Z.margin - Z.size.height - bottomGap
+        let defaultBottom = area.height - (isCompact ? P.narrowBottomGap : P.regularBottomGap)
         let bottom = min(defaultBottom, end ?? area.height)
-        let width = min(P.width, max(0, area.width - P.rightMargin * 2))
-        let height = min(P.maxHeight, max(0, bottom - top))
+        let size = size(in: area)
+        let width = min(size.width, max(0, area.width - P.rightMargin * 2))
+        let height = min(size.height, max(0, bottom - top))
         return CGRect(x: area.width - P.rightMargin - width, y: top, width: width, height: height)
     }
 

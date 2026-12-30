@@ -90,8 +90,8 @@ class ElementFrameView: NSView {
     /// How the frame is painted now. The subclass draws it, and draws again after `lookChanged`.
     var look: Surface {
         var look = Surface.of(isLit ? .focusedFrame : .frame, tokens.theme, options: .current)
-        // Only the one in use has more than one color in its edge.
-        if !isLit || isFar, !DisplayOptions.increasesContrast {
+        // Too small for more than one color.
+        if isFar || DisplayOptions.reducesTransparency, !DisplayOptions.increasesContrast {
             let color = AlphaColor(color: Surface.solidEdge(ofFrameInFocus: isLit, tokens.theme), alpha: 1)
             look.edge = Surface.Edge(gradient: SurfaceGradient(180, [(color, 0), (color, 1)]), width: Metrics.border)
         }
@@ -206,7 +206,7 @@ class ElementFrameView: NSView {
 /// the layout file.
 struct ElementType {
     let element: CanvasElement
-    /// Its button in the toolbar. Without one, only the app puts it on the canvas.
+    /// What creates it, in the menu of the canvas. Without one, only the app puts it there.
     var tool: ElementTool?
     let makeView: @MainActor (_ node: CanvasNode, _ theme: Theme) -> ElementFrameView
 }
@@ -220,7 +220,7 @@ struct LostElement {
 }
 
 struct ElementTool {
-    let icon: Icon
+    let icon: DeskIcon
     let label: String
     /// For VoiceOver.
     let help: String

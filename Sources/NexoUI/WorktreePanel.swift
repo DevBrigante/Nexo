@@ -193,6 +193,9 @@ final class WorktreePanelModel {
 
     func hideFocusRing() { showsFocusRing = false }
 
+    /// Over a list it would cover the menu of the first row, so it comes with the keyboard.
+    var showsClose: Bool { content == .noRepository || (focus == .close && isFocusChosen) }
+
     func moveFocus(step: Int) {
         let stops = focusOrder
         guard !stops.isEmpty else { return }
@@ -306,18 +309,17 @@ final class WorktreePanelModel {
     func desiredHeight(isCompact: Bool) -> CGFloat {
         typealias P = Metrics.WorktreePanel
         let rowHeight = isCompact ? P.compactRowHeight : P.rowHeight
-        let body: CGFloat = switch content {
+        return switch content {
         case .loading: P.loadingHeight
         case .noRepository: P.noGitHeight
         case .unreadable: P.errorHeight
         case .list(let items, let truncated):
-            P.listMargin
+            P.listMargin * 2
                 + CGFloat(items.count) * rowHeight
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
                 + (showsCreate ? createTop(rows: items.count) + rowHeight : 0)
         }
-        return (isCompact ? P.compactHeader : P.header) + body
     }
 
     /// Whether `Nova worktree` stays below the list, which scrolls without it.
@@ -328,7 +330,7 @@ final class WorktreePanelModel {
         typealias P = Metrics.WorktreePanel
         let desired = desiredHeight(isCompact: isCompact)
         guard isCompact, desired > room, case .list(let items, _) = content else { return min(desired, room) }
-        let around = P.compactHeader
+        let around = P.listMargin
             + (showsCreate ? createTop(rows: items.count) + P.compactRowHeight + P.listMargin : 0)
         return min(room, around + ListMove.height(in: room - around, rows: items.count, of: P.compactRowHeight))
     }
@@ -391,15 +393,13 @@ final class WorktreePanelHostView: NSView {
         model.theme = theme
     }
 
-    /// Above the bar of the worktrees, growing with its rows up to the free space. `end` is where something else starts.
+    /// Below the bar of the worktrees, growing with its rows up to the free space. `end` is where something else starts.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.WorktreePanel
-        typealias B = Metrics.WorktreeBar
-        let shape = model.shape
-        let bottom = min(area.height - B.margin - B.size.height - shape.barGap, end ?? area.height)
-        let width = min(shape.width, max(0, area.width - shape.x * 2))
+        let bottom = min(area.height - P.bottomMargin, end ?? area.height)
+        let width = min(model.shape.width, max(0, area.width - P.margin * 2))
         let height = model.height(in: max(0, bottom - P.topMargin), isCompact: Self.isCompact(area))
-        return CGRect(x: shape.x, y: bottom - height, width: width, height: height)
+        return CGRect(x: area.width - P.margin - width, y: P.topMargin, width: width, height: height)
     }
 
     private static func isCompact(_ area: CGRect) -> Bool { area.height < Metrics.Modal.lowWindow }
@@ -475,49 +475,47 @@ private struct WorktreePanelView: View {
     private var rowRadius: CGFloat { model.isCompact ? P.compactRowRadius : P.rowRadius }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            contentSection
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .plainCard(radius: model.isCompact ? Metrics.Modal.compact.radius : P.radius, theme: model.theme)
-        .onChange(of: focusedControl) { _, target in
-            if let target { model.focus = target }
-        }
-        .onChange(of: model.focus) { _, focus in
-            switch focus {
-            case .close, .retry, .create: focusedControl = focus
-            // The button of the menu is not of SwiftUI.
-            case .list, .actions: focusedControl = nil
+        VStack(spacing: 0) { contentSection }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .overlay(alignment: .topTrailing) { closeButton }
+            // The place says what the panel is. Only VoiceOver needs the name.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Worktrees")
+            .plainCard(radius: model.isCompact ? Metrics.Modal.compact.radius : P.radius, theme: model.theme)
+            .onChange(of: focusedControl) { _, target in
+                if let target { model.focus = target }
             }
-        }
-        .onChange(of: model.showsFocusRing) { _, shows in
-            if shows, model.focus != .list, model.focus != .actions { focusedControl = model.focus }
-        }
+            .onChange(of: model.focus) { _, focus in
+                switch focus {
+                case .close, .retry, .create: focusedControl = focus
+                // The button of the menu is not of SwiftUI.
+                case .list, .actions: focusedControl = nil
+                }
+            }
+            .onChange(of: model.showsFocusRing) { _, shows in
+                if shows, model.focus != .list, model.focus != .actions { focusedControl = model.focus }
+            }
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            Text("Worktrees")
-                .font(Fonts.worktreeListTitle(isCompact: model.isCompact).swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: model.onClose) {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
-                    .frame(width: P.closeHit, height: P.closeHit)
-                    .contentShape(Rectangle())
+    /// The last stop of Tab, and always there for VoiceOver. On the screen it takes the corner only when there is something to
+    /// show it for: a click outside and Esc close the panel too.
+    private var closeButton: some View {
+        Button(action: model.onClose) {
+            ZStack {
+                if model.showsClose {
+                    Circle().fill(tokens.dialogBackground.swiftUI)
+                    SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
+                }
             }
-            .buttonStyle(.clickable)
-            .focused($focusedControl, equals: .close)
-            .focusOutline(model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, tokens: tokens)
-            .accessibilityLabel("Fechar")
+            .frame(width: P.closeHit, height: P.closeHit)
+            .contentShape(Rectangle())
         }
-        .padding(.leading, P.headerLeading)
+        .buttonStyle(PassingButtonStyle(isShown: model.showsClose))
+        .focused($focusedControl, equals: .close)
+        .focusOutline(model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, tokens: tokens)
+        .accessibilityLabel("Fechar")
+        .padding(.top, P.closeTop)
         .padding(.trailing, P.closeTrailing)
-        .padding(.top, (model.isCompact ? P.compactHeaderDrop : P.headerDrop) * 2)
-        .frame(height: model.isCompact ? P.compactHeader : P.header)
     }
 
     @ViewBuilder
@@ -531,9 +529,9 @@ private struct WorktreePanelView: View {
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
             .padding(.horizontal, P.messageHorizontal)
-            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: P.loadingHeight, maxHeight: P.loadingHeight, alignment: .leading)
         case .noRepository:
-            messageBox(top: P.noGitTop, gap: P.noGitGap) {
+            messageBox(gap: P.noGitGap) {
                 Text("Esta pasta não usa Git.")
                     .font(Fonts.body.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
@@ -542,7 +540,7 @@ private struct WorktreePanelView: View {
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
         case .unreadable:
-            messageBox(top: P.messageTop, gap: P.retryGap) {
+            messageBox(gap: P.retryGap) {
                 Text("Não foi possível ler as worktrees.")
                     .font(Fonts.control.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
@@ -585,6 +583,7 @@ private struct WorktreePanelView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, P.listMargin)
             if model.hasFixedCreate {
                 VStack(alignment: .leading, spacing: P.rowSpacing) { createRow(isDivided: items.count > 1) }
                     .padding(.horizontal, P.listMargin)
@@ -656,14 +655,14 @@ private struct WorktreePanelView: View {
     }
 
     private func messageBox<Message: View>(
-        top: CGFloat, gap: CGFloat, @ViewBuilder _ content: () -> Message
+        gap: CGFloat, @ViewBuilder _ content: () -> Message
     ) -> some View {
         VStack(alignment: .leading, spacing: gap) {
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, P.messageHorizontal)
-        .padding(.top, top)
+        .padding(.top, P.textTop)
     }
 }
 
@@ -687,6 +686,8 @@ struct WorktreeRowView: View {
     let selectedTitle: ColorValue
     var ending = PanelRow.Ending.arrow
     var isCompact = false
+    /// To be under other rows.
+    var margins = PanelRow.Margins()
     let tokens: Tokens
     let action: () -> Void
 
@@ -733,7 +734,7 @@ struct WorktreeRowView: View {
     private var rowContent: some View {
         PanelRow(
             icon: nil, title: title, state: parts.state, detail: parts.folder, counts: summary, isSelected: isSelected, isEnabled: isEnabled,
-            selectedTitle: selectedTitle, ending: ending, isCompact: isCompact, tokens: tokens
+            selectedTitle: selectedTitle, ending: ending, isCompact: isCompact, margins: margins, tokens: tokens
         )
     }
 }
@@ -751,6 +752,12 @@ struct PanelRow: View {
         case nothing
     }
 
+    /// Before the icon and after it.
+    struct Margins {
+        var leading = Metrics.WorktreePanel.rowLeading
+        var iconGap = Metrics.WorktreePanel.rowIconGap
+    }
+
     /// `nil` for the one of a branch.
     let icon: Icon?
     let title: String
@@ -766,6 +773,7 @@ struct PanelRow: View {
     var ending = Ending.arrow
     /// For a window with little height.
     var isCompact = false
+    var margins = Margins()
     let tokens: Tokens
     @State private var isHovered = false
 
@@ -797,7 +805,7 @@ struct PanelRow: View {
                     WorktreeIconView(icon: .branch, size: P.rowIcon, color: color)
                 }
             }
-            .padding(.trailing, P.rowIconGap)
+            .padding(.trailing, margins.iconGap)
             VStack(alignment: .leading, spacing: P.rowTextGap) {
                 Text(title)
                     .font(Fonts.control.swiftUI)
@@ -821,7 +829,7 @@ struct PanelRow: View {
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
         }
-        .padding(.leading, P.rowLeading)
+        .padding(.leading, margins.leading)
         .padding(.trailing, ending == .menu ? P.menuButtonTrailing + P.menuButton + P.menuButtonGap : P.rowTrailing)
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: isCompact ? P.compactRowRadius : P.rowRadius).fill(background))

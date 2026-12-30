@@ -41,7 +41,7 @@ enum Resources {
             guard let url = url(file), let data = try? Data(contentsOf: url) else { return true }
             return data.isEmpty
         }
-        let rect = CGRect(origin: .zero, size: Metrics.Toolbar.size)
+        let rect = CGRect(origin: .zero, size: CGSize(width: Metrics.Button.roundIcon, height: Metrics.Button.roundIcon))
         failures += Icon.allCases.filter { $0.path(in: rect).isEmpty }.map { "icon-\($0.rawValue)" }
 
         let checkPixels = Int(Metrics.TerminalFrame.icon)

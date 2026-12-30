@@ -15,6 +15,7 @@ enum Fonts {
     static var pieceTitle: NSFont { inter(16, weight: 600) }
     static var body: NSFont { inter(15, weight: 400) }
     /// Of a button with a color of its own, of the others and of the rows of a menu, and of the small ones.
+    static var menuCreate: NSFont { inter(16, weight: 500) }
     static var strongControl: NSFont { inter(15, weight: 600) }
     static var control: NSFont { inter(15, weight: 500) }
     static var smallControl: NSFont { inter(14, weight: 600) }
@@ -50,7 +51,6 @@ enum Fonts {
     }
     static var alertText: NSFont { inter(14, weight: 600) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
-    static var loadingTitle: NSFont { inter(19, weight: 600) }
     /// Of the buttons of a question.
     static var button: NSFont { inter(13, weight: 600) }
     /// Of the ones in the panels, in the opening of a project and on the canvas.
@@ -61,7 +61,7 @@ enum Fonts {
     static var selectionCount: NSFont { inter(13, weight: 600) }
     static var selectionAction: NSFont { inter(13, weight: 400) }
     static var lassoCount: NSFont { inter(13, weight: 400) }
-    static var zoom: NSFont { inter(13, weight: 600) }
+    static var zoom: NSFont { inter(15, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 400) }
     static var workspaceBar: NSFont { inter(13, weight: 600) }
@@ -72,36 +72,34 @@ enum Fonts {
     /// Line count next to the area branch label (`+24  −8`).
     static var areaDiff: NSFont { mono(12, weight: 400) }
     static var areaStatus: NSFont { inter(14, weight: 500) }
-    static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
-    static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
-    static var searchPanelTitle: NSFont { inter(18, weight: 400) }
-    static var searchField: NSFont { inter(15, weight: 400) }
-    static var searchSectionTitle: NSFont { inter(15, weight: 600) }
+    /// Of the search. In a low window its card is compact, and the letters are half a point smaller.
+    static func searchField(isCompact: Bool) -> NSFont { inter(isCompact ? 16.5 : 18, weight: 400) }
+    static func searchRowTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 14.5 : 15, weight: 500) }
+    static func searchRowDetail(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 400) }
+    /// Of "Itens recentes".
+    static func searchSection(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 500) }
+    /// Of what is said when there are no rows, and of the text below it.
+    static func searchEmptyTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 16 : 17, weight: 600) }
+    static func searchEmptyText(isCompact: Bool) -> NSFont { inter(isCompact ? 14.5 : 15, weight: 400) }
+    static func searchNotice(isCompact: Bool) -> NSFont { inter(isCompact ? 13 : 14, weight: 400) }
+    static func searchLegend(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 400) }
+    /// Of the button that clears the search.
+    static var searchButton: NSFont { inter(14, weight: 500) }
     static var searchHint: NSFont { inter(13, weight: 400) }
-    static var mapPanelTitle: NSFont { inter(18, weight: 400) }
-    static var mapBranch: NSFont { inter(14, weight: 600) }
-    static var worktreeTitle: NSFont { inter(14, weight: 400) }
-    /// Of "Neste workspace", in the panel of the projects.
-    static var worktreesHeader: NSFont { inter(13, weight: 400) }
+    static var mapBranch: NSFont { inter(15, weight: 500) }
     static var fieldLabel: NSFont { inter(13, weight: 400) }
     static var fieldText: NSFont { inter(14, weight: 400) }
     static var rowTitle: NSFont { inter(14, weight: 400) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }
-    static var recentHeader: NSFont { inter(14, weight: 400) }
-    static var firstLaunchTitle: NSFont { inter(31, weight: 400) }
-    static var welcomeTitle: NSFont { inter(32, weight: 400) }
-    static var welcomeSubtitle: NSFont { inter(15, weight: 400) }
-    static var openingTitle: NSFont { inter(19, weight: 600) }
-    static var emptyTitle: NSFont { inter(27, weight: 600) }
+    static var emptyTitle: NSFont { inter(30, weight: 600) }
     static var emptyPath: NSFont { mono(14, weight: 400) }
-    static var emptyHint: NSFont { inter(14, weight: 400) }
-    static var emptyFootnote: NSFont { inter(13, weight: 400) }
+    /// The folder below the name of a project with nothing in it.
+    static var projectPath: NSFont { mono(13.5) }
+    static var emptyHint: NSFont { inter(16, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 400) }
     static var sizeTag: NSFont { mono(12, weight: 500) }
     static var agentPanelTitle: NSFont { inter(18, weight: 400) }
-    static var agentPanelBody: NSFont { inter(13, weight: 400) }
-    static var agentPanelAction: NSFont { inter(13, weight: 600) }
     /// Of both ends of a wire, and of who said what in its conversation.
     static var wireAgent: NSFont { inter(14, weight: 600) }
     static var wirePlace: NSFont { inter(13, weight: 400) }

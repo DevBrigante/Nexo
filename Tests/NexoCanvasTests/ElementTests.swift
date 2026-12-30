@@ -109,7 +109,7 @@ private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 200, _ height: 
     @Test(arguments: [0.42, 1, 1.56] as [CGFloat]) func `the camera goes to it`(scale: CGFloat) {
         let m = model()
         m.setCamera(Camera(origin: CGPoint(x: -5000, y: 3000), scale: scale), viewport: window)
-        #expect(m.cameraShowing(terminal: note, in: window).shows(rect(500, 260), in: window))
+        #expect(m.cameraShowing(terminal: note, in: window).shows(rect(500, 260), in: CanvasMetrics.desk(in: window)))
         #expect(m.cameraShowing(terminal: stranger, in: window) == m.camera)
     }
 

@@ -1193,8 +1193,10 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         _ = try await client.request(.list, as: Session.self)
         let states = try #require(try await second)
         #expect(states.count == 2 && states[0] == .unanswered(.cut) && isAnswered(states[1], "fica"))
-        // Nor in the window.
-        #expect(await waitUntil { await inbox.groupQuestions.last?.receipts.first?.state == .unanswered(.cut) })
+        // The person reads both, and which one did not go.
+        #expect(await waitUntil { await inbox.groupQuestions.last?.receipts.map { $0.isWithheld == true } == [true, false] })
+        let shown = await inbox.groupQuestions.last?.receipts.map(\.state) ?? []
+        #expect(shown.count == 2 && isAnswered(shown[0], "sai") && isAnswered(shown[1], "fica"))
         // What had gone before is not taken back.
         guard case .askedAll(let old)? = try await asker.say(.readAnswer(before.id)) else {
             Issue.record("no question")

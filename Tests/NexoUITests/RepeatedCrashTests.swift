@@ -35,7 +35,7 @@ struct RepeatedCrashTests {
     ) async throws -> (Scene, CanvasNode) {
         let first = Scene(service: service, projects: [Workspace(id: Scene.project, folder: Scene.home), other])
         await start(first)
-        let frame = try await first.open(at: 45, 100)
+        let frame = try await first.open(at: 100, 100)
         let node = try #require(first.controller.document.nodes.first)
         let second = await lose(first)
         #expect(second.canvas.dialog == nil)

@@ -28,6 +28,8 @@ struct TextPositionTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
+        // The zoom is in the card of the map.
+        scene.openMap()
         scene.canvas.show(notice: .shellFailedToOpen)
         scene.window.layoutIfNeeded()
         let notice = try #require(scene.canvas.notice), action = try #require(notice.button).label
@@ -36,15 +38,17 @@ struct TextPositionTests {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
-            ("project", scene.canvas.workspaceBar.name, line(22, 13)), ("worktree", scene.canvas.worktreeBar.name, line(736, 13)),
-            ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(middle: frame.minY + 28, 14)),
+            ("project", scene.canvas.workspaceBar.name, line(25, 13)), ("worktree", scene.canvas.worktreeBar.name, line(25, 13)),
+            ("scale", percentage, line(middle: scene.canvas.zoomControls.frame.midY, 15)),
+            ("shell", frameView.name, line(middle: frame.minY + 28, 16)),
             // The footer starts 34 points above the end of the frame.
-            ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 11, isMono: true)),
-            ("notice", notice.text, line(670, 15)), ("action", action, line(middle: 680, 13)),
+            ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 12.5)),
+            ("notice", notice.text, line(middle: 720, 15)), ("action", action, line(middle: 720, 14)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
         }
-        #expect(place(percentage).x == 984)
+        // Between the two buttons of the zoom.
+        #expect(place(percentage).x == 836)
 
         let area = AreaView(
             AreaDisplay(
@@ -86,20 +90,20 @@ struct TextPositionTests {
         let loading = LoadingView(project: "app-pedidos", progress: 0.5, theme: .light)
         loading.frame = CGRect(origin: .zero, size: Metrics.window)
         loading.layout()
-        #expect(isClose(loading.title.baseline, line(middle: 335.5, 19)))
-        #expect(isClose(loading.subtitle.baseline, line(middle: 434.5, 14)))
+        #expect(isClose(loading.title.baseline, line(middle: 354, 23)))
+        #expect(isClose(loading.subtitle.baseline, line(middle: 424, 15)))
     }
 
     @Test func `the hint of an empty canvas starts where the design has it, and fits in the smallest window`() {
-        for (hint, middle, size) in [(.noGit, 575, 13), (.noCommits, 559.5, 14)] as [(EmptyCanvasView.GitHint, CGFloat, CGFloat)] {
+        for hint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
             let view = EmptyCanvasView(theme: .light)
             view.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/tmp", gitHint: hint)
             view.frame = CGRect(origin: .zero, size: Metrics.window)
             view.layout()
-            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)), "\(view.hint.frame), \(view.hint.baseline)")
-            #expect(isClose(view.title.baseline, line(middle: 362.5, 27)))
-            #expect(isClose(view.path.baseline, line(middle: 403.5, 14, isMono: true)))
-            #expect(isClose(view.footnote.baseline, line(middle: middle, size)))
+            #expect(view.hint.frame.midX == 560 && isClose(view.hint.baseline, line(middle: 474, 16)), "\(view.hint.frame)")
+            #expect(isClose(view.title.baseline, line(middle: 390, 30)))
+            #expect(isClose(view.path.baseline, line(middle: 426, 13.5, isMono: true)))
+            #expect(isClose(view.footnote.baseline, line(middle: 503, 15)))
 
             view.frame.size = Metrics.minWindow
             view.layout()
@@ -107,7 +111,8 @@ struct TextPositionTests {
         }
     }
 
-    @Test func `the first recent row, the button without results and the legend of the search sit where the design has them`() async throws {
+    @Test func `the first recent row, the button without results and the keys of the search sit where the design has them`() async throws {
+        typealias P = Metrics.SearchPanel
         let scene = Scene()
         let recent = SearchItem(
             target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .symbol(.branch), title: "feat/filtros",
@@ -118,43 +123,41 @@ struct TextPositionTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
-        let background = Tokens.of(.light).dialogBackground
-        /// Where something is drawn below the hint, in this column.
-        func top(_ x: Int) async throws -> Int? {
-            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
-            let screenshot = try scene.screenshot(panel)
-            try #require(screenshot.color(x, 325).isClose(background))
-            return (325..<430).first { !screenshot.color(x, $0).isClose(background) }
+        /// What takes a click, from the top down. Everything counts from the corner of the card.
+        func buttons() -> [CGRect] {
+            func areas(_ view: NSView) -> [ClickArea] {
+                view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+            }
+            scene.window.layoutIfNeeded()
+            let card = panel.cardFrame
+            return areas(panel).map { panel.convert($0.bounds, from: $0).offsetBy(dx: -card.minX, dy: -card.minY) }
+                .sorted { $0.minY < $1.minY }
         }
-        /// The middle of what is drawn of the legend, against the same text in its place of the design. That is the same with
-        /// recent items, with results and without them, when it only tells how to close.
-        func checkLegend(_ state: String, _ legend: String = "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar") throws {
-            let text = NSAttributedString(string: legend, attributes: [.font: Fonts.rowSubtitle])
-            let letters = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(text), .useGlyphPathBounds)
-            let screenshot = try scene.screenshot(panel)
-            let drawn = (442..<482).filter { y in (308..<620).contains { !screenshot.color($0, y).isClose(background) } }
-            let first = try #require(drawn.first), last = try #require(drawn.last)
-            let middle = CGFloat(first + last + 1) / 2, expected = line(449, 12) - letters.midY
-            #expect(abs(middle - expected) <= 1.5, "\(state): \(middle) of \(expected)")
-            // Nothing more is drawn after the last letter.
-            let columns = (308..<820).filter { x in (first...last).contains { !screenshot.color(x, $0).isClose(background) } }
-            let end = CGFloat(try #require(columns.last) + 1), expectedEnd = 308 + letters.maxX
-            #expect(abs(end - expectedEnd) <= 2, "\(state): \(end) of \(expectedEnd)")
+        func isRow(_ area: CGRect, top: CGFloat) -> Bool {
+            isClose(area.minX, 14) && isClose(area.minY, top) && isClose(area.width, 612) && isClose(area.height, 60)
         }
-        // Between the text of the row and its arrow.
-        try #require(await waitUntil { (try? await top(700)) != nil })
-        let row = try #require(try await top(700))
-        #expect(abs(CGFloat(row) - 334) <= 1.5, "\(row)")
-        try checkLegend("recent")
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+        /// The key that closes is the last thing in the card, in the line of the other keys, and what takes its click is taller
+        /// than that line. Alone, it starts where the keys start.
+        func checkClose(_ state: String, height: CGFloat, isAlone: Bool) throws {
+            let close = try #require(buttons().last)
+            #expect(panel.cardFrame.height == height, "\(state): \(panel.cardFrame.height)")
+            #expect(isClose(close.midY, height - 28) && isClose(close.height, P.closeHit), "\(state): \(close)")
+            #expect(close.width >= P.closeHit && (isAlone ? isClose(close.minX, 22) : close.minX > 22), "\(state): \(close)")
+            #expect(close.maxX < 640 - 14 && close.maxY < height, "\(state): \(close)")
+        }
+        // The card is 640 wide, in the middle of a window of 1120, and 126 from its top.
+        try #require(await waitUntil { buttons().count == 2 })
+        #expect(panel.cardFrame.origin == CGPoint(x: 240, y: 126) && panel.cardFrame.width == 640)
+        // Below the field and "Itens recentes".
+        #expect(isRow(buttons()[0], top: 114), "\(buttons())")
+        try checkClose("recent", height: 226, isAlone: false)
 
         model.query = "reembolso"
-        try #require(await waitUntil { (try? await top(700)) == nil })
-        // Between the edge of the button and its text.
-        let button = try #require(try await top(325))
-        #expect(abs(CGFloat(button) - 353.5) <= 1.5, "\(button)")
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
-        try checkLegend("no results", "Esc  Fechar")
+        try #require(await waitUntil { buttons().count == 2 && buttons()[0].height == Metrics.Button.smallHeight })
+        // Below the title and the text, as far from the side as they are.
+        let clear = buttons()[0]
+        #expect(isClose(clear.minX, 32) && isClose(clear.minY, 165), "\(clear)")
+        try checkClose("no results", height: 271, isAlone: true)
 
         model.items = (0..<3).map { index in
             SearchItem(
@@ -163,10 +166,9 @@ struct TextPositionTests {
             )
         }
         model.query = "reembolso-"
-        // The first row, which is selected, now covers a place that was empty.
-        try #require(await waitUntil { (try? scene.screenshot(panel).color(700, 300).isClose(background)) == false })
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
-        try checkLegend("results")
+        try #require(await waitUntil { buttons().count == 4 })
+        for (index, top) in [80, 140, 200].enumerated() { #expect(isRow(buttons()[index], top: CGFloat(top)), "\(buttons())") }
+        try checkClose("results", height: 312, isAlone: false)
     }
 
     /// Everything counts from the top of the card.
@@ -307,7 +309,8 @@ struct TextPositionTests {
             ),
             (
                 .diff(single, selectedIndex: 0), "logo.png   ·   32 KB → 41 KB", "A comparação em texto não está disponível.",
-                CGRect(x: 2, y: 4, width: 16, height: 13)
+                // Of a page, with lines of 2.5.
+                CGRect(x: 4.75, y: 2.67, width: 10.92, height: 14.66)
             ),
             (.diff(diff, selectedIndex: 0), "", "", .zero),
         ] as [(WorktreeCompareState.Content, String, String, CGRect)] {
@@ -400,10 +403,10 @@ struct TextPositionTests {
         notice.place(in: CGRect(origin: .zero, size: Metrics.window))
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
-        #expect(notice.frame.minY == 654 && notice.frame.height == 52 && notice.text.frame.minX == 44)
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(670, 15)))
-        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 680, 13)))
-        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.noticeAction)
+        #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 49)
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(middle: 720, 15)))
+        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 14)))
+        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.inter(14, weight: 600))
 
         let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -591,8 +594,8 @@ struct TextPositionTests {
         scene.canvas.show(dialog: dialog)
         var image = try scene.screenshot(pixelsPerPoint: scale)
         #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 372)
-        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 708.
-        for (top, expected) in [(372, 643), (392, 671)] as [(Int, CGFloat)] {
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 695.
+        for (top, expected) in [(372, 631.5), (392, 659.75)] as [(Int, CGFloat)] {
             let last = (347 * scale..<770 * scale).last { x in
                 ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
             }

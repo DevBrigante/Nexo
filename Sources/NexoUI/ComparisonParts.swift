@@ -222,6 +222,7 @@ struct ComparisonBody<Content: View>: View {
 struct CenteredState<Extra: View>: View {
     enum Mark {
         case icon(Icon)
+        case file
         /// The person has to put something right.
         case warning
     }
@@ -229,7 +230,7 @@ struct CenteredState<Extra: View>: View {
     /// The place it has.
     enum Room {
         case card(Metrics.Diff.Shape)
-        /// In what is beside the files.
+        /// In what is beside the files, or in a low window.
         case pane
         /// A card of its own, where the second text may take more lines.
         case smallCard
@@ -274,6 +275,7 @@ struct CenteredState<Extra: View>: View {
         let side = isSmall ? D.smallStateIcon : D.stateIcon
         switch mark {
         case .icon(let icon): SwiftUIIcon(icon: icon, size: side, color: tokens.secondary)
+        case .file: WorktreeIconView(icon: .file, size: side, color: tokens.secondary)
         case .warning: WorktreeIconView(icon: .warning, size: side, color: tokens.warning)
         }
     }
@@ -468,7 +470,7 @@ struct DiffPane: View {
                         ? "A comparação em texto não está disponível."
                         : "Arquivo grande demais para exibir na tela."
                     CenteredState(
-                        mark: .icon(.folder),
+                        mark: .file,
                         title: WorktreePresentation.binaryTitle(
                             path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
                         ),

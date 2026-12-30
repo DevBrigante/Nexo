@@ -1,7 +1,7 @@
 import AppKit
 import NexoProtocol
 
-/// The worktree button at the bottom left of the canvas. Shows the active branch, or "Sem Git" outside a repository.
+/// The worktree button at the top right of the window. Shows the active branch, or "Sem Git" outside a repository.
 final class WorktreeBar: Clickable {
     let name: TextLabel
     private var tokens: Tokens
@@ -44,13 +44,9 @@ final class WorktreeBar: Clickable {
         needsDisplay = true
     }
 
-    func place(in area: CGRect, zoomMinX: CGFloat) {
+    func place(in area: CGRect) {
         typealias B = Metrics.WorktreeBar
-        let available = max(0, zoomMinX - B.margin - B.gapBeforeZoom)
-        frame = CGRect(
-            x: B.margin, y: area.maxY - B.margin - B.size.height,
-            width: min(B.size.width, available), height: B.size.height
-        )
+        frame = CGRect(origin: CGPoint(x: area.maxX - B.margin - B.size.width, y: B.y), size: B.size)
     }
 
     private func updateAccessibility() {

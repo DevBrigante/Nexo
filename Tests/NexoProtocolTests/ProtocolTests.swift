@@ -321,6 +321,11 @@ import Testing
         var events: [Event] = [.group(group), .groupErased(group.id), .groupQuestion(answered), .groupQuestion(question(states))]
         events += ended.map { .groupEnded($0) }
         for event in events { #expect(try Message.readEvent(Message.encode(event).body) == event) }
+        // Without the mark, nothing of it goes, and nothing is withheld.
+        #expect(try String(decoding: JSONEncoder().encode(answered.receipts[0]), as: UTF8.self).contains("isWithheld") == false)
+        var withheld = question([.answered("a", at: date, isLate: false)])
+        withheld.receipts[0].isWithheld = true
+        #expect(try Message.readEvent(Message.encode(.groupQuestion(withheld)).body) == .groupQuestion(withheld))
         // What was asked of all goes on for as long as one of them did not get it.
         #expect(question([.delivered, .waiting(.paused)]).isWaiting && !question([.delivered, .notDelivered(.queueFull)]).isWaiting)
     }

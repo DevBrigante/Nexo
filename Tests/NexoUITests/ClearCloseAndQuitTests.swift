@@ -14,9 +14,9 @@ struct CloseDialogClarityTests {
         let scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
-        scene.canvas.place([busy.id: CGRect(x: 60, y: 560, width: 440, height: 140)])
-        let other = try await scene.open(at: 52, 103)
+        let busy = try await scene.open(at: 100, 560)
+        scene.canvas.place([busy.id: CGRect(x: 100, y: 560, width: 440, height: 140)])
+        let other = try await scene.open(at: 100, 103)
         scene.service.shells[0].folder = "/private/tmp/app-pedidos/timeout"
         scene.service.shells[0].inForeground = .program(name: "Antigravity", agent: .antigravity)
         scene.service.shells[0].emit(" ")
@@ -54,7 +54,7 @@ struct CloseDialogClarityTests {
         await scene.controller.start()
         var currentCursor: NSCursor?
         scene.canvas.applyCursor = { currentCursor = $0 }
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         try await scene.print(1...80, in: scene.service.shells[0], busy)
         let lineBefore = busy.firstLine
@@ -108,7 +108,7 @@ struct CloseDialogClarityTests {
     @Test func `terminal text selection stays intact after cancelling the close dialog`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.service.shells[0].emit("keep this selection")
         try #require(await waitUntil { busy.text.contains("keep this selection") })
@@ -130,9 +130,9 @@ struct CloseDialogClarityTests {
     @Test func `replacing the frame list with a close dialog open re-highlights the same id or restores the veil`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
-        let sample = (x: 15, y: 215)
+        let sample = (x: 30, y: 300)
         let clearPixel = try scene.screenshot().color(sample.x, sample.y)
 
         scene.window.closeTerminal(nil)
@@ -170,10 +170,10 @@ struct CloseDialogClarityTests {
     @Test func `enlarged terminal keeps the normal veil without highlight and toggling enlarged never drops the veil`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         let overlay = Tokens.of(.light).dialogOverlay
-        let margin = (x: 15, y: 215), header = (x: 560, y: 85)
+        let margin = (x: 30, y: 300), header = (x: 560, y: 110)
         let canvasPixel = try scene.screenshot().color(margin.x, margin.y)
         let dimmedCanvas = Self.blend(canvasPixel, over: overlay)
 
@@ -215,7 +215,7 @@ struct CloseDialogClarityTests {
     @Test func `stale mouseExited from a detached tracking area does not clear hover after cancelling close dialog`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let close = try await scene.open(at: 60, 560).closeButton
+        let close = try await scene.open(at: 100, 560).closeButton
         if close.trackingAreas.isEmpty { close.updateTrackingAreas() }
         let beforeOpen = try #require(close.trackingAreas.first)
         let point = scene.center(close)
@@ -254,8 +254,8 @@ struct CloseDialogClarityTests {
     @Test func `terminal behind another rises above it during close question and returns behind it on cancel`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let back = try await scene.open(at: 80, 100)
-        let front = try await scene.open(at: 100, 180)
+        let back = try await scene.open(at: 100, 100)
+        let front = try await scene.open(at: 120, 180)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         try #require(scene.canvas.frameViews.map(\.id) == [back.id, front.id])
 
@@ -393,11 +393,11 @@ struct CloseDialogClarityTests {
     @Test func `selection rings hide while close dialog is open and return on cancel`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let first = try await scene.open(at: 40, 120)
-        let second = try await scene.open(at: 540, 120)
+        let first = try await scene.open(at: 100, 120)
+        let second = try await scene.open(at: 560, 120)
         scene.canvas.place([
-            first.id: CGRect(x: 40, y: 120, width: 440, height: 280),
-            second.id: CGRect(x: 540, y: 120, width: 440, height: 280),
+            first.id: CGRect(x: 100, y: 120, width: 440, height: 280),
+            second.id: CGRect(x: 560, y: 120, width: 440, height: 280),
         ])
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.canvas.arrange.onSelect?([first.elementID, second.elementID])
@@ -417,8 +417,8 @@ struct CloseDialogClarityTests {
     @Test func `focused terminal exiting on its own during close dialog clears highlight without stealing focus`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let other = try await scene.open(at: 40, 120)
-        let busy = try await scene.open(at: 520, 120)
+        let other = try await scene.open(at: 100, 120)
+        let busy = try await scene.open(at: 560, 120)
         scene.service.shells[1].inForeground = .program(name: "npm", agent: nil)
         try #require(busy.isFocused)
 

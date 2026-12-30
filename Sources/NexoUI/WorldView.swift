@@ -12,7 +12,7 @@ final class WorldView: LayerView {
     func show(_ camera: Camera) {
         let rescaled = camera.scale != self.camera.scale
         self.camera = camera
-        bounds = camera.toDocument(CGRect(origin: .zero, size: frame.size))
+        bounds = camera.toDocument(frame)
         if rescaled { scaleChanged() }
     }
 

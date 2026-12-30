@@ -4,11 +4,11 @@ import AppKit
 /// let the background through. All of it scales with the icon, the thickness too.
 enum DeskIcon: String, CaseIterable, Sendable {
     /// In two tones.
-    case terminal, wire, worktree, find, map
+    case terminal, note, wire, worktree, find, map
     /// Of a single line.
     case plus, minus, down, back, folder, branch, fit
-    /// Of the notes: the first one and the bell of an option are in two tones, and the others are of a single line.
-    case note, tasks, bell, ringing, dots, clock, check, close, pencil, save, trash
+    /// Of the notes: the bell of an option is in two tones, and the others are of a single line.
+    case tasks, bell, ringing, dots, clock, check, close, pencil, save, trash
 
     struct Part {
         let path: CGPath
@@ -25,6 +25,17 @@ enum DeskIcon: String, CaseIterable, Sendable {
             [
                 Part(path: Self.card(2.5, 4, 19, 16, radius: 4), opacity: 0.6),
                 Part(path: Self.lines([(7, 9), (10, 12), (7, 15)], [(12.5, 15), (16, 15)]), thickness: 2),
+            ]
+        case .note:
+            [
+                Part(path: Self.path(Self.drawSheet), opacity: 0.6),
+                Part(path: Self.path { drawing in
+                    drawing.move(to: CGPoint(x: 13.5, y: 21))
+                    drawing.addLine(to: CGPoint(x: 13.5, y: 16.5))
+                    drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 20, y: 13.5), radius: 3)
+                    drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+                    drawing.closeSubpath()
+                }),
             ]
         case .wire:
             [
@@ -71,7 +82,6 @@ enum DeskIcon: String, CaseIterable, Sendable {
             [Part(path: Self.lines(
                 [(14, 5), (19, 5), (19, 10)], [(10, 19), (5, 19), (5, 14)], [(19, 5), (13, 11)], [(5, 19), (11, 13)]
             ), thickness: 1.6)]
-        case .note: [Part(path: Self.path(Self.drawSheet), opacity: 0.6), Part(path: Self.path(Self.drawFold))]
         case .tasks:
             [Part(path: Self.lines(
                 [(4, 6.5), (5.5, 8), (8.5, 5)], [(4, 16), (5.5, 17.5), (8.5, 14.5)], [(12, 7), (20, 7)], [(12, 16.5), (20, 16.5)]
@@ -160,25 +170,15 @@ enum DeskIcon: String, CaseIterable, Sendable {
         }
     }
 
-    /// A sheet with a corner turned up, and that corner.
+    /// With one corner less, where it folds.
     private static func drawSheet(_ drawing: CGMutablePath) {
-        func corner(_ x: CGFloat, _ y: CGFloat, to endX: CGFloat, _ endY: CGFloat, _ radius: CGFloat) {
-            drawing.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: endX, y: endY), radius: radius)
-        }
-        drawing.move(to: CGPoint(x: 4, y: 7))
-        corner(4, 3, to: 8, 3, 4)
-        corner(20, 3, to: 20, 7, 4)
+        drawing.move(to: CGPoint(x: 4, y: 12))
+        drawing.addArc(tangent1End: CGPoint(x: 4, y: 3), tangent2End: CGPoint(x: 12, y: 3), radius: 4)
+        drawing.addArc(tangent1End: CGPoint(x: 20, y: 3), tangent2End: CGPoint(x: 20, y: 13.5), radius: 4)
         drawing.addLine(to: CGPoint(x: 20, y: 13.5))
-        corner(13.5, 13.5, to: 13.5, 16.5, 3)
+        drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 13.5, y: 21), radius: 3)
         drawing.addLine(to: CGPoint(x: 13.5, y: 21))
-        corner(4, 21, to: 4, 17, 4)
-        drawing.closeSubpath()
-    }
-
-    private static func drawFold(_ drawing: CGMutablePath) {
-        drawing.move(to: CGPoint(x: 13.5, y: 21))
-        drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 16.5, y: 13.5), radius: 3)
-        drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+        drawing.addArc(tangent1End: CGPoint(x: 4, y: 21), tangent2End: CGPoint(x: 4, y: 12), radius: 4)
         drawing.closeSubpath()
     }
 

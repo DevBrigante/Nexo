@@ -291,7 +291,7 @@ struct SwitchTests {
 
         scene.window.setContentSize(Metrics.window)
         scene.window.layoutIfNeeded()
-        try await scene.open(at: 60, 420)
+        try await scene.open(at: 100, 420)
         scene.scroll(-10, 0)
         await scene.enter(b)
         scene.window.setContentSize(CGSize(width: Metrics.minWindow.width, height: 400))
@@ -299,7 +299,7 @@ struct SwitchTests {
         try #require(scene.canvas.bounds.height < 420)
         await scene.enter(a)
         #expect(scene.canvas.camera != camera)
-        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
+        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.desk.contains(scene.shownFrame($0)) })
     }
 
     @Test func `a program with a screen of its own is found as it was, and leaves the text of before`() async throws {
@@ -592,7 +592,7 @@ struct SwitchTests {
         defer { folders.cleanUp() }
         let (scene, a, b) = try await twoProjects()
         scene.pickTool()
-        scene.mouse(.leftMouseDown, 30, 600)
+        scene.mouse(.leftMouseDown, 110, 600)
         scene.mouse(.leftMouseDragged, 300, 760)
         try #require(scene.canvas.preview != nil)
         await scene.enter(b)
@@ -600,10 +600,10 @@ struct SwitchTests {
         scene.mouse(.leftMouseUp, 300, 760)
         #expect(scene.service.shells.count == 2)
 
-        scene.fingers(0, 10, at: CGPoint(x: 50, y: 700), .began)
+        scene.fingers(0, 10, at: Scene.empty, .began)
         await scene.enter(a)
         let camera = scene.canvas.camera
-        scene.fingers(0, 40, at: CGPoint(x: 50, y: 700), [], inertia: .changed)
+        scene.fingers(0, 40, at: Scene.empty, [], inertia: .changed)
         #expect(scene.canvas.camera == camera)
 
         scene.service.shells[1].inForeground = .program(name: "sleep", agent: nil)

@@ -1,7 +1,7 @@
 import AppKit
 import NexoProtocol
 
-/// The project button at the top left of the canvas. Shows the active project and a blue dot when another project has a
+/// The project button at the top left of the window. Shows the active project and a blue dot when another project has a
 /// foreground program running.
 final class WorkspaceBar: Clickable {
     let name: TextLabel
@@ -57,9 +57,9 @@ final class WorkspaceBar: Clickable {
         needsDisplay = true
     }
 
-    func place(in area: CGRect, toolbarMinX: CGFloat) {
+    func place(in area: CGRect, endingBefore end: CGFloat) {
         typealias W = Metrics.WorkspaceBar
-        let available = max(0, toolbarMinX - W.x - W.gapBeforeToolbar)
+        let available = max(0, end - W.x - W.gap)
         frame = CGRect(x: W.x, y: W.y, width: min(W.size.width, available), height: W.size.height)
     }
 

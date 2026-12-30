@@ -4,8 +4,6 @@ import SwiftUI
 
 /// What only the screens about worktrees have, made with the pieces of the rest of the app.
 extension Fonts {
-    /// Of the panel.
-    static func worktreeListTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 19 : 21, weight: 600) }
     /// The name of a field, and what is said below it.
     static func worktreeLabel(_ measures: Metrics.Modal) -> NSFont {
         inter(measures.textSize - Metrics.WorktreeCard.labelCut, weight: 400)
@@ -26,7 +24,7 @@ extension Fonts {
 
 /// The ones that the rest of the app does not have, in the 24×24 box of the design with y pointing down.
 enum WorktreeIcon: CaseIterable, Sendable {
-    case branch, code, warning
+    case branch, code, file, warning
 
     /// Something to fill or to trace, all of it in one color.
     struct Part {
@@ -61,6 +59,10 @@ enum WorktreeIcon: CaseIterable, Sendable {
                 [point(8.5, 8), point(4.5, 12), point(8.5, 16)], [point(15.5, 8), point(19.5, 12), point(15.5, 16)],
                 [point(13.5, 5.5), point(10.5, 18.5)],
             ]), line: 1.6)]
+        case .file:
+            let page = lines([[point(6, 3.5), point(14, 3.5), point(18.5, 8), point(18.5, 20.5), point(6, 20.5)]], closed: true)
+            page.addLines(between: [point(14, 3.5), point(14, 8), point(18.5, 8)])
+            return [Part(path: page, line: 1.5)]
         case .warning:
             let sign = lines([[point(12, 4), point(21, 19.5), point(3, 19.5)]], closed: true)
             sign.addLines(between: [point(12, 10), point(12, 14.5)])
@@ -157,6 +159,23 @@ struct SmallWorktreeButton: View {
                 .frame(height: Metrics.Button.smallHeight)
         }
         .buttonStyle(SurfaceButtonStyle(kind: .subtle, theme: tokens.theme))
+    }
+}
+
+/// As `ClickableButtonStyle`, for a button that the pointer finds only while it shows. The keyboard and VoiceOver always do.
+struct PassingButtonStyle: PrimitiveButtonStyle {
+    let isShown: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.plain)
+            .background { if isShown { PointerMark().allowsHitTesting(false).accessibilityHidden(true) } }
+            .allowsHitTesting(isShown)
+    }
+
+    private struct PointerMark: NSViewRepresentable {
+        func makeNSView(context: Context) -> ClickArea { ClickArea() }
+        func updateNSView(_ view: ClickArea, context: Context) {}
     }
 }
 

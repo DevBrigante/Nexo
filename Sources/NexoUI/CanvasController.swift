@@ -23,6 +23,8 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// What the person loses in the wires of this terminal when it closes.
     var lostInWires: ((TerminalID) -> String?)?
+    /// Something was said in this group, and it stays when the group ends because a terminal closed.
+    var keepsConversation: ((UUID) -> Bool)?
     /// This group left the canvas with a terminal, because only one would be in it.
     var onGroupGone: ((CanvasGroup) -> Void)?
     /// The person wants to put these terminals together.
@@ -441,6 +443,20 @@ final class CanvasController {
             Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
+        canvasView.canCreate = { [weak self] choice in
+            switch choice {
+            case .element: true
+            case .wire: self?.canConnectTerminal == true
+            case .worktree: self?.canCreateWorktree == true
+            }
+        }
+        canvasView.onCreate = { [weak self] choice in
+            switch choice {
+            case .element: break
+            case .wire: self?.connectTerminal()
+            case .worktree: self?.creator.open()
+            }
+        }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing(at: $0) }
         canvasView.onCancelDrawing = { [weak self] in self?.cancelDrawing() }
         canvasView.onFramesPlaced = { [weak self] in self?.showAreas() }
@@ -2469,8 +2485,12 @@ final class CanvasController {
         guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
         var content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
         // With one less, there is no group.
-        let ending = model.group(around: id.value).flatMap { $0.inside.count < 3 ? GroupText.ends($0.name) : nil }
-        let lost = [lostInWires?(id), ending].compactMap(\.self)
+        let inWires = lostInWires?(id)
+        let ending = model.group(around: id.value).flatMap { group in
+            group.inside.count < 3
+                ? GroupText.ends(group.name, sayingItKeeps: inWires != nil && keepsConversation?(group.id) == true) : nil
+        }
+        let lost = [inWires, ending].compactMap(\.self)
         if !lost.isEmpty { content.note = lost.joined(separator: " ") }
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }
@@ -2582,17 +2602,14 @@ final class CanvasController {
     private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
         canvasView.place(change.after)
         let frames = Array(change.after.values)
-        if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.desk) }) {
             reveal(frames.reduce(CGRect.null) { $0.union($1) })
         }
         finish(change, message)
     }
 
-    /// Moves the camera only as far as it takes, under the strip at the top.
-    private func reveal(_ area: CGRect) {
-        let bounds = canvasView.bounds, top = CanvasMetrics.topInset
-        setCamera(model.camera.revealing(area, in: CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)))
-    }
+    /// Moves the camera only as far as it takes.
+    private func reveal(_ area: CGRect) { setCamera(model.camera.revealing(area, in: canvasView.desk)) }
 
     private func fitGrids(_ change: LayoutChange) {
         for (id, frame) in change.after where frame.size != change.before[id]?.size {
@@ -2603,14 +2620,14 @@ final class CanvasController {
     // MARK: Camera
 
     private func moveCamera(_ change: CameraChange) {
-        let camera = model.camera, bounds = canvasView.bounds, middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        let camera = model.camera, desk = canvasView.desk, middle = CGPoint(x: desk.midX, y: desk.midY)
         switch change {
         case .pan(let delta): setCamera(camera.panned(by: delta))
         case .zoom(let factor, let point): setCamera(camera.zoomed(by: factor, at: point))
         case .zoomIn: setCamera(camera.zoomed(by: Metrics.ZoomControls.step, at: middle))
         case .zoomOut: setCamera(camera.zoomed(by: 1 / Metrics.ZoomControls.step, at: middle))
         case .actualSize: setCamera(camera.zoomed(to: 1, at: middle))
-        case .fitAll: setCamera(model.cameraShowingAll(in: bounds.size) ?? camera)
+        case .fitAll: setCamera(model.cameraShowingAll(in: canvasView.bounds.size) ?? camera)
         }
     }
 

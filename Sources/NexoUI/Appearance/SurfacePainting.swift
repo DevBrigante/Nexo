@@ -114,6 +114,7 @@ class SurfaceView: NSView {
     /// All around, inside the edge: what it holds is wrong.
     var warningRing: ColorValue? { didSet { if warningRing != oldValue { needsDisplay = true } } }
     private var glow: CALayer?
+    private var hoverGlow: CALayer?
 
     init(_ kind: Surface.Kind, radius: CGFloat? = nil, theme: Theme) {
         self.kind = kind
@@ -165,17 +166,23 @@ class SurfaceView: NSView {
     private func castAround() {
         let surface = surface
         castShadow(surface.shadow, radius: corner)
-        guard isEnabled, let shade = surface.glow, !bounds.isEmpty else {
+        show(surface.glow, on: &glow)
+        show(surface.hoverGlow, on: &hoverGlow)
+    }
+
+    /// At once and without an animation, so that nothing runs while the pointer rests.
+    private func show(_ shade: Surface.Shade?, on glow: inout CALayer?) {
+        guard isEnabled, let shade, !bounds.isEmpty else {
             glow?.removeFromSuperlayer()
             glow = nil
             return
         }
-        let glow = glow ?? CALayer()
-        if self.glow == nil {
-            layer?.addSublayer(glow)
-            self.glow = glow
+        let shown = glow ?? CALayer()
+        if glow == nil {
+            layer?.addSublayer(shown)
+            glow = shown
         }
-        Glow.show(shade, on: glow, around: bounds, radius: corner)
+        Glow.show(shade, on: shown, around: bounds, radius: corner)
     }
 }
 

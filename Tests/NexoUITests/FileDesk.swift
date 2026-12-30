@@ -79,7 +79,7 @@ final class FileDesk {
 
     /// A note of Nexo, without a file.
     func placeLocal(_ note: Note) throws -> NoteFrameView {
-        scene.click(scene.canvas.toolbar.elementButtons[0].button)
+        scene.pickTool(NoteFrameView.element)
         scene.mouse(.leftMouseDown, 300, 200)
         scene.mouse(.leftMouseDragged, 640, 460)
         scene.mouse(.leftMouseUp, 640, 460)
