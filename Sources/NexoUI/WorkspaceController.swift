@@ -754,6 +754,7 @@ final class WorkspaceController {
         )
         model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.fileScope = fileSearchScope
         let panel = SearchPanelHostView(model: model)
         panel.clipboard = environment.clipboard
         canvasView.show(searchPanel: panel)
@@ -777,7 +778,19 @@ final class WorkspaceController {
             active.openElementFromSearch(id)
         case .project(let id):
             Task.immediate { await self.enter(id) }
+        case .file(let path):
+            // Route Markdown here when the canvas can open a file as a note.
+            environment.revealFile(path)
         }
+    }
+
+    private var fileSearchScope: ProjectFileSearch.Scope {
+        let report = active.worktrees.report
+        return ProjectFileSearch.Scope(
+            folder: active.workspace.folder, name: active.workspace.name,
+            report: report == nil && active.worktrees.isReading ? nil : report ?? .unreadable,
+            readFailed: active.lastWorktreeReadFailed && report != .unreadable
+        )
     }
 
     private func buildSearchItems() -> (all: [SearchItem], recent: [SearchItem]) {
@@ -896,6 +909,7 @@ final class WorkspaceController {
         if panel.model.projectName != active.workspace.name { panel.model.projectName = active.workspace.name }
         if panel.model.items != items { panel.model.items = items }
         if panel.model.recentItems != recent { panel.model.recentItems = recent }
+        panel.model.fileScope = fileSearchScope
     }
 
     private func syncMapPanel() {

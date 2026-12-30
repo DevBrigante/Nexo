@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
+import NexoTestSupport
 import Testing
 
 private let sampleCommit = "aef1b28" + String(repeating: "0", count: 33)
@@ -189,6 +190,39 @@ struct SearchAndMapTests {
         #expect(panel3.model.results[0].subtitleLeading == "Projeto")
         scene.pressReturn()
         try #require(await waitUntil { scene.canvas.workspaceBar.projectName == "pagamentos" })
+    }
+
+    @Test func `Return reveals the original file in Finder and Esc cancels a pending file search`() async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = folder.appending(path: "-show\u{202E}me\n.command")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
+        try #require(chmod(script.path, 0o700) == 0)
+        let git = MapSearchGit()
+        git.set(.noRepository, for: folder.path)
+        let scene = Scene(service: git.service(), home: folder.path)
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let camera = scene.canvas.camera
+        try #require(scene.controller.openSearchPanel())
+        let panel = try #require(scene.canvas.searchPanel)
+        panel.model.query = "showme"
+        try #require(await waitUntil { !panel.model.isLoadingFiles })
+        let file = try #require(panel.model.results.first)
+        #expect(file.title == "-showme.command" && file.subtitleTrailing == "-showme.command")
+        #expect(panel.model.confirmTitle == "Mostrar no Finder")
+        scene.pressReturn()
+        try #require(await waitUntil { scene.canvas.searchPanel == nil })
+        #expect(scene.revealedFiles == [script.path])
+        #expect(scene.canvas.camera == camera && scene.service.shells.isEmpty)
+
+        try #require(scene.controller.openSearchPanel())
+        let next = try #require(scene.canvas.searchPanel)
+        #expect(next.model.query.isEmpty && next.model.recentItems.isEmpty)
+        next.model.query = "showme"
+        try #require(next.model.isLoadingFiles)
+        scene.esc()
+        #expect(scene.canvas.searchPanel == nil && !next.model.isLoadingFiles)
     }
 
     @Test func `search handles accents, Unicode forms, clean names, no results and clear button`() async throws {
@@ -1020,8 +1054,9 @@ struct SearchAndMapTests {
         scene.window.layoutIfNeeded()
 
         typealias P = Metrics.SearchPanel
-        let maxAvailable = windowSize.height - P.margin * 2
-        let allowed = scene.canvas.bounds.insetBy(dx: P.margin, dy: P.margin)
+        let isLow = windowSize == Metrics.minWindow, maxAvailable = windowSize.height - P.minTop - P.bottomMargin
+        let allowed = CGRect(x: P.margin, y: P.minTop, width: windowSize.width - P.margin * 2, height: maxAvailable)
+        if isLow { #expect(search.cardFrame.minY == P.minTop) }
 
         // 0 results ("Nenhum resultado"): stays at minHeight (359).
         search.model.query = "nao-existe"
@@ -1036,19 +1071,19 @@ struct SearchAndMapTests {
         #expect(search.cardFrame.height == P.minHeight)
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
 
-        // 4 results: grows beyond 359 (to 419), respecting top=126 at 1120x780 and margin at 640x480.
+        // 4 results: grows beyond 359 (to 419). At 640x480 there is room for three rows and a half.
         search.model.query = "alpha"
         #expect(search.model.results.count == 4)
         let fourHeight = search.cardFrame.height
         #expect(fourHeight > P.minHeight && fourHeight <= min(P.maxHeight, maxAvailable))
-        #expect(fourHeight == P.minHeight + P.rowHeight + P.rowSpacing)
+        #expect(fourHeight == (isLow ? 382 : P.minHeight + P.rowHeight + P.rowSpacing))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
 
         // Many results (10): below 520 (or window height minus margins), with the last visible row cut in the middle.
         search.model.query = "feat"
         #expect(search.model.results.count == 10)
-        #expect(search.cardFrame.height == (windowSize == Metrics.window ? 502 : 442))
+        #expect(search.cardFrame.height == (isLow ? 382 : 502))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
         let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
@@ -1068,6 +1103,51 @@ struct SearchAndMapTests {
             scene.click(at: belowGrown)
             #expect(scene.canvas.searchPanel == nil)
         }
+    }
+
+    @Test(arguments: [Metrics.minWindow, Metrics.window])
+    func existingRowsStayPutWhenFilesAndNoticeArrive(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0...64 { try Data().write(to: folder.appending(path: "find-\(index).md")) }
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let items = (0..<3).map { index in
+            SearchItem(
+                target: .worktree("branch-\(index)"), kind: .worktree, icon: .symbol(.branch), title: "find-\(index)",
+                subtitleLeading: "Worktree", subtitleTrailing: "", searchableContext: nil, action: .area(UUID())
+            )
+        }
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: items, recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        model.fileScope = .init(folder: folder.path, name: "app", report: nil)
+        model.query = "find"
+        model.moveSelection(delta: 1)
+        func frames() -> [CGRect] {
+            func rows(_ view: NSView) -> [CGRect] {
+                if view is ClickArea, view.bounds.height == P.rowHeight {
+                    return [panel.convert(view.bounds, from: view)]
+                }
+                return view.subviews.flatMap { rows($0) }
+            }
+            scene.window.layoutIfNeeded()
+            return rows(panel).sorted { $0.minY < $1.minY }
+        }
+        try #require(await waitUntil { frames().count == items.count })
+        let before = frames(), top = panel.cardFrame.minY, scroll = model.scroll
+        #expect(top == (size == Metrics.minWindow ? P.minTop : P.top))
+        model.fileScope = .init(folder: folder.path, name: "app", report: .noRepository)
+        try #require(await waitUntil { !model.isLoadingFiles && frames().count == items.count + 64 })
+        #expect(model.fileNotice?.isWarning == false && model.scroll == scroll)
+        #expect(model.selectedTarget == items[1].target && panel.cardFrame.minY == top)
+        #expect(Array(frames().prefix(items.count)) == before)
+        let listBottom = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+        let cut = try #require(frames().last { $0.minY < listBottom })
+        #expect(abs(cut.midY - listBottom) <= 1)
     }
 
     @Test(arguments: [
@@ -1101,7 +1181,7 @@ struct SearchAndMapTests {
                 .map { $0.bounds.intersection($0.visibleRect).height }
         }
 
-        let available = min(Metrics.SearchPanel.maxHeight, size.height - Metrics.SearchPanel.margin * 2)
+        let available = SearchPanelHostView.verticalPlace(in: size.height).available
         for query in ["", "feat"] {
             var cut = 0
             for count in 1...10 {
@@ -1121,6 +1201,72 @@ struct SearchAndMapTests {
                 }
             }
             #expect(cut > 0)
+        }
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `the footer has a line above it only while rows are below`(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        func items(_ count: Int) -> [SearchItem] {
+            (0..<count).map { index in
+                SearchItem(
+                    target: .worktree("path:/wt/r\(index)"), kind: .worktree, icon: .symbol(.branch), title: "feat/r\(index)",
+                    subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
+                )
+            }
+        }
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: items(10), recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        let line = Tokens.of(.light).frameBorder
+        /// Between the edge of the card and the rows, where nothing else is drawn.
+        func hasLine() throws -> Bool {
+            let screenshot = try scene.screenshot(panel), card = panel.cardFrame
+            let x = Int(card.minX + P.contentHorizontal / 2), y = Int(card.maxY - P.footerHeight)
+            return (y - 3...y + 3).contains { screenshot.color(x, $0).isClose(line) }
+        }
+        model.query = "feat"
+        try #require(await waitUntil { (try? hasLine()) == true })
+        let height = panel.cardFrame.height
+        for _ in 1..<10 { model.moveSelection(delta: 1) }
+        try #require(await waitUntil { (try? hasLine()) == false })
+        #expect(panel.cardFrame.height == height)
+        model.moveSelection(delta: -9)
+        try #require(await waitUntil { (try? hasLine()) == true })
+        model.items = items(3)
+        try #require(await waitUntil { (try? hasLine()) == false })
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `without results, the button stays above the notice even with a title of two lines`(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        // The folder does not exist.
+        model.fileScope = .init(folder: TestFolder.new().path, name: "app", report: .noRepository)
+        func button() -> CGRect? {
+            func areas(_ view: NSView) -> [ClickArea] {
+                view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+            }
+            scene.window.layoutIfNeeded()
+            return areas(panel).first { $0.bounds.width == P.clearButtonWidth }.map { panel.convert($0.bounds, from: $0) }
+        }
+        for query in ["missing", String(repeating: "missing-", count: 20)] {
+            model.query = query
+            try #require(await waitUntil { !model.isLoadingFiles && button() != nil })
+            #expect(model.fileNotice?.isWarning == true && panel.cardFrame.height == P.minHeight)
+            let noticeTop = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+            let clear = try #require(button())
+            #expect(clear.maxY <= noticeTop, "\(clear) and \(noticeTop)")
         }
     }
 }

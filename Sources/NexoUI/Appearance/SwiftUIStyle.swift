@@ -240,6 +240,7 @@ struct SwiftUICheckBox: View {
 struct IndeterminateBar: View {
     let tokens: Tokens
     var maxWidth: CGFloat = Metrics.Opening.barWidth
+    var segmentRatio: CGFloat = Metrics.Opening.barSegmentRatio
     /// Override for tests; `nil` follows the system Reduce Motion setting.
     var reduceMotion: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -254,7 +255,7 @@ struct IndeterminateBar: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let segment = width * Metrics.Opening.barSegmentRatio
+            let segment = width * segmentRatio
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(tokens.frameBorder.swiftUI)
