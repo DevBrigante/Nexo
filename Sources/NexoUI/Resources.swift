@@ -47,13 +47,23 @@ enum Resources {
 
         let checkPixels = Int(Metrics.TerminalFrame.icon)
         let svgFiles = AgentArtwork.requiredFiles + BrandArtwork.requiredFiles
-        failures += svgFiles.filter { file in
-            guard let data = iconLoader(file),
-                  let drawing = VectorDrawing.parse(data),
-                  drawing.render(pixelWidth: checkPixels, pixelHeight: checkPixels) != nil
-            else { return true }
-            return false
-        }.map { "icon-\($0)" }
+        for file in svgFiles {
+            guard let data = iconLoader(file) else {
+                failures.append("icon-\(file): missing")
+                continue
+            }
+            switch VectorDrawing.parseResult(data) {
+            case .failure(let error):
+                failures.append("icon-\(file): \(error)")
+            case .success(let drawing):
+                guard let image = drawing.render(pixelWidth: checkPixels, pixelHeight: checkPixels),
+                      VectorDrawing.hasVisiblePixel(image)
+                else {
+                    failures.append("icon-\(file): empty")
+                    continue
+                }
+            }
+        }
 
         if isInsideApp {
             failures += checkAppIcon()

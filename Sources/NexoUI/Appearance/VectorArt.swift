@@ -2,22 +2,59 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Parsed vector artwork from a flat SVG (`<svg>`, `<defs>`, `<linearGradient>`, `<radialGradient>`, `<stop>`, `<path>`).
+/// Parsed vector artwork from the strict SVG subset used by Nexo's icons:
+/// `<svg viewBox>`, `<defs>`, `<linearGradient gradientUnits="userSpaceOnUse">`, `<radialGradient gradientUnits="userSpaceOnUse">`,
+/// `<stop offset stop-color>`, and `<path d fill [fill-opacity]>` with absolute `M L C Z` path commands.
 ///
-/// Renders directly through Core Graphics so linear gradients, radial gradients, and `fill-opacity` match the design across
-/// every zoom level and display scale without relying on undocumented AppKit SVG loading.
+/// Any unsupported element, attribute, gradient unit, color format, or path command is rejected with an explicit reason so
+/// swapping an artwork file never silently renders an incomplete icon.
 final class VectorDrawing: @unchecked Sendable {
     static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
     static let maxPixelDimension = 2048
+
+    enum ParseError: Error, Equatable, CustomStringConvertible, Sendable {
+        case emptyData
+        case invalidXML(String)
+        case unsupportedElement(String)
+        case invalidNesting(String)
+        case unsupportedAttribute(element: String, attribute: String)
+        case invalidAttribute(element: String, attribute: String, detail: String)
+        case unsupportedGradientUnits(String)
+        case duplicateGradient(String)
+        case unsupportedPathCommand(String)
+        case invalidPathData(String)
+        case unknownGradient(String)
+        case unexpectedText
+        case missingPaths
+
+        var description: String {
+            switch self {
+            case .emptyData: "empty SVG data"
+            case .invalidXML(let detail): "invalid XML (\(detail))"
+            case .unsupportedElement(let name): "unsupported element <\(name)>"
+            case .invalidNesting(let detail): "invalid SVG structure (\(detail))"
+            case .unsupportedAttribute(let element, let attribute):
+                "unsupported attribute '\(attribute)' on <\(element)>"
+            case .invalidAttribute(let element, let attribute, let detail):
+                "invalid attribute '\(attribute)' on <\(element)> (\(detail))"
+            case .unsupportedGradientUnits(let value): "unsupported gradientUnits '\(value)'"
+            case .duplicateGradient(let id): "duplicate gradient id '\(id)'"
+            case .unsupportedPathCommand(let command): "unsupported path command '\(command)'"
+            case .invalidPathData(let detail): "invalid path data (\(detail))"
+            case .unknownGradient(let id): "unknown gradient '#\(id)'"
+            case .unexpectedText: "unexpected text content"
+            case .missingPaths: "SVG contains no paths"
+            }
+        }
+    }
 
     struct Color: Equatable, Sendable {
         let r: CGFloat
         let g: CGFloat
         let b: CGFloat
-        let a: CGFloat
 
-        func cgColor(alphaMultiplier: CGFloat = 1) -> CGColor {
-            let clamped = min(max(a * alphaMultiplier, 0), 1)
+        func cgColor(alpha: CGFloat = 1) -> CGColor {
+            let clamped = min(max(alpha, 0), 1)
             let components: [CGFloat] = [r, g, b, clamped]
             return CGColor(colorSpace: VectorDrawing.srgb, components: components) ?? CGColor(gray: 0, alpha: 0)
         }
@@ -28,20 +65,13 @@ final class VectorDrawing: @unchecked Sendable {
         let color: Color
     }
 
-    enum GradientUnits: Equatable, Sendable {
-        case userSpaceOnUse
-        case objectBoundingBox
-    }
-
     struct LinearGradient: @unchecked Sendable {
-        let units: GradientUnits
         let start: CGPoint
         let end: CGPoint
         let stops: [GradientStop]
         let cgGradient: CGGradient?
 
-        init(units: GradientUnits, start: CGPoint, end: CGPoint, stops: [GradientStop]) {
-            self.units = units
+        init(start: CGPoint, end: CGPoint, stops: [GradientStop]) {
             self.start = start
             self.end = end
             self.stops = stops
@@ -50,17 +80,13 @@ final class VectorDrawing: @unchecked Sendable {
     }
 
     struct RadialGradient: @unchecked Sendable {
-        let units: GradientUnits
         let center: CGPoint
-        let focal: CGPoint
         let radius: CGFloat
         let stops: [GradientStop]
         let cgGradient: CGGradient?
 
-        init(units: GradientUnits, center: CGPoint, focal: CGPoint, radius: CGFloat, stops: [GradientStop]) {
-            self.units = units
+        init(center: CGPoint, radius: CGFloat, stops: [GradientStop]) {
             self.center = center
-            self.focal = focal
             self.radius = radius
             self.stops = stops
             self.cgGradient = VectorDrawing.makeCGGradient(from: stops)
@@ -77,8 +103,16 @@ final class VectorDrawing: @unchecked Sendable {
         let path: CGPath
         let fill: Fill
         let opacity: CGFloat
-        let fillRule: CGPathFillRule
     }
+
+    struct AlignedTarget: Equatable, Sendable {
+        let userRect: CGRect
+        let deviceRect: CGRect
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    private static let snapEpsilon: CGFloat = 1e-6
 
     let viewBox: CGRect
     let elements: [Element]
@@ -88,16 +122,28 @@ final class VectorDrawing: @unchecked Sendable {
         self.elements = elements
     }
 
-    static func parse(_ data: Data) -> VectorDrawing? {
-        guard !data.isEmpty else { return nil }
+    static func parseResult(_ data: Data) -> Result<VectorDrawing, ParseError> {
+        guard !data.isEmpty else { return .failure(.emptyData) }
         let delegate = SVGParserDelegate()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.shouldReportNamespacePrefixes = false
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
-        guard parser.parse(), !delegate.failed else { return nil }
+        let ok = parser.parse()
+        if let error = delegate.error {
+            return .failure(error)
+        }
+        guard ok else {
+            let reason = parser.parserError?.localizedDescription ?? "parse failed"
+            return .failure(.invalidXML(reason))
+        }
         return delegate.build()
+    }
+
+    static func parse(_ data: Data) -> VectorDrawing? {
+        if case .success(let drawing) = parseResult(data) { return drawing }
+        return nil
     }
 
     /// Renders the artwork upright into an sRGB RGBA bitmap of the requested pixel dimensions.
@@ -135,6 +181,45 @@ final class VectorDrawing: @unchecked Sendable {
         return context.makeImage()
     }
 
+    /// Draws the vector paths directly into `context` inside `rect` (useful as a direct reference without intermediate bitmap).
+    func drawDirect(in rect: CGRect, context: CGContext, isFlipped: Bool) {
+        guard rect.width > 0, rect.height > 0, viewBox.width > 0, viewBox.height > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setAllowsAntialiasing(true)
+        context.setShouldAntialias(true)
+        if isFlipped {
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / viewBox.width, y: rect.height / viewBox.height)
+        } else {
+            context.translateBy(x: rect.minX, y: rect.maxY)
+            context.scaleBy(x: rect.width / viewBox.width, y: -rect.height / viewBox.height)
+        }
+        context.translateBy(x: -viewBox.minX, y: -viewBox.minY)
+        for element in elements {
+            draw(element, in: context)
+        }
+    }
+
+    /// Returns whether the rendered bitmap contains at least one visible (non-transparent) pixel.
+    static func hasVisiblePixel(_ image: CGImage) -> Bool {
+        let width = image.width, height = image.height
+        guard width > 0, height > 0 else { return false }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &bytes,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return stride(from: 3, to: bytes.count, by: 4).contains(where: { bytes[$0] > 0 })
+    }
+
     /// Draws an upright `CGImage` into `rect`, compensating when the current AppKit context is flipped.
     static func draw(_ image: CGImage, in rect: CGRect, context: CGContext, isFlipped: Bool) {
         guard rect.width > 0, rect.height > 0 else { return }
@@ -149,15 +234,6 @@ final class VectorDrawing: @unchecked Sendable {
             context.draw(image, in: rect)
         }
     }
-
-    struct AlignedTarget: Equatable, Sendable {
-        let userRect: CGRect
-        let deviceRect: CGRect
-        let pixelWidth: Int
-        let pixelHeight: Int
-    }
-
-    private static let snapEpsilon: CGFloat = 1e-6
 
     /// Rounds a positive pixel dimension to the nearest integer, absorbing small floating-point error.
     static func snapDimension(_ value: CGFloat) -> Int {
@@ -201,21 +277,15 @@ final class VectorDrawing: @unchecked Sendable {
 
         switch element.fill {
         case .solid(let color):
-            context.setFillColor(color.cgColor(alphaMultiplier: element.opacity))
+            context.setFillColor(color.cgColor(alpha: element.opacity))
             context.addPath(element.path)
-            context.fillPath(using: element.fillRule)
+            context.fillPath()
 
         case .linear(let gradient):
             guard let cgGradient = gradient.cgGradient else { return }
             if element.opacity < 1 { context.setAlpha(element.opacity) }
             context.addPath(element.path)
-            context.clip(using: element.fillRule)
-            if gradient.units == .objectBoundingBox {
-                let box = element.path.boundingBoxOfPath
-                guard !box.isEmpty else { return }
-                context.translateBy(x: box.minX, y: box.minY)
-                context.scaleBy(x: box.width, y: box.height)
-            }
+            context.clip()
             context.drawLinearGradient(
                 cgGradient,
                 start: gradient.start,
@@ -227,16 +297,10 @@ final class VectorDrawing: @unchecked Sendable {
             guard let cgGradient = gradient.cgGradient else { return }
             if element.opacity < 1 { context.setAlpha(element.opacity) }
             context.addPath(element.path)
-            context.clip(using: element.fillRule)
-            if gradient.units == .objectBoundingBox {
-                let box = element.path.boundingBoxOfPath
-                guard !box.isEmpty else { return }
-                context.translateBy(x: box.minX, y: box.minY)
-                context.scaleBy(x: box.width, y: box.height)
-            }
+            context.clip()
             context.drawRadialGradient(
                 cgGradient,
-                startCenter: gradient.focal,
+                startCenter: gradient.center,
                 startRadius: 0,
                 endCenter: gradient.center,
                 endRadius: max(0, gradient.radius),
@@ -247,15 +311,9 @@ final class VectorDrawing: @unchecked Sendable {
 
     private static func makeCGGradient(from stops: [GradientStop]) -> CGGradient? {
         guard !stops.isEmpty else { return nil }
-        let normalized: [GradientStop]
-        if stops.count == 1 {
-            normalized = [
-                GradientStop(offset: 0, color: stops[0].color),
-                GradientStop(offset: 1, color: stops[0].color),
-            ]
-        } else {
-            normalized = stops
-        }
+        let normalized = stops.count == 1
+            ? [GradientStop(offset: 0, color: stops[0].color), GradientStop(offset: 1, color: stops[0].color)]
+            : stops
         let colors = normalized.map { $0.color.cgColor() }
         let locations = normalized.map(\.offset)
         return CGGradient(colorsSpace: srgb, colors: colors as CFArray, locations: locations)
@@ -270,9 +328,6 @@ final class VectorArtStore: @unchecked Sendable {
         let pixelHeight: Int
     }
 
-    static let defaultBitmapLimit = 64
-    static let shared = VectorArtStore()
-
     private enum CachedDrawing {
         case loaded(VectorDrawing)
         case missing
@@ -282,6 +337,9 @@ final class VectorArtStore: @unchecked Sendable {
             return nil
         }
     }
+
+    static let defaultBitmapLimit = 64
+    static let shared = VectorArtStore()
 
     private let lock = NSLock()
     private let bitmapLimit: Int
@@ -382,21 +440,21 @@ final class VectorArtStore: @unchecked Sendable {
     }
 }
 
-// MARK: - SVG XML & Path Parsing
+// MARK: - Strict SVG XML & Path Parsing
 
 private final class SVGParserDelegate: NSObject, XMLParserDelegate {
     private enum PendingGradient {
-        case linear(id: String, units: VectorDrawing.GradientUnits, start: CGPoint, end: CGPoint, stops: [VectorDrawing.GradientStop])
-        case radial(id: String, units: VectorDrawing.GradientUnits, center: CGPoint, focal: CGPoint, radius: CGFloat, stops: [VectorDrawing.GradientStop])
+        case linear(id: String, start: CGPoint, end: CGPoint, stops: [VectorDrawing.GradientStop])
+        case radial(id: String, center: CGPoint, radius: CGFloat, stops: [VectorDrawing.GradientStop])
 
         mutating func append(_ stop: VectorDrawing.GradientStop) {
             switch self {
-            case .linear(let id, let units, let start, let end, var stops):
+            case .linear(let id, let start, let end, var stops):
                 stops.append(stop)
-                self = .linear(id: id, units: units, start: start, end: end, stops: stops)
-            case .radial(let id, let units, let center, let focal, let radius, var stops):
+                self = .linear(id: id, start: start, end: end, stops: stops)
+            case .radial(let id, let center, let radius, var stops):
                 stops.append(stop)
-                self = .radial(id: id, units: units, center: center, focal: focal, radius: radius, stops: stops)
+                self = .radial(id: id, center: center, radius: radius, stops: stops)
             }
         }
     }
@@ -405,15 +463,39 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
         let path: CGPath
         let fill: String
         let opacity: CGFloat
-        let fillRule: CGPathFillRule
     }
 
-    var failed = false
+    private static let svgAttributes: Set<String> = ["xmlns", "width", "height", "viewBox"]
+    private static let linearGradientAttributes: Set<String> = ["id", "gradientUnits", "x1", "y1", "x2", "y2"]
+    private static let radialGradientAttributes: Set<String> = ["id", "gradientUnits", "cx", "cy", "r"]
+    private static let stopAttributes: Set<String> = ["offset", "stop-color"]
+    private static let pathAttributes: Set<String> = ["d", "fill", "fill-opacity"]
+
+    var error: VectorDrawing.ParseError?
+    private var stack: [String] = []
     private var hasRootSVG = false
     private var viewBox: CGRect?
     private var gradients: [String: VectorDrawing.Fill] = [:]
     private var currentGradient: PendingGradient?
     private var rawPaths: [RawPath] = []
+
+    private func fail(_ reason: VectorDrawing.ParseError, parser: XMLParser) {
+        if error == nil { error = reason }
+        parser.abortParsing()
+    }
+
+    private func validateAttributes(
+        _ attributes: [String: String],
+        allowed: Set<String>,
+        element: String,
+        parser: XMLParser
+    ) -> Bool {
+        for key in attributes.keys.sorted() where !allowed.contains(key) {
+            fail(.unsupportedAttribute(element: element, attribute: key), parser: parser)
+            return false
+        }
+        return true
+    }
 
     func parser(
         _ parser: XMLParser,
@@ -422,78 +504,173 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        guard !failed else { return }
+        guard error == nil else { return }
+        let parent = stack.last
+
         switch elementName {
         case "svg":
-            hasRootSVG = true
-            if let vb = attributeDict["viewBox"] {
-                guard let parsed = Self.parseViewBox(vb) else { failed = true; return }
-                viewBox = parsed
-            } else if let w = Self.parseNumber(attributeDict["width"]), let h = Self.parseNumber(attributeDict["height"]),
-                      w > 0, h > 0 {
-                viewBox = CGRect(x: 0, y: 0, width: w, height: h)
-            } else {
-                failed = true
+            guard parent == nil, !hasRootSVG else {
+                fail(.invalidNesting("<svg> must be the single root element"), parser: parser)
+                return
             }
+            guard validateAttributes(attributeDict, allowed: Self.svgAttributes, element: "svg", parser: parser) else {
+                return
+            }
+            guard let vb = attributeDict["viewBox"], let parsed = Self.parseViewBox(vb) else {
+                fail(.invalidAttribute(element: "svg", attribute: "viewBox", detail: "required 4-number positive viewBox"), parser: parser)
+                return
+            }
+            for dim in ["width", "height"] {
+                if let text = attributeDict[dim] {
+                    guard let value = Self.parseNumber(text), value > 0 else {
+                        fail(.invalidAttribute(element: "svg", attribute: dim, detail: "must be a positive number"), parser: parser)
+                        return
+                    }
+                }
+            }
+            hasRootSVG = true
+            viewBox = parsed
 
         case "defs":
-            break
+            guard parent == "svg" else {
+                fail(.invalidNesting("<defs> must be inside <svg>"), parser: parser)
+                return
+            }
+            guard validateAttributes(attributeDict, allowed: [], element: "defs", parser: parser) else { return }
 
         case "linearGradient":
-            guard let id = attributeDict["id"], !id.isEmpty else { failed = true; return }
-            let units = Self.parseUnits(attributeDict["gradientUnits"])
-            let x1 = Self.parseCoordinate(attributeDict["x1"], default: 0)
-            let y1 = Self.parseCoordinate(attributeDict["y1"], default: 0)
-            let x2 = Self.parseCoordinate(attributeDict["x2"], default: 1)
-            let y2 = Self.parseCoordinate(attributeDict["y2"], default: 0)
-            guard let x1, let y1, let x2, let y2 else { failed = true; return }
-            currentGradient = .linear(id: id, units: units, start: CGPoint(x: x1, y: y1), end: CGPoint(x: x2, y: y2), stops: [])
+            guard parent == "defs" else {
+                fail(.invalidNesting("<linearGradient> must be inside <defs>"), parser: parser)
+                return
+            }
+            guard validateAttributes(
+                attributeDict, allowed: Self.linearGradientAttributes, element: "linearGradient", parser: parser
+            ) else { return }
+            guard let id = attributeDict["id"], !id.isEmpty else {
+                fail(.invalidAttribute(element: "linearGradient", attribute: "id", detail: "required"), parser: parser)
+                return
+            }
+            guard gradients[id] == nil else {
+                fail(.duplicateGradient(id), parser: parser)
+                return
+            }
+            guard let units = attributeDict["gradientUnits"] else {
+                fail(.invalidAttribute(element: "linearGradient", attribute: "gradientUnits", detail: "required userSpaceOnUse"), parser: parser)
+                return
+            }
+            guard units == "userSpaceOnUse" else {
+                fail(.unsupportedGradientUnits(units), parser: parser)
+                return
+            }
+            guard let x1 = Self.parseNumber(attributeDict["x1"]),
+                  let y1 = Self.parseNumber(attributeDict["y1"]),
+                  let x2 = Self.parseNumber(attributeDict["x2"]),
+                  let y2 = Self.parseNumber(attributeDict["y2"])
+            else {
+                fail(.invalidAttribute(element: "linearGradient", attribute: "x1/y1/x2/y2", detail: "required numbers"), parser: parser)
+                return
+            }
+            currentGradient = .linear(id: id, start: CGPoint(x: x1, y: y1), end: CGPoint(x: x2, y: y2), stops: [])
 
         case "radialGradient":
-            guard let id = attributeDict["id"], !id.isEmpty else { failed = true; return }
-            let units = Self.parseUnits(attributeDict["gradientUnits"])
-            let cx = Self.parseCoordinate(attributeDict["cx"], default: 0.5)
-            let cy = Self.parseCoordinate(attributeDict["cy"], default: 0.5)
-            let r = Self.parseCoordinate(attributeDict["r"], default: 0.5)
-            let fx = attributeDict["fx"].flatMap { Self.parseCoordinate($0, default: 0.5) } ?? cx
-            let fy = attributeDict["fy"].flatMap { Self.parseCoordinate($0, default: 0.5) } ?? cy
-            guard let cx, let cy, let r, let fx, let fy else { failed = true; return }
-            currentGradient = .radial(
-                id: id, units: units, center: CGPoint(x: cx, y: cy), focal: CGPoint(x: fx, y: fy), radius: r, stops: []
-            )
+            guard parent == "defs" else {
+                fail(.invalidNesting("<radialGradient> must be inside <defs>"), parser: parser)
+                return
+            }
+            guard validateAttributes(
+                attributeDict, allowed: Self.radialGradientAttributes, element: "radialGradient", parser: parser
+            ) else { return }
+            guard let id = attributeDict["id"], !id.isEmpty else {
+                fail(.invalidAttribute(element: "radialGradient", attribute: "id", detail: "required"), parser: parser)
+                return
+            }
+            guard gradients[id] == nil else {
+                fail(.duplicateGradient(id), parser: parser)
+                return
+            }
+            guard let units = attributeDict["gradientUnits"] else {
+                fail(.invalidAttribute(element: "radialGradient", attribute: "gradientUnits", detail: "required userSpaceOnUse"), parser: parser)
+                return
+            }
+            guard units == "userSpaceOnUse" else {
+                fail(.unsupportedGradientUnits(units), parser: parser)
+                return
+            }
+            guard let cx = Self.parseNumber(attributeDict["cx"]),
+                  let cy = Self.parseNumber(attributeDict["cy"]),
+                  let r = Self.parseNumber(attributeDict["r"]),
+                  r >= 0
+            else {
+                fail(.invalidAttribute(element: "radialGradient", attribute: "cx/cy/r", detail: "required numbers with r >= 0"), parser: parser)
+                return
+            }
+            currentGradient = .radial(id: id, center: CGPoint(x: cx, y: cy), radius: r, stops: [])
 
         case "stop":
-            guard currentGradient != nil,
-                  let offset = Self.parseFraction(attributeDict["offset"]),
-                  let colorText = attributeDict["stop-color"],
-                  let baseColor = Self.parseHexColor(colorText)
-            else { failed = true; return }
-            let stopOpacity: CGFloat
-            if let opacityText = attributeDict["stop-opacity"] {
-                guard let parsed = Self.parseNumber(opacityText) else { failed = true; return }
-                stopOpacity = min(max(parsed, 0), 1)
-            } else {
-                stopOpacity = 1
+            guard parent == "linearGradient" || parent == "radialGradient", currentGradient != nil else {
+                fail(.invalidNesting("<stop> must be inside a gradient"), parser: parser)
+                return
             }
-            let color = VectorDrawing.Color(r: baseColor.r, g: baseColor.g, b: baseColor.b, a: baseColor.a * stopOpacity)
+            guard validateAttributes(attributeDict, allowed: Self.stopAttributes, element: "stop", parser: parser) else {
+                return
+            }
+            guard let offset = Self.parseUnitNumber(attributeDict["offset"]) else {
+                fail(.invalidAttribute(element: "stop", attribute: "offset", detail: "must be a number in 0...1"), parser: parser)
+                return
+            }
+            guard let colorText = attributeDict["stop-color"], let color = Self.parseHexColor(colorText) else {
+                fail(.invalidAttribute(element: "stop", attribute: "stop-color", detail: "must be #RGB or #RRGGBB"), parser: parser)
+                return
+            }
             currentGradient?.append(VectorDrawing.GradientStop(offset: offset, color: color))
 
         case "path":
-            guard let d = attributeDict["d"], let path = SVGPathParser.parse(d) else { failed = true; return }
-            let fill = attributeDict["fill"] ?? "#000000"
-            if fill == "none" { return }
+            guard parent == "svg" else {
+                fail(.invalidNesting("<path> must be a direct child of <svg>"), parser: parser)
+                return
+            }
+            guard validateAttributes(attributeDict, allowed: Self.pathAttributes, element: "path", parser: parser) else {
+                return
+            }
+            guard let d = attributeDict["d"] else {
+                fail(.invalidAttribute(element: "path", attribute: "d", detail: "required"), parser: parser)
+                return
+            }
+            let path: CGPath
+            switch SVGPathParser.parse(d) {
+            case .success(let parsed): path = parsed
+            case .failure(let pathError):
+                fail(pathError, parser: parser)
+                return
+            }
+            guard let fill = attributeDict["fill"], !fill.isEmpty else {
+                fail(.invalidAttribute(element: "path", attribute: "fill", detail: "required"), parser: parser)
+                return
+            }
             let opacity: CGFloat
             if let opacityText = attributeDict["fill-opacity"] {
-                guard let parsed = Self.parseNumber(opacityText) else { failed = true; return }
-                opacity = min(max(parsed, 0), 1)
+                guard let parsed = Self.parseUnitNumber(opacityText) else {
+                    fail(.invalidAttribute(element: "path", attribute: "fill-opacity", detail: "must be a number in 0...1"), parser: parser)
+                    return
+                }
+                opacity = parsed
             } else {
                 opacity = 1
             }
-            let fillRule: CGPathFillRule = attributeDict["fill-rule"] == "evenodd" ? .evenOdd : .winding
-            rawPaths.append(RawPath(path: path, fill: fill, opacity: opacity, fillRule: fillRule))
+            rawPaths.append(RawPath(path: path, fill: fill, opacity: opacity))
 
         default:
-            break
+            fail(.unsupportedElement(elementName), parser: parser)
+            return
+        }
+
+        stack.append(elementName)
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard error == nil else { return }
+        if string.contains(where: { !$0.isWhitespace }) {
+            fail(.unexpectedText, parser: parser)
         }
     }
 
@@ -503,24 +680,23 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
         namespaceURI: String?,
         qualifiedName qName: String?
     ) {
-        guard !failed else { return }
+        guard error == nil else { return }
+        _ = stack.popLast()
         switch elementName {
         case "linearGradient":
-            guard case .linear(let id, let units, let start, let end, let stops) = currentGradient, !stops.isEmpty else {
-                failed = true
+            guard case .linear(let id, let start, let end, let stops) = currentGradient, !stops.isEmpty else {
+                fail(.invalidNesting("<linearGradient> must contain at least one <stop>"), parser: parser)
                 return
             }
-            gradients[id] = .linear(VectorDrawing.LinearGradient(units: units, start: start, end: end, stops: stops))
+            gradients[id] = .linear(VectorDrawing.LinearGradient(start: start, end: end, stops: stops))
             currentGradient = nil
 
         case "radialGradient":
-            guard case .radial(let id, let units, let center, let focal, let radius, let stops) = currentGradient, !stops.isEmpty else {
-                failed = true
+            guard case .radial(let id, let center, let radius, let stops) = currentGradient, !stops.isEmpty else {
+                fail(.invalidNesting("<radialGradient> must contain at least one <stop>"), parser: parser)
                 return
             }
-            gradients[id] = .radial(
-                VectorDrawing.RadialGradient(units: units, center: center, focal: focal, radius: radius, stops: stops)
-            )
+            gradients[id] = .radial(VectorDrawing.RadialGradient(center: center, radius: radius, stops: stops))
             currentGradient = nil
 
         default:
@@ -528,28 +704,31 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
         }
     }
 
-    func build() -> VectorDrawing? {
-        guard hasRootSVG, let viewBox, viewBox.width > 0, viewBox.height > 0, !rawPaths.isEmpty else { return nil }
+    func build() -> Result<VectorDrawing, VectorDrawing.ParseError> {
+        if let error { return .failure(error) }
+        guard hasRootSVG, let viewBox, viewBox.width > 0, viewBox.height > 0 else {
+            return .failure(.invalidNesting("missing root <svg>"))
+        }
+        guard !rawPaths.isEmpty else { return .failure(.missingPaths) }
+
         var elements: [VectorDrawing.Element] = []
         elements.reserveCapacity(rawPaths.count)
         for raw in rawPaths {
             let resolved: VectorDrawing.Fill
             if raw.fill.hasPrefix("url(#"), raw.fill.hasSuffix(")") {
                 let id = String(raw.fill.dropFirst(5).dropLast())
-                guard let gradient = gradients[id] else { return nil }
+                guard let gradient = gradients[id] else {
+                    return .failure(.unknownGradient(id))
+                }
                 resolved = gradient
             } else if let color = Self.parseHexColor(raw.fill) {
                 resolved = .solid(color)
             } else {
-                return nil
+                return .failure(.invalidAttribute(element: "path", attribute: "fill", detail: "must be #RGB, #RRGGBB, or url(#id)"))
             }
-            elements.append(VectorDrawing.Element(path: raw.path, fill: resolved, opacity: raw.opacity, fillRule: raw.fillRule))
+            elements.append(VectorDrawing.Element(path: raw.path, fill: resolved, opacity: raw.opacity))
         }
-        return VectorDrawing(viewBox: viewBox, elements: elements)
-    }
-
-    private static func parseUnits(_ value: String?) -> VectorDrawing.GradientUnits {
-        value == "userSpaceOnUse" ? .userSpaceOnUse : .objectBoundingBox
+        return .success(VectorDrawing(viewBox: viewBox, elements: elements))
     }
 
     private static func parseViewBox(_ text: String) -> CGRect? {
@@ -568,19 +747,9 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
         return CGFloat(value)
     }
 
-    private static func parseCoordinate(_ text: String?, default fallback: CGFloat) -> CGFloat? {
-        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return fallback }
-        if raw.hasSuffix("%") {
-            guard let pct = Double(raw.dropLast()), pct.isFinite else { return nil }
-            return CGFloat(pct / 100)
-        }
-        guard let value = Double(raw), value.isFinite else { return nil }
-        return CGFloat(value)
-    }
-
-    private static func parseFraction(_ text: String?) -> CGFloat? {
-        guard let value = parseCoordinate(text, default: 0) else { return nil }
-        return min(max(value, 0), 1)
+    private static func parseUnitNumber(_ text: String?) -> CGFloat? {
+        guard let value = parseNumber(text), value >= 0, value <= 1 else { return nil }
+        return value
     }
 
     private static func parseHexColor(_ text: String) -> VectorDrawing.Color? {
@@ -593,28 +762,22 @@ private final class SVGParserDelegate: NSObject, XMLParserDelegate {
             let r = CGFloat(((value >> 8) & 0xF) * 17) / 255
             let g = CGFloat(((value >> 4) & 0xF) * 17) / 255
             let b = CGFloat((value & 0xF) * 17) / 255
-            return VectorDrawing.Color(r: r, g: g, b: b, a: 1)
+            return VectorDrawing.Color(r: r, g: g, b: b)
         case 6:
             guard let value = UInt32(hex, radix: 16) else { return nil }
             let r = CGFloat((value >> 16) & 0xFF) / 255
             let g = CGFloat((value >> 8) & 0xFF) / 255
             let b = CGFloat(value & 0xFF) / 255
-            return VectorDrawing.Color(r: r, g: g, b: b, a: 1)
-        case 8:
-            guard let value = UInt32(hex, radix: 16) else { return nil }
-            let r = CGFloat((value >> 24) & 0xFF) / 255
-            let g = CGFloat((value >> 16) & 0xFF) / 255
-            let b = CGFloat((value >> 8) & 0xFF) / 255
-            let a = CGFloat(value & 0xFF) / 255
-            return VectorDrawing.Color(r: r, g: g, b: b, a: a)
+            return VectorDrawing.Color(r: r, g: g, b: b)
         default:
             return nil
         }
     }
 }
 
+/// Parses SVG path data using only the absolute `M`, `L`, `C`, and `Z` commands present in Nexo's artwork.
 private enum SVGPathParser {
-    static func parse(_ data: String) -> CGPath? {
+    static func parse(_ data: String) -> Result<CGPath, VectorDrawing.ParseError> {
         let bytes = Array(data.utf8)
         var index = 0
         let count = bytes.count
@@ -630,7 +793,7 @@ private enum SVGPathParser {
             }
         }
 
-        func isCommand(_ byte: UInt8) -> Bool {
+        func isLetter(_ byte: UInt8) -> Bool {
             (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
         }
 
@@ -652,17 +815,6 @@ private enum SVGPathParser {
                 }
             }
             guard hasDigits else { return nil }
-            if index < count, bytes[index] == 0x65 || bytes[index] == 0x45 {
-                let expStart = index
-                index += 1
-                if index < count, bytes[index] == 0x2B || bytes[index] == 0x2D { index += 1 }
-                var hasExpDigits = false
-                while index < count, bytes[index] >= 0x30, bytes[index] <= 0x39 {
-                    hasExpDigits = true
-                    index += 1
-                }
-                if !hasExpDigits { index = expStart }
-            }
             guard let text = String(bytes: bytes[start..<index], encoding: .utf8),
                   let value = Double(text), value.isFinite
             else { return nil }
@@ -677,123 +829,61 @@ private enum SVGPathParser {
         }
 
         let path = CGMutablePath()
-        var current = CGPoint.zero
-        var subpathStart = CGPoint.zero
-        var lastCubicControl: CGPoint?
-        var lastQuadControl: CGPoint?
         var command: UInt8 = 0
 
         skipSeparators()
         while index < count {
-            if isCommand(bytes[index]) {
+            if isLetter(bytes[index]) {
                 command = bytes[index]
                 index += 1
             } else if command == 0 {
-                return nil
+                return .failure(.invalidPathData("expected command before coordinates"))
             }
 
-            let isRelative = command >= 0x61
-            let upper = isRelative ? command - 32 : command
+            switch command {
+            case 0x4D: // M
+                guard let x = nextNumber(), let y = nextNumber() else {
+                    return .failure(.invalidPathData("M requires 2 coordinates"))
+                }
+                path.move(to: CGPoint(x: x, y: y))
+                // Subsequent coordinate pairs after M are implicit L.
+                command = 0x4C
 
-            switch upper {
-            case 0x4D: // M / m
-                guard let x = nextNumber(), let y = nextNumber() else { return nil }
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.move(to: target)
-                current = target
-                subpathStart = target
-                lastCubicControl = nil
-                lastQuadControl = nil
-                // Subsequent coordinate pairs after M/m are treated as implicit L/l.
-                command = isRelative ? 0x6C : 0x4C
+            case 0x4C: // L
+                guard let x = nextNumber(), let y = nextNumber() else {
+                    return .failure(.invalidPathData("L requires 2 coordinates"))
+                }
+                path.addLine(to: CGPoint(x: x, y: y))
 
-            case 0x4C: // L / l
-                guard let x = nextNumber(), let y = nextNumber() else { return nil }
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addLine(to: target)
-                current = target
-                lastCubicControl = nil
-                lastQuadControl = nil
-
-            case 0x48: // H / h
-                guard let x = nextNumber() else { return nil }
-                let target = CGPoint(x: isRelative ? current.x + x : x, y: current.y)
-                path.addLine(to: target)
-                current = target
-                lastCubicControl = nil
-                lastQuadControl = nil
-
-            case 0x56: // V / v
-                guard let y = nextNumber() else { return nil }
-                let target = CGPoint(x: current.x, y: isRelative ? current.y + y : y)
-                path.addLine(to: target)
-                current = target
-                lastCubicControl = nil
-                lastQuadControl = nil
-
-            case 0x43: // C / c
+            case 0x43: // C
                 guard let x1 = nextNumber(), let y1 = nextNumber(),
                       let x2 = nextNumber(), let y2 = nextNumber(),
                       let x = nextNumber(), let y = nextNumber()
-                else { return nil }
-                let c1 = isRelative ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
-                let c2 = isRelative ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addCurve(to: target, control1: c1, control2: c2)
-                current = target
-                lastCubicControl = c2
-                lastQuadControl = nil
+                else {
+                    return .failure(.invalidPathData("C requires 6 coordinates"))
+                }
+                path.addCurve(
+                    to: CGPoint(x: x, y: y),
+                    control1: CGPoint(x: x1, y: y1),
+                    control2: CGPoint(x: x2, y: y2)
+                )
 
-            case 0x53: // S / s
-                guard let x2 = nextNumber(), let y2 = nextNumber(),
-                      let x = nextNumber(), let y = nextNumber()
-                else { return nil }
-                let c1 = lastCubicControl.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
-                let c2 = isRelative ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addCurve(to: target, control1: c1, control2: c2)
-                current = target
-                lastCubicControl = c2
-                lastQuadControl = nil
-
-            case 0x51: // Q / q
-                guard let x1 = nextNumber(), let y1 = nextNumber(),
-                      let x = nextNumber(), let y = nextNumber()
-                else { return nil }
-                let c1 = isRelative ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addQuadCurve(to: target, control: c1)
-                current = target
-                lastQuadControl = c1
-                lastCubicControl = nil
-
-            case 0x54: // T / t
-                guard let x = nextNumber(), let y = nextNumber() else { return nil }
-                let c1 = lastQuadControl.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
-                let target = isRelative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-                path.addQuadCurve(to: target, control: c1)
-                current = target
-                lastQuadControl = c1
-                lastCubicControl = nil
-
-            case 0x5A: // Z / z
+            case 0x5A: // Z
                 path.closeSubpath()
-                current = subpathStart
-                lastCubicControl = nil
-                lastQuadControl = nil
                 command = 0
 
             default:
-                return nil
+                let name = String(UnicodeScalar(command))
+                return .failure(.unsupportedPathCommand(name))
             }
 
-            if upper != 0x5A, !hasMoreNumbers() {
+            if command != 0, !hasMoreNumbers() {
                 command = 0
             }
             skipSeparators()
         }
 
-        guard !path.isEmpty else { return nil }
-        return path.copy() ?? path
+        guard !path.isEmpty else { return .failure(.invalidPathData("empty path")) }
+        return .success(path.copy() ?? path)
     }
 }
