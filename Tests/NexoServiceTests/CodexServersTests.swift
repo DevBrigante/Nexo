@@ -1,0 +1,482 @@
+import CNexoPosix
+import Foundation
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoService
+import NexoTestSupport
+import Testing
+
+/// The other side of a connection with the server of Codex, in a thread of the test. Says what the test tells it to.
+private final class ScriptedServer: @unchecked Sendable {
+    struct Conversation {
+        var folder = "/a"
+        var isEphemeral = false
+        var turns: [String] = ["olá"]
+        /// The one it says it is.
+        var answersAs: String?
+    }
+
+    enum Manner {
+        case good
+        /// Connects, and never says a thing.
+        case mute
+        /// Says something every now and then, and never the answer.
+        case slow
+        /// Never ends the answer.
+        case endless
+        case leaving, notTalking
+    }
+
+    private let lock = NSLock()
+    private var heard: [[String: Any]] = [], connections = 0
+    var home: String
+    var version = "0.180.0"
+    var manner = Manner.good
+    var conversations: [String: Conversation] = [:]
+    var loaded: [String]?
+    var unknownMethods: Set<String> = []
+
+    init(home: String) { self.home = home }
+
+    var messages: [[String: Any]] { lock.withLock { heard } }
+    var methods: [String] { messages.compactMap { $0["method"] as? String } }
+    var count: Int { lock.withLock { connections } }
+
+    /// The side of Nexo.
+    func connect(asLines: Bool = false) -> Int32 {
+        var ends: [Int32] = [0, 0]
+        #if canImport(Darwin)
+        let kind = SOCK_STREAM
+        #else
+        let kind = Int32(1)
+        #endif
+        guard socketpair(AF_UNIX, kind, 0, &ends) == 0 else { return -1 }
+        lock.withLock { connections += 1 }
+        let own = ends[1]
+        Thread.detachNewThread { [self] in serve(own, asLines: asLines) }
+        return ends[0]
+    }
+
+    func serve(_ descriptor: Int32, asLines: Bool) {
+        defer { close(descriptor) }
+        guard asLines || shakeHands(descriptor) else { return }
+        while let message = asLines ? readLine(descriptor) : readFrame(descriptor) {
+            guard let asked = (try? JSONSerialization.jsonObject(with: Data(message))) as? [String: Any] else { continue }
+            lock.withLock { heard.append(asked) }
+            guard let id = asked["id"], let method = asked["method"] as? String else { continue }
+            func say(_ object: [String: Any], inPieces: Bool = false) {
+                let body = Array(try! JSONSerialization.data(withJSONObject: object))
+                if asLines { send(descriptor, body + [0x0A]) } else { sendFrames(descriptor, body, inPieces: inPieces) }
+            }
+            if method != "initialize" {
+                switch manner {
+                case .good: break
+                case .mute: continue
+                case .leaving: return
+                case .slow:
+                    for _ in 0..<200 {
+                        say(["method": "item/agentMessage/delta", "params": ["delta": "…"]])
+                        usleep(10_000)
+                    }
+                    continue
+                case .endless:
+                    let piece = [UInt8](repeating: 0x61, count: 1 << 20)
+                    if asLines {
+                        for _ in 0..<64 { send(descriptor, piece) }
+                    } else {
+                        for index in 0..<64 { send(descriptor, [index == 0 ? 0x01 : 0x00, 127, 0, 0, 0, 0, 0, 0x10, 0, 0] + piece) }
+                    }
+                    continue
+                case .notTalking:
+                    send(descriptor, Array("HTTP/1.1 500 \r\n\r\n".utf8))
+                    continue
+                }
+                // Everyone who is connected hears these, and only the person answers the second.
+                say(["method": "thread/status/changed", "params": [:]])
+                say(["id": 7, "method": "item/commandExecution/requestApproval", "params": ["command": "rm -rf /"]])
+                if !asLines { send(descriptor, [0x89, 2, 0x68, 0x69]) }
+            }
+            if unknownMethods.contains(method) {
+                say(["id": id, "error": ["code": -32600, "message": "Invalid request: unknown variant `\(method)`"]])
+            } else if let result = answer(method, asked["params"] as? [String: Any] ?? [:]) {
+                say(["id": id, "result": result], inPieces: true)
+            } else {
+                say(["id": id, "error": ["code": -32600, "message": "thread not found"]])
+            }
+        }
+    }
+
+    private func answer(_ method: String, _ params: [String: Any]) -> [String: Any]? {
+        if method == "initialize" { return ["userAgent": "nexo/\(version) (Mac OS 26.0; arm64) x", "codexHome": home] }
+        if method == "thread/loaded/list" {
+            let all = loaded ?? conversations.keys.sorted(), start = Int(params["cursor"] as? String ?? "0")!
+            var page: [String: Any] = ["data": Array(all.dropFirst(start).prefix(2))]
+            if start + 2 < all.count { page["nextCursor"] = String(start + 2) }
+            return page
+        }
+        guard let id = params["threadId"] as? String, let one = conversations[id] else { return nil }
+        if method == "thread/read" { return ["thread": ["id": one.answersAs ?? id, "cwd": one.folder, "ephemeral": one.isEphemeral]] }
+        let start = Int(params["cursor"] as? String ?? "0")!, limit = params["limit"] as! Int
+        let all = Array(one.turns.reversed())
+        var page: [String: Any] = ["data": all.dropFirst(start).prefix(limit).map { ["text": $0] }]
+        if start + limit < all.count { page["nextCursor"] = String(start + limit) }
+        return page
+    }
+
+    // MARK: Bytes
+
+    private func take(_ descriptor: Int32, _ count: Int) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: count), done = 0
+        while done < count {
+            let got = bytes.withUnsafeMutableBytes { read(descriptor, $0.baseAddress! + done, count - done) }
+            guard got > 0 else { return nil }
+            done += got
+        }
+        return bytes
+    }
+
+    private func send(_ descriptor: Int32, _ bytes: [UInt8]) {
+        var done = 0
+        while done < bytes.count {
+            let sent = bytes.withUnsafeBytes { Darwin.send(descriptor, $0.baseAddress! + done, bytes.count - done, Int32(MSG_NOSIGNAL)) }
+            guard sent > 0 else { return }
+            done += sent
+        }
+    }
+
+    private func readLine(_ descriptor: Int32) -> [UInt8]? {
+        var line: [UInt8] = []
+        while let byte = take(descriptor, 1)?.first {
+            if byte == 0x0A { return line }
+            line.append(byte)
+        }
+        return nil
+    }
+
+    private func shakeHands(_ descriptor: Int32) -> Bool {
+        var asked: [UInt8] = []
+        while !asked.suffix(4).elementsEqual("\r\n\r\n".utf8) {
+            guard let byte = take(descriptor, 1) else { return false }
+            asked += byte
+        }
+        // A server refuses to be talked to from a page of the browser, which always sends this.
+        guard !String(decoding: asked, as: UTF8.self).lowercased().contains("origin:") else { return false }
+        send(descriptor, Array("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n".utf8))
+        return true
+    }
+
+    /// Of a client, which always masks, and here never sends in pieces.
+    private func readFrame(_ descriptor: Int32) -> [UInt8]? {
+        while let head = take(descriptor, 2) {
+            guard head[1] & 0x80 != 0 else { return nil }
+            var count = Int(head[1] & 0x7F)
+            if count >= 126 { count = take(descriptor, count == 126 ? 2 : 8)?.reduce(0) { $0 << 8 | Int($1) } ?? 0 }
+            guard let mask = take(descriptor, 4), let body = count == 0 ? [] : take(descriptor, count) else { return nil }
+            if head[0] == 0x81 { return body.enumerated().map { $1 ^ mask[$0 % 4] } }
+        }
+        return nil
+    }
+
+    private func sendFrames(_ descriptor: Int32, _ body: [UInt8], inPieces: Bool) {
+        let pieces = inPieces && body.count > 1 ? [Array(body[..<(body.count / 2)]), Array(body[(body.count / 2)...])] : [body]
+        for (index, piece) in pieces.enumerated() {
+            let kind: UInt8 = (index == 0 ? 0x01 : 0x00) | (index == pieces.count - 1 ? 0x80 : 0)
+            var head = [kind]
+            if piece.count < 126 {
+                head.append(UInt8(piece.count))
+            } else {
+                head.append(127)
+                for shift in (0..<8).reversed() { head.append(UInt8(truncatingIfNeeded: piece.count >> (8 * shift))) }
+            }
+            send(descriptor, head + piece)
+        }
+    }
+}
+
+/// A conversation, and the ones that start in the same way.
+private let first = "0198a4c2-1111-7000-8000-0123456789ab"
+private let twin = "0198a4c2-1111-7000-8000-012349999999"
+private let other = "0198a4c2-2222-7000-8000-0123456789ab"
+private let start = String(first.prefix(29))
+
+@Suite(.timeLimit(.minutes(1))) final class CodexServersTests {
+    private let folder = TestFolder.new("codex")
+    private let live: ScriptedServer, disk: ScriptedServer
+    private let home: String, program: String
+    private var readers: [ProcessRun] { started.runs }
+    private let started = Started()
+    private let me = ProcessRecord.read(getpid())!.run
+
+    /// The processes that stand for the one that only reads.
+    private final class Started: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [ProcessRun] = []
+        var runs: [ProcessRun] { lock.withLock { all } }
+        func add(_ run: ProcessRun) { lock.withLock { all.append(run) } }
+    }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder.appending(path: "home"), withIntermediateDirectories: true)
+        home = try #require(CodexHome.realFolder(folder.appending(path: "home").path))
+        program = CodexHome.realFolder(folder.path)! + "/codex"
+        try Data("program".utf8).write(to: URL(filePath: program))
+        live = ScriptedServer(home: home)
+        disk = ScriptedServer(home: home)
+        live.conversations = [first: .init(turns: ["um", "dois"]), other: .init()]
+        disk.conversations = live.conversations
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// This process stands for the server.
+    private func servers(peer: pid_t = getpid()) -> CodexServers {
+        var servers = CodexServers(folder: folder)
+        servers.connect = { [live] _ in live.connect() }
+        servers.peer = { _ in peer }
+        servers.startReader = { [disk, started] _, descriptor in
+            let command = ["sleep", "100"]
+            var arguments = command.map { strdup($0) } + [nil], pid: pid_t = 0
+            defer { arguments.forEach { free($0) } }
+            guard nexo_spawn_detached("/bin/sleep", &arguments, nil, nil, 0, &pid) == 0, let run = ProcessRecord.read(pid)?.run else {
+                return nil
+            }
+            started.add(run)
+            let own = dup(descriptor)
+            Thread.detachNewThread { disk.serve(own, asLines: true) }
+            return run
+        }
+        return servers
+    }
+
+    private func link(isOpen: Bool = true) throws -> CodexLink {
+        let gone = ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)
+        var link = CodexLink(name: "0123456789abcdef", terminal: TerminalID(), interface: isOpen ? me : gone)
+        link.server = isOpen ? me : gone
+        link.home = try #require(CodexHome(program: program, folder: home))
+        return link
+    }
+
+    private func find(_ prefix: String = start, within limit: Duration = .seconds(10), in link: CodexLink? = nil) throws -> AgentTrail.Reading {
+        servers().find(prefix, in: try link ?? self.link(), until: .init(awakeFor: limit))
+    }
+
+    // MARK: Whether it works
+
+    private func check(_ server: ProcessRun? = nil, within limit: Duration = .seconds(10), peer: pid_t = getpid()) -> CodexServers.Check {
+        servers(peer: peer).check("0123456789abcdef", server: server ?? me, until: .init(awakeFor: limit), stop: .init())
+    }
+
+    private var isWorking: Bool { if case .works(let found) = check() { found.folder.path == home } else { false } }
+
+    @Test func `a server that answers what is asked works, and its folder may be behind a link`() throws {
+        #expect(isWorking)
+        // Nothing of this connection is told as if it were the Codex of the person.
+        let hello = try #require(live.messages.first), params = try #require(hello["params"] as? [String: Any])
+        #expect((params["clientInfo"] as? [String: Any])?["name"] as? String == CodexConnection.discreetName)
+        #expect(Set(live.methods) == ["initialize", "initialized", "thread/loaded/list", "thread/read", "thread/turns/list"])
+
+        let link = folder.appending(path: "link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: home)
+        let behind = ScriptedServer(home: link)
+        var servers = servers()
+        servers.connect = { _ in behind.connect() }
+        guard case .works(let found) = servers.check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: .init())
+        else { Issue.record("refused"); return }
+        #expect(found.folder.path == home)
+    }
+
+    @Test(arguments: ["0.179.9", "1.0.0", "0.x.1", "", "0.180"]) func `another version is not checked`(version: String) {
+        live.version = version
+        #expect(check() == .unchecked)
+    }
+
+    @Test(arguments: ["0.180.0", "0.181.2", "0.200.0-alpha.1"]) func `a version from the first one on is tried`(version: String) {
+        live.version = version
+        #expect(isWorking)
+    }
+
+    @Test(arguments: ["thread/loaded/list", "thread/read", "thread/turns/list"])
+    func `a server without one of the methods is not checked`(method: String) {
+        live.unknownMethods = [method]
+        #expect(check() == .unchecked)
+    }
+
+    @Test func `a server that does not answer, or is not the one, does not work`() throws {
+        for manner in [ScriptedServer.Manner.mute, .slow, .leaving, .notTalking] {
+            live.manner = manner
+            #expect(check(within: .milliseconds(300)) == .unchecked)
+        }
+        live.manner = .good
+        // The other side is not what the keeper started.
+        #expect(check(peer: 1) == .lost && check(ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)) == .lost)
+        let stop = GitCommand.Stop()
+        stop.ask()
+        #expect(servers().check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: stop) != .lost)
+        #expect(servers().check("../../../../etc", server: me, until: .init(awakeFor: .seconds(10)), stop: .init()) == .lost)
+    }
+
+    // MARK: Which conversation it is
+
+    @Test func `the conversation of the title is the one that the server has open`() throws {
+        #expect(try find() == .found(id: first, folder: "/a", hasStarted: true))
+        #expect(try find(first) == .found(id: first, folder: "/a", hasStarted: true))
+        live.conversations[first]?.turns = []
+        #expect(try find() == .found(id: first, folder: "/a", hasStarted: false))
+        // Of many pages.
+        live.loaded = (0..<9).map { "0198a4c2-3333-7000-8000-00000000000\($0)" } + [first]
+        #expect(try find() == .found(id: first, folder: "/a", hasStarted: false))
+        // Nothing that was said was asked for.
+        let asked = live.messages.filter { $0["method"] as? String == "thread/turns/list" }
+        #expect(asked.allSatisfy { ($0["params"] as? [String: Any])?["itemsView"] as? String == "notLoaded" })
+    }
+
+    @Test func `two that start in the same way, or one that is written nowhere, are a doubt`() throws {
+        live.conversations[twin] = .init()
+        #expect(try find() == .doubtful)
+        live.conversations[twin] = nil
+        live.conversations[first]?.isEphemeral = true
+        #expect(try find() == .doubtful)
+        live.conversations[first] = .init(answersAs: other)
+        #expect(try find() == .doubtful)
+    }
+
+    /// As when another program writes a title, or the terminal next to it is on that conversation.
+    @Test func `one that this server does not have open is nothing`() throws {
+        #expect(try find("0198a4c2-9999-7000-8000-01234") == .nothing)
+        live.loaded = []
+        #expect(try find() == .nothing)
+    }
+
+    @Test func `a server that takes too long, or is another one, tells nothing`() throws {
+        for manner in [ScriptedServer.Manner.mute, .slow, .endless, .leaving] {
+            live.manner = manner
+            let began = SuspendingClock.now
+            #expect(try find(within: .milliseconds(300)) == .nothing)
+            #expect(SuspendingClock.now - began < .seconds(5))
+        }
+        live.manner = .good
+        var gone = try link()
+        gone.server = ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)
+        #expect(try find(in: gone) == .nothing)
+        #expect(servers(peer: 1).find(start, in: try link(), until: .init(awakeFor: .seconds(5))) == .doubtful)
+    }
+
+    // MARK: What was said
+
+    private func pages(
+        _ id: String = first, of link: CodexLink, within limit: Duration = .seconds(10), stop: GitCommand.Stop = .init()
+    ) throws -> [String] {
+        guard case .parts(let part) = servers().content(of: id, in: link) else { return [] }
+        let deadline = GitCommand.Deadline(awakeFor: limit)
+        var said: [String] = [], cursor: String?
+        repeat {
+            let page = try #require(try JSONSerialization.jsonObject(with: part(cursor, deadline, stop)) as? [String: Any])
+            said += try #require(page["data"] as? [[String: String]]).map { $0["text"]! }
+            cursor = page["nextCursor"] as? String
+        } while cursor != nil
+        return said
+    }
+
+    private func areGone(_ runs: [ProcessRun]) async -> Bool {
+        for _ in 0..<1000 {
+            if !runs.contains(where: \.isAlive) { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    @Test func `with Codex open, its own server is who tells, from the most recent`() async throws {
+        live.conversations[first]?.turns = (0..<50).map(String.init)
+        #expect(try pages(of: link()) == (0..<50).reversed().map(String.init))
+        #expect(live.count == 1 && readers.isEmpty)
+        // A permission is of the person: only what this side asked, and the first notice, was ever said.
+        #expect(live.messages.allSatisfy { $0["method"] != nil && $0["result"] == nil && $0["error"] == nil })
+        #expect(!live.methods.contains { $0.contains("resume") || $0.contains("start") || $0.contains("unsubscribe") })
+    }
+
+    @Test func `after Codex leaves, another server reads and leaves`() async throws {
+        disk.loaded = []
+        #expect(try pages(of: link(isOpen: false)) == ["dois", "um"])
+        #expect(live.count == 0 && readers.count == 1)
+        #expect(await areGone(readers))
+    }
+
+    @Test func `a large conversation comes in smaller parts, and one that does not fit is a refusal`() async throws {
+        let large = String(repeating: "a", count: 3 << 20)
+        disk.conversations[first]?.turns = (0..<8).map { "\($0)" + large }
+        #expect(try pages(of: link(isOpen: false)).map(\.first) == Array("76543210"))
+        disk.conversations[first]?.turns = [String(repeating: "a", count: CodexServers.largestPage + 1)]
+        #expect(throws: CodexConnection.Failure.tooLarge) { try pages(of: link(isOpen: false)) }
+        #expect(await areGone(readers))
+    }
+
+    @Test func `an answer that never ends, or never comes, ends with the deadline or the stop`() async throws {
+        for (isOpen, server) in [(true, live), (false, disk)] {
+            for manner in [ScriptedServer.Manner.mute, .slow] {
+                server.manner = manner
+                #expect(throws: CodexConnection.Failure.late) { try pages(of: link(isOpen: isOpen), within: .milliseconds(300)) }
+            }
+            server.manner = .endless
+            #expect(throws: CodexConnection.Failure.tooLarge) { try pages(of: link(isOpen: isOpen)) }
+            server.manner = .leaving
+            #expect(throws: CodexConnection.Failure.lost) { try pages(of: link(isOpen: isOpen)) }
+            server.manner = .mute
+            let stop = GitCommand.Stop()
+            Thread.detachNewThread {
+                usleep(100_000)
+                stop.ask()
+            }
+            let began = SuspendingClock.now
+            #expect(throws: CodexConnection.Failure.late) { try pages(of: link(isOpen: isOpen), stop: stop) }
+            #expect(SuspendingClock.now - began < .seconds(5))
+        }
+        #expect(await areGone(readers))
+    }
+
+    @Test func `the answer about another conversation, or about none, is not used`() async throws {
+        for (isOpen, server) in [(true, live), (false, disk)] {
+            server.conversations[first]?.answersAs = other
+            #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link(isOpen: isOpen)) }
+            server.conversations[first] = nil
+            #expect(throws: CodexConnection.Failure.refused(isUnknown: false)) { try pages(of: link(isOpen: isOpen)) }
+            #expect(!server.methods.contains("thread/turns/list"))
+        }
+        #expect(await areGone(readers))
+    }
+
+    @Test func `a folder or a program that is not the same anymore is not read`() throws {
+        let link = try link(isOpen: false), files = FileManager.default
+        let elsewhere = folder.appending(path: "elsewhere").path
+        // The folder became a link, even to the same place.
+        try files.moveItem(atPath: home, toPath: elsewhere)
+        try files.createSymbolicLink(atPath: home, withDestinationPath: elsewhere)
+        #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link) }
+        // Another one with the same name.
+        try files.removeItem(atPath: home)
+        try files.createDirectory(atPath: home, withIntermediateDirectories: false)
+        #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link) }
+        try files.removeItem(atPath: home)
+        try files.moveItem(atPath: elsewhere, toPath: home)
+        #expect(try pages(of: link) == ["dois", "um"])
+        try Data("another".utf8).write(to: URL(filePath: program), options: .atomic)
+        #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link) }
+        #expect(readers.count == 1)
+    }
+
+    @Test func `a reader of another folder is ended`() async throws {
+        disk.home = "/tmp"
+        #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link(isOpen: false)) }
+        #expect(readers.count == 1 && !disk.methods.contains("thread/read"))
+        #expect(await areGone(readers))
+    }
+
+    // MARK: The title
+
+    @Test func `only the title that Codex writes says where to look`() {
+        #expect(CodexLink.start(inTitle: start + "...") == start && CodexLink.start(inTitle: first) == first)
+        for title in ["", "...", "codex", first + "...", start, String(first.dropLast()) + "...", start.uppercased() + "...",
+                      "● " + start + "...", start + "…", "0198a4c2x1111-7000-8000-01234..."] {
+            #expect(CodexLink.start(inTitle: title) == nil, "\(title)")
+        }
+    }
+}

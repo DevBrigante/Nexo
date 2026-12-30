@@ -37,6 +37,7 @@ import Foundation
 /// 27: `listKeeping` lists saved terminals without restoring their text or starting their shells. Live jobs keep running.
 /// 28: agents have a socket of their own, `handoffAsked` and `handoffSettled` tell of what one of them waits for,
 /// `answerHandoff` is what the person says to it, and `handoffRefused` tells of what could not even be asked.
+/// `nexo codex` links a Codex to its terminal through that same socket, and `codex` tells of one that is not linked.
 public let protocolVersion = 28
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
@@ -262,6 +263,8 @@ public enum Event: Codable, Equatable, Sendable {
     case handoffSettled(UUID)
     /// Nothing went to an agent, and nobody was asked. Goes to every window, and not again for each time the agent insists.
     case handoffRefused(HandoffRefusal)
+    /// Goes to every window that has the list.
+    case codex(CodexNotice)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

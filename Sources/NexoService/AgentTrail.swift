@@ -11,6 +11,8 @@ struct PastConversation: Equatable, Sendable {
     /// Something was said in it, and there has to be a file.
     let hasStarted: Bool
     let began: Date
+    /// Of Codex: how it was opened, which is how to read it.
+    var codex: CodexLink?
 }
 
 /// The agents that were in the foreground of one terminal, in order, and the conversation of each one. Only in memory, for as
@@ -28,6 +30,8 @@ struct AgentTrail: Sendable {
     static let limit = 32
     /// Whoever leaves before this and never had a conversation only ran a command, as `claude --version`.
     static let shortest = Duration.seconds(5)
+    /// Whoever is there for this long was opened to be used.
+    static let settling = Duration.seconds(2)
 
     private struct Entry: Sendable {
         let agent: Agent
@@ -67,6 +71,20 @@ struct AgentTrail: Sendable {
 
     mutating func heard(from run: ProcessRun) {
         if let i = entries.firstIndex(where: { $0.run == run }) { entries[i].isTalking = true }
+    }
+
+    /// The conversation that is known is not the one there anymore, and nobody knows yet which one is.
+    mutating func leftConversation(of run: ProcessRun, unless id: (String) -> Bool) {
+        guard let i = entries.firstIndex(where: { $0.run == run }), let known = entries[i].conversation, !id(known.id) else { return }
+        entries[i].isDoubtful = true
+    }
+
+    /// Whose work this one could go on with: the last other agent that did some here. `nil` for one that has just come, which may
+    /// be only a command.
+    func work(before run: ProcessRun) -> Agent? {
+        guard let i = entries.firstIndex(where: { $0.run == run }), entries[i].last - entries[i].first >= Self.settling else { return nil }
+        let agent = entries[i].agent
+        return entries[..<i].last { $0.agent != agent && ($0.conversation?.hasStarted ?? ($0.last - $0.first >= Self.shortest)) }?.agent
     }
 
     mutating func know(_ reading: Reading, of run: ProcessRun) {

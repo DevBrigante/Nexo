@@ -34,7 +34,7 @@ final class AgentDoor: Sendable {
     struct Sources: Sendable {
         /// Who is on the other side.
         var peer: @Sendable (Channel) -> ProcessToken?
-        var caller: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal>
+        var caller: @Sendable (pid_t, [AgentCaller.Shell], [LinkedCodex]) -> Result<AgentCaller, AgentCaller.Refusal>
         var conversations: @Sendable ([PastConversation]) -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
@@ -42,8 +42,12 @@ final class AgentDoor: Sendable {
         static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
             Sources(
                 peer: { $0.ownPeer },
-                caller: { pid, shells in
-                    do throws(AgentCaller.Refusal) { return .success(try AgentCaller.find(pid, among: shells)) } catch { return .failure(error) }
+                caller: { pid, shells, linked in
+                    do throws(AgentCaller.Refusal) {
+                        return .success(try AgentCaller.find(pid, among: shells, linked: linked))
+                    } catch {
+                        return .failure(error)
+                    }
                 },
                 conversations: { conversations in
                     do throws(AgentFailure) { return .success(try finder.sources(of: conversations)) } catch { return .failure(error) }
@@ -116,15 +120,18 @@ final class AgentDoor: Sendable {
         let first = Task { try? await channel.next() }
         guard let frame = await Self.wait(for: first, limits.firstFrame, closing: channel) else { return channel.close() }
 
-        let work = Task { await self.answer(frame, channel) }
+        let work = Task { () -> Frame? in
+            if AgentMessage.isOfCodex(frame) { return try? AgentMessage.encode(await CodexDoor(core, sources.peer).answer(frame, channel)) }
+            return try? AgentMessage.encode(await self.answer(frame, channel))
+        }
         // The other side left, or sent something else, which it has no reason to.
         let end = Task {
             _ = try? await channel.next()
             work.cancel()
         }
         let answer = await work.value
-        if !work.isCancelled, let frame = try? AgentMessage.encode(answer) {
-            channel.send(frame)
+        if !work.isCancelled, let answer {
+            channel.send(answer)
             // It looks at who answered before it leaves.
             _ = await Self.wait(for: end, limits.farewell, closing: channel)
         }
@@ -227,10 +234,10 @@ final class AgentDoor: Sendable {
     }
 
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {
-        let shells = await core.shells()
+        let shells = await core.shells(), linked = await core.linkedCodexes()
         let found: (ProcessToken, AgentCaller)? = await withCheckedContinuation { answer in
             looking.async { [sources] in
-                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells),
+                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells, linked),
                       // In between, the number was of the same process, with the same program.
                       sources.peer(channel) == peer else { return answer.resume(returning: nil) }
                 answer.resume(returning: (peer, caller))

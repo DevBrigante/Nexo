@@ -87,7 +87,7 @@ private final class House: Sendable {
         )
         let sources = AgentDoor.Sources(
             peer: { _ in facts.peer.withLock { $0 } },
-            caller: { _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
+            caller: { _, _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
             conversations: { conversations in
                 facts.duringSearch.withLock { $0 }?()
                 if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }

@@ -16,6 +16,7 @@ probes=$(cd "$(dirname "$0")/probes" && pwd)
 window="$app/Contents/MacOS/Nexo"
 service="$app/Contents/MacOS/nexo-service"
 helper="$app/Contents/MacOS/nexo-mcp"
+command="$app/Contents/MacOS/nexo-cli"
 
 # The path of a socket has at most 103 bytes, and the temporary folder may take most of them.
 temporary=${TMPDIR:-/tmp}
@@ -54,7 +55,7 @@ run() {
 }
 
 # 1. The signature.
-for program in "$window" "$service" "$helper"; do
+for program in "$window" "$service" "$helper" "$command"; do
     name=$(basename "$program")
     codesign --verify --strict "$program" 2>/dev/null || fail "$name: invalid signature"
     codesign -d --verbose=2 "$program" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
@@ -94,6 +95,8 @@ loads "$work/unprotected" --probe || fail "the test library does not load even w
 keeps_out nexo-service "$service" --probe
 keeps_out nexo-mcp "$helper" --probe
 [ "$code" = 64 ] || fail "nexo-mcp: takes an option"
+keeps_out nexo-cli "$command" --probe
+[ "$code" = 64 ] || fail "nexo-cli: takes an option"
 keeps_out Nexo "$window" --check-resources
 [ "$code" = 0 ] || fail "Nexo: does not start with DYLD_INSERT_LIBRARIES set (SIP: $sip)"
 if [ "$sip" = disabled ]; then

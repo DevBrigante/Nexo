@@ -59,13 +59,13 @@ all=() outsideWindow=() outsideEmulator=() outsideGit=() window=() interface=() 
 while IFS= read -r file; do
     all+=("$file")
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoUpdate/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoUpdate/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             outsideWindow+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoUpdate/*) outsideEmulator+=("$file") ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoUpdate/*) outsideEmulator+=("$file") ;;
     esac
     case "$file" in
         Sources/NexoService/GitCommand.swift | Sources/NexoUI/AgentCLIRunner.swift) ;;

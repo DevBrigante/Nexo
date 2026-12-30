@@ -3,8 +3,8 @@ import NexoProtocol
 import NexoTestSupport
 import Testing
 
-/// The scripts that assemble the app, with small programs in the place of `Nexo`, `nexo-service` and `nexo-mcp`: only the
-/// release build has the real ones without the options of the tests.
+/// The scripts that assemble the app, with small programs in the place of `Nexo`, `nexo-service`, `nexo-mcp` and `nexo-cli`: only
+/// the release build has the real ones without the options of the tests.
 @Suite(.serialized, .timeLimit(.minutes(3))) final class ProtectionTests {
     private static let repository = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -131,12 +131,13 @@ import Testing
     /// outside, as one with SIP off does, changes nothing. With nil, the library is the real one, and this Mac decides.
     private func build(
         window: String = ProtectionTests.window, service: String = ProtectionTests.service, helper: String = ProtectionTests.helper(),
-        accepting option: String = "", loading: Set<String>? = [], environment: [String: String] = [:], channels: [String] = ["production"]
+        command: String = ProtectionTests.service, accepting option: String = "", loading: Set<String>? = [], environment: [String: String] = [:], channels: [String] = ["production"]
     ) async throws -> (code: Int32, output: String) {
         if let loading { try replaceLibrary(loading: loading) }
         try await compile(window, "Nexo", accepting: "", carrying: loading != nil)
         try await compile(service, "nexo-service", accepting: option, carrying: loading != nil)
         try await compile(helper, "nexo-mcp", accepting: "", carrying: loading != nil)
+        try await compile(command, "nexo-cli", accepting: "", carrying: loading != nil)
         let path = "\(folder.path)/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         return try await run(
             "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path] + channels,
@@ -159,7 +160,7 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: dist.appending(path: "content").path))
         #expect(!built.output.contains(Self.noSocket))
 
-        let runtime = ["--options", "runtime"], programs = ["nexo-service", "nexo-mcp"].map { (path: "Contents/MacOS/\($0)", name: $0) }
+        let runtime = ["--options", "runtime"], programs = ["nexo-service", "nexo-mcp", "nexo-cli"].map { (path: "Contents/MacOS/\($0)", name: $0) }
         try await sign("", [])
         var result = try await check()
         #expect(result.code != 0 && result.output.contains("Nexo: signed without the hardened runtime"), "\(result.output)")
@@ -207,6 +208,12 @@ import Testing
         try expectPreviousApp()
     }
 
+    @Test func `a command of the terminals that takes an unknown option is not installed`() async throws {
+        let result = try await build(command: "int main(void) { return 0; }")
+        #expect(result.code != 0 && result.output.contains("nexo-cli: takes an option"), "\(result.output)")
+        try expectPreviousApp()
+    }
+
     private func expectPreviousApp() throws {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dist.path) == ["content"])
         #expect(try String(contentsOf: dist.appending(path: "content"), encoding: .utf8) == "previous")
@@ -218,7 +225,7 @@ import Testing
     private func installed(_ name: String) throws -> (info: [String: Any], programs: [Data]) {
         let contents = dist.deletingLastPathComponent().appending(path: "\(name).app/Contents")
         let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: contents.appending(path: "Info.plist")), format: nil)
-        let programs = try ["nexo-service", "nexo-mcp"].map { try Data(contentsOf: contents.appending(path: "MacOS/\($0)")) }
+        let programs = try ["nexo-service", "nexo-mcp", "nexo-cli"].map { try Data(contentsOf: contents.appending(path: "MacOS/\($0)")) }
         return (try #require(info as? [String: Any]), programs)
     }
 
@@ -482,7 +489,7 @@ import Testing
     private static let disabled = "System Integrity Protection status: disabled.\n"
     private static let notProved = "bloqueio de bibliotecas NÃO PROVADO nesta máquina"
 
-    @Test(arguments: ["nexo-service", "nexo-mcp", "Nexo"])
+    @Test(arguments: ["nexo-service", "nexo-mcp", "nexo-cli", "Nexo"])
     func `a library that loads with SIP enabled is a failure`(program: String) async throws {
         try replaceCsrutil(answer: Self.enabled)
         let result = try await build(loading: [program])
@@ -523,23 +530,23 @@ import Testing
 
     @Test func `with SIP disabled the library is said not to be proved, and never a pass`() async throws {
         try replaceCsrutil(answer: Self.disabled)
-        var result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp"])
+        var result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp", "nexo-cli"])
         #expect(result.code == 0, "\(result.output)")
         #expect(result.output.contains(Self.notProved) && !result.output.contains("protection: ok"), "\(result.output)")
 
         // The fourth part still runs.
         try "int main(void) { return 0; }".write(to: stranger, atomically: true, encoding: .utf8)
-        result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp"])
+        result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp", "nexo-cli"])
         #expect(result.code != 0 && result.output.contains("another program gets more"), "\(result.output)")
     }
 
     @Test func `with SIP disabled the signature and the options still count`() async throws {
         try replaceCsrutil(answer: Self.disabled)
-        var result = try await build(accepting: "--store", loading: ["Nexo", "nexo-service", "nexo-mcp"])
+        var result = try await build(accepting: "--store", loading: ["Nexo", "nexo-service", "nexo-mcp", "nexo-cli"])
         #expect(result.code != 0 && result.output.contains("nexo-service: takes --store"), "\(result.output)")
         try expectPreviousApp()
 
-        result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp"])
+        result = try await build(loading: ["Nexo", "nexo-service", "nexo-mcp", "nexo-cli"])
         #expect(result.code == 0, "\(result.output)")
         try await sign("", [])
         result = try await check()
