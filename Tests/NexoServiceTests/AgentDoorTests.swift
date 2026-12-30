@@ -1093,6 +1093,81 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(text.contains("PRIMEIRA"))
     }
 
+    /// As after the person links Nexo and Antigravity: only one that opens from then on runs the hook.
+    private func installHook(in home: URL) throws {
+        let config = home.appending(path: ".gemini/config"), plugin = AppChannel.current.pluginName, folder = config.appending(path: "plugins/\(plugin)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"\#(plugin)":{}}"#.utf8).write(to: folder.appending(path: "hooks.json"))
+        try Data(#"{"imports":[{"name":"\#(plugin)"}]}"#.utf8).write(to: config.appending(path: "import_manifest.json"))
+    }
+
+    @Test(arguments: [false, true])
+    func `an Antigravity that was open before Nexo was linked does not hold the work once the person goes back to it`(hasOther: Bool) async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try installHook(in: home)
+        var timing = ServiceCore.Timing()
+        timing.shortestAgent = .zero
+        let house = House(home: home, timing: timing)
+        let (client, inbox) = try await house.open()
+        // The same conversation of Claude Code, each time it is opened.
+        func askAgain(as run: ProcessRun) async throws {
+            try await house.bringToFront(.claudeCode, run, inbox)
+            house.recognize(run, .claudeCode)
+        }
+        func goBack(to id: String, _ pid: pid_t) async throws {
+            let run = startingNow(pid)
+            try await house.bringToFront(.antigravity, run, inbox)
+            house.recognize(run, .antigravity)
+            #expect(try await house.tell(id, by: startingNow(999_000)) == .noted)
+        }
+        try await house.bringToFront(.antigravity, startingNow(999_991), inbox)
+        try say("PRIMEIRA", 0, to: .antigravity, in: home)
+        if hasOther { try write("OUTRA", as: Self.two, in: home) }
+        try await askAgain(as: House.codex)
+        // Of two, the person would not know which one to go back to.
+        let first: AgentRefusal = hasOther ? .conversationUnknown : .conversationToResume
+        #expect(try await answerWithoutQuestion(house, inbox) == .refused(first, agent: .antigravity))
+        #expect(await waitUntil { await inbox.refusals.map(\.reason) == [hasOther ? .unknown : .toResume] })
+
+        try await goBack(to: Self.one, 999_992)
+        try say("SEGUNDA", 1, to: .antigravity, in: home)
+        try await askAgain(as: #require(ProcessRecord.read(getppid())).run)
+        if hasOther {
+            #expect(try await answerWithoutQuestion(house, inbox) == .refused(.conversationToResume, agent: .antigravity))
+            try await goBack(to: Self.two, 999_993)
+            try await askAgain(as: House.codex)
+        }
+        let text = try await read(house, client, inbox)
+        #expect(text.contains("PRIMEIRA") && text.contains("SEGUNDA") && text.contains("OUTRA") == hasOther)
+    }
+
+    @Test func `the person hears of the way back again each time Antigravity is opened, and not each time the agent asks`() async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try installHook(in: home)
+        var timing = ServiceCore.Timing()
+        timing.shortestAgent = .zero
+        let house = House(home: home, timing: timing)
+        let (client, inbox) = try await house.open()
+        func ask(_ expected: AgentRefusal) async throws {
+            try await house.bringToFront(.codex, House.codex, inbox)
+            house.recognize()
+            for _ in 0..<2 { #expect(try await answerWithoutQuestion(house, inbox) == .refused(expected, agent: .antigravity)) }
+        }
+        try await house.bringToFront(.antigravity, startingNow(999_991), inbox)
+        try say("PRIMEIRA", 0, to: .antigravity, in: home)
+        // Nobody could tell the conversation of this Codex once it left, and going back would not be enough.
+        try await ask(.conversationUnknown)
+        house.facts.codexes.withLock { $0[House.codex] = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true) }
+        try await ask(.conversationToResume)
+        try await house.bringToFront(.antigravity, startingNow(999_992), inbox)
+        try await ask(.conversationToResume)
+        // What the service said before this is here by now.
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.refusals.map(\.reason) == [.unknown, .toResume, .toResume])
+    }
+
     // MARK: The same conversation in another terminal
 
     /// One that starts now, as its hooks do.

@@ -51,7 +51,8 @@ final class HandoffFlow {
     private var clicked: Wanted?
     /// Waits for the canvas. Another one takes its place: what they say is nearly the same, and the newest is what matters.
     private var refusal: HandoffRefusal?
-    /// About a Codex that Nexo does not follow. `wasThere` once who asked for it was seen in the terminal.
+    /// About a Codex that Nexo does not follow, or an earlier agent to open again. `wasThere` once who asked for it was seen in the
+    /// terminal.
     private var codexNotices: [(notice: CanvasNotice, terminal: TerminalID, asker: Agent?, wasThere: Bool)] = []
 
     init(
@@ -80,7 +81,10 @@ final class HandoffFlow {
     }
 
     /// Another project may come to the screen, or none.
-    func projectWillChange() { expected = nil }
+    func projectWillChange() {
+        expected = nil
+        placeRefusals()
+    }
 
     // MARK: Questions
 
@@ -88,6 +92,10 @@ final class HandoffFlow {
         let open = connection.handoffs
         for item in postponed where !open.contains(item.question) { notices.dismiss(item.notice) }
         postponed.removeAll { !open.contains($0.question) }
+        // Sending works by now in the terminals of these.
+        for item in codexNotices where item.notice.isRefusal && open.contains(where: { $0.terminal == item.terminal }) {
+            dismiss(item.notice)
+        }
         if case .question(let id) = expected, !open.contains(where: { $0.id == id }) { expected = nil }
         if let shown, !open.contains(shown) {
             // Nobody waits for it anymore, and nothing the person says now would count.
@@ -106,6 +114,7 @@ final class HandoffFlow {
             notices.update(postponed[index].notice, to: notice)
             postponed[index].notice = notice
         }
+        placeRefusals()
         showNext()
         if shown == nil { tellRefusal() }
     }
@@ -192,6 +201,8 @@ final class HandoffFlow {
     /// It says "this terminal", so it is only for the project on the screen.
     private func refused(_ refusal: HandoffRefusal) {
         onRefused?(refusal)
+        let notice = CanvasNotice.handoffRefused(refusal)
+        if notice.action != nil { return show(notice, in: refusal.terminal, asker: refusal.to) }
         guard isOnScreen(refusal.terminal) else { return }
         self.refusal = refusal
         resume()
@@ -203,6 +214,23 @@ final class HandoffFlow {
         guard notices.temporary == nil, window.canTellAboutHandoff else { return }
         self.refusal = nil
         notices.notifyForAMoment(.handoffRefused(refusal))
+    }
+
+    /// Those that stay come back with their project.
+    private func placeRefusals() {
+        for item in codexNotices where item.notice.isRefusal {
+            if !isOnScreen(item.terminal) {
+                notices.dismiss(item.notice)
+            } else if !notices.has(item.notice) {
+                notices.notify(item.notice)
+            }
+        }
+    }
+
+    /// The person has read it.
+    func dismiss(_ notice: CanvasNotice) {
+        codexNotices.removeAll { $0.notice == notice }
+        notices.dismiss(notice)
     }
 
     // MARK: Codex
@@ -226,7 +254,7 @@ final class HandoffFlow {
             return
         }
         codexNotices.append((notice, terminal, asker, false))
-        notices.notify(notice)
+        if notice.isRefusal { placeRefusals() } else { notices.notify(notice) }
         terminalsChanged()
     }
 
@@ -259,8 +287,7 @@ final class HandoffFlow {
         }
         guard window?.canAskAboutHandoff(isExpected: true) == true else { return false }
         expected = nil
-        codexNotices.removeAll { $0.notice == notice }
-        notices.dismiss(notice)
+        dismiss(notice)
         switch notice {
         case .codexCanContinue(_, let agent): show(.start(from: agent))
         case .codexUnknown(_, let agent): show(.recognize(to: agent))
@@ -276,4 +303,8 @@ final class HandoffFlow {
             notices.notifyForAMoment(.commandCopied)
         }
     }
+}
+
+private extension CanvasNotice {
+    var isRefusal: Bool { if case .handoffRefused = self { true } else { false } }
 }

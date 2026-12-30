@@ -18,6 +18,8 @@ public enum AntigravitySession {
 
     /// To look at all of them takes a few calls to the system for each one.
     static let maxConversations = 5000
+    /// Of a file that Antigravity keeps for itself, in bytes.
+    private static let maxSettings = 1 << 20
     private static let logs = [".system_generated", "logs"], file = "transcript.jsonl"
 
     /// `nil` when there is none, and never when there may be one that cannot be read. The path that comes has no links.
@@ -47,6 +49,28 @@ public enum AntigravitySession {
             traces.append(Trace(id: name.lowercased(), born: Date(info.st_birthtimespec), changed: Date(info.st_mtimespec)))
         }
         return traces
+    }
+
+    /// Whether one that opens now runs the hook of this plugin, and so tells its conversation. False also when that cannot be seen.
+    public static func hasHook(of plugin: String, home: URL) -> Bool {
+        func object(_ name: String, in folder: OwnFolder) throws -> [String: Any]? {
+            guard try folder.status(of: name) != nil else { return nil }
+            let data = try folder.contents(of: name, limit: maxSettings)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SessionFailure.unknownFormat }
+            return object
+        }
+        do {
+            guard let config = try OwnFolder.settings(".gemini", in: home)?.folder("config"),
+                  let installed = try folder(["plugins", plugin], in: config), try object("hooks.json", in: installed)?[plugin] != nil,
+                  let imports = try object("import_manifest.json", in: config)?["imports"] as? [[String: Any]],
+                  imports.contains(where: { $0["name"] as? String == plugin }) else { return false }
+            // The person may have turned it off there.
+            let choices = try object("config.json", in: config), entry = (choices?["plugins"] as? [String: Any])?[plugin] as? [String: Any]
+            return (choices?["disabledPlugins"] as? [String])?.contains(plugin) != true
+                && entry?["enabled"] as? Bool != false && entry?["disabled"] as? Bool != true
+        } catch {
+            return false
+        }
     }
 
     /// `nil` when one of them is not there.

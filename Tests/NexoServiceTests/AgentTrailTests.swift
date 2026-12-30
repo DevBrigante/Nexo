@@ -339,7 +339,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         add(.antigravity, 2, at: 100, nil, to: &trail)
         // Neither a refusal nor a gap.
         #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
-        #expect(trail.silent(before: []) == [SilentSession(agent: .antigravity, run: run(2), began: day, ended: nil)])
+        #expect(trail.silent(before: []) == [SilentSession(agent: .antigravity, run: run(2), began: day, ended: nil, seen: day.addingTimeInterval(100), canGoBack: false)])
         #expect(trail.silent(before: [run(2)]).isEmpty)
         // The first look that finds it gone, and not one that only finds another in front.
         func see(_ number: Int?, at second: Int, isAlive: Bool, _ trail: inout AgentTrail) {
@@ -468,12 +468,47 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(trail.silent(before: []).isEmpty && refusal(trail) == nil)
         changed.settle(left, .silent([trace(5)]))
         #expect(changed.silent(before: []).map(\.traces) == [[trace(5)]])
-        // With the clock set back, its times tell nothing.
+        // With the clock set back, its times tell nothing, but for when it was seen.
         trail = AgentTrail()
         add(.antigravity, 2, at: 100, nil, to: &trail)
         trail.see(nil, at: day.addingTimeInterval(20), start + .seconds(161)) { _ in false }
         #expect(trail.leftAgents().map(\.gone) == [.distantFuture])
-        #expect(trail.silent(before: []).map(\.began) == [.distantPast])
+        #expect(trail.silent(before: []).map(\.began) == [.distantPast] && trail.silent(before: []).map(\.seen) == [day.addingTimeInterval(100)])
+    }
+
+    @Test func `what an Antigravity already has in its own conversation is no doubt to it`() throws {
+        func trace(_ number: Int, _ second: Double) -> AntigravitySession.Trace {
+            .init(id: id(number), born: day, changed: day.addingTimeInterval(second))
+        }
+        var trail = AgentTrail()
+        add(.antigravity, 2, at: 100, nil, to: &trail)
+        leave(&trail, at: 161)
+        trail.settle(try #require(trail.leftAgents().first), .silent([trace(1, 150), trace(2, 160)]))
+        let next = ProcessRun(pid: 3, seconds: run(3).seconds + 200, microseconds: 0)
+        func silent(_ agent: Agent, in number: Int, isDoubtful: Bool = false, before trail: AgentTrail) -> [SilentSession] {
+            var trail = trail
+            trail.note(SeenAgent(agent: agent, run: next), at: day.addingTimeInterval(200), start + .seconds(200))
+            trail.know(found(number), of: next)
+            if isDoubtful { trail.know(.doubtful, of: next) }
+            return trail.silent(before: [next])
+        }
+        #expect(silent(.antigravity, in: 1, before: trail).map(\.traces) == [[trace(2, 160)]])
+        // Going back to the other one would take it out of the one it is in.
+        #expect(silent(.antigravity, in: 1, before: trail).map(\.canGoBack) == [false])
+        #expect(silent(.antigravity, in: 1, isDoubtful: true, before: trail).map(\.traces?.count) == [2])
+        for agent in [Agent.codex, .claudeCode] {
+            #expect(silent(agent, in: 1, before: trail).map(\.traces?.count) == [2])
+            #expect(silent(agent, in: 1, before: trail).map(\.canGoBack) == [true])
+            #expect(silent(agent, in: 1, isDoubtful: true, before: trail).map(\.canGoBack) == [false])
+        }
+        trail = AgentTrail()
+        add(.antigravity, 2, at: 100, nil, to: &trail)
+        leave(&trail, at: 161)
+        trail.settle(try #require(trail.leftAgents().first), .silent([trace(1, 150)]))
+        #expect(silent(.antigravity, in: 1, before: trail).isEmpty)
+        // Something came to it after this one was there.
+        trail.settle(LeftAgent(run: run(2), conversation: nil, began: day, gone: day), .silent([trace(1, 201)]))
+        #expect(silent(.antigravity, in: 1, before: trail).map(\.traces) == [[trace(1, 201)]])
     }
 
     @Test func `a hook says which conversations are of its agent, for as long as that one was there`() {

@@ -25,7 +25,7 @@ extension AgentRefusalRecord {
     init(_ refusal: HandoffRefusal, at date: Date) {
         timeText = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "pt_BR")))
         reason = switch refusal.reason {
-        case .unknown: "a conversa não foi identificada"
+        case .unknown, .toResume: "a conversa não foi identificada"
         case .unreadable: "não deu para ler a conversa"
         case .notGathered: "não deu para reunir o trabalho"
         }

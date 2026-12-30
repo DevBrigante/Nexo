@@ -244,6 +244,7 @@ import Testing
             .replacementRefused, .changed(state), .handoffSettled(UUID()),
             .handoffRefused(HandoffRefusal(terminal: state.id, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)),
             .handoffRefused(HandoffRefusal(terminal: state.id, from: [], to: .antigravity, reason: .unreadable)),
+            .handoffRefused(HandoffRefusal(terminal: state.id, from: [.antigravity], to: .codex, reason: .toResume)),
             .handoffAsked(HandoffQuestion(
                 id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex, leftOutBeginning: true
             )),

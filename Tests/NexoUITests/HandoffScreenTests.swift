@@ -43,6 +43,7 @@ struct HandoffScreenTests {
     private let waiting = "O Codex pediu o trabalho do Claude Code."
     private let toClaude = "O Claude Code pediu o trabalho do Codex."
     private let unknown = "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
+    private let wayBack = "Nada foi enviado. Reabra o Antigravity aqui, retome a conversa e peça de novo."
 
     private func start() async -> Scene {
         let service = TestService(), agents = agents
@@ -59,6 +60,10 @@ struct HandoffScreenTests {
         head: HandoffHead? = .branch("feat/filtros")
     ) -> HandoffQuestion {
         HandoffQuestion(id: UUID(), terminal: terminal, from: from, to: to, head: head, leftOutBeginning: isLong)
+    }
+
+    private func toResume(_ terminal: TerminalID) -> HandoffRefusal {
+        HandoffRefusal(terminal: terminal, from: [.antigravity], to: .codex, reason: .toResume)
     }
 
     /// Comes back when the window knows of it.
@@ -211,6 +216,7 @@ struct HandoffScreenTests {
             (refusal(.unknown), unknown, nil, 465.7, tokens.warning),
             (refusal(.unreadable), "Não deu para ler a conversa do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
             (refusal(.notGathered), "Não deu para reunir o trabalho do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
+            (.handoffRefused(toResume(terminal)), wayBack, "Entendi", nil, tokens.warning),
             (.codexCanContinue(terminal, from: .claudeCode), "O Codex pode continuar o trabalho do Claude Code.", "Ver como…", 534.4, tokens.text),
             (.codexUnknown(terminal, to: .claudeCode), "A conversa do Codex não foi reconhecida. Nada foi enviado.", "Ver como…", 602.8, tokens.warning),
             (.codexUnchecked(terminal, to: .claudeCode), "Esta versão do Codex ainda não foi conferida. Nada foi enviado.", nil, nil, tokens.warning),
@@ -791,6 +797,65 @@ struct HandoffScreenTests {
         scene.esc()
         _ = try await scene.notice("Não deu para ler a conversa do Claude Code. Nada foi enviado.")
         #expect(!scene.announcements.contains(unknown))
+    }
+
+    @Test func `the way back to a conversation stays until the person has read it, and VoiceOver reads all of it`() async throws {
+        let scene = await start(), clock = ManualClock()
+        defer { scene.controller.shutDown() }
+        scene.controller.environment.noticeClock = clock
+        let frameView = try await scene.open(), whole = "Não deu para saber qual conversa do Antigravity é deste terminal. " + wayBack
+        try await agents.tell(.handoffRefused(toResume(frameView.id)))
+        let notice = try await scene.notice(wayBack)
+        #expect(notice.toolTip == whole && notice.text.accessibilityValue() as? String == whole)
+        #expect(scene.announced.filter { $0.text == whole }.map(\.priority) == [.medium] && !scene.announcements.contains(wayBack))
+        #expect(clock.waits.isEmpty && frameView.isFocused)
+        scene.click(try #require(notice.button))
+        #expect(scene.canvas.notice == nil && scene.canvas.dialog == nil)
+        // Only another refusal brings it back.
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.notice == nil)
+        try await agents.tell(.handoffRefused(toResume(frameView.id)))
+        _ = try await scene.notice(wayBack)
+    }
+
+    enum Leaving: CaseIterable { case asker, terminal, question }
+
+    @Test(arguments: Leaving.allCases)
+    func `the way back leaves with who asked, with the terminal, or once sending works`(how: Leaving) async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        var state = frameView.state
+        state.agent = .codex
+        try await agents.tell(.changed(state))
+        try #require(await waitUntil { scene.controller.connection.terminals.first?.agent == .codex })
+        try await agents.tell(.handoffRefused(toResume(frameView.id)))
+        _ = try await scene.notice(wayBack)
+        switch how {
+        case .asker:
+            state.agent = nil
+            try await agents.tell(.changed(state))
+        case .terminal: try await agents.tell(.ended(frameView.id))
+        case .question:
+            try await ask(question(frameView.id, from: [.antigravity]), scene)
+            _ = try await scene.dialog(title)
+        }
+        #expect(await waitUntil { scene.canvas.notice == nil })
+    }
+
+    /// It says "here".
+    @Test func `the way back is only seen in the project of its terminal`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        await scene.controller.enter(other.id)
+        try await agents.tell(.handoffRefused(toResume(frameView.id)))
+        try #require(await waitUntil { scene.controller.connection.handoffRefusals[.codex] != nil })
+        #expect(scene.canvas.notice == nil)
+        await scene.controller.enter(Scene.project)
+        _ = try await scene.notice(wayBack)
+        await scene.controller.enter(other.id)
+        #expect(scene.canvas.notice == nil)
     }
 
     // MARK: Codex

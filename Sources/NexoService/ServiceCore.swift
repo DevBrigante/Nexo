@@ -1333,6 +1333,7 @@ public actor ServiceCore {
         if !left.isEmpty { Task { await look(at: left, of: terminal) } }
         guard terminal.process != nil, let seen = terminal.agentInFront else { return }
         let id = terminal.state.id
+        tellAgain(with: seen, in: terminal)
         terminal.trail.note(seen, at: now(), .now)
         // The text was for the agent that was there before.
         endHandoffs(as: .unavailable) { $0.terminal == id && $0.run != seen.run }
@@ -1343,6 +1344,11 @@ public actor ServiceCore {
             await findConversation(of: seen, in: terminal)
             terminal.isFindingConversation = false
         }
+    }
+
+    /// With Antigravity opened again the person did what they were told to, and hears again of what is still missing.
+    private func tellAgain(with seen: SeenAgent, in terminal: LiveTerminal) {
+        if seen.agent == .antigravity, !terminal.trail.has(seen.run) { desk.tellAgain(terminal.state.id) }
     }
 
     private func findConversation(of seen: SeenAgent, in terminal: LiveTerminal) async {
@@ -1387,10 +1393,11 @@ public actor ServiceCore {
               terminal.process?.pid == caller.shell.pid else { throw AgentFailure(.unrecognized) }
         let id = conversation.uuidString.lowercased()
         let isListening = desk.admitNotice(caller.terminal, at: .now)
+        let seen = SeenAgent(agent: caller.agent, run: caller.run)
+        tellAgain(with: seen, in: terminal)
         // The hook is who asked. Between it and the agent there may be a shell of its own.
         terminal.trail.hear(
-            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run, isListening: isListening,
-            from: SeenAgent(agent: caller.agent, run: caller.run), at: now(), .now
+            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run, isListening: isListening, from: seen, at: now(), .now
         )
         guard isListening else { throw AgentFailure(.tooMany) }
         compareUse(of: caller.run, in: terminal)

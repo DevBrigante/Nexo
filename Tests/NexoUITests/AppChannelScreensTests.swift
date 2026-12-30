@@ -117,6 +117,10 @@ final class FrontWindow: NSWindow {
 
     // MARK: The program
 
+    @Test func `the service looks for the plugin by the name that it is installed with`() {
+        for channel in AppChannel.allCases { #expect(channel.pluginName == channel.agentIdentity.pluginName) }
+    }
+
     private func answers(_ program: URL, to channel: AppChannel) async throws -> Bool {
         let nexo = try ChildProcess(program, ["--check-channel", channel.rawValue])
         try #require(await waitUntil { nexo.exitCode() != nil })

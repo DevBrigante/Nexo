@@ -16,7 +16,7 @@ struct ConversationSource: Sendable {
     let agent: Agent
     let id: String
     let content: Content
-    let began: Date
+    var began: Date
     /// A turn ended in it, and then nothing to read is a failure.
     var hasSpeech = false
 }

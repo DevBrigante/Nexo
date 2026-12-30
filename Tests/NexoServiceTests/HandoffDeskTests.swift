@@ -136,8 +136,13 @@ import Testing
         let notGathered = HandoffRefusal(terminal: terminal, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)
         #expect(told(AgentFailure(.filesUnreadable), asker(4)) == notGathered && told(AgentFailure(.notGathered), asker(4)) == nil)
         #expect(told(AgentFailure(.notGathered), asker(5)) == nil)
+        let toResume = HandoffRefusal(terminal: terminal, from: [.antigravity], to: .codex, reason: .toResume)
+        let back = AgentFailure(.conversationToResume, agent: .antigravity)
+        #expect(told(back, asker(4)) == toResume && told(back, asker(4)) == nil)
         // The rest is between Nexo and the agent, or the person already knows.
-        let known: [AgentRefusal] = [.conversationUnknown, .conversationUnreadable, .filesUnreadable, .notGathered]
+        let known: [AgentRefusal] = [
+            .conversationUnknown, .conversationToResume, .conversationUnreadable, .filesUnreadable, .notGathered,
+        ]
         for reason in AgentRefusal.allCases where !known.contains(reason) {
             #expect(told(AgentFailure(reason, agent: .claudeCode), asker(3)) == nil)
         }

@@ -29,6 +29,15 @@ public enum AppChannel: String, CaseIterable, Sendable {
         }
     }
 
+    /// Of what it installs in each agent.
+    public var pluginName: String {
+        switch self {
+        case .production: "nexo"
+        case .staging: "nexo-staging"
+        case .debug: "nexo-debug"
+        }
+    }
+
     /// In Application Support.
     var folderName: String {
         switch self {

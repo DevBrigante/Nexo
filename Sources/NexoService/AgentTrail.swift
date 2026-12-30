@@ -39,9 +39,15 @@ struct ConversationClaim: Equatable, Sendable {
 struct SilentSession: Equatable, Sendable {
     let agent: Agent
     let run: ProcessRun
+    /// The earliest that something of it may be, which is no time at all when the clock was set back.
     let began: Date
     /// The first look that found it gone. `nil` while it is there.
     let ended: Date?
+    /// When it was first seen here.
+    let seen: Date
+    /// Whether it is enough that the person goes back to the conversation and then to who asks. By then who asks now is one of the
+    /// earlier ones, and its own conversation has to be known. An Antigravity would only leave the one it is in.
+    var canGoBack = true
     /// The conversations that changed meanwhile and nobody explained, when that was already looked at.
     var traces: [AntigravitySession.Trace]?
     var claims: [ConversationClaim] = []
@@ -221,6 +227,8 @@ struct AgentTrail: Sendable {
         }
     }
 
+    func has(_ run: ProcessRun) -> Bool { entries.contains { $0.run == run } }
+
     mutating func heard(from run: ProcessRun) {
         if let i = entries.firstIndex(where: { $0.run == run }) { entries[i].isTalking = true }
     }
@@ -331,14 +339,20 @@ struct AgentTrail: Sendable {
     }
 
     /// The ones that nobody can tell apart from an Antigravity whose hook did not run. One that was seen to have had nothing is not
-    /// a doubt anymore, whatever changes later.
+    /// a doubt anymore, whatever changes later. Nor is what was in the conversation of who asks when that one got there.
     func silent(before chain: [ProcessRun], shortest: Duration = shortest) -> [SilentSession] {
-        entries.filter { !chain.contains($0.run) && isSilent($0, shortest) }.compactMap { entry in
+        let asking = entries.last { chain.contains($0.run) }, known = asking.flatMap { $0.isDoubtful ? nil : $0.conversation?.id }
+        let isAntigravity = asking?.agent == .antigravity
+        return entries.filter { !chain.contains($0.run) && isSilent($0, shortest) }.compactMap { entry in
             var traces: [AntigravitySession.Trace]?
             if case .silent(let seen) = entry.ending { traces = seen }
+            if isAntigravity, let asking { traces?.removeAll { $0.id == known && $0.changed <= asking.since } }
             guard traces?.isEmpty != true else { return nil }
             let (began, ended) = time(of: entry)
-            return SilentSession(agent: entry.agent, run: entry.run, began: began, ended: ended, traces: traces)
+            return SilentSession(
+                agent: entry.agent, run: entry.run, began: began, ended: ended, seen: entry.began,
+                canGoBack: known != nil && !isAntigravity, traces: traces
+            )
         }
     }
 

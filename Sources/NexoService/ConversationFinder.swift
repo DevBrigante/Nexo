@@ -17,6 +17,8 @@ struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
     var codex: CodexServers?
+    /// Of this app, in Antigravity.
+    var plugin = AppChannel.current.pluginName
 
     static func ofAccount(codex: CodexServers? = nil) -> ConversationFinder {
         ConversationFinder(
@@ -76,12 +78,14 @@ struct ConversationFinder: Sendable {
     }
 
     /// Where these are now, in the same order, and up to where each one goes. One where nothing was said has no file, and is left
-    /// out. Throws when one of the `silent` may have had a conversation. Blocks its thread until the end, or until `isOver`.
+    /// out. Throws when one of the `silent` may have had a conversation that is not one of these. Blocks its thread until the end, or
+    /// until `isOver`.
     func sources(
         of conversations: [PastConversation], silent: [SilentSession] = [], isOver: () -> Bool = { false }
     ) throws(AgentFailure) -> [ConversationSource] {
         do throws(AgentFailure) {
-            try check(silent, isOver)
+            // Before the ends of the files: whatever comes in between is then in them.
+            let doubts = try doubts(about: silent, isOver)
             var sources: [ConversationSource] = []
             for conversation in conversations {
                 if conversation.agent == .codex, let codex, let link = conversation.codex {
@@ -99,6 +103,7 @@ struct ConversationFinder: Sendable {
                     hasSpeech: conversation.hasStarted && conversation.agent == .antigravity
                 ))
             }
+            try settle(doubts, with: &sources)
             return sources
         } catch {
             throw isOver() ? AgentFailure(.notGathered) : error
@@ -127,9 +132,11 @@ struct ConversationFinder: Sendable {
         return file.upTo(end)
     }
 
+    private typealias Doubt = (session: SilentSession, traces: [AntigravitySession.Trace])
+
     /// With no conversation that changed meanwhile, these had none. The times say only that, and never which one it was.
-    private func check(_ silent: [SilentSession], _ isOver: () -> Bool) throws(AgentFailure) {
-        var all: [AntigravitySession.Trace]?
+    private func doubts(about silent: [SilentSession], _ isOver: () -> Bool) throws(AgentFailure) -> [Doubt] {
+        var all: [AntigravitySession.Trace]?, doubts: [Doubt] = []
         for session in silent {
             let unknown = AgentFailure(.conversationUnknown, agent: session.agent)
             if session.traces == nil, all == nil {
@@ -138,8 +145,29 @@ struct ConversationFinder: Sendable {
             // One that is still there, out of sight, is not over.
             let end = session.run.isAlive ? .distantFuture : session.ended ?? .distantFuture
             let traces = session.traces ?? all?.filter { $0.mayBelong(from: session.began, to: end) } ?? []
-            guard traces.allSatisfy({ trace in session.claims.contains { $0.explains(trace) } }) else { throw unknown }
+            doubts.append((session, traces.filter { trace in !session.claims.contains { $0.explains(trace) } }))
         }
+        return doubts
+    }
+
+    /// Whichever of those conversations was its own, nothing is missing when all of them go, with all that they had by then.
+    private func settle(_ doubts: [Doubt], with sources: inout [ConversationSource]) throws(AgentFailure) {
+        var missing: Set<String> = [], canGoBack = true
+        for (session, traces) in doubts {
+            for trace in traces {
+                if let i = sources.firstIndex(where: { $0.has(trace) }) {
+                    // The work in it may have begun there.
+                    sources[i].began = min(sources[i].began, session.seen)
+                } else {
+                    missing.insert(trace.id)
+                    canGoBack = canGoBack && session.canGoBack
+                }
+            }
+        }
+        guard !missing.isEmpty else { return }
+        // Of two, going back to one would not be enough. Without the hook, neither would going back.
+        let isEnough = canGoBack && missing.count == 1 && AntigravitySession.hasHook(of: plugin, home: home)
+        throw AgentFailure(isEnough ? .conversationToResume : .conversationUnknown, agent: .antigravity)
     }
 
     /// `nil` when there is none.
@@ -156,5 +184,12 @@ struct ConversationFinder: Sendable {
             throw AgentFailure(.conversationUnreadable, agent: conversation.agent)
         }
         throw AgentFailure(.conversationUnknown, agent: conversation.agent)
+    }
+}
+
+private extension ConversationSource {
+    func has(_ trace: AntigravitySession.Trace) -> Bool {
+        guard agent == .antigravity, id == trace.id, case .file(let file) = content, let end = file.end else { return false }
+        return end.changed >= trace.changed
     }
 }

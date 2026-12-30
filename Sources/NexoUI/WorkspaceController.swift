@@ -1758,6 +1758,7 @@ final class WorkspaceController {
             notices.dismiss(notice)
             active.comparer.open(request)
         case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
+        case .handoffRefused: handoffs.dismiss(notice)
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         default: notices.dismiss(notice)
         }

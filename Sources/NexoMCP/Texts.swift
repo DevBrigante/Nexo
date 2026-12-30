@@ -38,6 +38,9 @@ enum Texts {
         case .noAnswer: "A pessoa ainda não respondeu. A pergunta continua na janela do Nexo. Se ela permitir, peça de novo."
         case .denied: "A pessoa não permitiu o envio. Nada foi enviado. Não peça de novo sem ela querer."
         case .conversationUnknown: "O Nexo não conseguiu descobrir qual foi a conversa \(earlier) neste terminal. Nada foi enviado."
+        case .conversationToResume:
+            "Não deu para saber qual conversa \(earlier) é deste terminal. Nada foi enviado. Reabra o "
+                + "\(agent?.displayName ?? "agente") aqui, retome a conversa e peça de novo."
         case .conversationUnreadable: "O Nexo não conseguiu ler a conversa \(earlier) por inteiro. Nada foi enviado."
         case .filesUnreadable: "O Nexo não conseguiu listar os arquivos alterados. Nada foi enviado."
         case .notGathered: "O Nexo não conseguiu reunir a tempo o trabalho anterior. Nada foi enviado."

@@ -26,9 +26,16 @@ extension HandoffRefusal {
         let owners = from.isEmpty ? "" : " " + Agent.list(from, "do")
         return switch reason {
         case .unknown: "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
+        case .toResume: "Nada foi enviado. Reabra \(Agent.list(from, "o")) aqui, retome a conversa e peça de novo."
         case .unreadable: "Não deu para ler a conversa\(owners). Nada foi enviado."
         case .notGathered: "Não deu para reunir o trabalho\(owners). Nada foi enviado."
         }
+    }
+
+    /// Also with what does not fit in the notice.
+    var wholeText: String {
+        guard reason == .toResume else { return text }
+        return "Não deu para saber qual conversa \(Agent.list(from, "do")) é deste terminal. " + text
     }
 }
 

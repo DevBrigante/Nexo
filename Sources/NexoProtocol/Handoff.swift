@@ -39,6 +39,8 @@ public struct HandoffRefusal: Codable, Hashable, Sendable {
     public enum Reason: String, Codable, CaseIterable, Sendable {
         /// Nobody can tell which conversation was of this terminal.
         case unknown
+        /// The same, until the person opens the earlier agent here again and goes back to that conversation.
+        case toResume
         case unreadable
         /// Something else that goes in the text could not be read, or the text was not ready in time.
         case notGathered
@@ -87,6 +89,8 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     case denied
     /// Nobody can tell which conversation of an earlier agent was of this terminal.
     case conversationUnknown
+    /// The same, until the person opens that agent here again and goes back to the conversation.
+    case conversationToResume
     case conversationUnreadable
     /// Git did not tell where the folder is, or which files changed.
     case filesUnreadable

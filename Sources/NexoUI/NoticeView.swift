@@ -151,6 +151,9 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
+    /// For VoiceOver, and in the help tag.
+    var wholeText: String { if case .handoffRefused(let refusal) = self { refusal.wholeText } else { text } }
+
     /// How something that takes a while ended, and not what the person has just done.
     var isResult: Bool {
         switch self {
@@ -201,7 +204,9 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
-        case .reconnecting, .textNotSaved, .removing, .handoffRefused, .codexUnchecked, .commandCopied: nil
+        case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied: nil
+        // This one says what to do, and stays until the person has read it.
+        case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
         case .codexCanContinue, .codexUnknown: "Ver como…"
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
@@ -365,9 +370,9 @@ final class NoticeBoard {
 
     private func announce(_ notice: CanvasNotice) {
         if notice.tone == .error {
-            environment().announceError(notice.text)
+            environment().announceError(notice.wholeText)
         } else {
-            environment().announce(notice.text)
+            environment().announce(notice.wholeText)
         }
     }
 
@@ -479,9 +484,10 @@ final class NoticeView: NSView {
         self.notice = notice
         tokens = .of(theme)
         text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
-        text.accessibleText = notice.text
+        text.accessibleText = notice.wholeText
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
+        if notice.wholeText != notice.text { toolTip = notice.wholeText }
         applyShadow(tokens, Metrics.Notice.shadow)
         addSubview(text)
         if let button {

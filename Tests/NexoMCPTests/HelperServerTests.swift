@@ -94,6 +94,10 @@ private extension HelperServer {
         }
         #expect(texts.count == AgentRefusal.allCases.count)
         #expect(texts.contains { $0.contains("Claude Code") })
+        #expect(try await result(.success(.refused(.conversationToResume, agent: .antigravity))).texts == [
+            "Não deu para saber qual conversa do Antigravity é deste terminal. Nada foi enviado. "
+                + "Reabra o Antigravity aqui, retome a conversa e peça de novo.",
+        ])
         for failure in [AgentDoorClient.Failure.notRunning, .notConfirmed, .late, .lost] {
             #expect(try await result(.failure(failure)).isError)
         }
