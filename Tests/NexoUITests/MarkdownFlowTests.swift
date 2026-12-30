@@ -37,6 +37,14 @@ struct MarkdownFlowTests {
         try #require(await waitUntil { desk.modal == nil })
         #expect(desk.files.count == 1 && desk.notice == "filters.md já está no canvas.")
 
+        // And with two names on the disk it is still one.
+        let twin = desk.url("twin.md").path
+        try FileManager.default.linkItem(atPath: desk.url("filters.md").path, toPath: twin)
+        desk.choose(twin)
+        try await desk.list().confirmButton.onClick?()
+        try #require(await waitUntil { desk.modal == nil })
+        #expect(desk.files.count == 1)
+
         let after = try FileManager.default.attributesOfItem(atPath: desk.url("filters.md").path)
         #expect(before[.modificationDate] as? Date == after[.modificationDate] as? Date)
         #expect(before[.systemFileNumber] as? Int == after[.systemFileNumber] as? Int)
@@ -218,6 +226,19 @@ struct MarkdownFlowTests {
         try #require(await waitUntil { desk.text("b.md") == "a text" })
     }
 
+    @Test func `a file that is already on the canvas does not take the place of one that went away`() async throws {
+        let desk = try await FileDesk(["a.md": "text", "b.md": "text"]), file = try await desk.open("a.md")
+        _ = try await desk.open("b.md")
+        try FileManager.default.removeItem(at: desk.url("a.md"))
+        desk.look()
+        try #require(await waitUntil { file.state.note.trouble == .missing })
+        try desk.pick(.review, in: file)
+        desk.choose(desk.url("b.md").path)
+        try desk.answer("Localizar arquivo…")
+        try #require(await waitUntil { desk.notice == "b.md já está no canvas." })
+        #expect(desk.place(file.elementID) == FileReference("a.md") && file.state.note.trouble == .missing)
+    }
+
     @Test func `another file in its place is only taken after the person sees both`() async throws {
         let desk = try await FileDesk(["a.md": "text", "c.md": "other"]), file = try await desk.open("a.md")
         try FileManager.default.removeItem(at: desk.url("a.md"))
@@ -336,6 +357,11 @@ struct MarkdownFlowTests {
         #expect(file.text.string == "my text")
         try #require(await waitUntil { desk.question == "O Nexo fechou inesperadamente" })
         #expect(desk.text("a.md") == "text")
+        // Later is fine, and until then the canvas tells of it.
+        try desk.answer("Voltar")
+        #expect(desk.notice == "Há um rascunho de a.md que não foi salvo.")
+        try desk.actOnNotice()
+        #expect(desk.question == "O Nexo fechou inesperadamente")
         try desk.answer("Revisar rascunho")
         let card = try #require(desk.modal as? MarkdownCompareView)
         #expect(card.mine.text.string == "my text" && card.disk.text.string == "text")
