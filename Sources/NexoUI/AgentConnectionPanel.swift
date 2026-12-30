@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 import Observation
 import SwiftUI
 
