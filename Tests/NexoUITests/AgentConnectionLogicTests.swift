@@ -1323,6 +1323,22 @@ struct AgentConnectionLogicTests {
         #expect(presentation.primaryAction?.title == "Tentar de novo")
     }
 
+    @Test func `without its own folder for the plugin, installing again says that the one from before stays`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+            Issue.record("expected installClaude"); return
+        }
+        #expect(plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.claudePluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. O que já estava no Claude Code continua lá.",
+            detail: nil
+        )))
+    }
+
     @Test func `antigravity undeletable folder yields 22 for remove and deleted folder on failed uninstall yields 02 note`() async throws {
         let box = try TempSandbox()
         let paths = box.paths()

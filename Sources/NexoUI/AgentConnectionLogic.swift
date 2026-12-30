@@ -1609,7 +1609,7 @@ struct AgentConnectionService: Sendable {
                 try AgentPluginWriter.writeAntigravityPlugin(paths: paths)
             }
         } catch {
-            return .finished(writePluginFailureStatus(for: plan.host))
+            return .finished(writePluginFailureStatus(for: plan))
         }
 
         switch plan.host {
@@ -2112,8 +2112,16 @@ struct AgentConnectionService: Sendable {
         }
     }
 
-    private func writePluginFailureStatus(for host: AgentPluginHost) -> AgentInstallStatus {
-        switch host {
+    private func writePluginFailureStatus(for plan: AgentInstallPlan) -> AgentInstallStatus {
+        if plan.isReinstall {
+            // Nothing ran, and the one from before is where it was.
+            return .installFailed(
+                message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. "
+                    + "O que já estava no \(plan.host.cli.displayName) continua lá.",
+                detail: nil
+            )
+        }
+        switch plan.host {
         case .claudeCode:
             return .installFailed(
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. O plugin do Nexo não está ligado.",
