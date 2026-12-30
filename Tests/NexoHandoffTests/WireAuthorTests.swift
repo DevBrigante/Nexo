@@ -63,7 +63,7 @@ import Testing
     @Test func `without an id nobody says whose it is`() throws {
         let entry = try codex(message, clientId: nil)
         #expect(entry == .init(kind: .speech(.unclear), text: message))
-        #expect(header(entry).contains("Texto recebido pelo cabo ou colado"))
+        #expect(header(entry).contains("Texto recebido pelo Nexo ou colado"))
     }
 
     @Test func `Claude Code gives what its hook said to the agent that asked`() throws {

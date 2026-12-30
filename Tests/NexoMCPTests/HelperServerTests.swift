@@ -281,7 +281,10 @@ private extension HelperServer {
             #expect(text.contains("não foi entregue") && !text.contains("read_answer") && !text.contains(reason.rawValue))
             texts.insert(text)
         }
-        #expect(try await said(.waiting(.paused))[0].hasPrefix("A pergunta espera a pessoa"))
+        #expect(try await said(.waiting(.paused))[0].hasPrefix("A pergunta ao Codex (loja, feat/a) espera a pessoa"))
+        #expect(try await said(.notDelivered(.wouldGoAround))[0].contains("já espera uma resposta que depende de você. Ela não vai sozinha depois."))
+        let unseen = try await use("ask_agent", #"{"question":"a"}"#, .success(.refused(.noWindow, agent: nil)))
+        #expect(unseen.texts == [Texts.nobodySees] && unseen.isError && Texts.nobodySees != Texts.refusal(.noWindow, nil))
         #expect(texts.count == AgentQuestion.Waiting.allCases.count + 1 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
     }
 

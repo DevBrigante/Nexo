@@ -95,6 +95,8 @@ enum WireTool: String, CaseIterable {
         case .success(.asked(let question)): (Texts.asked(question), false)
         case .success(.askedAll(let questions)): (questions.flatMap(Texts.asked), false)
         case .success(.noted): ([Texts.answered], false)
+        // The one of the other tool is about a permission that the person gives in the window.
+        case .success(.refused(.noWindow, _)): ([Texts.nobodySees], true)
         case .success(.refused(let reason, let agent)): ([Texts.refusal(reason, agent)], true)
         // Of other requests, that these never make.
         case .success(.page), .success(.nothingEarlier), .success(.woken): ([Texts.exchangeFailure(.lost)], true)
