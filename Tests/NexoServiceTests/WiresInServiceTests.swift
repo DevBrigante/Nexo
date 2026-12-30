@@ -1071,11 +1071,11 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let group = try await house.form([claude, codex], window.0), wire = try await house.connect(claude, codex, window.0)
-        #expect(try await claude.say(.ask(to: nil, text: "a")) == .refused(.severalConnected))
         async let all = claude.askAll(group, "pelo grupo")
         _ = try await groupQuestion(window.1) { $0 == [.delivered] }
-        async let single = claude.ask("pelo cabo", wire: wire)
-        _ = try await question(window.1) { $0 == .waiting(.busy) }
+        // Without saying whom: there is only one agent, and the wire is what the person made for these two.
+        async let single = claude.ask("pelo cabo")
+        #expect(try await question(window.1) { $0 == .waiting(.busy) }.wire == wire)
         let first = try await codex.received()
         #expect(first.map(\.text) == ["pelo grupo"])
         #expect(try await codex.answer("a") == .noted)

@@ -192,6 +192,17 @@ import Testing
         // With only one to ask, there is nothing to choose. The group itself is never chosen without saying so.
         let pair = try form([parties[3], parties[4]])
         #expect(try desk.destination(nil, for: parties[3].who) == .seat(try seat(parties[4], in: pair), in: pair))
+        // By a wire and by the group it is still only one, and the wire is what the person made for these two.
+        let wire = Wire(id: UUID(), first: parties[3].end, second: parties[4].end, firstAsks: true, secondAsks: false)
+        #expect(desk.connect(wire, parties[3], parties[4]) == .connected(LiveWire(wire: wire)))
+        #expect(try desk.destination(nil, for: parties[3].who) == .wire(wire.id))
+        let place = try seat(parties[4], in: pair)
+        #expect(try desk.destination(AgentTag(of: place), for: parties[3].who) == .seat(place, in: pair))
+        // The other one may not ask by it.
+        #expect(try desk.destination(nil, for: parties[4].who) == .seat(try seat(parties[3], in: pair), in: pair))
+        let far = Wire(id: UUID(), first: parties[3].end, second: parties[5].end, firstAsks: true, secondAsks: false)
+        #expect(desk.connect(far, parties[3], parties[5]) == .connected(LiveWire(wire: far)))
+        refusal(.severalConnected) { _ = try desk.destination(nil, for: parties[3].who) }
         // Two that begin the same.
         let twins = WireDesk(), ids = ["2222", "3333"].compactMap { UUID(uuidString: "abcdefab-\($0)-3333-4444-555555555555") }
         for (id, party) in zip(ids, [codex, third]) {
@@ -497,7 +508,7 @@ import Testing
         let id = try form([claude, codex])
         let wire = Wire(id: UUID(), first: claude.end, second: codex.end, firstAsks: true, secondAsks: false)
         #expect(desk.connect(wire, claude, codex) == .connected(LiveWire(wire: wire)))
-        refusal(.severalConnected) { _ = try desk.destination(nil, for: claude.who) }
+        #expect(try desk.destination(nil, for: claude.who) == .wire(wire.id))
         #expect(try desk.destination(AgentTag(of: wire.id), for: claude.who) == .wire(wire.id))
         let all = try ask(claude, "a todos", in: id)
         #expect(desk.entries.count == 1 && desk.questions.isEmpty)

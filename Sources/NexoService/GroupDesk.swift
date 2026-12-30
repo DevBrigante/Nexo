@@ -344,12 +344,21 @@ extension WireDesk {
     /// The one that this agent calls by `tag`, among the ones that it may ask now. Without it, the only agent that there is. With two that
     /// look the same, nobody can tell which one it means.
     func destination(_ tag: AgentTag?, for who: HandoffAsker) throws(AgentFailure) -> Destination {
-        var found: [(id: UUID, place: Destination)] = others(than: who).filter(\.mayAsk).map { ($0.id, .wire($0.id)) }
+        let wired = others(than: who).filter(\.mayAsk)
+        guard let tag else {
+            let seats = circles.flatMap { circle in
+                circle.receivers(for: who).map { (party: $0.party, place: Destination.seat($0.id, in: circle.id)) }
+            }
+            guard let one = wired.first.map({ Destination.wire($0.id) }) ?? seats.first?.place else { throw AgentFailure(.notConnected) }
+            guard Set(wired.map(\.party) + seats.compactMap(\.party)).count == 1 else { throw AgentFailure(.severalConnected) }
+            return one
+        }
+        var found: [(id: UUID, place: Destination)] = wired.map { ($0.id, .wire($0.id)) }
         for circle in circles where circle.seat(of: who) != nil {
             found += circle.receivers(for: who).map { ($0.id, .seat($0.id, in: circle.id)) }
-            if tag != nil { found.append((circle.id, .all(in: circle.id))) }
+            found.append((circle.id, .all(in: circle.id)))
         }
-        if let tag { found.removeAll { AgentTag(of: $0.id) != tag } }
+        found.removeAll { AgentTag(of: $0.id) != tag }
         guard let one = found.first else { throw AgentFailure(.notConnected) }
         guard found.count == 1 else { throw AgentFailure(.severalConnected) }
         return one.place
