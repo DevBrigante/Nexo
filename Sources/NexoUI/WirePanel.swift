@@ -215,7 +215,8 @@ private struct WirePanelView: View {
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // The service keeps 50 questions at most. A lazy stack only guesses where the end is.
+                VStack(alignment: .leading, spacing: 0) {
                     if !isPaused || isShort {
                         route
                         PanelDivider(color: tokens.frameBorder)
@@ -234,7 +235,7 @@ private struct WirePanelView: View {
                 if isConversation { proxy.scrollTo(End(), anchor: .bottom) }
             }
             .onScrollPhaseChange { _, phase in isScrolling = phase.isScrolling && phase != .animating }
-            // The rows only say how tall they are when they show, and so the end may move after it is there.
+            // The end moves as the conversation grows, and as the panel changes its size.
             .onScrollGeometryChange(for: EndFollower.Place.self) { geometry in
                 .init(offset: geometry.contentOffset.y, height: geometry.visibleRect.height, content: geometry.contentSize.height)
             } action: { old, new in
