@@ -107,6 +107,7 @@ final class SearchPanelModel {
         }
     }
     @ObservationIgnored private var fileTask: Task<Void, Never>?
+    @ObservationIgnored private var fileCheck: Task<Void, Never>?
     @ObservationIgnored private var fileItems: [SearchItem] = [] {
         didSet {
             let remaining = Set(fileItems.map(\.target))
@@ -218,6 +219,8 @@ final class SearchPanelModel {
     }
 
     func cancelFileSearch() {
+        fileCheck?.cancel()
+        fileCheck = nil
         fileTask?.cancel()
         fileTask = nil
         isLoadingFiles = false
@@ -323,6 +326,7 @@ final class SearchPanelModel {
         let index = shown.firstIndex { $0.target == selectedTarget }
         let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
         let isAnother = chosen.target != selectedTarget
+        fileCheck?.cancel()
         canSelectFirstFile = false
         selectedTarget = chosen.target
         scroll(to: chosen.target)
@@ -337,7 +341,27 @@ final class SearchPanelModel {
         if rowsOutOfView.contains(target) {
             scroll(to: target)
         } else {
-            onOpen(chosen.action)
+            open(chosen)
+        }
+    }
+
+    /// A file can disappear between listing and Return. Leave the panel open and look again in that case.
+    func open(_ item: SearchItem) {
+        fileCheck?.cancel()
+        guard case .file(let path) = item.action else { return onOpen(item.action) }
+        fileCheck = Task { [weak self] in
+            let exists = await Task.detached {
+                var info = stat()
+                return lstat(path, &info) == 0 && (info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFLNK)
+            }.value
+            guard !Task.isCancelled, let self, fileItems.contains(where: { $0.target == item.target }) else { return }
+            fileCheck = nil
+            if exists {
+                onOpen(item.action)
+            } else {
+                fileItems.removeAll { $0.target == item.target }
+                refreshSearch(reset: false)
+            }
         }
     }
 
@@ -792,7 +816,7 @@ private struct SearchPanelView: View {
 
     private func searchRow(_ item: SearchItem, maxWidth: CGFloat? = nil) -> some View {
         let isSelected = model.selectedTarget == item.target
-        return Button(action: { model.onOpen(item.action) }) {
+        return Button(action: { model.open(item) }) {
             HStack(spacing: 0) {
                 DisplayIconView(
                     icon: item.icon,

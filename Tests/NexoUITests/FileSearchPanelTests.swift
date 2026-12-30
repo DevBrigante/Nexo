@@ -40,7 +40,7 @@ struct FileSearchPanelTests {
         model.moveSelection(delta: 1)
         #expect(model.confirmTitle == "Mostrar no Finder")
         model.confirmSelection()
-        #expect(opened == [.file(file.path)])
+        #expect(await waitUntil { opened == [.file(file.path)] })
         model.clearSearch()
         #expect(model.results.isEmpty && model.displayedItems.isEmpty && model.confirmTitle == "Abrir")
     }
@@ -83,7 +83,7 @@ struct FileSearchPanelTests {
         #expect(model.results.first?.subtitleLeading == "updated")
         #expect(model.selectedTarget == chosen && model.scroll == scroll)
         model.confirmSelection()
-        #expect(opened == [.file(file.path)])
+        #expect(await waitUntil { opened == [.file(file.path)] })
     }
 
     @Test func typingKeepsOnlyMatchingFilesUntilTheNewAnswer() async throws {
@@ -149,6 +149,21 @@ struct FileSearchPanelTests {
             }
         }
         #expect(Notice(.init()) == nil)
+    }
+
+    @Test func vanishedFileRefreshesWithoutOpeningAReplacement() async throws {
+        let folder = TestFolder.new(), file = folder.appending(path: "first.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: file)
+        let model = makeModel(folder.path) { _ in Issue.record("A vanished file must not close the panel") }
+        model.query = ".md"
+        try #require(await waitUntil { !model.isLoadingFiles && model.selectedTarget != nil })
+        try FileManager.default.removeItem(at: file)
+        try Data().write(to: folder.appending(path: "second.md"))
+        model.confirmSelection()
+        try #require(await waitUntil { !model.isLoadingFiles && model.results.map(\.title) == ["second.md"] })
+        #expect(model.query == ".md" && model.selectedTarget == nil)
+        model.confirmSelection()
     }
 
     @Test func vanishedSelectionIsNeverReplacedByAFile() async throws {

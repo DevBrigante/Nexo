@@ -772,7 +772,7 @@ final class WorkspaceController {
             Task.immediate { await self.enter(id) }
         case .file(let path):
             // Route Markdown here when the canvas can open a file as a note.
-            environment.revealFolder(path)
+            environment.revealFile(path)
         }
     }
 

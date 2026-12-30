@@ -212,7 +212,8 @@ struct SearchAndMapTests {
         #expect(file.title == "-showme.command" && file.subtitleTrailing == "-showme.command")
         #expect(panel.model.confirmTitle == "Mostrar no Finder")
         scene.pressReturn()
-        #expect(scene.revealedFolders == [script.path] && scene.canvas.searchPanel == nil)
+        try #require(await waitUntil { scene.canvas.searchPanel == nil })
+        #expect(scene.revealedFiles == [script.path])
         #expect(scene.canvas.camera == camera && scene.service.shells.isEmpty)
 
         try #require(scene.controller.openSearchPanel())
