@@ -220,7 +220,9 @@ struct NoteFlowTests {
         let again = await NoteDesk(after: desk, written: [(Scene.project, lost)], disk: disk)
         let waiting = try #require(again.notes.first), before = again.scene.controller.notes
         #expect(again.notes.count == 1 && waiting.problem == .notReadYet && !waiting.text.isEditable)
-        #expect(waiting.paper.message.text == "Abrindo a nota…" && waiting.paper.placeholder.isHidden && waiting.dotsButton.isHidden)
+        let hint = waiting.paper.placeholder
+        #expect(hint.text == "Abrindo a nota…" && !hint.isHidden && hint.color == Tokens.of(.light).noteFaint.ns)
+        #expect(waiting.paper.message.isHidden && waiting.dotsButton.isHidden)
         again.write("por cima", in: waiting)
         waiting.onAction?(.write("por cima"))
         #expect(before.save() && again.onDisk(id)?.text == "um" && again.notice == nil)
@@ -229,6 +231,7 @@ struct NoteFlowTests {
 
         await disk.answer()
         try #require(await waitUntil { !before.isReading })
+        #expect(hint.isHidden && hint.text == "Escreva uma nota…")
         #expect(waiting.problem == nil && waiting.text.string == "um" && waiting.text.isEditable && again.notes.count == 2)
         #expect(Set(again.notes.map(\.text.string)) == ["um", "perdida"])
     }
@@ -832,6 +835,11 @@ struct NoteFlowTests {
         let item = try #require(note.searchItem(in: "main"))
         #expect(item.title == "Compras" && item.subtitleLeading == "main" && item.searchableContext == "Compras\npapel")
         #expect(item.action == .element(note.elementID))
+    }
+
+    @Test func `a reminder that says nothing is told as one that will not come`() {
+        #expect(NoteNotice.remindersLost(1).text(short: { $0 }) == "Um lembrete não pôde ser lido e não vai avisar.")
+        #expect(NoteNotice.remindersLost(12).text(short: { $0 }) == "12 lembretes não puderam ser lidos e não vão avisar.")
     }
 
     @Test func `every notice about the notes shows whole in the smallest window`() throws {

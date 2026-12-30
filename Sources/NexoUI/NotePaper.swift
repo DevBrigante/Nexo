@@ -19,14 +19,17 @@ final class NotePaper: NSView {
     let count: TextLabel
     /// Of the lines in view.
     private(set) var boxes: [TaskBox] = []
+    /// In an empty note, what to do with it. Before the disk answers, that it is on its way.
     let placeholder: TextLabel
+    private static let hint = "Escreva uma nota…"
     private let line = LineView()
     /// Owns the text view. See `NoteTextView.init`.
     private let storage = NSTextStorage()
     private var theme: Theme
     private var note: Note?
-    var isHeld = false { didSet { text.isEditable = !isHeld && message.isHidden } }
-    private var isList: Bool { note?.kind == .tasks && message.isHidden }
+    private var problem: NoteBook.Problem?
+    var isHeld = false { didSet { text.isEditable = !isHeld && problem == nil } }
+    private var isList: Bool { note?.kind == .tasks && problem == nil }
 
     init(theme: Theme) {
         typealias N = Metrics.Note
@@ -37,7 +40,7 @@ final class NotePaper: NSView {
         reminder = NoteLineButton(.clock, size: N.clock, x: N.clockX, textX: N.reminderX, font: Fonts.noteReminder, theme: theme)
         addButton = NoteLineButton(.plus, size: N.plus, x: N.plusX, textX: N.addX, font: Fonts.noteAction, theme: theme)
         count = TextLabel(font: Fonts.noteCount, color: tokens.noteAccent.ns)
-        placeholder = TextLabel("Escreva uma nota…", font: Fonts.notePlaceholder, color: tokens.noteFaint.ns)
+        placeholder = TextLabel(Self.hint, font: Fonts.notePlaceholder, color: tokens.noteFaint.ns)
         super.init(frame: .zero)
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
@@ -61,18 +64,20 @@ final class NotePaper: NSView {
 
     func show(_ note: Note, problem: NoteBook.Problem?) {
         self.note = note
+        self.problem = problem
         message.text = switch problem {
         case .damaged: "O arquivo desta nota está danificado. Ele foi guardado como estava."
         case .unreadable: "O Mac não deixou ler esta nota. Nada foi apagado."
-        case .notReadYet: "Abrindo a nota…"
         case .newerVersion: "Esta nota é de uma versão mais nova do Nexo. Nada foi alterado."
-        case nil: ""
+        case .notReadYet, nil: ""
         }
-        message.isHidden = problem == nil
+        message.isHidden = message.text.isEmpty
         text.isEditable = problem == nil && !isHeld
         text.show(note.text)
         text.show(isList: note.kind == .tasks, done: note.done)
-        placeholder.isHidden = problem != nil || !text.string.isEmpty
+        let isOpening = problem == .notReadYet
+        placeholder.text = isOpening ? "Abrindo a nota…" : Self.hint
+        placeholder.isHidden = !isOpening && (problem != nil || !text.string.isEmpty)
         let progress = note.progress
         count.text = progress.total > 0 ? "\(progress.done) / \(progress.total)" : ""
         count.accessibleText = progress.total > 0 ? "\(progress.done) de \(progress.total) concluídas" : nil
@@ -95,7 +100,7 @@ final class NotePaper: NSView {
     var buttons: [Clickable] { boxes + [reminder, addButton] }
 
     /// Where the text sets the cursor by itself.
-    func isText(at point: CGPoint) -> Bool { message.isHidden && scrollView.frame.contains(point) }
+    func isText(at point: CGPoint) -> Bool { problem == nil && scrollView.frame.contains(point) }
 
     // MARK: Scroll
 
@@ -127,7 +132,7 @@ final class NotePaper: NSView {
         addButton.place(midY: listMiddle, end: countX)
 
         let reminderBar = showsList ? N.reminderMiddle * 2 : N.reminderBar
-        let showsReminder = note?.reminder != nil && message.isHidden && bottom - reminderBar >= N.minText
+        let showsReminder = note?.reminder != nil && problem == nil && bottom - reminderBar >= N.minText
         if showsReminder { bottom -= reminderBar }
         reminder.isHidden = !showsReminder
         reminder.place(midY: bottom + N.reminderMiddle, end: end)
