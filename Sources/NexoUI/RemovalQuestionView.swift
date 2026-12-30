@@ -106,7 +106,7 @@ final class RemovalQuestionView: WorktreeCardView {
         typealias L = Metrics.RemovalList
         measureWindow()
         let measures = measures, isLow = measures == .compact, x = measures.margin
-        let cardWidth = min(measures.scaled(R.width), room.width), width = cardWidth - x * 2
+        let cardWidth = min(measures.scaled(R.width), roomWidth), width = cardWidth - x * 2
         let textTop = isLow ? R.compactTextTop : R.textTop
         let headingTop = isLow ? L.compactHeadingTop : L.headingTop, listTop = isLow ? L.compactListTop : L.listTop
         let top = measures.header + (isLow ? R.compactBranchTop : R.branchTop)
@@ -115,7 +115,7 @@ final class RemovalQuestionView: WorktreeCardView {
         let toButtons = hasFiles ? (isLow ? L.compactListBottom : L.listBottom) : measures.bodyGap
         let end = toButtons + measures.buttonHeight + measures.margin
         // What is left in the window for the branch, the folder and the list, which gives way first.
-        let left = room.height - (top + R.folderTop + textTop + secondaryHeight + headingHeight + end)
+        let left = roomHeight(forWidth: cardWidth) - (top + R.folderTop + textTop + secondaryHeight + headingHeight + end)
         let nameRoom = left - (hasFiles ? L.minListHeight : 0)
         branch.fit(whole.branch, width: width, height: nameRoom - folder.lineHeight)
         let branchHeight = branch.height(forWidth: width)

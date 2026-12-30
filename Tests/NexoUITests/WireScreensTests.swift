@@ -840,16 +840,20 @@ struct WireScreensTests {
             pair.scene.window.setContentSize(size)
             pair.scene.controller.wires.open(wire)
             let panel = try #require(pair.canvas.wirePanel).frame
-            #expect(await waitUntil {
+            func isDivider(_ y: Int, _ shot: NSBitmapImageRep) -> Bool {
+                [30, 200, 400].allSatisfy { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(tokens.frameBorder) }
+            }
+            func isReason(_ y: Int, _ shot: NSBitmapImageRep) -> Bool {
+                (26..<404).contains { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(tokens.warning) }
+            }
+            let isInPlace = await waitUntil {
                 guard let shot = try? pair.scene.screenshot() else { return false }
-                func has(_ color: ColorValue, _ rows: Range<Int>) -> Bool {
-                    rows.contains { y in (26..<404).contains { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(color) } }
-                }
-                let line = [30, 200, 400].allSatisfy {
-                    shot.color(Int(panel.minX) + $0, Int(panel.minY) + divider).isClose(tokens.frameBorder)
-                }
-                return line && has(tokens.warning, reason..<reason + 18)
-            }, "\(size)")
+                return isDivider(divider, shot) && (reason..<reason + 18).contains { isReason($0, shot) }
+            }
+            // Where they are, for when it is not there.
+            let shot = try pair.scene.screenshot(), rows = 0..<divider + 40
+            let dividers = rows.filter { isDivider($0, shot) }, reasons = rows.filter { isReason($0, shot) }
+            #expect(isInPlace, "\(size) \(panel): dividers at \(dividers), the color of the reason at \(reasons)")
             pair.scene.esc()
         }
     }

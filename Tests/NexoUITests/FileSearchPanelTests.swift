@@ -177,6 +177,16 @@ struct FileSearchPanelTests {
         #expect(model.legendKeys.isEmpty && model.focusOrder.last == .close)
     }
 
+    @Test func theKeyThatClosesLooksLikeTheOthersUntilThePointerOrTheKeyboardGetsToIt() {
+        for theme in Theme.allCases {
+            let tokens = Tokens.of(theme)
+            #expect(KeyButtonStyle.text(isUnderPointer: false, isFocused: false, tokens) == tokens.secondary)
+            #expect(KeyButtonStyle.text(isUnderPointer: true, isFocused: false, tokens) == tokens.text)
+            #expect(KeyButtonStyle.text(isUnderPointer: false, isFocused: true, tokens) == tokens.text)
+            #expect(tokens.text != tokens.secondary)
+        }
+    }
+
     @Test(arguments: [
         (780, 126, 552), (690, 126, 552), (689, 125, 552), (632, 68, 552), (612, 48, 552), (611, 48, 551), (480, 48, 420), (40, 48, 0),
     ] as [(CGFloat, CGFloat, CGFloat)])

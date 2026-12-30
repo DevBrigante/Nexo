@@ -1,6 +1,7 @@
 import Foundation
 @testable import NexoUI
 import NexoTestSupport
+import NexoUpdate
 import Testing
 
 /// What else the canvas has to say while the person can still take a note back.
@@ -57,8 +58,11 @@ import Testing
         #expect(desk.shown == .groupNotMade)
         #expect(await desk.pass(.seconds(5), to: Desk.gone))
         board.notifyForAMoment(Desk.removed)
-        board.notify(.listFull, isAnswer: true)
+        board.notify(.listFull, asked: board.offers)
         #expect(desk.shown == .listFull)
+        board.dismiss(.listFull)
+        board.notify(.listFull, asked: board.offers - 1)
+        #expect(desk.shown == Desk.removed && board.has(.listFull))
     }
 
     @Test func `with the note back, what went wrong shows, and in another project it does not`() async throws {
@@ -70,8 +74,12 @@ import Testing
         #expect(await waitUntil { desk.shown == .wireNotRemoved })
         board.notifyForAMoment(Desk.removed)
         board.notifyInTurn(.groupNotEnded, asked: nil)
+        // This one is not about the project.
+        board.notifyInTurn(.update(.offline), asked: nil)
         board.leaveProject()
-        #expect(board.waiting.isEmpty && desk.shown == nil)
+        #expect(board.waiting == [.update(.offline)] && desk.shown == nil)
+        #expect(await waitUntil { desk.shown == .update(.offline) } && board.waiting.isEmpty)
+        #expect(desk.count(.groupNotEnded) == 0)
     }
 
     @Test func `opening the panel of a wire leaves only what went wrong and was not seen`() async throws {
@@ -98,5 +106,42 @@ import Testing
         #expect(await desk.pass(.seconds(10), to: .groupNotResumed))
         #expect(await desk.pass(.seconds(5), to: paused))
         #expect(desk.count(.groupNotResumed) == 1 && desk.count(paused) == 1)
+    }
+
+    // MARK: What the person asks for
+
+    @Test(arguments: [false, true])
+    func `a terminal that does not open says so at once only to who drew it after removing the note`(isLate: Bool) async throws {
+        let scene = Scene(), clock = ManualClock()
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+        scene.controller.environment.noticeClock = clock
+        scene.service.refusesToOpen = true
+        let board = scene.controller.notices
+        if !isLate { board.notifyForAMoment(Desk.removed) }
+        scene.drawArea(CGRect(x: 650, y: 400, width: 400, height: 260))
+        if isLate { board.notifyForAMoment(Desk.removed) }
+        #expect(await waitUntil { board.has(.shellFailedToOpen) })
+        #expect(scene.canvas.notice?.notice == (isLate ? Desk.removed : .shellFailedToOpen))
+    }
+
+    @Test(arguments: [false, true])
+    func `the same with who looks for updates`(isLate: Bool) async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = Scene(updates: engine.flow)
+        await scene.controller.start()
+        defer { scene.controller.shutDown(); engine.clean() }
+        scene.controller.environment.noticeClock = ManualClock()
+        let board = scene.controller.notices
+        if !isLate { board.notifyForAMoment(Desk.removed) }
+        engine.pause = .search
+        engine.failure = (.search, .interrupted)
+        engine.flow.runMenu()
+        try #require(await waitUntil { engine.paused })
+        if isLate { board.notifyForAMoment(Desk.removed) }
+        engine.resume()
+        #expect(await waitUntil { engine.flow.state == .idle && board.passing.contains(.update(.offline)) })
+        #expect(scene.canvas.notice?.notice == (isLate ? Desk.removed : .update(.offline)))
     }
 }

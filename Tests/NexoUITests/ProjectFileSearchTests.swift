@@ -52,6 +52,45 @@ struct ProjectFileSearchTests {
         #expect(await search.search("  ", in: scope).files.isEmpty)
     }
 
+    private func makeRepository(_ home: String, with tracked: [String], _ search: Search) throws {
+        let git = try #require(SystemAgentCLIRunner().findExecutable(named: "git", in: search.gitPaths))
+        for arguments in [["init"], ["add", "--"] + tracked] {
+            let result = SystemAgentCLIRunner.runSynchronously(
+                executable: git, arguments: ["-C", home] + arguments, environment: ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1"],
+                workingDirectory: nil, timeout: .seconds(10), outputLimit: 64 << 10, killProcessGroupOnExit: true
+            )
+            guard case .completed(let answer) = result, answer.exitCode == 0 else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "No temporary repository"])
+            }
+        }
+    }
+
+    /// The repository is the home folder, and the project has none of its own.
+    @Test(arguments: ["Documents/[no] tes", "Documents"])
+    func theProjectIsSearchedInsideOneOfTheClosedFolders(project: String) async throws {
+        let home = try folder(), search = search(in: home), manager = manager
+        let inside = [project + "/a.md", project + "/sub/b.md"], outside = ["Documents/n/c.md", "Documents/d.md", "Library/e.md"]
+        for path in inside + outside + ["f.md"] {
+            try manager.createDirectory(
+                at: URL(filePath: home + "/" + path).deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try write(home + "/" + path)
+        }
+        try makeRepository(home, with: [inside[0], "Documents/n/c.md", "Library/e.md"], search)
+        let isWhole = project == "Documents"
+        // One that is opened to be listed would say so. To go through it is all that the first needs.
+        let modes: [(String, mode_t)] = [("Library", 0)] + (isWhole ? [] : [("Documents/n", 0), ("Documents", 0o100)])
+        for (name, mode) in modes { try #require(chmod(home + "/" + name, mode) == 0) }
+        defer { for (name, _) in modes.reversed() { chmod(home + "/" + name, 0o700) } }
+
+        let tree = Worktree(path: home, branch: "main", commit: "")
+        let scope = Search.Scope(folder: home + "/" + project, name: "notas", report: .repository([tree], .complete))
+        let answer = await search.search("md", in: scope)
+        #expect(Set(answer.files.map(\.relative)) == Set(inside + ["f.md"] + (isWhole ? Array(outside.prefix(2)) : [])))
+        #expect(answer.files.count == Set(answer.files.map(\.path)).count)
+        #expect(answer.hasClosedFolders && !answer.unreadable && !answer.limited)
+    }
+
     /// In a repository with one of them in the index too, and with a rule that asks for it.
     @Test(arguments: [false, true])
     func theHomeFolderIsSearchedWithoutWhatTheMacAsksAbout(isRepository: Bool) async throws {
@@ -72,17 +111,7 @@ struct ProjectFileSearchTests {
 
         if isRepository {
             try write(home + "/.gitignore", "!Library\n!Library/**\n")
-            let git = try #require(SystemAgentCLIRunner().findExecutable(named: "git", in: search.gitPaths))
-            for arguments in [["init"], ["add", "--", "a.md", "Library/App/b.md"]] {
-                let result = SystemAgentCLIRunner.runSynchronously(
-                    executable: git, arguments: ["-C", home] + arguments, environment: ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1"],
-                    workingDirectory: nil, timeout: .seconds(10), outputLimit: 64 << 10, killProcessGroupOnExit: true
-                )
-                guard case .completed(let answer) = result, answer.exitCode == 0 else {
-                    Issue.record("Could not prepare the temporary repository")
-                    return
-                }
-            }
+            try makeRepository(home, with: ["a.md", "Library/App/b.md"], search)
         }
         // Whoever opened them would say so.
         for name in ["Library", "Documents"] { try #require(chmod(home + "/" + name, 0) == 0) }

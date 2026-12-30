@@ -386,7 +386,7 @@ struct WorktreeCompareViewTests {
         let modal = try await open(compared(lines), in: scene)
         // From the top of the card to the code, and from the end of the code to the bottom.
         for (size, top, bottom, rows) in [
-            (Metrics.window, 157, 28 + 42 + 20 + 16, 12), (Metrics.minWindow, 121, 24 + 34 + 12 + 18 + 8 + 12, 7),
+            (Metrics.window, 157, 28 + 42 + 20 + 16, 12), (Metrics.minWindow, 121, 24 + 34 + 12 + 18 + 8 + 12, 6),
         ] as [(CGSize, CGFloat, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             var code: CGRect { modal.card.convert(modal.code.bounds, from: modal.code) }

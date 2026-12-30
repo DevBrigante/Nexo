@@ -17,5 +17,7 @@ import Testing
         #expect(closed("/people") == Set(names.map { "ana/" + $0 }))
         #expect(HomeFolder.closedFolders(from: "/", home: home).allSatisfy { $0.contains("/people/ana/") && !$0.hasPrefix("/") })
         for other in ["/people/ana/Documents", "/people/ana/Documents/app", "/people/ana-old"] { #expect(closed(other).isEmpty) }
+        func path(_ folder: String) -> String? { HomeFolder.path(of: made.path + folder, from: home) }
+        #expect(path("/link/Documents/app") == "Documents/app" && path("/people/ana") == "" && path("/people/ana-old") == nil)
     }
 }
