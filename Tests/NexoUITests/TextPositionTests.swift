@@ -110,7 +110,7 @@ struct TextPositionTests {
     @Test func `the first recent row, the button without results and the legend of the search sit where the design has them`() async throws {
         let scene = Scene()
         let recent = SearchItem(
-            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
+            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .symbol(.branch), title: "feat/filtros",
             subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
         )
         let model = SearchPanelModel(
@@ -156,7 +156,7 @@ struct TextPositionTests {
 
         model.items = (0..<3).map { index in
             SearchItem(
-                target: .worktree("path:/wt/\(index)"), kind: .worktree, icon: .branch, title: "reembolso-\(index)",
+                target: .worktree("path:/wt/\(index)"), kind: .worktree, icon: .symbol(.branch), title: "reembolso-\(index)",
                 subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
             )
         }

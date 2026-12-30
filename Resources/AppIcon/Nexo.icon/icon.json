@@ -1,0 +1,139 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.18431,0.62353,0.83922,1.00000",
+          "srgb:0.38824,0.74118,0.89020,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.05098,0.17255,0.29020,1.00000",
+          "srgb:0.09020,0.31373,0.41961,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "branch.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "branch-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "branch-tinted.svg"
+            }
+          ],
+          "name": "Branch"
+        }
+      ],
+      "name": "Branch",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "bird.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "bird-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "bird-tinted.svg"
+            }
+          ],
+          "name": "Bird"
+        }
+      ],
+      "name": "Bird",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "nest.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "nest-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "nest-tinted.svg"
+            }
+          ],
+          "name": "Nest"
+        }
+      ],
+      "name": "Nest",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "specular": false
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

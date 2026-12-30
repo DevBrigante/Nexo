@@ -15,6 +15,43 @@ struct ResourcesTests {
     @Test("a missing file has no address")
     func missing() {
         #expect(Resources.url("does-not-exist.ttf") == nil)
+        #expect(Resources.iconURL("does-not-exist.svg") == nil)
+    }
+
+    @Test("missing, unsupported, damaged, or visually empty SVG resources fail the resource check")
+    func damagedOrMissingIconsFailCheck() {
+        func loader(overriding target: String, with data: Data?) -> (String) -> Data? {
+            { file in
+                if file == target { return data }
+                guard let url = Resources.iconURL(file) else { return nil }
+                return try? Data(contentsOf: url)
+            }
+        }
+
+        let missing = Resources.check(iconLoader: loader(overriding: "codex-dark.svg", with: nil))
+        #expect(missing == ["icon-codex-dark.svg: missing"])
+
+        // The file ends in the middle of a tag.
+        let cutSVG = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M1 1"#
+        let damaged = Resources.check(iconLoader: loader(overriding: "Nexo.svg", with: Data(cutSVG.utf8)))
+        #expect(damaged.count == 1 && damaged[0].hasPrefix("icon-Nexo.svg: invalid XML"))
+
+        let unsupportedSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+          <circle cx="10" cy="10" r="5" fill="#000000"/>
+        </svg>
+        """
+        let unsupported = Resources.check(iconLoader: loader(overriding: "claude-code-light.svg", with: Data(unsupportedSVG.utf8)))
+        #expect(unsupported == ["icon-claude-code-light.svg: unsupported element <circle>"])
+
+        // A valid path outside the viewBox produces a completely transparent image and must be rejected.
+        let outsideViewBoxSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+          <path d="M30 30L40 30L40 40Z" fill="#000000"/>
+        </svg>
+        """
+        let empty = Resources.check(iconLoader: loader(overriding: "codex-light.svg", with: Data(outsideViewBoxSVG.utf8)))
+        #expect(empty == ["icon-codex-light.svg: empty"])
     }
 
     /// Whoever starts it chooses its output, and the service takes the last program to use a socket for who is there.

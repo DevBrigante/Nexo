@@ -16,12 +16,23 @@ permissions:
 
 # The debug tests and the release app share no build output, so each gets its own runner.
 # The tests run one at a time. A runner has 3 processors, and dozens of tests at once failed by chance, a different one each time.
-# To not take longer than needed, the ones of the window have a runner of their own. `checks` runs every other target, new ones too.
+# To not take longer than needed, they are shared among three runners: the window, the worktrees and everything else, new ones too.
+# `checks` passes only when the worktrees and everything else passed.
 # The cache holds the compiled packages. Checkout gives our own sources a new date, so SwiftPM always recompiles them.
 jobs:
-  checks:
+  service:
+    name: ${{ matrix.part }}
     runs-on: macos-26
     timeout-minutes: 40
+    strategy:
+      # Each part tells its own failures.
+      fail-fast: false
+      matrix:
+        include:
+          - part: worktrees
+            tests: --filter ^NexoServiceTests\.Worktree
+          - part: others
+            tests: --skip ^NexoUITests\. --skip ^NexoServiceTests\.Worktree
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -38,7 +49,24 @@ jobs:
       - name: Build
         run: swift build --disable-sandbox --build-tests
       - name: Test
-        run: bash scripts/test.sh --skip-build --no-parallel --skip '^NexoUITests\.'
+        env:
+          TESTS: ${{ matrix.tests }}
+        # Each option is a word of its own.
+        run: bash scripts/test.sh --skip-build --no-parallel $TESTS
+
+  checks:
+    needs: service
+    # Without it, a part that failed would leave this one skipped, which counts as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.service.result }}
+        run: |
+          echo "service: $RESULT"
+          [ "$RESULT" = success ]
 
   window:
     runs-on: macos-26
@@ -77,7 +105,17 @@ jobs:
           # build-app.sh chooses the folder inside .build, and a saved cache is never updated.
           key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
       - name: Build the apps
-        run: bash scripts/build-app.sh production staging
+        run: bash scripts/build-app.sh production staging debug
+      - name: Check the app icons
+        run: bash scripts/check-app-icons.sh "$RUNNER_TEMP/app-icons"
+      - name: Upload the app icon previews
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nexo-icons-${{ github.event_name == 'pull_request' && format('pr{0}-{1}-merge-{2}', github.event.number, github.event.pull_request.head.sha, github.sha) || github.sha }}
+          path: ${{ runner.temp }}/app-icons/*.png
+          if-no-files-found: error
+          retention-days: 3
       - name: Archive the QA apps
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         # Without UTF-8, tar does not know the name of the second one.

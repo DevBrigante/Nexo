@@ -760,7 +760,7 @@ final class WorkspaceController {
             return SearchItem(
                 target: .project(workspace.id),
                 kind: .project,
-                icon: .folder,
+                icon: .symbol(.folder),
                 title: name,
                 subtitleLeading: "Projeto",
                 subtitleTrailing: trailing,

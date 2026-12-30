@@ -1078,7 +1078,7 @@ struct SearchAndMapTests {
         func items(_ count: Int) -> [SearchItem] {
             (0..<count).map { index in
                 SearchItem(
-                    target: .worktree("path:/wt/r\(index)"), kind: .worktree, icon: .branch, title: "feat/r\(index)",
+                    target: .worktree("path:/wt/r\(index)"), kind: .worktree, icon: .symbol(.branch), title: "feat/r\(index)",
                     subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
                 )
             }
