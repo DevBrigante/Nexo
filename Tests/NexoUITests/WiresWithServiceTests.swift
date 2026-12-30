@@ -4,9 +4,25 @@ import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
+import Synchronization
 import Testing
 
-private let places = [CGRect(x: 52, y: 102, width: 482, height: 405), CGRect(x: 637, y: 147, width: 428, height: 299)]
+private let places = [
+    CGRect(x: 52, y: 102, width: 482, height: 405), CGRect(x: 637, y: 147, width: 428, height: 299),
+    CGRect(x: 760, y: 540, width: 305, height: 200),
+]
+
+/// Between the window and the service.
+private final class Door: Sendable {
+    let isShut = Mutex(false)
+    /// Instead of the one that was there.
+    let next = Mutex<TestService?>(nil)
+
+    func connect(to service: TestService) async throws -> Channel {
+        while isShut.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+        return try (next.withLock { $0 } ?? service).connect()
+    }
+}
 
 /// A process that does nothing, in the place of a Claude Code. The service follows the process, and never talks to it.
 private final class FakeAgent: @unchecked Sendable {
@@ -30,9 +46,10 @@ private struct House {
     let scene: Scene
     let agents: [FakeAgent]
     let callers: [AgentCaller]
+    private let door: Door
 
     /// `row` is how many messages go by without the person.
-    init(row: Int = 10) async throws {
+    init(row: Int = 10, terminals: Int = 2) async throws {
         var timing = ServiceCore.Timing()
         timing.wirePause = .milliseconds(20)
         timing.wires.row = row
@@ -41,7 +58,9 @@ private struct House {
         // The test asks who is connected to whom until it changes.
         timing.wires.requests = .max
         let service = TestService(timing: timing, claude: ClaudeSession.Moment(id: "a", isIdle: true))
-        let (scene, frames) = try await openScene(places, Camera(), service: service)
+        let door = Door(), places = Array(places.prefix(terminals))
+        self.door = door
+        let (scene, frames) = try await openScene(places, Camera(), service: service) { try await door.connect(to: service) }
         self.scene = scene
         agents = try places.map { _ in try FakeAgent() }
         callers = zip(zip(frames, service.shells), agents).map { place, agent in
@@ -79,6 +98,21 @@ private struct House {
     func closeWindow() async throws {
         scene.controller.shutDown()
         try #require(await waitUntil { await core.windowCount == 0 })
+    }
+
+    /// The connection falls, and the service goes on.
+    func goAway() async throws {
+        door.isShut.withLock { $0 = true }
+        service.crash()
+        try #require(await waitUntil { scene.controller.connection.client == nil })
+    }
+
+    /// The window finds the service again, or another one that knows nothing. All that it had to say is here after this.
+    func comeBack(to next: TestService? = nil) async throws {
+        door.next.withLock { $0 = next }
+        door.isShut.withLock { $0 = false }
+        try #require(await waitUntil { scene.controller.connection.client != nil })
+        for _ in 0..<2 { _ = try await scene.controller.connection.client?.request(.clock, as: Int.self) }
     }
 
     func ask(_ text: String) -> Task<AskedQuestion, any Error> {
@@ -255,6 +289,52 @@ struct WiresWithServiceTests {
         #expect(scene.savedWires.count == 1)
     }
 
+    @Test func `a wire that the person cuts while the connection is down does not come back`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        try await house.goAway()
+        try scene.openWire()
+        try scene.act(.disconnect)
+        try #require(await waitUntil { scene.savedWires.isEmpty && scene.looks.isEmpty })
+        // The service has not heard of it.
+        #expect(await House.connections(of: house.callers[0], house.service).count == 1)
+        try await house.comeBack()
+        #expect(await waitUntil { await House.connections(of: house.callers[0], house.service).isEmpty })
+        #expect(scene.looks.isEmpty && scene.savedWires.isEmpty && scene.controller.connection.wires == WireLedger())
+        // It is over, and takes away nothing of what comes next.
+        try await scene.connectBoth()
+        #expect(await House.connections(of: house.callers[0], house.service).count == 1)
+    }
+
+    @Test func `the same two connected again before the service is back have only the new wire`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        let connection = scene.controller.connection, old = try #require(connection.wires.states.values.first).wire
+        let next = Wire(id: UUID(), first: old.first, second: old.second, firstAsks: true, secondAsks: true)
+        // The canvas has no ports for this while there is no service.
+        let wires = ConnectedWires(connection, limit: .seconds(60))
+        wires.onChange = { scene.controller.wires.refresh() }
+        try await house.goAway()
+        #expect(await wires.disconnect(old.id))
+        async let answer = wires.allow(next)
+        try await house.comeBack()
+        #expect(await answer == .allowed)
+        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: next.id)])
+        #expect(await waitUntil { scene.looks == [.active] && scene.savedWires.map(\.id) == [next.id] })
+    }
+
+    @Test func `a service that never had what was cut changes nothing`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        try await house.goAway()
+        try scene.openWire()
+        try scene.act(.disconnect)
+        try #require(await waitUntil { scene.savedWires.isEmpty })
+        try await house.comeBack(to: TestService())
+        #expect(scene.looks.isEmpty && scene.savedWires.isEmpty && scene.controller.connection.wires == WireLedger())
+        #expect(scene.controller.connection.client != nil)
+    }
+
     @Test func `when an agent leaves, what was said stays, and who comes next gets no permission`() async throws {
         let house = try await House(), scene = house.scene
         try await scene.connectBoth()
@@ -302,6 +382,7 @@ private extension Scene {
 
     func actInGroup(_ action: GroupAction) throws { try #require(canvas.groupPanel).model.onAction(action) }
 
+    /// All that are on the canvas.
     func groupBoth() async throws -> UUID {
         controller.groups.propose(canvas.frameViews.map(\.elementID))
         try actInGroup(.create)
@@ -381,6 +462,48 @@ struct GroupsWithServiceTests {
         #expect(scene.savedGroups.map(\.id) == [group])
         asking.cancel()
         _ = try? await asking.value
+    }
+
+    @Test func `a group that ends while the connection is down does not come back, and one made right after it does`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { scene.controller.connection.groups.active[group]?.questions.count == 1 })
+        try await house.goAway()
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.dissolve)
+        scene.click(try #require(scene.canvas.dialog).buttons[1])
+        try #require(await waitUntil { scene.savedGroups.isEmpty && scene.canvas.groupNodes.isEmpty })
+        #expect(await House.groups(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: group)])
+        // Before the service is back.
+        scene.controller.groups.propose(scene.canvas.frameViews.map(\.elementID))
+        try scene.actInGroup(.create)
+        #expect(scene.canvas.groupNodes.isEmpty)
+        try await house.comeBack()
+        try #require(await waitUntil { scene.groupLooks == [.active] && scene.canvas.groupPanel == nil })
+        let next = try #require(scene.canvas.groupNodes.first).group.id
+        #expect(next != group && scene.savedGroups.map(\.id) == [next] && scene.controller.groups.keptConversations.isEmpty)
+        #expect(await House.groups(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: next)])
+        _ = try? await asking.value
+    }
+
+    @Test func `who is taken out while the connection is down stays out until the person lets it in`() async throws {
+        let house = try await House(terminals: 3), scene = house.scene, group = try await scene.groupBoth()
+        let last = try #require(scene.canvas.frameViews.last).elementID
+        #expect(await House.groups(of: house.callers[0], house.service).first?.agents.count == 2)
+        try await house.goAway()
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.remove(last))
+        try #require(await waitUntil { scene.savedGroups.first?.members.count == 2 })
+        #expect(await House.groups(of: house.callers[0], house.service).first?.agents.count == 2)
+        // They want it back, and the service still does not know that it left.
+        scene.click(try #require(scene.canvas.notice?.button))
+        try await house.comeBack()
+        try #require(await waitUntil { scene.canvas.groupPanel?.model.page.title == "Ligar a Grupo 1" })
+        #expect(scene.groupLooks == [.active] && scene.savedGroups.first?.members.count == 2)
+        #expect(await House.groups(of: house.callers[0], house.service).first?.agents.count == 1)
+        try scene.actInGroup(.join(isOutside: false))
+        #expect(await waitUntil { scene.savedGroups.first?.members.count == 3 && scene.canvas.groupPanel == nil })
+        #expect(await House.groups(of: house.callers[0], house.service).first?.agents.count == 2)
     }
 
     @Test func `a group that the service does not know waits until the person confirms it`() async throws {

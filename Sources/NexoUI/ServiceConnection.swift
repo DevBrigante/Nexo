@@ -58,6 +58,8 @@ final class ServiceConnection {
     private(set) var wires = WireLedger() { didSet { if wires != oldValue { onWiresChange?() } } }
     /// The same for the groups, with the conversations of the ones that ended.
     private(set) var groups = GroupLedger() { didSet { if groups != oldValue { onGroupsChange?() } } }
+    /// What the person cut there, and no service has confirmed. It outlives the connection.
+    private let cuts = PendingCuts()
     /// What Nexo last refused to an agent of each kind, and when.
     private(set) var handoffRefusals: [Agent: (refusal: HandoffRefusal, date: Date)] = [:]
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
@@ -111,6 +113,7 @@ final class ServiceConnection {
         self.theme = theme
         self.notices = notices
         self.questions = questions
+        cuts.onCut = { [weak self] in self?.leaveOut($0) }
     }
 
     var client: NexoClient? {
@@ -154,6 +157,7 @@ final class ServiceConnection {
         cancelAutomaticReopen()
         client?.close()
         if case .ended = state {} else { state = .disconnected }
+        isRecovering = false
         terminals = []
         handoffs = []
         wires = WireLedger()
@@ -352,9 +356,64 @@ final class ServiceConnection {
         onTerminalsChange?()
     }
 
-    /// The person took it away.
-    func forget(wire id: UUID) { wires.forget(id) }
-    func forget(group id: UUID) { groups.forget(id) }
+    // MARK: What the person cut
+
+    /// The service did not have to be there: see `PendingCuts`.
+    func cut(_ cut: Cut, within limit: Duration) async -> CutAnswer {
+        await cuts.make(cut, within: limit, client.map(Self.cutting))
+    }
+
+    /// The person was already told that they do not have this one. It counts from this very moment.
+    func owe(_ cut: Cut) { cuts.owe(cut, client.map(Self.cutting)) }
+
+    /// For what the person allows of this wire or group. It goes behind all that they cut, also when they did it with no service
+    /// there and the next one is on its way. `nil` when that takes too long.
+    func clientAfterCuts(of place: UUID, within limit: Duration) async -> NexoClient? {
+        await Self.race(limit) { [self] in
+            guard let client = isRecovering ? await connect() : client, await cuts.settle(place) else { return nil }
+            return self.client === client ? client : nil
+        } ?? nil
+    }
+
+    private static func cutting(on client: NexoClient) -> PendingCuts.Send {
+        { cut in
+            do {
+                switch cut {
+                case .wire(let id): _ = try await client.disconnect(wire: id)
+                case .member(let terminal, let group):
+                    if case .wouldEnd = try await client.leave(terminal, group: group) { return .wouldEnd }
+                case .group(let id):
+                    _ = try await client.dissolve(group: id)
+                    // It may have ended by itself before, and then what was said in it is still there.
+                    try await client.erase(group: id)
+                }
+                return .done
+            } catch {
+                return error as? NexoError == .channelClosed ? nil : .refused
+            }
+        }
+    }
+
+    /// The service does not tell of what it had already ended.
+    private func leaveOut(_ cut: Cut) {
+        switch cut {
+        case .wire(let id): wires.forget(id)
+        case .group(let id): groups.forget(id)
+        case .member(_, let group): if let live = groups.active[group]?.live { show(live) }
+        }
+    }
+
+    /// What the service still has of what the person cut is not for the window.
+    private func show(_ live: LiveWire) { if !cuts.isOwed(.wire(live.wire.id)) { wires.apply(live) } }
+
+    private func show(_ live: LiveGroup) {
+        if let shown = cuts.shown(live) { groups.apply(shown) } else { groups.forget(live.id) }
+    }
+
+    private func end(_ group: EndedGroup) {
+        if cuts.isOwed(.group(group.id)) { groups.forget(group.id) } else { groups.end(group) }
+        onGroupEnd?(group)
+    }
 
     // MARK: Connecting
 
@@ -417,6 +476,7 @@ final class ServiceConnection {
 
     private func begin(_ session: Session, _ client: NexoClient) {
         state = .connected(client)
+        cuts.askAgain(Self.cutting(on: client))
         terminals = session.terminals
         for event in earlyEvents {
             // Of a terminal that is not in the list, it came from a service that closed before answering.
@@ -693,13 +753,11 @@ final class ServiceConnection {
             handoffRefusals[refusal.to] = (refusal, .now)
             onHandoffRefused?(refusal)
         case .codex(let notice): onCodexNotice?(notice)
-        case .wire(let live): wires.apply(live)
+        case .wire(let live): show(live)
         case .wireEnded(let id, let reason): wires.end(id, reason, among: terminals)
         case .wireQuestion(let question): wires.apply(question)
-        case .group(let live): groups.apply(live)
-        case .groupEnded(let group):
-            groups.end(group)
-            onGroupEnd?(group)
+        case .group(let live): show(live)
+        case .groupEnded(let group): end(group)
         case .groupErased(let id): groups.forget(id)
         case .groupQuestion(let question): groups.apply(question)
         }

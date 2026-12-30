@@ -652,14 +652,19 @@ final class GroupFlow {
             who: GroupText.who(row, among: rows)
         )
         guard live(id) != nil else {
-            // Only the canvas has this group.
+            // Only the canvas has this group, or there is no service to say what it has.
             canvas.setGroup(id, name: group.name, members: group.members.filter { $0 != member })
+            if connection.client == nil { connection.owe(.member(TerminalID(terminal), group: id)) }
             closePanel()
             refresh()
             return notices.notifyForAMoment(left)
         }
         Task { [weak self] in
             let exit = await service.leave(TerminalID(terminal), group: id)
+            // The service may have gone away without a word of it.
+            if exit == .left, let now = canvas.groups.first(where: { $0.id == id }), now.member(terminal) != nil {
+                canvas.setGroup(id, name: now.name, members: now.members.filter { $0.terminal != terminal })
+            }
             guard let self, window?.canvasOnScreen === canvas else { return }
             switch exit {
             case .left:
@@ -677,6 +682,15 @@ final class GroupFlow {
     private func bringBack(_ member: GroupMember, to id: UUID) {
         guard let service, let canvas = window?.canvasOnScreen, let group = group(id) else {
             return notices.notifyForAMoment(.groupNotChanged)
+        }
+        guard connection.client != nil else {
+            // What they took out goes first, and then this one is as any other that comes in.
+            Task { [weak self, connection, limit = environment().timeout] in
+                let isBack = await connection.clientAfterCuts(of: id, within: limit) != nil
+                guard let self, window?.canvasOnScreen === canvas else { return }
+                if isBack { bringBack(member, to: id) } else { notices.notifyForAMoment(.groupNotChanged) }
+            }
+            return
         }
         guard live(id) != nil else {
             let back = CanvasGroup.Member(terminal: member.terminal.value, isOutside: member.isOutside)
