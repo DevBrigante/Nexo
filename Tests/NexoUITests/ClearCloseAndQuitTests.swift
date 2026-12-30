@@ -489,13 +489,13 @@ struct QuitDialogClarityTests {
         #expect(five.buttons.map(\.frame.width) == [110, 154, 141])
         #expect(five.buttons.map(\.style) == [.normal, .normal, .destructive])
 
-        // Explanation widths wrap before "30 minutos" and after "Ao reabrir, os" / "prontos para novos".
+        // Explanation widths wrap before "minutos" and after "Ao reabrir, os" / "prontos para novos".
         let note = try #require(five.note)
         #expect(five.secondary.frame.height == 40)
         #expect(note.frame.height == 60)
         #expect(Self.wrappedLines(of: five.secondary) == [
-            "Deixar rodando fecha só a janela. O Nexo se encerra",
-            "30 minutos depois que o último programa terminar.",
+            "Deixar rodando fecha só a janela. O Nexo se encerra 30",
+            "minutos depois que o último programa terminar.",
         ])
         #expect(Self.wrappedLines(of: note) == [
             "Encerrar tudo interrompe os programas. Ao reabrir, os",

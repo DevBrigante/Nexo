@@ -179,7 +179,8 @@ struct UpdateScreenTests {
         scene.window.layoutIfNeeded()
         #expect(saving.title.text == "Preparando a atualização" && saving.subtitle.text == "Salvando os terminais…")
         #expect(saving.title.color == tokens.text.ns && saving.subtitle.color == tokens.secondary.ns)
-        #expect(saving.subviews.contains { $0.frame == CGRect(x: 399, y: 391, width: 322, height: 4) })
+        #expect(saving.frame == scene.canvas.desk)
+        #expect(saving.subviews.contains { $0.frame == CGRect(x: 343, y: 342, width: 322, height: 8) })
         #expect(scene.canvas.accessibilityChildren()?.first as? LoadingView === saving)
     }
 }

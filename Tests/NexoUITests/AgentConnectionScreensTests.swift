@@ -133,7 +133,8 @@ struct AgentConnectionScreensTests {
         let one = height()
         model.entries = [ready, AgentEntryState(agent: .antigravity, executablePath: "/fake/agy", status: .notInstalled())]
         // Divider, 19 above the name, 30 to the first of three rows of 25, and 12 to the next divider.
-        #expect(height() - one == 1 + 19 + 30 + 75 + 12)
+        let extraHeight: CGFloat = 1 + 19 + 30 + 75 + 12
+        #expect(height() - one == extraHeight)
         #expect(await !canScroll())
 
         // What does not fit scrolls, in the smallest window.
