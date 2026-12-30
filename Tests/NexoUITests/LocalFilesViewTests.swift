@@ -324,6 +324,20 @@ struct LocalFilesViewTests {
         }
     }
 
+    @Test func `in a low window the cards are narrower`() {
+        let files = LocalFilesView(theme: .light) { _ in }, branches = BranchListView(theme: .light) { _ in }
+        let removal = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: [".env"], theme: .light) { _ in }
+        for (view, low, regular) in [
+            (files, 523, 575), (branches, 443, 487), (removal, 491, 540),
+        ] as [(WorktreeCardView, CGFloat, CGFloat)] {
+            for (size, width) in [(Metrics.minWindow, low), (Metrics.window, regular)] {
+                view.frame = CGRect(origin: .zero, size: size)
+                view.layoutSubtreeIfNeeded()
+                #expect(view.card.frame.width == width && view.bounds.contains(view.card.frame))
+            }
+        }
+    }
+
     @Test func `long names of both branches leave something of each`() {
         let scene = Scene(), long = "feat/" + String(repeating: "exportar-", count: 20)
         var state = state([file("a")])

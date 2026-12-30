@@ -305,7 +305,8 @@ struct TextPositionTests {
             ),
             (
                 .diff(single, selectedIndex: 0), "logo.png   ·   32 KB → 41 KB", "A comparação em texto não está disponível.",
-                CGRect(x: 2, y: 4, width: 16, height: 13)
+                // Of a page, with lines of 2.5.
+                CGRect(x: 4.75, y: 2.67, width: 10.92, height: 14.66)
             ),
             (.diff(diff, selectedIndex: 0), "", "", .zero),
         ] as [(WorktreeCompareState.Content, String, String, CGRect)] {

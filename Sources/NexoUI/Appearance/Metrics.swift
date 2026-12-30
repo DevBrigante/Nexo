@@ -795,17 +795,12 @@ enum Metrics {
 
         static let topMargin: CGFloat = 62
         static let radius: CGFloat = Radius.dialog
-        /// The title and the X, up to the first row. The second one is for a window with little height.
-        static let header: CGFloat = 62
-        static let compactHeader: CGFloat = 52
-        static let headerLeading: CGFloat = 26
-        /// The title and the X are this much below the middle of the header.
-        static let headerDrop: CGFloat = 5
-        static let compactHeaderDrop: CGFloat = 3
         static let closeSize: CGFloat = 19
         static let closeHit: CGFloat = 32
+        /// Its middle is in line with the first text, and in a low window with the menu of the first row.
+        static let closeTop: CGFloat = 18
         static let closeTrailing: CGFloat = 17
-        /// Around the rows, except above the first one.
+        /// Around the rows.
         static let listMargin: CGFloat = Menu.padding
         static let rowSpacing: CGFloat = 0
         /// The second ones are for a window with little height.
@@ -834,14 +829,15 @@ enum Metrics {
         static let truncatedHeight: CGFloat = 20
         /// To each side of the texts that take the place of the rows.
         static let messageHorizontal: CGFloat = 26
+        static let textTop: CGFloat = 24
+        /// The same, below the title of a card.
         static let messageTop: CGFloat = 4
         /// From what went wrong to the button.
         static let retryGap: CGFloat = 14
-        static let loadingHeight: CGFloat = 78
-        static let noGitTop: CGFloat = 16
+        static let loadingHeight: CGFloat = 80
         static let noGitGap: CGFloat = 12
-        static let noGitHeight: CGFloat = 96
-        static let errorHeight: CGFloat = 98
+        static let noGitHeight: CGFloat = 98
+        static let errorHeight: CGFloat = 116
         static let fade: CGFloat = 28
     }
 
@@ -884,7 +880,8 @@ enum Metrics {
 
     /// The question before a worktree leaves. A long branch or folder takes more lines, and the rest goes down.
     enum Removal {
-        static let width: CGFloat = 540
+        /// In a low window. `Metrics.Modal.scaled` has the one of the others.
+        static let width: CGFloat = 491
         /// From the title to the branch, from it to the folder, and from there to the text.
         static let branchTop: CGFloat = 8
         static let compactBranchTop: CGFloat = 2
@@ -986,7 +983,8 @@ enum Metrics {
     /// Of the files without a commit. The card is as tall as what it has, and the list scrolls when that is more than the window
     /// has room for.
     enum LocalFiles {
-        static let width: CGFloat = 575
+        /// In a low window. `Metrics.Modal.scaled` has the one of the others.
+        static let width: CGFloat = 523
         static let x: CGFloat = 28
         /// From where the content starts to the middle of the branches, and to the list.
         static let routeMiddle: CGFloat = 27
@@ -1027,7 +1025,8 @@ enum Metrics {
 
     /// Of the branches that exist. The card is as tall as what it has, as the one of the files.
     enum BranchList {
-        static let width: CGFloat = 487
+        /// In a low window. `Metrics.Modal.scaled` has the one of the others.
+        static let width: CGFloat = 443
         /// To each side of the rows.
         static let listMargin: CGFloat = 12
         /// The last one is cut, so that there seems to be more.

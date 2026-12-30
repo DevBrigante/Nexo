@@ -2598,22 +2598,23 @@ struct WorkspaceScreensTests {
         ))
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 546, width: 380, height: 158))
+        #expect(panel.frame == CGRect(x: 16, y: 606, width: 380, height: 98))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        // Each one starts where the title does, in a line of its own, and nothing is between them.
+        // Each one is in a line of its own, and nothing is between them. The X is at the end of the first.
         for (name, line, top) in [
-            ("title", CGRect(x: 30, y: 612, width: 350, height: 36), 628), ("text", CGRect(x: 30, y: 648, width: 350, height: 30), 658),
+            ("title", CGRect(x: 30, y: 618, width: 310, height: 36), 634),
+            ("text", CGRect(x: 30, y: 654, width: 310, height: 30), 664),
         ] as [(String, CGRect, CGFloat)] {
             let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
             let found = "\(name): left \(text.minX), top \(text.minY) of \(top), right \(text.maxX)"
             #expect(abs(text.minX - 43) <= 2, "\(found)")
             #expect(abs(text.minY - top) <= 3, "\(found)")
-            #expect(text.maxX > 180 && text.maxX <= 370, "\(found)")
+            #expect(text.maxX > 180 && text.maxX < 340, "\(found)")
         }
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 16, y: 256, width: 380, height: 148))
+        #expect(panel.frame == CGRect(x: 16, y: 306, width: 380, height: 98))
     }
 
     @Test(arguments: Theme.allCases)
@@ -2631,7 +2632,7 @@ struct WorkspaceScreensTests {
         panel.model.menuWorktree = Self.worktrees[2]
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 20, y: 380, width: 398, height: 329))
+        #expect(panel.frame == CGRect(x: 20, y: 432, width: 398, height: 277))
         let image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 30, 442, 378, 60))
         // The menu of the second one is open.
