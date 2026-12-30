@@ -21,8 +21,8 @@ struct AgentConnectionScreensTests {
 
         init(
             executables: [String: String] = [:],
-            searchHandler: (@Sendable (String) async -> [String])? = nil,
-            handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)? = nil
+            handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)? = nil,
+            searchHandler: (@Sendable (String) async -> [String])? = nil
         ) {
             state = Mutex(State(executables: executables, searchHandler: searchHandler, handler: handler))
         }
@@ -129,7 +129,7 @@ struct AgentConnectionScreensTests {
         #expect(abs(threeLineNoteAdvance - 58) < 0.01)
     }
 
-    // MARK: Confirmation Dialogs Geometry, Copy, Height 460, No Trailing Slash (03, 04, 09, 17, Reinstall)
+    // MARK: Confirmation Dialogs Geometry, Copy, Height 460, No Trailing Slash (03, 09, 17, Reinstall)
 
     @Test func `confirmation dialogs match board widths, height 460 for 03, no trailing slash, and exact copy`() async throws {
         let scene = Scene()
@@ -140,8 +140,6 @@ struct AgentConnectionScreensTests {
             .buildInstallPlan(for: .claudeCode, executable: "/fake/claude", inspection: .init(diskState: .appMoved, fingerprint: "f"))
         let agyPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
             .buildInstallPlan(for: .antigravity, executable: "/fake/agy", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
-        let codexPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner(), includesCodex: true)
-            .buildInstallPlan(for: .codex, executable: "/fake/codex", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
 
         // 03 (`cliAsk`) height = 460 and command path has no trailing slash.
         let ask03Content = DialogContent.cliAskClaude(plan: claudePlan)
@@ -179,10 +177,8 @@ struct AgentConnectionScreensTests {
             (ask03Content, "Agora não", "Instalar"),
             (reinstallContent, "Agora não", "Reinstalar"),
             (ask17Content, "Agora não", "Instalar"),
-            (.cliAskCodex(plan: codexPlan), "Agora não", "Ligar"),
-            (.cliRemove(agent: .claudeCode, channel: .production), "Voltar", "Remover"),
-            (.cliRemove(agent: .antigravity, channel: .production), "Voltar", "Remover"),
-            (.cliRemove(agent: .codex, channel: .production), "Voltar", "Desligar"),
+            (.cliRemove(.claudeCode), "Voltar", "Remover"),
+            (.cliRemove(.antigravity), "Voltar", "Remover"),
         ]
 
         for (content, firstButton, secondButton) in cases {
@@ -230,17 +226,6 @@ struct AgentConnectionScreensTests {
 
         let runner = ScriptedRunner(
             executables: ["claude": "/fake/claude"],
-            searchHandler: { _ in
-                let shouldBlock = blockNextSearch.withLock { flag -> Bool in
-                    let current = flag
-                    flag = false
-                    return current
-                }
-                if shouldBlock {
-                    for await _ in releaseStaleDiscover.stream { break }
-                }
-                return ["/fake/bin"]
-            },
             handler: { _, arguments in
                 if arguments == ["--version"] {
                     return AgentCLIRunResult(exitCode: 0, stdout: "2.1.358\n", stderr: "")
@@ -258,6 +243,17 @@ struct AgentConnectionScreensTests {
                     return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
                 }
                 return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+            },
+            searchHandler: { _ in
+                let shouldBlock = blockNextSearch.withLock { flag -> Bool in
+                    let current = flag
+                    flag = false
+                    return current
+                }
+                if shouldBlock {
+                    for await _ in releaseStaleDiscover.stream { break }
+                }
+                return ["/fake/bin"]
             }
         )
 
@@ -273,7 +269,7 @@ struct AgentConnectionScreensTests {
         })
 
         let panel = try #require(scene.canvas.agentConnectionPanel)
-        panel.model.onAction(.install, .claudeCode)
+        panel.model.onAction(.install(.claudeCode))
         #expect(await waitUntil(.seconds(10)) {
             scene.canvas.dialog?.title.text == "Instalar o auxiliar no Claude Code?"
         })
@@ -306,12 +302,22 @@ struct AgentConnectionScreensTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
 
-        // Reopening after `.ready` runs a fresh discover (not sticky `justInstalled: true`).
+        // Reopening while plugin stays `.ready` keeps "Vale quando o Claude Code abrir de novo." visible.
         scene.controller.closeAgentConnectionPanel()
         #expect(scene.controller.openAgentConnectionPanel())
         #expect(await waitUntil(.seconds(10)) {
-            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: false)
+            scene.canvas.agentConnectionPanel?.model.presentations.first?.noteText == "Vale quando o Claude Code abrir de novo."
         })
+        #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
+
+        // First refusal clears the "just installed" note and takes priority across reopens.
+        let date = try #require(Calendar.current.date(bySettingHour: 14, minute: 42, second: 0, of: .now))
+        scene.controller.agentConnection.record(
+            HandoffRefusal(terminal: TerminalID(), from: [.codex], to: .claudeCode, reason: .unknown),
+            at: date
+        )
+        #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: false))
+        #expect(scene.canvas.agentConnectionPanel?.model.presentations.first?.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
     }
 
     @Test func `sticky outcome keeps failed command across reopen, yields to newer version or missing CLI, and gives priority to post-install refusal`() async throws {
@@ -357,7 +363,7 @@ struct AgentConnectionScreensTests {
         })
 
         // 1. Trigger install that fails -> `.installFailed` stays sticky when reopening with accepted version.
-        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        scene.canvas.agentConnectionPanel?.model.onAction(.install(.claudeCode))
         #expect(await waitUntil(.seconds(10)) { scene.canvas.dialog != nil })
         scene.canvas.dialog?.buttons[1].onClick?()
         #expect(await waitUntil(.seconds(10)) {
@@ -392,7 +398,7 @@ struct AgentConnectionScreensTests {
             default: false
             }
         })
-        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        scene.canvas.agentConnectionPanel?.model.onAction(.install(.claudeCode))
         #expect(await waitUntil(.seconds(10)) { scene.canvas.dialog != nil })
         scene.canvas.dialog?.buttons[1].onClick?()
         #expect(await waitUntil(.seconds(10)) {
@@ -406,6 +412,79 @@ struct AgentConnectionScreensTests {
             at: date
         )
         #expect(scene.canvas.agentConnectionPanel?.model.presentations.first?.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
+
+        // 4. If CLI later leaves `.ready` (unrecognized 3.0.0), reopening shows `.versionUnrecognized` and clears any "just installed" note.
+        versionString.withLock { $0 = "3.0.0\n" }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .versionUnrecognized(isInstalled: true)
+        })
+    }
+
+    // MARK: Agent Artwork Icons in Panel (AgentIconView)
+
+    @Test func `panel draws each agent's own untinted artwork in the active light and dark theme`() throws {
+        #expect(AgentCLIKind.claudeCode.agent == .claudeCode)
+        #expect(AgentCLIKind.codex.agent == .codex)
+        #expect(AgentCLIKind.antigravity.agent == .antigravity)
+
+        let scene = Scene()
+        let paths = samplePaths()
+        let entries: [AgentEntryState] = [
+            AgentEntryState(agent: .claudeCode, executablePath: "/fake/claude", status: .notInstalled()),
+            AgentEntryState(agent: .codex, executablePath: "/fake/codex", status: .codexDefaultReady),
+            AgentEntryState(agent: .antigravity, executablePath: "/fake/agy", status: .notInstalled()),
+        ]
+        let model = AgentConnectionPanelModel(
+            theme: .light,
+            paths: paths,
+            entries: entries,
+            onAction: { _ in },
+            onClose: {}
+        )
+        let host = AgentConnectionPanelHostView(model: model)
+        scene.canvas.show(agentConnectionPanel: host)
+
+        func averageY(of target: ColorValue, in shot: NSBitmapImageRep, xRange: Range<Int>, tolerance: Int = 28) -> Double? {
+            var sumY = 0
+            var count = 0
+            for y in 0..<shot.pixelsHigh {
+                for x in xRange {
+                    let c = shot.color(x, y)
+                    if abs(Int(c.r) - Int(target.r)) <= tolerance
+                        && abs(Int(c.g) - Int(target.g)) <= tolerance
+                        && abs(Int(c.b) - Int(target.b)) <= tolerance {
+                        sumY += y
+                        count += 1
+                    }
+                }
+            }
+            return count > 0 ? Double(sumY) / Double(count) : nil
+        }
+
+        let themeCases: [(Theme, NSAppearance.Name, ColorValue, ColorValue, ColorValue)] = [
+            // Light: toucan beak orange, seahorse green, hummingbird magenta.
+            (.light, .aqua, ColorValue(0xFA921C), ColorValue(0x106840), ColorValue(0xD9267A)),
+            // Dark: toucan beak orange, seahorse green, hummingbird magenta.
+            (.dark, .darkAqua, ColorValue(0xFFA838), ColorValue(0x22A668), ColorValue(0xFF6AB2)),
+        ]
+
+        // Left icon column (`contentLeading = 26`, `iconSize = 18`) at 2× scale -> x in 46..<94.
+        let iconColumns = 46..<94
+        for (theme, appearance, claudeHue, codexHue, agyHue) in themeCases {
+            scene.window.appearance = NSAppearance(named: appearance)
+            scene.canvas.viewDidChangeEffectiveAppearance()
+            #expect(model.theme == theme)
+            scene.window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+
+            let shot = try scene.screenshot(host, pixelsPerPoint: 2)
+            let claudeY = try #require(averageY(of: claudeHue, in: shot, xRange: iconColumns), "Claude untinted icon missing in \(theme)")
+            let codexY = try #require(averageY(of: codexHue, in: shot, xRange: iconColumns), "Codex untinted icon missing in \(theme)")
+            let agyY = try #require(averageY(of: agyHue, in: shot, xRange: iconColumns), "Antigravity untinted icon missing in \(theme)")
+            #expect(claudeY < codexY && codexY < agyY)
+        }
     }
 
     // MARK: Review Item 10 — Focus Ring Guard on Space/Return & Retry on Removal
@@ -421,13 +500,13 @@ struct AgentConnectionScreensTests {
                 status: .antigravityPartialInstall(folderPath: "/tmp/sample-user/.gemini/config/plugins/nexo", detail: "denied")
             ),
         ]
-        var triggered: [(AgentRowAction, AgentCLIKind)] = []
+        var triggered: [AgentRowAction] = []
         var closed = false
         let model = AgentConnectionPanelModel(
             theme: .light,
             paths: paths,
             entries: entries,
-            onAction: { triggered.append(($0, $1)) },
+            onAction: { triggered.append($0) },
             onClose: { closed = true }
         )
         let host = AgentConnectionPanelHostView(model: model)
@@ -447,8 +526,7 @@ struct AgentConnectionScreensTests {
         scene.key("\t")
         #expect(model.showsFocusRing && model.focus == .action(.claudeCode))
         scene.key("\r")
-        #expect(triggered.last?.0 == .retryRemove)
-        #expect(triggered.last?.1 == .claudeCode)
+        #expect(triggered.last == .retryRemove(.claudeCode))
 
         // Tab -> Antigravity action, Tab -> Mostrar no Finder, Space activates it.
         scene.key("\t")
@@ -456,8 +534,7 @@ struct AgentConnectionScreensTests {
         scene.key("\t")
         #expect(model.focus == .secondary(.antigravity))
         scene.key(" ")
-        #expect(triggered.last?.0 == .revealInFinder("/tmp/sample-user/.gemini/config/plugins/nexo"))
-        #expect(triggered.last?.1 == .antigravity)
+        #expect(triggered.last == .revealInFinder("/tmp/sample-user/.gemini/config/plugins/nexo"))
 
         // Tab -> close X, Space activates close.
         scene.key("\t")
@@ -474,7 +551,7 @@ struct AgentConnectionScreensTests {
     @Test func `losing focused action clears focus ring so a second return cannot act on another CLI`() {
         let scene = Scene()
         let paths = samplePaths()
-        var triggered: [(AgentRowAction, AgentCLIKind)] = []
+        var triggered: [AgentRowAction] = []
         let model = AgentConnectionPanelModel(
             theme: .light,
             paths: paths,
@@ -486,7 +563,7 @@ struct AgentConnectionScreensTests {
                     status: .antigravityPartialRemove(folderPath: "/tmp/sample-user/.gemini/config/plugins/nexo", detail: "err")
                 ),
             ],
-            onAction: { triggered.append(($0, $1)) },
+            onAction: { triggered.append($0) },
             onClose: {}
         )
         let host = AgentConnectionPanelHostView(model: model)
@@ -497,7 +574,7 @@ struct AgentConnectionScreensTests {
         scene.key("\t")
         #expect(model.showsFocusRing && model.focus == .action(.claudeCode))
         scene.key("\r")
-        #expect(triggered.count == 1 && triggered[0] == (.install, .claudeCode))
+        #expect(triggered == [.install(.claudeCode)])
 
         // Row transitions to `.preparing` (button disappears): focus ring MUST clear.
         model.entries[0].status = .preparing
@@ -549,8 +626,8 @@ struct AgentConnectionScreensTests {
         let beforeCalls = versionCalls.withLock { $0 }
         holdVersion.withLock { $0 = true }
         let panel = try #require(scene.canvas.agentConnectionPanel)
-        panel.model.onAction(.install, .claudeCode)
-        panel.model.onAction(.install, .claudeCode)
+        panel.model.onAction(.install(.claudeCode))
+        panel.model.onAction(.install(.claudeCode))
         #expect(panel.model.entries.first?.status == .preparing)
         #expect(panel.model.presentations.first?.statusText == "Preparando…")
         for await _ in versionStarted.stream { break }
@@ -573,7 +650,7 @@ struct AgentConnectionScreensTests {
             scene.canvas.agentConnectionPanel?.model.entries.first?.status == .notInstalled()
         })
         holdVersion.withLock { $0 = true }
-        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        scene.canvas.agentConnectionPanel?.model.onAction(.install(.claudeCode))
         for await _ in versionStarted.stream { break }
 
         let otherDialog = DialogView(

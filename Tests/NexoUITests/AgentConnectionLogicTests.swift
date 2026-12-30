@@ -896,7 +896,7 @@ struct AgentConnectionLogicTests {
         let silentPres = AgentRowPresentation.make(from: silentEntries[0], paths: paths)
         #expect(silentPres.noteText == "O Claude Code não respondeu.")
         #expect(silentPres.primaryAction?.title == "Tentar de novo")
-        #expect(silentPres.primaryAction?.action == .retryVersionCheck)
+        #expect(silentPres.primaryAction?.action == .retryVersionCheck(.claudeCode))
         #expect(silentPres.noteText?.contains("mudou de versão") != true)
 
         // 4. Plugin disabled by user (`enabledPlugins[spec] = false`) -> `.disabledByUser`, exact Design copy.
@@ -1045,7 +1045,7 @@ struct AgentConnectionLogicTests {
         #expect(try String(contentsOf: decoyFile, encoding: .utf8) == "untouched")
     }
 
-    // MARK: End-to-End Flows (Re-Read, Step 2 Rollback, Antigravity Cleanup & 22, Channels & Codex Gate)
+    // MARK: End-to-End Flows (Re-Read, Step 2 Rollback, Antigravity Cleanup & 22, Channels & Codex)
 
     @Test func `claude re-read detects external settings change before executing`() async throws {
         let box = try TempSandbox()
@@ -1217,7 +1217,7 @@ struct AgentConnectionLogicTests {
                 paths: paths
             )
             #expect(pres22.primaryAction?.title == "Tentar de novo")
-            #expect(pres22.primaryAction?.action == .retryRemove)
+            #expect(pres22.primaryAction?.action == .retryRemove(.antigravity))
             #expect(pres22.secondaryAction?.title == "Mostrar no Finder")
             #expect(pres22.fullDetail == "Erro do agy: import_manifest.json: invalid json")
             #expect(pres22.noteText == "A remoção falhou, e a pasta do Nexo não pôde ser apagada. Ela está em ~/.gemini/config/plugins/nexo/, e o Antigravity ainda pode carregá-la.")
@@ -1281,37 +1281,14 @@ struct AgentConnectionLogicTests {
         #expect(missingPres.primaryAction == nil)
     }
 
-    @Test func `staging and debug channels use isolated names and codex is born ready with its own command`() async throws {
+    @Test func `staging and debug channels use isolated names and version states show what is available`() async throws {
         let box = try TempSandbox()
-        try box.installScript(named: "codex", body: "if [ \"$1\" = \"--version\" ]; then printf 'codex-cli 0.180.0\\n'; exit 0; fi; exit 0")
-
         let prodPaths = box.paths(channel: .production)
         let stagingPaths = box.paths(channel: .staging)
         let debugPaths = box.paths(channel: .debug)
         #expect(prodPaths.channel.claudePluginSpec == "nexo@nexo-local")
         #expect(stagingPaths.channel.claudePluginSpec == "nexo-staging@nexo-staging-local")
         #expect(debugPaths.channel.claudePluginSpec == "nexo-debug@nexo-debug-local")
-
-        // Ready with `nexo codex`, whatever is in the folder of Codex, and with nothing to turn on.
-        try FileManager.default.createDirectory(at: prodPaths.codexConfigFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("[mcp_servers.nexo]\ncommand = \"/elsewhere/nexo-mcp\"\n".utf8).write(to: prodPaths.codexConfigFile)
-        let codexService = AgentConnectionService(paths: prodPaths, runner: box.runner())
-        let entries = await codexService.discover()
-        #expect(entries.count == 1)
-        #expect(entries[0].agent == .codex)
-        #expect(entries[0].status == .codexDefaultReady)
-
-        let readyPres = AgentRowPresentation.make(from: entries[0], paths: prodPaths)
-        #expect(readyPres.statusText == "Pronto")
-        #expect(readyPres.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
-        #expect(readyPres.primaryAction == nil && readyPres.secondaryAction == nil)
-
-        let connectedOne = AgentRowPresentation.make(
-            from: AgentEntryState(agent: .codex, executablePath: nil, status: .codexConnected(openBeforeCount: 1)),
-            paths: prodPaths
-        )
-        #expect(connectedOne.noteText == "Ligado também com “codex”. 1 Codex aberto antes disso não está ligado.")
-        #expect(connectedOne.secondaryAction?.title == "Desligar com “codex”…")
 
         let paused = AgentRowPresentation.make(
             from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .versionUnrecognized(isInstalled: true)),
@@ -1356,6 +1333,68 @@ struct AgentConnectionLogicTests {
         #expect(withRefusal.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
     }
 
+    @Test func `codex row offers nothing that installs, writes, or removes, whatever its state`() throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        #expect(AgentPluginHost(.codex) == nil)
+
+        let statuses: [AgentInstallStatus] = [
+            .notInstalled(), .preparing, .installing, .ready(justInstalled: false), .disabledByUser, .removing, .appMoved,
+            .pluginFolderMissing, .foreignConflict, .configUnreadable(file: "f"), .installFailed(message: "m", detail: nil),
+            .removeFailed(message: "m", detail: nil), .versionUnrecognized(isInstalled: false), .versionUnrecognized(isInstalled: true),
+            .versionTooOld(isInstalled: false), .versionTooOld(isInstalled: true), .cliMissing, .codexDefaultReady,
+        ]
+        for status in statuses {
+            let row = AgentRowPresentation.make(from: AgentEntryState(agent: .codex, executablePath: nil, status: status), paths: paths)
+            #expect(row.primaryAction == nil && row.secondaryAction == nil, "\(status)")
+        }
+
+        // The one button Codex can have only asks for the version again.
+        let silent = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .codex, executablePath: nil, status: .versionCheckFailed),
+            paths: paths
+        )
+        #expect(silent.primaryAction?.action == .retryVersionCheck(.codex))
+        #expect(silent.secondaryAction == nil)
+    }
+
+    @Test func `codex is only asked for its version, and its config is neither read nor written`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        let log = AgentTextSanitizer.posixSingleQuoted(box.logFile.path(percentEncoded: false))
+        func installCodex(printing version: String) throws {
+            try box.installScript(named: "codex", body: "printf '%s\\n' \"$*\" >> \(log)\nprintf '\(version)\\n'")
+        }
+
+        // Unreadable, and with an item that is not ours: either would show in the row if the file were looked at.
+        let config = box.home.appending(path: ".codex/config.toml", directoryHint: .notDirectory)
+        let configPath = config.path(percentEncoded: false)
+        let text = "[mcp_servers.nexo]\ncommand = \"/elsewhere/nexo-mcp\"\n"
+        try box.writeFile(config, text: text)
+        chmod(configPath, 0o000)
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        try installCodex(printing: "codex-cli 0.180.0")
+        let entries = await service.discover()
+        #expect(entries.map(\.agent) == [.codex])
+        let entry = try #require(entries.first)
+        #expect(entry.status == .codexDefaultReady)
+        let row = AgentRowPresentation.make(from: entry, paths: paths)
+        #expect(row.statusText == "Pronto")
+        #expect(row.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
+
+        try installCodex(printing: "codex-cli 1.0.0")
+        #expect(await service.recheckAgent(.codex) == .versionUnrecognized(isInstalled: false))
+        try installCodex(printing: "codex-cli 0.179.0")
+        #expect(await service.recheckAgent(.codex) == .versionTooOld(isInstalled: false))
+
+        #expect(box.readLog() == ["--version", "--version", "--version"])
+        chmod(configPath, 0o600)
+        #expect(try String(contentsOf: config, encoding: .utf8) == text)
+        let folder = config.deletingLastPathComponent().path(percentEncoded: false)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder) == ["config.toml"])
+    }
+
     // MARK: Round 3 Review — Sticky Classification, Signal Hygiene, Shell Limit & Cleanup, Antigravity Manifest/Copy
 
     @Test func `sticky outcome classification and refusal priority over justInstalled`() throws {
@@ -1369,8 +1408,6 @@ struct AgentConnectionLogicTests {
         #expect(AgentInstallStatus.claudePartialRemove.isStickyOutcome)
         #expect(AgentInstallStatus.antigravityPartialInstall(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
         #expect(AgentInstallStatus.antigravityPartialRemove(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
-        #expect(AgentInstallStatus.codexConnectFailed.isStickyOutcome)
-        #expect(AgentInstallStatus.codexDisconnectFailed.isStickyOutcome)
         #expect(AgentInstallStatus.notInstalled(note: "Removido.").isStickyOutcome)
 
         // Discovery/normal states are NEVER sticky.
@@ -1588,5 +1625,233 @@ struct AgentConnectionLogicTests {
         try FileManager.default.removeItem(at: installedDir)
         try box.writeFile(installedDir.appending(path: "other-plugin.js"), text: "export default {}")
         #expect(AgentDiskInspector.inspect(.antigravity, paths: paths).diskState == .foreignConflict)
+    }
+
+    // MARK: Final Polish — Post-Command Unreadable Manifest, Stale `.leaving-*` Cleanup, First Install With Stale Manifest, Real SETSIGMASK Proof
+
+    @Test func `antigravity manifest corrupted during command omits nada mudou from unreadable config note`() async throws {
+        // 1. Corrupted during install: folder entered, manifest unreadable -> no "Nada mudou.".
+        do {
+            let box = try TempSandbox()
+            let paths = box.paths()
+            let installedDir = paths.antigravityInstalledPluginPath
+            let manifestPath = paths.antigravityImportManifestFile.path(percentEncoded: false)
+            try box.writeFile(paths.antigravityImportManifestFile, text: "{\"imports\":[]}\n")
+            try box.installScript(named: "agy", body: """
+            if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+            if [ "$1" = "plugin" ] && [ "$2" = "install" ]; then
+                mkdir -p "$(dirname "\(installedDir)")"
+                cp -R "$3" "\(installedDir)"
+                printf '{ corrupted during install' > "\(manifestPath)"
+                exit 1
+            fi
+            exit 1
+            """)
+
+            let service = AgentConnectionService(paths: paths, runner: box.runner())
+            guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+                Issue.record("expected installAntigravity plan"); return
+            }
+            let outcome = await service.executeInstall(confirmed: plan)
+            #expect(outcome == .finished(.configUnreadable(file: "~/.gemini/config/import_manifest.json", unchanged: false)))
+
+            let pres = AgentRowPresentation.make(
+                from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .configUnreadable(file: "~/.gemini/config/import_manifest.json", unchanged: false)),
+                paths: paths
+            )
+            #expect(pres.noteText == "Não deu para ler ~/.gemini/config/import_manifest.json. Confira o arquivo e abra o painel de novo.")
+            #expect(pres.noteText?.contains("Nada mudou") != true)
+            #expect(FileManager.default.fileExists(atPath: installedDir))
+        }
+
+        // 2. Corrupted during uninstall: manifest unreadable -> no "Nada mudou.".
+        do {
+            let box = try TempSandbox()
+            let paths = box.paths()
+            let manifestPath = paths.antigravityImportManifestFile.path(percentEncoded: false)
+            try box.writeAntigravityInstalledFiles(paths: paths)
+            try box.installScript(named: "agy", body: """
+            if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+            if [ "$1" = "plugin" ] && [ "$2" = "uninstall" ]; then
+                printf '{ corrupted during uninstall' > "\(manifestPath)"
+                exit 1
+            fi
+            exit 1
+            """)
+
+            let service = AgentConnectionService(paths: paths, runner: box.runner())
+            let outcome = await service.executeUninstall(for: .antigravity)
+            #expect(outcome == .configUnreadable(file: "~/.gemini/config/import_manifest.json", unchanged: false))
+            #expect(FileManager.default.fileExists(atPath: paths.antigravityInstalledPluginPath))
+        }
+    }
+
+    @Test func `stale leaving directories are cleaned on install and remove without following symlinks or crossing uid, and pluginsRoot uses 0700`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        let pluginsRootPath = AgentTextSanitizer.stripTrailingSlash(paths.pluginsRoot.path(percentEncoded: false))
+
+        // 1. When `pluginsRoot` does not exist yet, `removeOwnedAntigravityPluginDirectoryIfPresent` creates it with 0700.
+        try box.writeAntigravityInstalledFiles(paths: paths)
+        try FileManager.default.removeItem(at: paths.pluginsRoot)
+        #expect(!FileManager.default.fileExists(atPath: pluginsRootPath))
+        #expect(AgentDiskInspector.removeOwnedAntigravityPluginDirectoryIfPresent(paths: paths))
+        var rootInfo = stat()
+        #expect(lstat(pluginsRootPath, &rootInfo) == 0)
+        #expect((rootInfo.st_mode & 0o777) == 0o700)
+
+        // 2. Populate stale `.leaving-*` directory, a `.leaving-*` symlink, a `.leaving-*` file, and a normal sibling dir.
+        let staleDir = paths.pluginsRoot.appending(path: ".leaving-stale-1", directoryHint: .isDirectory)
+        try box.writeFile(staleDir.appending(path: "old.txt"), text: "leftover")
+        let preciousTarget = box.root.appending(path: "precious-outside", directoryHint: .isDirectory)
+        try box.writeFile(preciousTarget.appending(path: "keep.txt"), text: "precious")
+        let staleLink = paths.pluginsRoot.appending(path: ".leaving-link", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: staleLink, withDestinationURL: preciousTarget)
+        let staleFile = paths.pluginsRoot.appending(path: ".leaving-file", directoryHint: .notDirectory)
+        try box.writeFile(staleFile, text: "regular")
+        let normalDir = paths.pluginsRoot.appending(path: "keep-me", directoryHint: .isDirectory)
+        try box.writeFile(normalDir.appending(path: "stay.txt"), text: "stay")
+
+        // Mismatched UID must NOT touch `.leaving-stale-1`.
+        AgentDiskInspector.cleanStaleLeavingDirectories(paths: paths, expectedUID: getuid() + 1)
+        #expect(FileManager.default.fileExists(atPath: staleDir.path(percentEncoded: false)))
+
+        // Next install cleans `.leaving-stale-1` while leaving symlink, precious target, regular file, and normal dir untouched.
+        try box.installScript(named: "agy", body: "if [ \"$1\" = \"--version\" ]; then printf 'agy 1.6.5\\n'; exit 0; fi; exit 1")
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity plan"); return
+        }
+        _ = await service.executeInstall(confirmed: plan)
+
+        #expect(!FileManager.default.fileExists(atPath: staleDir.path(percentEncoded: false)))
+        var linkInfo = stat()
+        #expect(lstat(AgentTextSanitizer.stripTrailingSlash(staleLink.path(percentEncoded: false)), &linkInfo) == 0)
+        #expect(FileManager.default.fileExists(atPath: preciousTarget.appending(path: "keep.txt").path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: staleFile.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: normalDir.appending(path: "stay.txt").path(percentEncoded: false)))
+
+        // Next removal also cleans stale `.leaving-*` directories.
+        try box.writeAntigravityInstalledFiles(paths: paths)
+        let staleDir2 = paths.pluginsRoot.appending(path: ".leaving-stale-2", directoryHint: .isDirectory)
+        try box.writeFile(staleDir2.appending(path: "old.txt"), text: "leftover2")
+        _ = await service.executeUninstall(for: .antigravity)
+        #expect(!FileManager.default.fileExists(atPath: staleDir2.path(percentEncoded: false)))
+    }
+
+    @Test func `antigravity first install failure with stale manifest entry says nao foi instalado not reinstalado`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        // No plugin folder on disk, but a stale entry already sits in import_manifest.json.
+        try box.writeFile(
+            paths.antigravityImportManifestFile,
+            text: "{\"imports\":[{\"name\":\"nexo\",\"source\":\"antigravity\",\"importedAt\":\"2026-01-01T00:00:00Z\",\"components\":[\"mcpServers\"]}]}\n"
+        )
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        if [ "$1" = "plugin" ] && [ "$2" = "install" ]; then
+            printf 'manifest denied\\n' >&2
+            exit 1
+        fi
+        exit 1
+        """)
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected first-install plan"); return
+        }
+        #expect(!plan.isReinstall)
+
+        let outcome = await service.executeInstall(confirmed: plan)
+        guard case .finished(.installFailed(let message, let detail)) = outcome else {
+            Issue.record("expected installFailed, got \(outcome)"); return
+        }
+        #expect(message == "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.")
+        #expect(detail == "manifest denied")
+
+        let pres = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .installFailed(message: message, detail: detail)),
+            paths: paths
+        )
+        #expect(pres.noteTone == .failure)
+        #expect(pres.primaryAction?.title == "Tentar de novo")
+        #expect(pres.cliErrorSuffix == "Erro do agy: manifest denied")
+    }
+
+    @Test func `runner clears inherited blocked signal mask via SETSIGMASK even when spawning thread blocks SIGUSR1`() async throws {
+        let box = try TempSandbox()
+        let homePath = AgentTextSanitizer.stripTrailingSlash(box.home.path(percentEncoded: false))
+        let env = SystemAgentCLIRunner.commandEnvironment(home: homePath, paths: ["/usr/bin", "/bin"])
+
+        // Block SIGUSR1 on the exact thread that calls `posix_spawn`, then run a non-shell binary that reports
+        // its inherited signal mask directly without altering it. Without POSIX_SPAWN_SETSIGMASK this fails.
+        #if canImport(Darwin)
+        var usr1Set: sigset_t = 1 << UInt32(SIGUSR1 - 1)
+        var previousSet: sigset_t = 0
+        #else
+        var usr1Set = sigset_t()
+        var previousSet = sigset_t()
+        _ = sigemptyset(&usr1Set)
+        _ = sigaddset(&usr1Set, SIGUSR1)
+        #endif
+        #expect(pthread_sigmask(SIG_BLOCK, &usr1Set, &previousSet) == 0)
+        defer { _ = pthread_sigmask(SIG_SETMASK, &previousSet, nil) }
+
+        #if canImport(Darwin)
+        let outcome = SystemAgentCLIRunner.runSynchronously(
+            executable: "/usr/bin/perl",
+            arguments: [
+                "-MPOSIX", "-e",
+                "my $s=POSIX::SigSet->new; POSIX::sigprocmask(POSIX::SIG_SETMASK, undef, $s); print $s->ismember(POSIX::SIGUSR1) ? 'BLOCKED' : 'CLEAR'",
+            ],
+            environment: env,
+            workingDirectory: homePath,
+            timeout: .seconds(5),
+            outputLimit: 4096,
+            killProcessGroupOnExit: false
+        )
+        guard case .completed(let result) = outcome else {
+            Issue.record("expected perl signal mask check to complete, got \(outcome)"); return
+        }
+        #expect(result.exitCode == 0)
+        #expect(result.stdout == "CLEAR")
+        #else
+        let catExecutable = access("/bin/cat", X_OK) == 0 ? "/bin/cat" : "/usr/bin/cat"
+        let syncOutcome = SystemAgentCLIRunner.runSynchronously(
+            executable: catExecutable,
+            arguments: ["/proc/self/status"],
+            environment: env,
+            workingDirectory: homePath,
+            timeout: .seconds(5),
+            outputLimit: 16_384,
+            killProcessGroupOnExit: false
+        )
+        guard case .completed(let syncResult) = syncOutcome else {
+            Issue.record("expected /proc/self/status read to complete, got \(syncOutcome)"); return
+        }
+        #expect(syncResult.exitCode == 0)
+        let syncSigBlk = syncResult.stdout
+            .split(separator: "\n")
+            .first { $0.hasPrefix("SigBlk:") }?
+            .dropFirst("SigBlk:".count)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(syncSigBlk == "0000000000000000")
+
+        // Also check through the async DispatchQueue.global runner path (libdispatch threads block signals on Linux).
+        let asyncResult = try await box.runner().run(
+            executable: catExecutable,
+            arguments: ["/proc/self/status"],
+            environment: env,
+            workingDirectory: homePath,
+            timeout: .seconds(5),
+            outputLimit: 16_384
+        )
+        let asyncSigBlk = asyncResult.stdout
+            .split(separator: "\n")
+            .first { $0.hasPrefix("SigBlk:") }?
+            .dropFirst("SigBlk:".count)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(asyncSigBlk == "0000000000000000")
+        #endif
     }
 }
