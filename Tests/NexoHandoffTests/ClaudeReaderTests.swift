@@ -54,6 +54,33 @@ import Testing
         }
     }
 
+    @Test func `what Claude Code keeps beside the conversation is no part that is missing, and an unknown record with text is`() throws {
+        let fixture = try TempFixture()
+        defer { fixture.cleanUp() }
+        func read(_ beside: [String]) throws -> Conversation {
+            let lines = beside + [
+                #"{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"isSidechain":false,"message":{"content":"Olá"}}"#,
+            ] + beside + [
+                #"{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"message":{"id":"m1","content":[{"type":"text","text":"Oi"}]}}"#,
+            ] + beside
+            return try ConversationReader.claude(try fixture.writeJSONLines(UUID().uuidString + ".jsonl", lines: lines))
+        }
+        for beside in [
+            #"{"type":"ai-title","sessionId":"s1","aiTitle":"Um título"}"#, #"{"type":"session-owner","sessionId":"s1","owner":"x"}"#,
+            #"{"type":"of-a-later-version","sessionId":"s1","uuid":null,"value":1}"#,
+        ] {
+            let conversation = try read([beside])
+            #expect(conversation.entries.map(\.text) == ["Olá", "Oi"] && conversation.ignoredKinds.isEmpty, "\(beside)")
+        }
+        for beside in [
+            #"{"type":"of-a-later-version","uuid":"x1","parentUuid":"u1"}"#, #"{"type":"of-a-later-version","message":{"content":"Texto"}}"#,
+            #"{"type":"of-a-later-version","text":"Texto"}"#,
+        ] {
+            let conversation = try read([beside])
+            #expect(conversation.entries.map(\.text) == ["Olá", "Oi"] && conversation.ignoredKinds == ["of-a-later-version"], "\(beside)")
+        }
+    }
+
     @Test func `extracts measured human forms, annotations notes, image-only, bare custom command, sdk pasted label, and queued_command leaf`() throws {
         let fixture = try TempFixture()
         defer { fixture.cleanUp() }

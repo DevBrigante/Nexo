@@ -1628,9 +1628,10 @@ public actor ServiceCore {
                 return .found(id: known.id, folder: known.folder, hasStarted: true)
             }
             guard link.hasScreen else {
-                // Its server crashed. The screen goes on in the same conversation, where something may have been said since.
+                // Its server crashed. The screen goes on in the same conversation. One where nothing was said may be gone with the
+                // server, and whether something was said since is asked when it is read.
                 guard let known = link.current, known.id.hasPrefix(start) else { return .nothing }
-                return .found(id: known.id, folder: known.folder, hasStarted: true)
+                return .found(id: known.id, folder: known.folder, hasStarted: known.hasStarted)
             }
             let look = CodexLink.Look(name: link.name, start: start, server: link.server)
             let found = await codexReadings.read(look, within: .milliseconds(1500)) {

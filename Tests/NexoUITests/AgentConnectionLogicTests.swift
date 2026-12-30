@@ -1387,6 +1387,7 @@ struct AgentConnectionLogicTests {
         let row = AgentRowPresentation.make(from: entry, paths: paths)
         #expect(row.statusText == "Pronto")
         #expect(row.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
+        #expect(row.accessibilitySummary.contains("continua como é. Continuar entre agentes: ") && !row.accessibilitySummary.contains(".."))
 
         try installCodex(printing: "codex-cli 1.0.0")
         #expect(await service.recheckAgent(.codex) == .versionUnrecognized(isInstalled: false))

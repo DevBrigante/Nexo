@@ -645,7 +645,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             fullDetail: fullDetail,
             secondaryAction: secondaryAction,
             capabilities: capabilities,
-            accessibilitySummary: spokenParts.joined(separator: ". ")
+            accessibilitySummary: spokenParts.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.joined(separator: ". ")
         )
     }
 }

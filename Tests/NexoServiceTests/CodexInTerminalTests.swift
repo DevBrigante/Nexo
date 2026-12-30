@@ -127,8 +127,8 @@ final class CodexInTerminalTests {
         try await need(hasHeard, in: terminal)
     }
 
-    private func isKnown(_ id: String) -> Bool {
-        (try? String(contentsOf: service.base.appending(path: "service/codex-known"), encoding: .utf8)) == "\(id) true\n"
+    private func isKnown(_ id: String, hasStarted: Bool = true) -> Bool {
+        (try? String(contentsOf: service.base.appending(path: "service/codex-known"), encoding: .utf8)) == "\(id) \(hasStarted)\n"
     }
 
     /// What there is to know when something did not come: what the fake Codex wrote, what the service keeps, and the end of the screen.
@@ -636,6 +636,32 @@ final class CodexInTerminalTests {
         #expect(hellos(to: other).first == "codex-tui" && hellos(to: other).contains("nexo"))
         try await leaveCodex(terminal)
         #expect(await hasNothingLeft([keeper]))
+    }
+
+    /// Codex only writes a conversation once something is said in it.
+    @Test func `a server that is killed before anything was said takes an empty conversation with it, and holds nothing`() async throws {
+        let terminal = try await open()
+        try await runClaude(in: terminal, saying: said)
+        try await startCodex(in: terminal)
+        try await codex("new \(first)", in: terminal)
+        try await need(await waitUntil(.seconds(20)) { isKnown(first, hasStarted: false) }, in: terminal)
+        let server = try #require(log("server").first), known = service.base.appending(path: "service/codex-known")
+        kill(server, SIGKILL)
+        try await need(await waitUntil { log("server").count == 2 && ProcessRecord.read(server) == nil }, in: terminal)
+        try FileManager.default.removeItem(atPath: "\(codexHome)/sessions/\(first).json")
+        // The next look only has what was known before.
+        try FileManager.default.removeItem(at: known)
+        try await need(await waitUntil(.seconds(20)) { FileManager.default.fileExists(atPath: known.path) }, in: terminal)
+        #expect(isKnown(first, hasStarted: false))
+        try await leaveCodex(terminal)
+        try await startCodex(in: terminal)
+        window.sendInput(terminal, "ask\n")
+        let question = try await question(in: terminal)
+        #expect(question.from == [.claudeCode] && question.to == .codex)
+        #expect(try await window.client.answer(question, allow: true))
+        try await gets(said, in: terminal)
+        try await leaveCodex(terminal)
+        #expect(await notices().isEmpty)
     }
 
     /// As npm installs it: a launcher that starts the program and waits for it.

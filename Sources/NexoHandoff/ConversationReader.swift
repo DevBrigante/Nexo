@@ -12,8 +12,14 @@ enum ConversationReader {
         "attachment", "system", "last-prompt", "api-request-blob", "api-request-route",
         "api-request", "api-request-shape", "queue-operation", "atis-latch", "cost-state",
         "declined-call", "mode", "permission-mode", "tools-used", "file-history-snapshot",
-        "call-started", "progress", "summary", "custom-title", "agent-name", "pr-link",
+        "call-started", "progress", "summary", "custom-title", "agent-name", "pr-link", "ai-title", "session-owner",
     ]
+    /// Whether this one, of a type that is not known, may have something that was said. Each version brings types of its own for
+    /// what it keeps beside the conversation, and those have no id, nor any text of someone.
+    private static func mayHaveSpeech(_ type: String, _ record: [String: Any]) -> Bool {
+        !claudeKnownIgnoredTypes.contains(type)
+            && ["uuid", "message", "content", "text", "prompt"].contains { record[$0] != nil && !(record[$0] is NSNull) }
+    }
     private static let claudeUserIgnoredBlocks: Set<String> = ["tool_result", "image", "document"]
     private static let claudeAssistantIgnoredBlocks: Set<String> = [
         "thinking", "redacted_thinking", "tool_use", "server_tool_use", "web_search_tool_result",
@@ -157,13 +163,13 @@ enum ConversationReader {
                         if pass.fallbackEnd == nil { pass.fallbackEnd = lineEnd }
                         if !locked { pass.expectedUUID = validUUID; locked = true }
                     } else if !locked {
-                        if !claudeKnownIgnoredTypes.contains(type) { pass.ignoredKinds.insert(type) }
+                        if mayHaveSpeech(type, record) { pass.ignoredKinds.insert(type) }
                         return .continueScanning
                     }
 
                     guard let targetUUID = pass.expectedUUID else { return .stop }
                     guard let nodeUUID = uuid, !nodeUUID.isEmpty else {
-                        if !claudeKnownIgnoredTypes.contains(type) { pass.ignoredKinds.insert(type) }
+                        if mayHaveSpeech(type, record) { pass.ignoredKinds.insert(type) }
                         return .continueScanning
                     }
 
@@ -234,7 +240,7 @@ enum ConversationReader {
 
                     default:
                         flushGroup()
-                        if !claudeKnownIgnoredTypes.contains(type) { pass.ignoredKinds.insert(type) }
+                        if mayHaveSpeech(type, record) { pass.ignoredKinds.insert(type) }
                     }
 
                     pass.expectedUUID = nextParent
