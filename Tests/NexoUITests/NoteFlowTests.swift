@@ -242,6 +242,30 @@ struct NoteFlowTests {
         #expect(Set(again.notes.map(\.text.string)) == ["um", "perdida"])
     }
 
+    @Test(arguments: [true, false])
+    func `a search that was open finds the notes when the disk answers`(isReadable: Bool) async throws {
+        let first = await NoteDesk(), note = try first.draw(), id = note.elementID, disk = SlowDisk()
+        first.write("Compras\npapel", in: note)
+        first.scene.controller.shutDown()
+        let file = first.scene.base.appending(
+            path: "notes/\(Scene.project.uuidString.lowercased())/\(id.uuidString.lowercased()).json"
+        )
+        if !isReadable {
+            try Data("{".utf8).write(to: file)
+            try? FileManager.default.removeItem(at: URL(filePath: file.path + ".previous"))
+        }
+        let desk = await NoteDesk(after: first, disk: disk), scene = desk.scene
+        try #require(scene.controller.openSearchPanel())
+        let panel = try #require(scene.canvas.searchPanel)
+        func titles() -> [String] { panel.model.items.filter { $0.target == .element(id) }.map(\.title) }
+        #expect(titles() == ["Nota sendo aberta"])
+        await disk.answer()
+        try #require(await waitUntil { !scene.controller.notes.isReading })
+        #expect(scene.canvas.searchPanel === panel && titles() == [isReadable ? "Compras" : "Nota que não pôde ser lida"])
+        panel.model.query = "papel"
+        #expect(panel.model.results.map(\.target) == (isReadable ? [.element(id)] : []))
+    }
+
     @Test func `the app may leave before the disk answers`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID, disk = SlowDisk()
         desk.write("um", in: note)

@@ -129,6 +129,8 @@ final class NoteFlow {
             for case let view as NoteFrameView in canvasView.elementViews { refresh(view, of: project) }
             if !book.isUnreadable { notices.dismiss(.notes(.unreadable)) }
             window?.canvasOnScreen?.showLostElements()
+            // What an open search says of each note was of before the reading.
+            window?.canvasOnScreen?.onMapChange?()
             projectCame(project)
         } else {
             checkReminders()
