@@ -856,4 +856,32 @@ struct WireScreensTests {
         #expect(place("feat/filtros", "fix/timeout") == "app-pedidos / feat/filtros → fix/timeout")
         #expect(place(nil, nil) == "app-pedidos / filtros")
     }
+
+    @Test func `with long branches the arrow stays, and each one is cut in its own middle`() throws {
+        let font = Fonts.wirePlace, width: CGFloat = 378
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        func parts(_ a: String, _ b: String) throws -> (String, String) {
+            let text = Self.route("Claude Code", "Codex", (a, b)).fittedPlace(within: width, font), start = "app-pedidos / "
+            #expect(measure(text) <= width && text.hasPrefix(start))
+            let parts = text.dropFirst(start.count).components(separatedBy: " → ")
+            try #require(parts.count == 2)
+            return (parts[0], parts[1])
+        }
+        let long = ("feat/filtros-da-tela-inicial", "fix/tempo-limite-do-servidor")
+        try #require(long.0.count == 28 && long.1.count == 28)
+        let both = try parts(long.0, long.1)
+        for (cut, whole) in [(both.0, long.0), (both.1, long.1)] {
+            let halves = cut.components(separatedBy: "…")
+            try #require(halves.count == 2)
+            #expect(whole.hasPrefix(halves[0]) && whole.hasSuffix(halves[1]) && halves.allSatisfy { $0.count > 5 })
+        }
+        // Up to a letter or two.
+        #expect(abs(measure(both.0) - measure(both.1)) < 24)
+        // A short one is whole, and leaves the rest to the other.
+        let longer = long.1 + "-de-pedidos-antigos", first = try parts("main", longer), second = try parts(longer, "main")
+        #expect(first.0 == "main" && second.1 == "main" && first.1 == second.0 && first.1.contains("…"))
+        #expect(measure(first.1) > measure(both.1))
+        let short = try parts("feat/filtros", "fix/timeout")
+        #expect(short.0 == "feat/filtros" && short.1 == "fix/timeout")
+    }
 }

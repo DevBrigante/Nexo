@@ -258,11 +258,12 @@ private struct WirePanelView: View {
             .advance(W.nameAdvance, Fonts.wireAgent)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.route.spokenName)
-            Text(verbatim: model.route.place)
+            Text(verbatim: model.route.fittedPlace(within: P.width - P.contentLeading - P.contentTrailing, Fonts.wirePlace))
                 .text(Fonts.wirePlace, tokens.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(model.route.place)
+                .accessibilityLabel(model.route.place)
                 .advance(W.placeAdvance - (isShort ? W.shortCut : 0), Fonts.wirePlace)
         }
         .padding(.top, W.routeTop - (isShort ? W.shortTopCut : 0))
@@ -437,6 +438,20 @@ private struct WirePanelView: View {
     private func act(_ action: WireAction) {
         model.hideFocusRing()
         model.onAction(action)
+    }
+}
+
+extension WireRoute {
+    /// `place` in this width. Each branch is cut in its own middle, with the same room for both, and the arrow between them stays.
+    @MainActor
+    func fittedPlace(within width: CGFloat, _ font: NSFont) -> String {
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+        guard let sourcePlace, let targetPlace, sourcePlace != targetPlace, measure(place) > width else { return place }
+        let project = fitMiddle(self.project, width: Metrics.WirePanel.projectWidth, font: font)
+        let room = width - (measure("\(project) / a → a") - measure("aa"))
+        // What a short one does not need is for the other.
+        let first = min(measure(sourcePlace), max((room / 2).rounded(.down), room - measure(targetPlace)))
+        return "\(project) / \(fitMiddle(sourcePlace, width: first, font: font)) → \(fitMiddle(targetPlace, width: room - first, font: font))"
     }
 }
 
