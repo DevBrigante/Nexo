@@ -447,8 +447,8 @@ final class ActionButton: Clickable {
         case notice
         /// Only the blue text.
         case link
-        /// Only the text, in the selection bar. The one that undoes is blue.
-        case selection, selectionUndo
+        /// Only the text, beside a box to check.
+        case selection
 
         /// It is part of a line of text, and not in a button of its own.
         var isInLine: Bool { surface == nil }
@@ -461,7 +461,7 @@ final class ActionButton: Clickable {
             case .secondary: .secondary
             // What is on the canvas would show through a subtle one.
             case .canvas: .raised
-            case .link, .selection, .selectionUndo: nil
+            case .link, .selection: nil
             }
         }
     }
@@ -496,7 +496,7 @@ final class ActionButton: Clickable {
         case .canvas, .canvasPrimary: Fonts.panelButton
         case .link: Fonts.noticeAction
         case .notice: Fonts.smallControl
-        case .selection, .selectionUndo: Fonts.selectionAction
+        case .selection: Fonts.selectionAction
         }
     }
 
@@ -505,7 +505,7 @@ final class ActionButton: Clickable {
         case .normal, .secondary, .canvas, .notice, .selection: tokens.buttonText.ns
         case .primary, .canvasPrimary: tokens.primaryButtonText.ns
         case .destructive: tokens.destructiveButtonText.ns
-        case .link, .selectionUndo: tokens.blue.ns
+        case .link: tokens.blue.ns
         }
     }
 
@@ -636,15 +636,6 @@ extension NSView {
         outline.fill()
         border.setStroke()
         outline.stroke()
-    }
-
-    func applyShadow(_ tokens: Tokens, _ size: CGFloat) {
-        wantsLayer = true
-        layer?.shadowColor = tokens.shadow.color.ns.cgColor
-        layer?.shadowOpacity = Float(tokens.shadow.alpha)
-        layer?.shadowRadius = size * Metrics.Shadow.blur
-        // The layer of a view with y pointing down also goes down with positive values.
-        layer?.shadowOffset = CGSize(width: 0, height: size * Metrics.Shadow.drop)
     }
 }
 

@@ -45,8 +45,8 @@ struct Tokens: Sendable {
     /// `error` is for what failed, `warning` for what the person has to put right or do again.
     /// `blue` is for texts, icons and thin lines. `accent` is stronger, for the ring of the keyboard and for what is on.
     let canvas, text, secondary, blue, accent, error, warning, success, progress: ColorValue
-    /// `toolbarBorder` also outlines the notice.
-    let toolbarBackground, toolbarBorder: ColorValue
+    /// Outlines the notice.
+    let toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
@@ -73,14 +73,10 @@ struct Tokens: Sendable {
     let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, mapActiveFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
     let previousPlace, previousPlaceFill: AlphaColor
-    /// Inside the box around the group, and inside the lasso.
-    let groupFill, lassoFill: AlphaColor
+    /// Inside the lasso.
+    let lassoFill: AlphaColor
     /// Over the terminal a wire may go to.
     let wireTargetFill: AlphaColor
-    /// Around the sign in the middle of a wire.
-    let wireSignBorder: ColorValue
-    /// The sign of a wire that carries nothing now.
-    let wireSignIdle: ColorValue
     /// Of the wires in the new look: one that works, one that is paused or has no permission, and one that may type. The
     /// letters and icons on the first two have the same color, and the ones on the last have their own.
     let wire, wirePaused, wireTyping, wireText, wireTypingText: ColorValue
@@ -131,7 +127,6 @@ struct Tokens: Sendable {
             warning: color(0x835200, 0xFFC56B),
             success: color(0x0F6E47, 0x66E0A0),
             progress: color(0x0A687A, 0x5AD6E8),
-            toolbarBackground: raised,
             toolbarBorder: line,
             dialogBackground: raised,
             dialogBorder: line,
@@ -179,11 +174,8 @@ struct Tokens: Sendable {
             shadow: AlphaColor(color: color(0x283C78, 0x000000), alpha: theme == .light ? 0.17 : 0.5),
             previousPlace: AlphaColor(color: accent, alpha: 0.45),
             previousPlaceFill: AlphaColor(0x3781FC, 0.02),
-            groupFill: AlphaColor(0x3781FC, 0.10),
             lassoFill: AlphaColor(0x3781FC, 0.10),
             wireTargetFill: AlphaColor(0x3781FC, 0.08),
-            wireSignBorder: color(0xFFFFFF, 0x101013),
-            wireSignIdle: ColorValue(0x616573),
             wire: color(0x2F7BEE, 0x5AA6FF),
             wirePaused: color(0x7A8090, 0x7D818C),
             wireTyping: color(0xB05600, 0xFFC56B),

@@ -101,13 +101,6 @@ enum Fonts {
     static var emptyHint: NSFont { inter(16, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 400) }
     static var agentPanelTitle: NSFont { inter(18, weight: 400) }
-    /// Of both ends of a wire, and of who said what in its conversation.
-    static var wireAgent: NSFont { inter(14, weight: 600) }
-    static var wirePlace: NSFont { inter(13, weight: 400) }
-    static var wireText: NSFont { inter(14, weight: 400) }
-    static var wireNote: NSFont { inter(13, weight: 400) }
-    static var wireCancel: NSFont { inter(13, weight: 600) }
-    static var wireTime: NSFont { inter(12, weight: 400) }
     static var noteKind: NSFont { inter(14, weight: 500) }
     /// In the place of the kind, while nothing was written.
     static var noteUntitled: NSFont { inter(14, weight: 600) }
