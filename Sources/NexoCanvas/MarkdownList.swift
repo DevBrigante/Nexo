@@ -68,16 +68,11 @@ public struct MarkdownList: Equatable, Sendable {
     /// What a program puts there by itself, and what nobody would choose from a list.
     private static let skipped: Set<String> = ["node_modules", "Pods", "DerivedData"]
 
-    /// In the home folder. The Mac asks the person before a program looks into most of these, and what a program keeps in the
-    /// first one is not theirs to choose from. One of them, or one inside it, may still be the folder that they chose.
-    private static let ofTheMac = ["Library", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"]
-
-    /// No link is followed, and nothing hidden is looked at.
+    /// No link is followed, and nothing hidden is looked at. See `HomeFolder` for what else is not.
     public init(
         in folder: String, home: String = NSHomeDirectory(), entries limit: Int = 200, looking most: Int = 20_000
     ) throws(UserFile.Problem) {
-        let root = try UserFile.real(folder), home = (try? UserFile.real(home)) ?? home
-        let closed = Set(Self.ofTheMac.map { home + "/" + $0 })
+        let root = try UserFile.real(folder), closed = HomeFolder.closedFolders(from: root, home: home)
         var next = [""], looked = 0
         // The nearest first, so that a limit leaves out what is deeper.
         while !next.isEmpty {
@@ -98,10 +93,11 @@ public struct MarkdownList: Equatable, Sendable {
                 var info = stat()
                 guard lstat(path + "/" + name, &info) == 0 else { continue }
                 if info.st_mode & S_IFMT == S_IFDIR {
-                    if closed.contains(path == "/" ? "/" + name : path + "/" + name) {
+                    let below = current.isEmpty ? name : current + "/" + name
+                    if closed.contains(below) {
                         isPartial = true
                     } else if !Self.skipped.contains(name) {
-                        next.append(current.isEmpty ? name : current + "/" + name)
+                        next.append(below)
                     }
                 } else if info.st_mode & S_IFMT == S_IFREG, MarkdownName.isMarkdown(name) {
                     entries.append(Entry(
