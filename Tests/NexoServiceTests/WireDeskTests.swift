@@ -74,8 +74,8 @@ import Testing
         try answer(id, by: codex, "o de data")
         #expect(desk.asked(id, by: claude.who, in: "a")?.question.state == .answered("o de data", at: date, isLate: false))
         #expect(desk.asked(id, by: codex.who, in: "a") == nil && desk.received(by: codex.who, in: "a").isEmpty)
-        #expect(desk.others(than: claude.who) == [.init(wire: wire, party: codex, mayAsk: true, mayBeAsked: false)])
-        #expect(desk.others(than: codex.who) == [.init(wire: wire, party: claude, mayAsk: false, mayBeAsked: true)])
+        #expect(desk.others(than: claude.who) == [.init(id: wire, party: codex, mayAsk: true, mayBeAsked: false)])
+        #expect(desk.others(than: codex.who) == [.init(id: wire, party: claude, mayAsk: false, mayBeAsked: true)])
         #expect(desk.others(than: parties[2].who).isEmpty)
     }
 
@@ -416,12 +416,12 @@ import Testing
         refusal(.wouldGoAround, .claudeCode) { _ = try ask(codex) }
         try connect(codex, parties[2])
         try connect(parties[2], claude)
-        _ = try ask(codex, wire: desk.others(than: codex.who).last?.wire)
-        refusal(.wouldGoAround, .claudeCode) { _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.wire) }
+        _ = try ask(codex, wire: desk.others(than: codex.who).last?.id)
+        refusal(.wouldGoAround, .claudeCode) { _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.id) }
         deliver(there)
         try answer(there, by: codex)
         // Nobody waits for that one anymore.
-        _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.wire)
+        _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.id)
     }
 
     // MARK: The pause
@@ -605,6 +605,47 @@ import Testing
         deliver(large, on: desk)
         try answer(large, by: codex, String(repeating: "c", count: 95), on: desk)
         #expect(desk.questions.map(\.id) == [large])
+    }
+
+    // MARK: Nobody to see it
+
+    @Test func `without a window nothing goes, and the time goes on`() throws {
+        let wire = try connect(claude, codex)
+        let answered = try ask(claude)
+        deliver(answered)
+        let leaving = try ask(claude), waiting = try ask(claude)
+        desk.endedTurn(codex.who)
+        #expect(desk.begin(leaving, in: "a"))
+        desk.hide([wire])
+        #expect(!desk.mayGo(leaving))
+        desk.returned(leaving)
+        #expect(desk.next(for: codex.who) == nil)
+        refusal(.noWindow) { _ = try ask(claude) }
+        // What had already gone may still be answered, and nobody hears of it yet.
+        try answer(answered, by: codex)
+        #expect(state(answered)?.isOpen == false && !desk.isReady(answered))
+        desk.expire(at: now + .seconds(1799))
+        #expect(state(leaving)?.isOpen == true && state(waiting)?.isOpen == true)
+        desk.expire(at: now + .seconds(1800))
+        #expect(state(leaving) == .notDelivered(.timedOut) && state(waiting) == .notDelivered(.timedOut))
+        #expect(!desk.isReady(leaving))
+        desk.hide([])
+        #expect(desk.isReady(answered) && desk.isReady(leaving) && desk.wires.map(\.wire.id) == [wire])
+        #expect(desk.next(for: codex.who) == nil)
+        let next = try ask(claude)
+        #expect(desk.next(for: codex.who)?.question.id == next && !desk.isReady(next))
+    }
+
+    @Test func `an answer that waited for a window is gone with the wire, also when the same two are connected again`() throws {
+        let wire = try connect(claude, codex), answered = try ask(claude)
+        deliver(answered)
+        desk.hide([wire])
+        try answer(answered, by: codex)
+        #expect(desk.disconnect(wire) == WireCut())
+        desk.hide([])
+        #expect(!desk.isReady(answered) && desk.asked(answered, by: claude.who, in: "a") == nil)
+        _ = try connect(claude, codex)
+        #expect(desk.asked(answered, by: claude.who, in: "a") == nil)
     }
 
     /// The oldest of all is the one that just got what everyone waited for.

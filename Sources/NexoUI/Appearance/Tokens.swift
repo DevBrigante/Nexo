@@ -59,6 +59,16 @@ struct Tokens: Sendable {
     let wireSignBorder: ColorValue
     /// The sign of a wire that carries nothing now.
     let wireSignIdle: ColorValue
+    let notePaper, noteBorder, noteHeader, noteText, noteSelection: ColorValue
+    /// Of the tasks that are done, and of what shows before anything is written.
+    let noteFaint: ColorValue
+    /// Of its icons and of what can be done in it.
+    let noteAccent: ColorValue
+    /// Of the box of a task, of the same one when it is done, and of the check in it.
+    let noteBox, noteDoneBox, noteCheck: ColorValue
+    let noteLine: ColorValue
+    /// Of a Markdown file in a card of its own, and beside what the disk has.
+    let editorPaper, editorBorder, draftPaper, diskPaper: ColorValue
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
@@ -127,7 +137,22 @@ struct Tokens: Sendable {
             lassoFill: AlphaColor(color: areaFill, alpha: 0.086),
             wireTargetFill: AlphaColor(color: areaFill, alpha: 0.031),
             wireSignBorder: color(0xFFFFFF, 0x141518),
-            wireSignIdle: color(0x65696F, 0x65696F)
+            wireSignIdle: color(0x65696F, 0x65696F),
+            notePaper: color(0xFFF4BC, 0x40371F),
+            noteBorder: color(0xEDDE94, 0x6A5A2C),
+            noteHeader: color(0xFFEB99, 0x55451F),
+            noteText: color(0x493A0C, 0xFFEDB6),
+            noteSelection: color(0xFFDF70, 0x6A5A2C),
+            noteFaint: color(0x7B6C3E, 0xC2AE78),
+            noteAccent: color(0x806318, 0xFFDF8B),
+            noteBox: color(0xFFFAE5, 0x39311B),
+            noteDoneBox: color(0x806318, 0x9A7430),
+            noteCheck: color(0xFFFFFF, 0xFFFFFF),
+            noteLine: color(0xE6E7EB, 0x464A51),
+            editorPaper: color(0xFFFAE3, 0x39311B),
+            editorBorder: color(0xE9DFB3, 0x6A5A2C),
+            draftPaper: color(0xFFF7CE, 0x40371F),
+            diskPaper: color(0xF1F3F6, 0x1C1D20)
         )
     }
 }

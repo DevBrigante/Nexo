@@ -166,10 +166,13 @@ public struct PrivateFolder: Sendable {
         try? folder.setResourceValues(values)
     }
 
-    /// Keeps a damaged file next to the good ones, as `.corrupted`.
-    public func setAside(_ name: String) {
-        let corrupted = path(name + ".corrupted")
-        if !isLinked, rename(path(name), corrupted) == 0 { Self.restrict(corrupted) }
+    /// Keeps a damaged file next to the good ones, as `.corrupted` if there is no other name for it. False when it did not move.
+    @discardableResult
+    public func setAside(_ name: String, as other: String? = nil) -> Bool {
+        let corrupted = path(other ?? name + ".corrupted")
+        guard !isLinked, rename(path(name), corrupted) == 0 else { return false }
+        Self.restrict(corrupted)
+        return true
     }
 
     /// False when it is still there, or may be. Removing what is not there is not a failure.

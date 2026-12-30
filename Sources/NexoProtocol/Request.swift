@@ -80,10 +80,26 @@ public enum Request: Equatable, Sendable {
     case connectWire(Wire)
     /// Cuts it at once, with all that waits in it, and ends nothing else. Answers a `WireCut`, also for one that is gone.
     case disconnectWire(UUID)
-    /// Only of a question that still waits. Answers `Done`, or `tooLate` when it already went.
+    /// Only of a question that still waits, in a wire or in a group. In a message to all, only for the ones that it still waits for.
+    /// Answers `Done`, or `tooLate` when it already went to all.
     case cancelQuestion(UUID)
     /// The person wants the two agents to go on, and what waited goes, in its order. Answers `Done`, or `tooLate` when the wire is gone.
     case continueWire(UUID)
+    /// What the person allowed among these terminals, all at once or nothing. A terminal without an agent may come too, and takes part
+    /// after `joinGroup`. With the `id` of a group that is there, nothing changes and the answer is how it is. Answers a `GroupOutcome`.
+    case formGroup(AgentGroup)
+    /// The person allowed this one in the group: a new terminal, or the agent that is now in one that was already there. One that was
+    /// connected from outside may come in, and the other way around. It gets nothing of what was said before. Answers a `GroupOutcome`.
+    case joinGroup(UUID, GroupMember)
+    /// Takes a terminal out at once, inside or outside, with what waits from it and for it. What was said stays in the group. Answers
+    /// a `GroupLeaving`.
+    case leaveGroup(UUID, TerminalID)
+    /// Ends the group at once, with all that waits in it and with what was said. Answers a `WireCut`, also for one that is gone.
+    case dissolveGroup(UUID)
+    /// As `continueWire`, for a group.
+    case continueGroup(UUID)
+    /// Erases what was said in a group that ended. Answers `Done`, also when it was already gone.
+    case eraseGroup(UUID)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -270,6 +286,24 @@ extension Request: Codable {
             self = .cancelQuestion(try payload().decode(UUID.self, forKey: Key("id")))
         case "continueWire":
             self = .continueWire(try payload().decode(UUID.self, forKey: Key("id")))
+        case "formGroup":
+            self = .formGroup(try payload().decode(AgentGroup.self, forKey: Key("group")))
+        case "joinGroup":
+            let payload = try payload()
+            self = .joinGroup(
+                try payload.decode(UUID.self, forKey: Key("id")), try payload.decode(GroupMember.self, forKey: Key("member"))
+            )
+        case "leaveGroup":
+            let payload = try payload()
+            self = .leaveGroup(
+                try payload.decode(UUID.self, forKey: Key("id")), try payload.decode(TerminalID.self, forKey: Key("terminal"))
+            )
+        case "dissolveGroup":
+            self = .dissolveGroup(try payload().decode(UUID.self, forKey: Key("id")))
+        case "continueGroup":
+            self = .continueGroup(try payload().decode(UUID.self, forKey: Key("id")))
+        case "eraseGroup":
+            self = .eraseGroup(try payload().decode(UUID.self, forKey: Key("id")))
         default:
             throw NexoError.unknownRequest
         }
@@ -407,6 +441,26 @@ extension Request: Codable {
             try payload.encode(id, forKey: Key("id"))
         case .continueWire(let id):
             var payload = payload("continueWire")
+            try payload.encode(id, forKey: Key("id"))
+        case .formGroup(let group):
+            var payload = payload("formGroup")
+            try payload.encode(group, forKey: Key("group"))
+        case .joinGroup(let id, let member):
+            var payload = payload("joinGroup")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(member, forKey: Key("member"))
+        case .leaveGroup(let id, let terminal):
+            var payload = payload("leaveGroup")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(terminal, forKey: Key("terminal"))
+        case .dissolveGroup(let id):
+            var payload = payload("dissolveGroup")
+            try payload.encode(id, forKey: Key("id"))
+        case .continueGroup(let id):
+            var payload = payload("continueGroup")
+            try payload.encode(id, forKey: Key("id"))
+        case .eraseGroup(let id):
+            var payload = payload("eraseGroup")
             try payload.encode(id, forKey: Key("id"))
         }
     }

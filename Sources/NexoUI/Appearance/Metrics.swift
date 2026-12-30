@@ -45,6 +45,8 @@ enum Metrics {
         static let shadow: CGFloat = 13
         static let highlight = CGSize(width: 35, height: 30)
         static let highlightRadius: CGFloat = 8
+        /// From the middle of one tool to the middle of the next.
+        static let step: CGFloat = 43
     }
 
     enum SearchButton {
@@ -313,6 +315,9 @@ enum Metrics {
         /// With an action. See `CanvasNotice.hasStrongOutline`.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
+        /// Of the ones about the notes, and from the start of their action to the right edge.
+        static let notesWidth: CGFloat = 465
+        static let notesActionStart: CGFloat = 110
         static let margin: CGFloat = 17
         /// The design sizes the notice by the number of letters, not by the drawn text.
         static let textLetter: CGFloat = 7.6
@@ -404,10 +409,6 @@ enum Metrics {
         static let previewEnd = CGSize(width: 16, height: 40)
         /// With less than this between the ends, it hangs less.
         static let previewReach: CGFloat = 105
-
-        /// The button that brings back the wire that left.
-        static let reconnectSize = CGSize(width: 180, height: 32)
-        static let reconnectBottom: CGFloat = 24
     }
 
     /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of
@@ -461,6 +462,72 @@ enum Metrics {
 
         /// Of each branch, in what the person allows.
         static let branchLetters = 28
+    }
+
+    /// The node of a group, in the document. Its lines are as thick as a wire, and the sign is the same.
+    enum Group {
+        static let height: CGFloat = 32
+        static let radius: CGFloat = 16
+        /// To each side of the text.
+        static let margin: CGFloat = 14
+        /// Of the name. A longer one ends in "…".
+        static let nameWidth: CGFloat = 220
+        /// Of each press of an arrow, in the document, and with Shift.
+        static let step: CGFloat = 10
+        static let longStep: CGFloat = 50
+    }
+
+    /// What is only of a group. The rest is as in `WirePanel`, and the advances too.
+    enum GroupPanel {
+        static let contentTop: CGFloat = 21
+        /// The name of the field starts higher than anything else does.
+        static let labelRise: CGFloat = 10
+        static let labelAdvance: CGFloat = 21.5
+        static let fieldHeight: CGFloat = 35
+        /// To each side, half a point beyond the texts.
+        static let fieldOutset: CGFloat = 0.5
+        static let fieldBottom: CGFloat = 17.5
+        static let introductionGap: CGFloat = 4
+        /// Below what is said of the companies: in a new group, and in the others.
+        static let newCompanyGap: CGFloat = 16
+        static let companyGap: CGFloat = 14
+
+        static let icon: CGFloat = 18
+        /// From the start of the row.
+        static let nameX: CGFloat = 28
+        static let placeX: CGFloat = 158
+        static let rowAdvance: CGFloat = 34
+        static let joinRowAdvance: CGFloat = 32
+        static let outsideAdvance: CGFloat = 24
+        static let noteAdvance: CGFloat = 32
+        static let noteGap: CGFloat = 10
+        static let outsideNoteGap: CGFloat = 14
+        /// After the last row, and with a divider next.
+        static let listBottom: CGFloat = 4
+        static let listCut: CGFloat = 6
+        static let linePitch: CGFloat = 20
+        static let countAdvance: CGFloat = 26
+        static let statusAdvance: CGFloat = 26
+        /// From one of the two ways to what explains it, and from there to the other one.
+        static let wayAdvance: CGFloat = 22
+        static let wayNoteAdvance: CGFloat = 36
+        static let shortWayNoteAdvance: CGFloat = 28
+        static let routeAdvance: CGFloat = 34
+        /// From one line about what came of a message to the next.
+        static let receiptAdvance: CGFloat = 22
+
+        /// Of what a press takes, around "Tirar" and around "Confirmar".
+        static let removeHeight: CGFloat = 34
+        static let confirmHeight: CGFloat = 30
+        static let actionMargin: CGFloat = 8
+        static let actionGap: CGFloat = 12
+
+        static let joinWidth: CGFloat = 140
+        static let narrowWidth: CGFloat = 96
+        static let pausedWidth: CGFloat = 120
+        static let besideWidth: CGFloat = 110
+        /// Of the name of a group, in the title of a question.
+        static let titleLetters = 24
     }
 
     /// What can be done to the selected terminals.
@@ -829,8 +896,8 @@ enum Metrics {
         /// What the text field of AppKit puts before its text.
         static let fieldPadding: CGFloat = 2
         static let icon: CGFloat = 18
-        /// In its field.
-        static let iconX: CGFloat = 424
+        /// In its field, from its left edge to the right edge of the field.
+        static let iconInset: CGFloat = 27
         static let iconY: CGFloat = 9
         /// The middle of the name of the first field, its top, and from one field to the next.
         static let labelMiddle: CGFloat = 85.5
@@ -1224,5 +1291,262 @@ enum Metrics {
         static let monoGap: CGFloat = 11
         static let fadeHeight: CGFloat = 24
         static let buttonWidth: CGFloat = 110
+    }
+
+    enum Note {
+        static let minimum = CGSize(width: 140, height: 96)
+        /// Of the ones that come back without a place, and how many go in each row.
+        static let foundSize = CGSize(width: 408, height: 187)
+        static let foundGap: CGFloat = 24
+        static let foundInRow = 4
+        static let radius: CGFloat = 8
+        static let shadow: CGFloat = 14
+        static let header: CGFloat = 35
+        static let icon: CGFloat = 17
+        static let iconX: CGFloat = 14
+        static let nameX: CGFloat = 39
+        /// From the left edge of the dots to the right edge of the note.
+        static let dotsInset: CGFloat = 33
+        static let textX: CGFloat = 20
+        /// From the header to the letters.
+        static let textTop: CGFloat = 18.5
+        /// Of what shows before anything is written, beside the insertion point and around the same line.
+        static let placeholderX: CGFloat = 29
+        static let placeholderMiddle: CGFloat = 29.5
+        /// From the title to what comes after it, and from one line to the next.
+        static let titleSpacing: CGFloat = 19
+        static let linePitch: CGFloat = 23
+        /// After a title in the middle of a file, which has its own empty lines.
+        static let fileTitleSpacing: CGFloat = 6
+        /// From one task to the next.
+        static let taskPitch: CGFloat = 32
+        /// After the start of the text.
+        static let taskIndent: CGFloat = 26
+        static let box: CGFloat = 16
+        static let boxRadius: CGFloat = 4
+        /// From its middle to the left edge, and how much of what surrounds it also takes the click.
+        static let boxMiddle: CGFloat = 28
+        static let boxTarget = CGSize(width: 36, height: 28)
+        /// The part with the button of the list, at the bottom.
+        static let listBar: CGFloat = 50
+        /// From its top to the middle of the button.
+        static let listMiddle: CGFloat = 23.5
+        /// From where the count starts to the right edge, while it fits there.
+        static let countInset: CGFloat = 61
+        static let lineInset: CGFloat = 18
+        static let plus: CGFloat = 15
+        static let plusX: CGFloat = 19
+        static let addX: CGFloat = 43
+        static let addMargin: CGFloat = 10
+        /// The one with the reminder.
+        static let reminderBar: CGFloat = 46
+        static let clock: CGFloat = 16
+        static let clockX: CGFloat = 20
+        static let reminderX: CGFloat = 43
+        /// From the top of its bar to the middle.
+        static let reminderMiddle: CGFloat = 16
+        /// What the text keeps before any of the two shows.
+        static let minText: CGFloat = 40
+    }
+
+    /// A Markdown file in a card of its own. The Y of each thing counts from the top of the card, or from its bottom.
+    enum MarkdownEditor {
+        static let size = CGSize(width: 564, height: 590)
+        static let aboveMiddle: CGFloat = 7
+        /// While the window is wide enough.
+        static let right: CGFloat = 67
+        /// To the edges of a window that is too small for it.
+        static let margin: CGFloat = 12
+        static let titleX: CGFloat = 22
+        static let pathMiddle: CGFloat = 86.5
+        static let paperX: CGFloat = 23
+        static let paperTop: CGFloat = 118
+        static let paperBottom: CGFloat = 119
+        static let radius: CGFloat = 9
+        static let textX: CGFloat = 25
+        static let textTop: CGFloat = 25
+        static let titleSpacing: CGFloat = 8
+        static let linePitch: CGFloat = 28.5
+        static let statusX: CGFloat = 25
+        static let statusMiddle: CGFloat = 79.5
+        static let bar = CGSize(width: 224, height: 4)
+        static let barRight: CGFloat = 26
+        /// Nobody knows how far the disk is.
+        static let barProgress = 0.62
+        static let buttonsBottom: CGFloat = 26
+        static let buttonsRight: CGFloat = 24
+        static let buttonSpacing: CGFloat = 12
+        static let renameWidth: CGFloat = 155
+        static let openWidth: CGFloat = 144
+        static let backWidth: CGFloat = 157
+        static let actionWidth: CGFloat = 196
+    }
+
+    /// The Markdown files of a folder.
+    enum MarkdownList {
+        static let size = CGSize(width: 513, height: 447)
+        static let aboveMiddle: CGFloat = 9
+        static let titleX: CGFloat = 22
+        static let folderX: CGFloat = 23
+        static let folderMiddle: CGFloat = 91.5
+        static let rowsX: CGFloat = 18
+        static let rowsTop: CGFloat = 126
+        /// From the end of the rows to the bottom.
+        static let rowsBottom: CGFloat = 76
+        static let rowHeight: CGFloat = 57
+        static let rowStep: CGFloat = 63
+        static let rowRadius: CGFloat = 8
+        static let icon: CGFloat = 21
+        static let iconX: CGFloat = 12
+        static let nameX: CGFloat = 46
+        static let nameMiddle: CGFloat = 19
+        static let detailMiddle: CGFloat = 39.5
+        static let arrow: CGFloat = 16
+        /// From its left edge to the right edge of the row.
+        static let arrowInset: CGFloat = 31
+        static let emptyIcon: CGFloat = 38
+        static let emptyIconTop: CGFloat = 154
+        static let emptyMiddle: CGFloat = 233
+        static let emptyDetailMiddle: CGFloat = 260
+        /// From what is wrong to the bottom, above the buttons.
+        static let problemBottom: CGFloat = 74
+        static let buttonsBottom: CGFloat = 28
+        static let buttonsX: CGFloat = 23
+        static let otherWidth: CGFloat = 157
+        static let cancelWidth: CGFloat = 120
+    }
+
+    /// The name of a file, and for a copy also where it goes.
+    enum MarkdownName {
+        static let renameSize = CGSize(width: 421, height: 293)
+        static let copySize = CGSize(width: 503, height: 405)
+        static let renameAboveMiddle: CGFloat = 22
+        static let copyAboveMiddle: CGFloat = 4
+        static let titleX: CGFloat = 22
+        static let x: CGFloat = 24
+        static let labelAbove: CGFloat = 13
+        static let fieldHeight: CGFloat = 34
+        static let renameTop: CGFloat = 104
+        static let nameTop: CGFloat = 102
+        static let folderTop: CGFloat = 183
+        /// From the bottom of a field to the middle of what is wrong with it.
+        static let problemBelow: CGFloat = 14
+        static let renameHelpMiddle: CGFloat = 174
+        static let copyHelpMiddle: CGFloat = 266
+        static let renameButtonsBottom: CGFloat = 28
+        static let copyButtonsBottom: CGFloat = 32
+        static let buttonsRight: CGFloat = 24
+        static let buttonSpacing: CGFloat = 9
+        static let renameCancelWidth: CGFloat = 113
+        static let renameWidth: CGFloat = 161
+        static let copyCancelWidth: CGFloat = 126
+        static let copyWidth: CGFloat = 150
+    }
+
+    /// What the person wrote beside what the disk has.
+    enum MarkdownCompare {
+        static let size = CGSize(width: 789, height: 445)
+        static let aboveMiddle: CGFloat = 4
+        static let margin: CGFloat = 12
+        static let titleX: CGFloat = 25
+        static let nameMiddle: CGFloat = 101
+        static let columnsTop: CGFloat = 128
+        static let columnsBottom: CGFloat = 137
+        static let columnSpacing: CGFloat = 21
+        static let radius: CGFloat = 8
+        static let textInset = CGSize(width: 18, height: 21)
+        static let linePitch: CGFloat = 23
+        static let titleSpacing: CGFloat = 8
+        static let hintMiddle: CGFloat = 99
+        static let buttonsBottom: CGFloat = 26
+        static let buttonsRight: CGFloat = 25
+        static let buttonSpacing: CGFloat = 9
+        static let diskWidth: CGFloat = 183
+        static let keepWidth: CGFloat = 162
+        static let copyWidth: CGFloat = 219
+    }
+
+    /// Under a note, to choose what it is.
+    enum NoteTools {
+        static let size = CGSize(width: 316, height: 39)
+        static let radius: CGFloat = 10
+        static let shadow: CGFloat = 10
+        /// From the bottom of the note, and at the least to the edges of the canvas.
+        static let gap: CGFloat = 19
+        static let margin: CGFloat = 16
+        static let inset: CGFloat = 2
+        static let step: CGFloat = 94
+        static let icon: CGFloat = 16
+        /// In each one.
+        static let iconX: CGFloat = 11
+        static let textX: CGFloat = 34
+    }
+
+    /// The card that the dots open.
+    enum NoteOptions {
+        static let width: CGFloat = 315
+        static let titleX: CGFloat = 22
+        /// The middle of the first row, the step to the next, and from the middle of the last one to the bottom.
+        static let firstMiddle: CGFloat = 88
+        static let step: CGFloat = 52
+        static let bottom: CGFloat = 55
+        static let rowInset: CGFloat = 11
+        static let rowHeight: CGFloat = 42
+        static let rowRadius: CGFloat = 8
+        static let icon: CGFloat = 18
+        /// From the left edge of the card.
+        static let iconX: CGFloat = 23
+        static let textX: CGFloat = 52
+        static let margin: CGFloat = 12
+    }
+
+    /// The Y of each thing counts from the top of the card.
+    enum ReminderForm {
+        static let size = CGSize(width: 486, height: 472)
+        static let aboveMiddle: CGFloat = 6
+        static let titleX: CGFloat = 22
+        static let day = CGRect(x: 25, y: 103, width: 434, height: 34)
+        static let time = CGRect(x: 25, y: 185, width: 204, height: 34)
+        static let repetition = CGRect(x: 243, y: 185, width: 216, height: 34)
+        /// From the top of a field to the middle of its name.
+        static let labelAbove: CGFloat = 15
+        static let problemMiddle: CGFloat = 238
+        static let box = CGPoint(x: 33, y: 268)
+        static let boxReach: CGFloat = 25
+        static let boxTextX: CGFloat = 51
+        static let refusalMiddle: CGFloat = 295
+        static let helpMiddle: CGFloat = 326
+        static let cancelWidth: CGFloat = 121
+        static let saveWidth: CGFloat = 161
+        static let buttonSpacing: CGFloat = 12
+        static let buttonsRight: CGFloat = 28
+        static let buttonsBottom: CGFloat = 35
+        /// The hours its menu offers.
+        static let hours = 6...23
+        /// The days its menu offers.
+        static let days = 7
+    }
+
+    /// The card of a reminder whose time has come.
+    enum DueReminder {
+        static let size = CGSize(width: 445, height: 141)
+        static let y: CGFloat = 62
+        static let right: CGFloat = 26
+        static let margin: CGFloat = 12
+        static let radius: CGFloat = 15
+        static let shadow: CGFloat = 21
+        static let icon: CGFloat = 18
+        static let iconX: CGFloat = 21
+        static let titleX: CGFloat = 50
+        static let titleMiddle: CGFloat = 29.5
+        static let timeX: CGFloat = 338
+        static let gap: CGFloat = 12
+        static let placeMiddle: CGFloat = 60
+        static let buttonsTop: CGFloat = 89
+        /// Between the two buttons. The first one has this part of what is left.
+        static let buttonSpacing: CGFloat = 11
+        static let laterShare: CGFloat = 0.483
+        /// From the end of what is in it to the right edge.
+        static let endInset: CGFloat = 24
     }
 }

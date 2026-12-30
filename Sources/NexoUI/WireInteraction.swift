@@ -2,20 +2,24 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// Has the gesture that pulls a wire from one terminal to another, and what the canvas shows of it. `CanvasView` hands it the
-/// events. The keyboard and VoiceOver get to the same end by another way.
+/// Has the gesture that pulls a wire from one terminal to another, or to a group, and what the canvas shows of it.
+/// `CanvasView` hands it the events. The keyboard and VoiceOver get to the same end by another way.
 ///
 /// Nothing is made here: `onDrop` says which two terminals the person joined, and whoever listens decides.
 @MainActor
 final class WireInteraction {
     /// From the first to the second. Also when they cannot be joined, or are the same.
     var onDrop: ((UUID, UUID) -> Void)?
+    /// From the first, which is a terminal, to the second, which is a group. Also when it is already in it.
+    var onDropOnGroup: ((UUID, UUID) -> Void)?
     /// With the keyboard, the person is looking at this one, which this wire may already join.
     var onConsider: ((UUID, _ wire: UUID?) -> Void)?
+    /// The same, of a group.
+    var onConsiderGroup: ((UUID, _ isConnected: Bool) -> Void)?
     /// The terminals of the project on the screen. Without them no frame has a port, and no wire can be pulled.
-    var parties: [UUID: WireParty] = [:] { didSet { if parties != oldValue { partiesChanged() } } }
+    var parties: [UUID: WireParty] = [:] { didSet { if parties != oldValue { targetsChanged() } } }
     /// The ones that exist.
-    var wires: [CanvasWire] = [] { didSet { if wires != oldValue { partiesChanged() } } }
+    var wires: [CanvasWire] = [] { didSet { if wires != oldValue { targetsChanged() } } }
 
     /// Over the frames and under the bars of the canvas.
     let overlay: WireOverlayView
@@ -49,28 +53,60 @@ final class WireInteraction {
         return .of(source, to: target, among: wires)
     }
 
-    /// The nearest ones first.
+    /// The terminals and the groups, the nearest ones first.
     func targets(from source: UUID) -> [UUID] {
         guard parties[source]?.canAsk == true else { return [] }
-        return nearest(to: source) { refusal(from: source, to: $0) == nil }
+        return nearest(to: source) { refusal(from: source, to: $0) == nil } or: { isOpen($0, to: source) }
     }
 
-    /// The same, and then the ones that already have a wire with it: the keyboard gets to that wire this way.
-    func choices(from source: UUID) -> [UUID] { targets(from: source) + nearest(to: source) { wire(from: source, to: $0) != nil } }
+    /// The same, and then the ones that it is already connected to: the keyboard gets to that wire, or to that line, this way.
+    func choices(from source: UUID) -> [UUID] {
+        targets(from: source) + nearest(to: source) { wire(from: source, to: $0) != nil } or: {
+            isJoined($0, to: source) && !isOpen($0, to: source)
+        }
+    }
 
     private func wire(from source: UUID, to target: UUID) -> UUID? {
         if case .alreadyConnected(let wire) = refusal(from: source, to: target) { wire } else { nil }
     }
 
-    private func nearest(to source: UUID, _ isWanted: (UUID) -> Bool) -> [UUID] {
-        guard let origin = canvas.elementView(source)?.frame else { return [] }
-        func distance(_ view: ElementFrameView) -> CGFloat {
-            hypot(view.frame.midX - origin.midX, view.frame.midY - origin.midY)
-        }
-        return canvas.elementViews.filter { isWanted($0.elementID) }.sorted { distance($0) < distance($1) }.map(\.elementID)
+    /// Whether the person may put this terminal in it, or connect it from outside. One that only asks has nowhere else to go once
+    /// it is there.
+    private func isOpen(_ group: GroupDisplay, to terminal: UUID) -> Bool {
+        guard let party = parties[terminal], party.canAsk, group.look != .inactive else { return false }
+        guard let line = group.lines.first(where: { $0.terminal == terminal }) else { return true }
+        return line.isOutside && party.role == .asksAndAnswers
     }
 
-    private func partiesChanged() {
+    private func isJoined(_ group: GroupDisplay, to terminal: UUID) -> Bool {
+        group.look != .inactive && group.lines.contains { $0.terminal == terminal && $0.isOutside }
+    }
+
+    private func nearest(
+        to source: UUID, _ isWanted: (UUID) -> Bool, or isGroupWanted: (GroupDisplay) -> Bool
+    ) -> [UUID] {
+        guard let origin = canvas.elementView(source)?.frame else { return [] }
+        func distance(_ frame: CGRect) -> CGFloat { hypot(frame.midX - origin.midX, frame.midY - origin.midY) }
+        let terminals = canvas.elementViews.filter { isWanted($0.elementID) }.map { (id: $0.elementID, frame: $0.frame) }
+        let groups = canvas.groupNodes.filter { isGroupWanted($0.group) }.map { (id: $0.group.id, frame: $0.frame) }
+        return (terminals + groups).sorted { distance($0.frame) < distance($1.frame) }.map(\.id)
+    }
+
+    /// The person joined these two.
+    private func drop(_ source: UUID, on target: UUID) {
+        if canvas.groupNode(target) != nil { onDropOnGroup?(source, target) } else { onDrop?(source, target) }
+    }
+
+    private func consider(_ target: UUID, from source: UUID) {
+        if let group = canvas.groupNode(target)?.group {
+            onConsiderGroup?(target, isJoined(group, to: source))
+        } else {
+            onConsider?(target, wire(from: source, to: target))
+        }
+    }
+
+    /// Or the groups did.
+    func targetsChanged() {
         switch gesture {
         case .pulling(let source, _, _, _) where parties[source]?.canAsk != true: canvas.cancelArranging()
         case .choosing(let source, let target) where !choices(from: source).contains(target): canvas.cancelArranging()
@@ -79,13 +115,14 @@ final class WireInteraction {
         refresh()
     }
 
-    /// Of VoiceOver: from the frame of a terminal, one for each terminal it may be joined to.
+    /// Of VoiceOver: from the frame of a terminal, one for each terminal or group it may be joined to.
     func actions(from source: UUID) -> [NSAccessibilityCustomAction] {
         targets(from: source).compactMap { target in
-            guard let name = canvas.elementView(target)?.spokenName else { return nil }
-            return NSAccessibilityCustomAction(name: "Conectar a \(name)") { [weak self] in
-                guard let self, canvas.takesCommands, refusal(from: source, to: target) == nil else { return false }
-                onDrop?(source, target)
+            let group = canvas.groupNode(target).map { "Ligar ao grupo \($0.group.name)" }
+            guard let title = group ?? canvas.elementView(target).map({ "Conectar a \($0.spokenName)" }) else { return nil }
+            return NSAccessibilityCustomAction(name: title) { [weak self] in
+                guard let self, canvas.takesCommands, targets(from: source).contains(target) else { return false }
+                drop(source, on: target)
                 return true
             }
         }
@@ -149,10 +186,10 @@ final class WireInteraction {
     func release(at point: CGPoint) {
         drag(to: point)
         guard case .pulling(let source, _, _, let isClick) = gesture else { return }
-        let target = isClick ? source : target(at: point)?.elementID
+        let target = isClick ? source : target(at: point)?.elementID, node = isClick ? nil : canvas.groupNode(at: point)
         gesture = nil
         refresh()
-        if let target, parties[target] != nil { onDrop?(source, target) }
+        if let node { onDropOnGroup?(source, node.group.id) } else if let target, parties[target] != nil { onDrop?(source, target) }
     }
 
     /// Leaves everything as it was.
@@ -167,7 +204,8 @@ final class WireInteraction {
     var hasItsElements: Bool {
         switch gesture {
         case .pulling(let source, _, _, _): canvas.elementView(source) != nil
-        case .choosing(let source, let target): canvas.elementView(source) != nil && canvas.elementView(target) != nil
+        case .choosing(let source, let target):
+            canvas.elementView(source) != nil && (canvas.elementView(target) != nil || canvas.groupNode(target) != nil)
         case nil: true
         }
     }
@@ -183,14 +221,14 @@ final class WireInteraction {
         if case .choosing = gesture { true } else { false }
     }
 
-    /// Starts with the nearest terminal. Without any to join it to, nothing starts.
+    /// Starts with the nearest one. Without any to join it to, nothing starts.
     func choose(from source: UUID) {
         guard let target = choices(from: source).first else { return }
         canvas.window?.makeFirstResponder(canvas)
         gesture = .choosing(source, target: target)
         refresh()
         canvas.wiringChanged()
-        onConsider?(target, wire(from: source, to: target))
+        consider(target, from: source)
     }
 
     /// Every key is for the choice until it ends.
@@ -205,7 +243,7 @@ final class WireInteraction {
         case "\r", "\u{03}":
             guard !event.isARepeat else { return }
             cancel()
-            onDrop?(source, target)
+            drop(source, on: target)
         case "\t": move(by: isBackwards ? -1 : 1)
         case "\u{19}": move(by: -1)
         default:
@@ -224,7 +262,7 @@ final class WireInteraction {
         let next = choices[(place + step + choices.count) % choices.count]
         gesture = .choosing(source, target: next)
         refresh()
-        onConsider?(next, wire(from: source, to: next))
+        consider(next, from: source)
     }
 
     // MARK: What shows
@@ -245,23 +283,39 @@ final class WireInteraction {
         switch gesture {
         case .pulling(_, _, _, isClick: true): show(from: source, to: nil, or: nil)
         case .pulling(let id, _, let point, _):
+            if let node = canvas.groupNode(at: point), isOpen(node.group, to: id) { return show(from: source, to: node) }
             show(from: source, to: target(at: point).flatMap { refusal(from: id, to: $0.elementID) == nil ? $0 : nil }, or: point)
-        case .choosing(_, let target): show(from: source, to: canvas.elementView(target), or: nil)
+        case .choosing(_, let target):
+            if let node = canvas.groupNode(target) { return show(from: source, to: node) }
+            show(from: source, to: canvas.elementView(target), or: nil)
         }
     }
 
     private func show(from source: ElementFrameView, to target: ElementFrameView?, or free: CGPoint?) {
-        let start = canvas.shownPoint(Self.port.point(on: source.frame))
-        overlay.ports = [start]
         guard let target else {
+            let start = canvas.shownPoint(Self.port.point(on: source.frame))
+            overlay.ports = [start]
             overlay.target = nil
             overlay.line = free.map { WireOverlayView.Line(start: start, end: $0, isJoined: false) }
             return
         }
         let side = WireCurve(from: source.frame, to: target.frame).end.side
-        let end = canvas.shownPoint(WirePort(side: side, offset: Metrics.Wire.targetOffset).point(on: target.frame))
-        overlay.target = .init(area: canvas.shownFrame(of: target), radius: Metrics.TerminalFrame.radius * canvas.camera.scale)
-        overlay.line = .init(start: start, end: end, isJoined: true)
+        let end = WirePort(side: side, offset: Metrics.Wire.targetOffset).point(on: target.frame)
+        show(from: source, to: end, on: canvas.shownFrame(of: target), radius: Metrics.TerminalFrame.radius)
+    }
+
+    /// Where the line of the group is going to be.
+    private func show(from source: ElementFrameView, to node: GroupNodeView) {
+        let end = CanvasGroup.path(from: source.frame, to: node.frame).end
+        show(from: source, to: end, on: canvas.shown(node.frame), radius: Metrics.Group.radius)
+    }
+
+    /// `end` and `radius` are in the document, and `area` is on the canvas.
+    private func show(from source: ElementFrameView, to end: CGPoint, on area: CGRect, radius: CGFloat) {
+        let start = canvas.shownPoint(Self.port.point(on: source.frame))
+        overlay.ports = [start]
+        overlay.target = .init(area: area, radius: radius * canvas.camera.scale)
+        overlay.line = .init(start: start, end: canvas.shownPoint(end), isJoined: true)
     }
 }
 

@@ -21,6 +21,22 @@ import Testing
         }
     }
 
+    @Test func `through a group it says which one, and whether all were asked`() {
+        func text(_ group: String, _ isToAll: Bool) -> WireText {
+            WireText(agent: .codex, folder: "/tmp/loja", branch: nil, group: group, isToAll: isToAll)
+        }
+        #expect(!claude.message("?", id).contains("grupo"))
+        let one = text("Filtros", false).message("?", id), all = text("Filtros", true).message("?", id)
+        #expect(one.contains("pelo grupo “Filtros”") && !one.contains("todos do grupo") && all.contains("A pergunta foi a todos do grupo"))
+        // The person wrote the name, and the readers still find the question.
+        for name in ["pelo número 1", "a]\n\nPergunta b", String(repeating: "x", count: 100), ""] {
+            let text = text(name, true), long = String(repeating: "a", count: 20_000)
+            #expect(WireMark.message(text.message("?", id)) == .init(agentName: "Codex", id: id, question: "?"))
+            #expect(WireMark.reminder(in: text.reminder("?", id)) == .init(agentName: "Codex", id: id, question: "?"))
+            #expect(WireMark.reminder(in: text.reminder(long, id)) == .init(agentName: "Codex", id: id, question: nil))
+        }
+    }
+
     @Test func `what is not known is left out`() {
         #expect(WireText(agent: .codex, folder: "/tmp/loja", branch: nil).message("?", id).hasPrefix("Pergunta do Codex pelo Nexo (loja):\n"))
         #expect(WireText(agent: .antigravity, folder: "", branch: nil).message("?", id).hasPrefix("Pergunta do Antigravity pelo Nexo:\n"))

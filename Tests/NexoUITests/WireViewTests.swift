@@ -137,7 +137,10 @@ struct WireViewTests {
         #expect(view.accessibilityLabel() == "Cabo de Claude Code para Codex")
         #expect(view.accessibilityPerformPress() && opened == 1)
         #expect(try scene.showWire(from: frames[0], to: frames[1], both: true, look: .idle) === view)
-        #expect(view.accessibilityLabel() == "Cabo entre Claude Code e Codex, sem permissão")
+        // The other way comes back unchecked.
+        #expect(view.accessibilityLabel() == "Cabo de Claude Code para Codex, sem permissão" && view.style.sign == .arrow)
+        #expect(try scene.showWire(from: frames[0], to: frames[1], both: true, look: .active) === view)
+        #expect(view.accessibilityLabel() == "Cabo entre Claude Code e Codex" && view.style.sign == .bothWays)
     }
 
     @Test func `the port of a terminal is over the wire that leaves from there`() async throws {

@@ -102,6 +102,8 @@ enum CanvasNotice: Equatable, Sendable {
     /// To or from a Codex that Nexo does not follow.
     case wireNotLinked
     case wireWithoutAgent
+    /// They took this one away, and these were the two. It may come back while the two of them can be connected.
+    case wireApart(CanvasWire, WireRoute, canReconnect: Bool)
     /// They changed their mind before the wire came back.
     case wireStillApart
     /// The person has just connected these two.
@@ -110,6 +112,21 @@ enum CanvasNotice: Equatable, Sendable {
     case wirePaused(UUID, WireRoute)
     /// The service did not answer.
     case wireNotMade, wireNotRemoved, wireNotCancelled, wireNotResumed
+    /// The person has just made this one. `outside` is how many were connected to it from outside, and `only` who, when it is one.
+    case groupReady(UUID, String, outside: Int, only: String?)
+    /// Too many messages went through this one without the person.
+    case groupPaused(UUID, String)
+    /// They took this terminal out. `who` is how the person tells it from the others. One that only asks was inside because it was there
+    /// before, and the service does not let it in again.
+    case groupLeft(GroupMember, UUID, String, who: String, canUndo: Bool)
+    /// Only one terminal was left in it, and what was said is still there.
+    case groupEnded(UUID, String)
+    /// The same, and nothing is left of it. `withTalk` when something had been said there.
+    case groupGone(String, withTalk: Bool)
+    /// The service did not answer.
+    case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
+    case notes(NoteNotice)
+    case markdown(MarkdownNotice)
 
     var text: String { text(nameLetters: .max) }
 
@@ -171,6 +188,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireDoesNotAnswer(let agent): "O \(agent.displayName) não recebe perguntas pelo cabo."
         case .wireNotLinked: "Este Codex não está ligado ao Nexo. O cabo não foi criado."
         case .wireWithoutAgent: "O cabo só liga terminais com um agente aberto."
+        case .wireApart(_, let route, _): route.apart
         case .wireStillApart: "Os terminais continuam independentes."
         case .wireNotMade: "Não foi possível conectar os terminais. Tente de novo."
         case .wireNotRemoved: "Não foi possível desconectar os terminais. Tente de novo."
@@ -178,6 +196,22 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireReady(let route): route.ready
         case .wirePaused(_, let route): route.paused
         case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
+        case .groupReady(_, let name, _, let only?): "Grupo \(short(name)) criado. \(only) ficou ligado de fora."
+        case .groupReady(_, let name, 0, nil): "Grupo \(short(name)) criado."
+        case .groupReady(_, let name, 1, nil): "Grupo \(short(name)) criado. O outro ficou ligado de fora."
+        case .groupReady(_, let name, let count, nil): "Grupo \(short(name)) criado. Os outros \(count) ficaram ligados de fora."
+        case .groupPaused(_, let name): "\(WireText.maxRow) mensagens sem você. \(short(name)) está em pausa."
+        case .groupLeft(_, _, let name, let who, _): "\(who) saiu de \(short(name))."
+        case .groupEnded(_, let name): "\(short(name)) foi desfeito. A conversa ainda está guardada."
+        case .groupGone(let name, withTalk: false): "O grupo \(short(name)) foi desfeito."
+        case .groupGone(let name, withTalk: true): "O grupo \(short(name)) foi desfeito e a conversa, apagada."
+        case .groupNotMade: "Não foi possível agrupar os terminais. Tente de novo."
+        case .groupNotChanged: "Não foi possível mudar o grupo. Tente de novo."
+        case .groupNotEnded: "Não foi possível desfazer o grupo. Tente de novo."
+        case .groupNotResumed: "Não foi possível tirar o grupo da pausa. Tente de novo."
+        case .groupNotErased: "Não foi possível apagar a conversa. Tente de novo."
+        case .notes(let notice): notice.text(short: short)
+        case .markdown(let notice): notice.text(short: short)
         }
     }
 
@@ -187,14 +221,34 @@ enum CanvasNotice: Equatable, Sendable {
     /// About the terminals on the screen, and nothing to tell in another project.
     var isAboutWire: Bool {
         switch self {
-        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireNotMade,
+        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart, .wireNotMade,
              .wireNotRemoved, .wireNotCancelled, .wireReady, .wirePaused, .wireNotResumed: true
         default: false
         }
     }
 
-    /// Gone for good when another one takes its place: the wire on the canvas goes on saying it.
-    var givesWay: Bool { if case .wirePaused = self { true } else { false } }
+    /// The same, about a group.
+    var isAboutGroup: Bool {
+        switch self {
+        case .groupReady, .groupPaused, .groupLeft, .groupEnded, .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded,
+             .groupNotResumed, .groupNotErased: true
+        default: false
+        }
+    }
+
+    /// Gone for good when another one takes its place: the wire or the group on the canvas goes on saying it.
+    var givesWay: Bool {
+        switch self {
+        case .wirePaused, .groupPaused: true
+        default: false
+        }
+    }
+
+    /// Of what the person did with a wire or a group before what they do now.
+    var isPassing: Bool {
+        if case .groupEnded = self { return false }
+        return (isAboutWire || isAboutGroup) && !givesWay
+    }
 
     /// How something that takes a while ended, and not what the person has just done.
     var isResult: Bool {
@@ -208,18 +262,22 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
+        case .notes(let notice): notice.tone
+        case .markdown(let notice): notice.tone
         case .update(.none), .update(.done): .success
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
         case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
-             .codexUnchecked, .wirePaused: .warning
+             .codexUnchecked, .wirePaused, .groupPaused: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
-             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireReady: .neutral
+             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart,
+             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireNotMade, .wireNotRemoved,
-             .wireNotCancelled, .wireNotResumed: .error
+             .wireNotCancelled, .wireNotResumed, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed,
+             .groupNotErased: .error
         }
     }
 
@@ -228,7 +286,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
              .wireToItself, .wireExists, .wireStillApart, .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)),
-             .layout(.done(.distribute, _, _)): true
+             .layout(.done(.distribute, _, _)), .notes, .markdown: true
         case .layout(.done(_, let count, _)): count > 1
         default: false
         }
@@ -237,7 +295,24 @@ enum CanvasNotice: Equatable, Sendable {
     /// Notices with a stronger outline and no minimum width.
     var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart: true
+        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart, .notes, .markdown: true
+        default: false
+        }
+    }
+
+    /// The design has all of these with one width, and the action in one place.
+    var isAboutNotes: Bool {
+        switch self {
+        case .notes, .markdown: true
+        default: false
+        }
+    }
+
+    /// The person has only this one to bring back what they took off the canvas.
+    var isOffer: Bool {
+        switch self {
+        case .notes(.removed): true
+        case .markdown(let notice): notice.isOffer
         default: false
         }
     }
@@ -246,17 +321,23 @@ enum CanvasNotice: Equatable, Sendable {
     var action: String? {
         switch self {
         case .update(let notice): notice.action
+        case .notes(let notice): notice.action
+        case .markdown(let notice): notice.action
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
-             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed: nil
+             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
+             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
         case .codexCanContinue, .codexUnknown, .wireNotLinked: "Ver como…"
-        case .wireExists: "Ver conversa"
-        case .wirePaused: "Continuar"
+        case .wireExists, .groupEnded: "Ver conversa"
+        case .wireApart(_, _, let canReconnect): canReconnect ? "Conectar novamente" : nil
+        case .wirePaused, .groupPaused: "Continuar"
+        case .groupReady: "Desfazer"
+        case .groupLeft(_, _, _, _, let canUndo): canUndo ? "Desfazer" : nil
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,
              .wireStillApart: "Voltar"
@@ -318,6 +399,10 @@ final class NoticeBoard {
     private var temporaryEnd: Task<Void, Never>?
     /// The result that was on the canvas when the person did something with a notice of its own. See `showInterrupted`.
     private(set) var interrupted: CanvasNotice?
+    /// How many times the person could take a note back. What they ask for keeps the number, and its answer comes with it.
+    private(set) var offers = 0
+    /// What came while they could. One at a time, after that.
+    private(set) var waiting: [CanvasNotice] = []
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
     private var messageElements: Set<UUID> = []
@@ -329,6 +414,8 @@ final class NoticeBoard {
     }
 
     func has(_ notice: CanvasNotice) -> Bool { notices.contains(notice) }
+    /// Those that leave by themselves, also the ones that did not show yet.
+    var passing: [CanvasNotice] { (temporary.map { [$0] } ?? []) + waiting }
 
     /// Holds screen updates and deferred announcements until a project switch finishes updating its notices.
     func batch(_ work: () -> Void) {
@@ -363,8 +450,11 @@ final class NoticeBoard {
 
     /// The same notice, about what changed around it, in its place in the stack. Nobody hears of it again.
     func update(_ notice: CanvasNotice, to next: CanvasNotice) {
-        guard notice != next, let index = notices.firstIndex(of: notice) else { return }
+        guard notice != next else { return }
+        if let index = waiting.firstIndex(of: notice) { waiting[index] = next }
+        guard let index = notices.firstIndex(of: notice) else { return }
         notices[index] = next
+        if temporary == notice { temporary = next }
         if let waiting = waitingToAnnounce.firstIndex(of: notice) { waitingToAnnounce[waiting] = next }
         show()
     }
@@ -391,8 +481,12 @@ final class NoticeBoard {
         notices.contains { if case .update(let item) = $0 { item.isProgress } else { false } }
     }
 
-    /// The most recent notice shows. The others come back when it leaves.
-    func notify(_ notice: CanvasNotice) {
+    /// The one with which the person can take a note back now. For a note without a file there is no other way.
+    private var offer: CanvasNotice? { temporary.flatMap { $0.isOffer && has($0) ? $0 : nil } }
+
+    /// The most recent notice shows. The others come back when it leaves. While the person can take a note back, only the
+    /// answer to what they did after that shows before it ends. See `notifyInTurn` for `asked`.
+    func notify(_ notice: CanvasNotice, asked: Int? = nil) {
         let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice || $0.givesWay }
@@ -403,6 +497,11 @@ final class NoticeBoard {
             default: false
             }
         }) {
+            notices.insert(notice, at: index)
+            if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
+            return show()
+        }
+        if asked != offers, let offer, offer != notice, let index = notices.firstIndex(of: offer) {
             notices.insert(notice, at: index)
             if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
             return show()
@@ -419,7 +518,9 @@ final class NoticeBoard {
 
     /// Comes back when `other` leaves, unless something else took its place by then. The person had already heard of it.
     func put(_ notice: CanvasNotice, under other: CanvasNotice) {
-        guard !has(notice), let index = notices.firstIndex(of: other) else { return }
+        // One that waits has its place over the offer.
+        guard !has(notice), let over = waiting.contains(other) ? offer : other,
+              let index = notices.firstIndex(of: over) else { return }
         notices.insert(notice, at: index)
         show()
     }
@@ -438,12 +539,34 @@ final class NoticeBoard {
         let result = temporary.flatMap { $0.isResult && !notice.isResult ? $0 : nil } ?? interrupted
         dismissTemporary()
         interrupted = result == notice ? nil : result
+        waiting.removeAll { $0 == notice }
+        if notice.isOffer { offers += 1 }
         temporary = notice
         notify(notice)
     }
 
+    /// The same, for what came by itself, or is the answer to what the person did when `offers` was `asked`. If they removed a
+    /// note after that, it waits until they can no longer take it back.
+    func notifyInTurn(_ notice: CanvasNotice, asked: Int?) {
+        guard offer != nil, asked != offers else { return notifyForAMoment(notice) }
+        if !waiting.contains(notice) { waiting.append(notice) }
+    }
+
+    /// In its own turn: what took the other away may have something to say first.
+    private func showWaiting() {
+        guard !waiting.isEmpty else { return }
+        Task { [weak self] in
+            guard let self, temporary == nil, !waiting.isEmpty else { return }
+            let next = waiting.removeFirst(), paused = notices.filter(\.givesWay)
+            notifyForAMoment(next)
+            for notice in paused { put(notice, under: next) }
+        }
+    }
+
     private func startTimer() {
-        temporaryEnd = Task { [weak self, duration = environment().noticeDuration, clock = environment().noticeClock] in
+        let environment = environment()
+        let duration = temporary?.isOffer == true ? environment.removedNoteDuration : environment.noticeDuration
+        temporaryEnd = Task { [weak self, clock = environment.noticeClock] in
             try? await clock.sleep(for: duration)
             if !Task.isCancelled { self?.dismissTemporary() }
         }
@@ -454,6 +577,7 @@ final class NoticeBoard {
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
         waitingToAnnounce.removeAll(where: isIncluded)
+        waiting.removeAll(where: isIncluded)
         if let interrupted, isIncluded(interrupted) { self.interrupted = nil }
         show()
         guard let temporary, !has(temporary) else { return }
@@ -461,10 +585,24 @@ final class NoticeBoard {
         temporaryEnd?.cancel()
         temporaryEnd = nil
         onTemporaryGone?(temporary)
+        showWaiting()
     }
 
     func dismissTemporary() {
         if let temporary { dismiss(temporary) }
+    }
+
+    /// Another project comes to the screen, and these are about what was there. The result of looking for updates is not.
+    func leaveProject() {
+        waiting.removeAll { if case .update = $0 { false } else { true } }
+        dismissTemporary()
+    }
+
+    /// What was said of a wire or a group has nothing to add to what the person does now. What went wrong, and they have not
+    /// seen, still waits.
+    func dismissPassing() {
+        let unseen = waiting.filter { $0.tone == .error || $0.tone == .warning }
+        dismiss { $0.isPassing && !unseen.contains($0) }
     }
 
     /// With its action, and all of its time. The canvas knows when. False when there is none.
@@ -588,15 +726,18 @@ final class NoticeView: NSView {
 
     /// The label is centered in the button, so this width is what makes it start where the design puts it.
     private var buttonWidth: CGFloat {
-        button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
+        typealias A = Metrics.Notice
+        let start = max(actionWidth + A.actionInset, notice.isAboutNotes ? A.notesActionStart : 0)
+        return button.map { start * 2 - $0.label.naturalWidth } ?? 0
     }
 
     func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
+        let least = notice.isAboutNotes ? A.notesWidth : notice.hasStrongOutline ? 0 : A.minWidth
         let wanted = button == nil
             ? text.naturalWidth + A.margin * 2
-            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.hasStrongOutline ? 0 : A.minWidth)
+            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, least)
         let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,

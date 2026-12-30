@@ -1,6 +1,7 @@
 import Foundation
 import NexoCanvas
 import NexoProtocol
+import NexoStorage
 import Synchronization
 
 /// A single pass over names. No query, index or list of paths survives the panel.
@@ -39,6 +40,8 @@ struct ProjectFileSearch: Sendable {
         var limited = false
         var timedOut = false
         var hasMoreMatches = false
+        /// Nothing went wrong: these are not looked into. See `HomeFolder`.
+        var hasClosedFolders = false
     }
 
     struct Limits: Sendable {
@@ -96,6 +99,8 @@ struct ProjectFileSearch: Sendable {
         var result = Results()
         var matches: [(rank: ProjectSearch.Rank, file: File)] = []
         static let pathLimit = 1024
+        /// From the root in use.
+        var closed: Set<String> = []
 
         init(_ settings: ProjectFileSearch, query: String, deadline: ContinuousClock.Instant, cancelled: @escaping () -> Bool) {
             self.settings = settings
@@ -136,13 +141,14 @@ struct ProjectFileSearch: Sendable {
                         result.unreadable = true
                         continue
                     }
-                    readGit(git, root: tree.path, title: CleanName.withoutControls(tree.title))
+                    readGit(git, root: tree.path, project: scope.folder, title: CleanName.withoutControls(tree.title))
                 }
             case .noRepository, .unreadable:
                 // A Mac without Git also reports an unreadable list. Never fall back to walking a repository.
                 guard validRoot(scope.folder) else { return Results(unreadable: true) }
                 let root = URL(filePath: scope.folder, directoryHint: .isDirectory).resolvingSymlinksInPath()
                 guard outsideGit(root) else { return Results(unreadable: true) }
+                closed = HomeFolder.closedFolders(from: root.path, home: settings.home)
                 let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
                 walk(fd, root: scope.folder, title: CleanName.withoutControls(scope.name), prefix: "", depth: 0)
             }
@@ -229,6 +235,10 @@ struct ProjectFileSearch: Sendable {
                 } else {
                     entriesLeft -= 1
                     guard info.st_mode & S_IFMT == S_IFDIR, !stopped else { continue }
+                    guard !closed.contains(relative) else {
+                        result.hasClosedFolders = true
+                        continue
+                    }
                     guard depth < settings.limits.depth, relative.utf8.count < Self.pathLimit else {
                         result.limited = true
                         continue
@@ -245,14 +255,30 @@ struct ProjectFileSearch: Sendable {
             }
         }
 
-        private func readGit(_ git: String, root: String, title: String) {
+        private func readGit(_ git: String, root: String, project: String, title: String) {
             // Let Git discover the repository so its ownership and bare-repository checks apply.
             // A linked worktree has a file here, and either may be a link. Never let discovery continue into a parent repository.
             var info = stat()
             guard stat(root + "/.git", &info) == 0,
                   info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFREG
             else { result.unreadable = true; return }
+            closed = HomeFolder.closedFolders(from: root, home: settings.home).filter {
+                var info = stat()
+                return lstat(root + "/" + $0, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            }
+            // The person chose this one, whatever it is in. Of the folder around it, nothing else is listed.
+            let chosen = HomeFolder.path(of: project, from: root).flatMap { path in
+                closed.contains { path == $0 || path.hasPrefix($0 + "/") } ? path : nil
+            }
+            if closed.contains(where: { $0 != chosen }) { result.hasClosedFolders = true }
+            if let chosen { list(git, root: root, title: title, only: chosen) }
+            if !stopped { list(git, root: root, title: title) }
+        }
+
+        /// All that is not closed, or `only` what is in this folder, also inside a closed one.
+        private func list(_ git: String, root: String, title: String, only folder: String? = nil) {
             let parent = URL(filePath: root, directoryHint: .isDirectory).resolvingSymlinksInPath().deletingLastPathComponent()
+            let closed = folder == nil ? closed.sorted() : [], closedPrefixes = closed.map { Array(($0 + "/").utf8) }
             var record: [UInt8] = []
             var warning = Data()
             // Match GitCommand's read-only protections. Listing names needs no filters, content or user-supplied arguments.
@@ -264,8 +290,12 @@ struct ProjectFileSearch: Sendable {
                 "diff.suppressBlankEmpty=false", "commit.gpgSign=false", "gpg.program=false",
                 "gpg.ssh.program=false", "gpg.x509.program=false",
             ]
-            let arguments = ["-C", root, "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
-                + ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z", "--"]
+            var arguments = ["--literal-pathspecs", "-C", root, "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
+            arguments += ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z"]
+            // Git does not open these, whatever the rules of the repository say. It still lists what the index has of them.
+            arguments += closed.map { "--exclude=/\($0)/" } + ["--"]
+            // With the slash it goes straight to this one, without opening the ones on the way.
+            if let folder { arguments.append(folder + "/") }
             let outcome = SystemAgentCLIRunner.runSynchronously(
                 executable: git, arguments: arguments, environment: [
                     "GIT_CEILING_DIRECTORIES": parent.path,
@@ -298,6 +328,7 @@ struct ProjectFileSearch: Sendable {
                     if record.count > Self.pathLimit { self.result.limited = true; continue }
                     // An untracked nested repository is reported as a directory.
                     if record.last == UInt8(ascii: "/") { continue }
+                    if closedPrefixes.contains(where: { record.starts(with: $0) }) { continue }
                     guard let relative = String(validating: record, as: UTF8.self), Self.validRelativePath(record)
                     else { self.result.unreadable = true; continue }
                     self.consider(relative, root: root, title: title, fromGit: true)

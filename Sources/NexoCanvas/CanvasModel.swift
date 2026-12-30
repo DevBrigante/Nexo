@@ -68,7 +68,7 @@ private let cascadeStep: CGFloat = 20
 
 @MainActor
 public final class CanvasModel {
-    public private(set) var document: CanvasDocument
+    public internal(set) var document: CanvasDocument
     /// The elements the next action is about. Like the history, it is only in memory.
     public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
@@ -127,10 +127,10 @@ public final class CanvasModel {
         document.camera = SavedCamera(camera: camera, viewport: viewport)
     }
 
-    /// Of the terminals and of the empty areas.
+    /// Of the terminals, of the nodes of the groups and of the empty areas.
     var items: [CGRect] {
         document.nodes.map(\.frame) + document.areas.filter { isEmpty($0.id) }.compactMap { bounds(of: $0.id) }
-            + [reserved].compactMap(\.self)
+            + document.groups.map(\.frame) + [reserved].compactMap(\.self)
     }
 
     /// The area all items take. `nil` without any.
@@ -158,9 +158,19 @@ public final class CanvasModel {
     // MARK: Elements
 
     /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
-    public func add(_ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil) {
+    public func add(
+        _ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil, file: FileReference? = nil
+    ) {
         guard !document.nodes.contains(where: { $0.id == id }) else { return }
-        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id))
+        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id, file: file))
+    }
+
+    /// The file has another name or is somewhere else, and its place here is the same. `true` if that changed something.
+    @discardableResult
+    public func setFile(_ file: FileReference, of id: UUID) -> Bool {
+        guard let i = document.nodes.firstIndex(where: { $0.id == id }), document.nodes[i].file != file else { return false }
+        document.nodes[i].file = file
+        return true
     }
 
     /// `true` if the order changed.
@@ -192,10 +202,26 @@ public final class CanvasModel {
         waiting.removeAll { $0.node.id == id }
         document.nodes.removeAll { $0.id == id }
         document.wires.removeAll { $0.touches(id) }
+        keepGroups { $0 != id }
         leave(saved[place])
         selection.remove(id)
         history.forget(id)
         return true
+    }
+
+    /// What `restore` needs. `nil` when it is not on the canvas.
+    public func place(of id: UUID) -> (node: CanvasNode, below: UUID?)? {
+        guard let i = document.nodes.firstIndex(where: { $0.id == id }) else { return nil }
+        return (document.nodes[i], i > 0 ? document.nodes[i - 1].id : nil)
+    }
+
+    /// Back where it was, in front of the same one. Without that one, it goes behind them all.
+    public func restore(_ node: CanvasNode, above below: UUID?) {
+        guard !document.nodes.contains(where: { $0.id == node.id }) else { return }
+        var node = node
+        node.area = area(node.area)?.id
+        let place = document.nodes.firstIndex { $0.id == below }.map { $0 + 1 } ?? 0
+        document.nodes.insert(node, at: place)
     }
 
     // MARK: Wires
@@ -241,7 +267,20 @@ public final class CanvasModel {
         return wire.curve.fitted(from: start, to: end).path(from: start, to: end)
     }
 
-    private func terminalFrame(_ id: UUID) -> CGRect? { document.nodes.first { $0.id == id && $0.isTerminal }?.frame }
+    func terminalFrame(_ id: UUID) -> CGRect? { document.nodes.first { $0.id == id && $0.isTerminal }?.frame }
+
+    // MARK: Groups
+
+    /// Each one goes on with the terminals that stay, and leaves when fewer than two of those inside do.
+    private func keepGroups(_ stays: (UUID) -> Bool) {
+        for i in document.groups.indices.reversed() {
+            document.groups[i].members.removeAll { !stays($0.terminal) }
+            guard document.groups[i].inside.count < 2 else { continue }
+            forget(group: document.groups.remove(at: i).id)
+        }
+    }
+
+    func forget(group: UUID) { history.forget(group) }
 
     // MARK: Areas
 
@@ -330,6 +369,15 @@ public final class CanvasModel {
         if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
         origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
         return CGRect(origin: origin, size: size)
+    }
+
+    /// For elements that are not terminals and came without a place, in rows beside everything else.
+    public func placesForLost(_ count: Int, size: CGSize, gap: CGFloat, inRow: Int, visibleArea: CGRect) -> [CGRect] {
+        let start = placeForArea(visibleArea: visibleArea).origin, limit = CanvasMetrics.positionLimit
+        return (0..<count).map { i in
+            let x = start.x + CGFloat(i % inRow) * (size.width + gap), y = start.y + CGFloat(i / inRow) * (size.height + gap)
+            return CGRect(origin: CGPoint(x: min(x, limit), y: min(y, limit)), size: size)
+        }
     }
 
     /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: `place`, or the one of
@@ -505,14 +553,25 @@ public final class CanvasModel {
     public var canRedo: Bool { !history.undone.isEmpty }
 
     /// Puts these elements in these places, as one step to undo. Returns `nil` when nothing changes. An unknown element
-    /// or a frame the layout file would refuse stops all of it.
+    /// or a frame the layout file would refuse stops all of it. The node of a group counts as an element here.
     public func apply(_ frames: [UUID: CGRect], as kind: LayoutChange.Kind) -> LayoutChange? {
-        let current = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.id, $0.frame) })
+        change(to: frames, as: kind, isNudge: false)
+    }
+
+    /// One press of an arrow: with those right before it, it is a single step to undo.
+    public func nudge(group: UUID, by offset: CGVector) -> LayoutChange? {
+        guard let frame = self.group(group)?.frame else { return nil }
+        return change(to: [group: frame.offsetBy(dx: offset.dx, dy: offset.dy)], as: .move, isNudge: true)
+    }
+
+    private func change(to frames: [UUID: CGRect], as kind: LayoutChange.Kind, isNudge: Bool) -> LayoutChange? {
+        let places = document.nodes.map { ($0.id, $0.frame) } + document.groups.map { ($0.id, $0.frame) }
+        let current = Dictionary(places) { first, _ in first }
         guard frames.allSatisfy({ current[$0.key] != nil && CanvasMetrics.accepts($0.value) }) else { return nil }
         let after = frames.filter { current[$0.key] != $0.value }
         guard !after.isEmpty else { return nil }
         let change = LayoutChange(kind: kind, before: current.filter { after[$0.key] != nil }, after: after)
-        history.add(change)
+        history.add(change, isNudge: isNudge)
         place(after)
         return change
     }
@@ -543,6 +602,9 @@ public final class CanvasModel {
     private func place(_ frames: [UUID: CGRect]) {
         for i in document.nodes.indices {
             if let frame = frames[document.nodes[i].id] { document.nodes[i].frame = frame }
+        }
+        for i in document.groups.indices {
+            if let frame = frames[document.groups[i].id] { document.groups[i].frame = frame }
         }
         for (i, wire) in document.wires.enumerated() {
             guard let start = terminalFrame(wire.source), let end = terminalFrame(wire.target) else { continue }
@@ -585,6 +647,7 @@ public final class CanvasModel {
         }
         let placed = Set(retained.map(\.id))
         document.wires.removeAll { !placed.isSuperset(of: $0.pair) }
+        keepGroups(placed.contains)
         let reservedPlaces = waiting.filter(\.isSetAside).map { $0.node.frame }
         for (terminal, size) in alive where !document.nodes.contains(where: { $0.id == terminal }) {
             let occupied = document.nodes.map(\.frame) + reservedPlaces
@@ -650,7 +713,7 @@ public final class CanvasModel {
     }
 
     /// Touching does not count.
-    private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+    static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY
     }
 

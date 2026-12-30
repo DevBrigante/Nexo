@@ -349,6 +349,10 @@ final class FakeFolderPicker: FolderPicker {
         while isOpen { try? await Task.sleep(for: .milliseconds(10)) }
         return answers.isEmpty ? nil : answers.removeFirst()
     }
+
+    func pickMarkdown(message: String, prompt: String, folders: Bool) async -> String? {
+        await pick(message: message, prompt: prompt)
+    }
 }
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
@@ -652,13 +656,11 @@ final class Scene {
 
     func esc() { key("\u{1B}", code: 53) }
 
+    /// The one of the terminal while it is alone in the toolbar.
     static let icon = CGPoint(x: 560, y: 31)
 
-    /// Clicks the icon, which turns the tool on or off.
-    func pickTool() {
-        mouse(.leftMouseDown, Self.icon.x, Self.icon.y)
-        mouse(.leftMouseUp, Self.icon.x, Self.icon.y)
-    }
+    /// Clicks the icon of the terminal, which turns the tool on or off. With other tools beside it, it is not in the middle.
+    func pickTool() { click(canvas.toolbar.terminalButton) }
 
     /// Draws from the top left corner to the opposite one.
     func drawArea(_ area: CGRect = CGRect(x: 290, y: 283, width: 540, height: 342), pickingTool: Bool = true) {

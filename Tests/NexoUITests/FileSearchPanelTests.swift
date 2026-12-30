@@ -228,6 +228,8 @@ struct FileSearchPanelTests {
             (.init(limited: true), "A busca atingiu o limite de arquivos. Pode faltar algum."),
             (.init(timedOut: true), "A busca de arquivos demorou demais. Pode faltar algum."),
             (.init(unreadable: true, limited: true), "Parte dos arquivos ficou fora da busca."),
+            // No error to tell of.
+            (.init(hasClosedFolders: true), "Parte dos arquivos ficou fora da busca."),
         ]
         for (result, text) in cases {
             var both = result

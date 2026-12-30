@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 29 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 30 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -59,6 +59,12 @@ import Testing
                 firstAsks: true, secondAsks: false
             )),
             .disconnectWire(UUID()), .cancelQuestion(UUID()), .continueWire(UUID()),
+            .formGroup(AgentGroup(id: UUID(), name: "Grupo \"1\"\n", members: [
+                GroupMember(terminal: id, agent: .codex), GroupMember(terminal: TerminalID(), agent: nil),
+                GroupMember(terminal: TerminalID(), agent: .antigravity, isOutside: true),
+            ])),
+            .joinGroup(UUID(), GroupMember(terminal: id, agent: .claudeCode)), .leaveGroup(UUID(), id), .dissolveGroup(UUID()),
+            .continueGroup(UUID()), .eraseGroup(UUID()),
             .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .branches(folder: "/tmp/naïve folder"),
             .checkWorktree(WorktreePlan(
@@ -276,6 +282,64 @@ import Testing
         }
         #expect(throws: NexoError.storageFailed) {
             try Message.readResponse(Message.encode(Result<Done, NexoError>.failure(.storageFailed), n: 1).body, as: Done.self)
+        }
+    }
+
+    @Test func `what is told of a group comes back equal, also at its largest`() throws {
+        func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
+            try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
+        }
+        let terminal = TerminalID(), date = Date(timeIntervalSince1970: 1000)
+        let group = LiveGroup(id: UUID(), project: UUID(), name: "Filtros", members: [
+            LiveMember(terminal: terminal, agent: .claudeCode, role: .asksAndAnswers, isAllowed: true),
+            LiveMember(terminal: TerminalID(), agent: nil, role: .noAgent, isAllowed: false),
+            LiveMember(terminal: TerminalID(), isOutside: true, agent: .antigravity, role: .onlyAsks, isAllowed: true),
+        ], isPaused: true)
+        var denials: [GroupDenial] = WireDenial.allCases.map { .terminal(terminal, $0) }
+        denials += [.inOtherGroup(terminal, group: UUID()), .tooFew, .full, .tooMany, .gone]
+        for outcome in [GroupOutcome.done(group)] + denials.map({ .refused($0) }) { #expect(try roundTrip(outcome) == outcome) }
+        for leaving in [GroupLeaving.left(WireCut(alreadyGone: [UUID()])), .wouldEnd] { #expect(try roundTrip(leaving) == leaving) }
+
+        // Each one of these takes six bytes on the way.
+        let largest = String(repeating: "\u{1}", count: AgentRequest.maxText)
+        let from = GroupSpeaker(terminal: terminal, agent: .claudeCode, folder: "loja", branch: "feat/a")
+        func question(_ states: [AgentQuestion.State]) -> GroupQuestion {
+            GroupQuestion(
+                id: UUID(), group: group.id, number: 3, from: from, text: largest, askedAt: date, isToAll: true,
+                receipts: states.map {
+                    GroupReceipt(to: GroupSpeaker(terminal: TerminalID(), agent: .codex, folder: "b", branch: nil), deliveredAt: date, state: $0)
+                }
+            )
+        }
+        let answered = question(Array(repeating: .answered(largest, at: date, isLate: false), count: AgentGroup.maxMembers))
+        #expect(try Message.encode(.groupQuestion(answered)).body.count < Frame.serviceToWindowLimit)
+        let states: [AgentQuestion.State] = AgentQuestion.Waiting.allCases.map { .waiting($0) } + [.delivered]
+            + AgentQuestion.Unanswered.allCases.map { .unanswered($0) } + AgentQuestion.Undelivered.allCases.map { .notDelivered($0) }
+        let ended = GroupEnding.allCases.map { reason in
+            EndedGroup(id: group.id, project: group.project, name: "a", reason: reason, endedAt: date, hasConversation: reason != .dissolved)
+        }
+        var events: [Event] = [.group(group), .groupErased(group.id), .groupQuestion(answered), .groupQuestion(question(states))]
+        events += ended.map { .groupEnded($0) }
+        for event in events { #expect(try Message.readEvent(Message.encode(event).body) == event) }
+        // Without the mark, nothing of it goes, and nothing is withheld.
+        #expect(try String(decoding: JSONEncoder().encode(answered.receipts[0]), as: UTF8.self).contains("isWithheld") == false)
+        var withheld = question([.answered("a", at: date, isLate: false)])
+        withheld.receipts[0].isWithheld = true
+        #expect(try Message.readEvent(Message.encode(.groupQuestion(withheld)).body) == .groupQuestion(withheld))
+        // What was asked of all goes on for as long as one of them did not get it.
+        #expect(question([.delivered, .waiting(.paused)]).isWaiting && !question([.delivered, .notDelivered(.queueFull)]).isWaiting)
+    }
+
+    @Test func `who takes part in a group is said by what its agent can do and by what the person allowed`() {
+        for role in WireRole.allCases {
+            for isAllowed in [false, true] {
+                for isOutside in [false, true] {
+                    let member = LiveMember(terminal: TerminalID(), isOutside: isOutside, agent: nil, role: role, isAllowed: isAllowed)
+                    let asks = role == .onlyAsks || role == .asksAndAnswers
+                    #expect(member.mayAsk == (isAllowed && asks) && member.needsConfirmation == (!isAllowed && asks))
+                    #expect(member.mayBeAsked == (isAllowed && !isOutside && role == .asksAndAnswers))
+                }
+            }
         }
     }
 

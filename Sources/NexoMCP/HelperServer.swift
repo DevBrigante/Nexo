@@ -175,7 +175,7 @@ public actor HelperServer {
             return result([text] + notices, isError: false)
         case .success(.nothingEarlier): return result(Texts.nothingEarlier, isError: false)
         // Of other requests, that this one never makes.
-        case .success(.noted), .success(.agents), .success(.asked), .success(.woken): return result(Texts.failure(.lost), isError: true)
+        case .success(.noted), .success(.agents), .success(.asked), .success(.askedAll), .success(.woken): return result(Texts.failure(.lost), isError: true)
         case .success(.refused(let reason, let agent)): return result(Texts.refusal(reason, agent), isError: true)
         case .failure(let failure): return result(Texts.failure(failure), isError: true)
         }

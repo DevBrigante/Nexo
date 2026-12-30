@@ -1,6 +1,6 @@
 import Foundation
 
-/// How a question that came through a wire looks in the conversation of who got it: whose it is in the first line, and where it ends
+/// How a question that came through a wire or a group looks in the conversation of who got it: whose it is in the first line, and where it ends
 /// by its id. `nexo-service` writes it, and the readers of the conversations find it again.
 ///
 /// Anyone can write the same. So the text alone never says whose the words are: each reader also needs something that whoever only
@@ -46,7 +46,8 @@ public enum WireMark {
             let from = rest.index(mark.lowerBound, offsetBy: begin.count)
             return from <= last.lowerBound ? Found(agentName: name, id: id, question: String(rest[from..<last.lowerBound])) : nil
         }
-        guard let mark = rest.range(of: "pelo número "), let id = id(rest[mark.upperBound...]) else { return nil }
+        // The name of a group comes before it, and may have the same words.
+        guard let mark = rest.range(of: "pelo número ", options: .backwards), let id = id(rest[mark.upperBound...]) else { return nil }
         return Found(agentName: name, id: id, question: nil)
     }
 

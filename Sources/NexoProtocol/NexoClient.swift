@@ -125,11 +125,31 @@ public actor NexoClient {
 
     public func disconnect(wire id: UUID) async throws -> WireCut { try await request(.disconnectWire(id), as: WireCut.self) }
 
-    /// False when it had already gone.
+    /// Of a wire or of a group. False when it had already gone.
     public func cancel(question id: UUID) async throws -> Bool { try await isInTime(.cancelQuestion(id)) }
 
     /// Lets the agents go on after a pause. False when the wire is gone.
     public func goOn(wire id: UUID) async throws -> Bool { try await isInTime(.continueWire(id)) }
+
+    /// What the person allowed among these terminals.
+    public func form(_ group: AgentGroup) async throws -> GroupOutcome { try await request(.formGroup(group), as: GroupOutcome.self) }
+
+    /// Another terminal, or the agent that is now in one that was already there.
+    public func join(_ member: GroupMember, group id: UUID) async throws -> GroupOutcome {
+        try await request(.joinGroup(id, member), as: GroupOutcome.self)
+    }
+
+    public func leave(_ terminal: TerminalID, group id: UUID) async throws -> GroupLeaving {
+        try await request(.leaveGroup(id, terminal), as: GroupLeaving.self)
+    }
+
+    public func dissolve(group id: UUID) async throws -> WireCut { try await request(.dissolveGroup(id), as: WireCut.self) }
+
+    /// Lets the agents go on after a pause. False when the group is gone.
+    public func goOn(group id: UUID) async throws -> Bool { try await isInTime(.continueGroup(id)) }
+
+    /// What was said in a group that ended.
+    public func erase(group id: UUID) async throws { _ = try await request(.eraseGroup(id), as: Done.self) }
 
     private func isInTime(_ call: Request) async throws -> Bool {
         do {

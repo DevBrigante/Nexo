@@ -17,12 +17,15 @@ public struct CanvasNode: Codable, Equatable, Sendable {
     public var frame: CGRect
     /// The one it was opened in, wherever its shell goes. `nil` is the area of the project.
     public var area: UUID?
+    /// The one it shows, when what it has is of the person and not of Nexo. Never what is in it.
+    public var file: FileReference?
 
-    public init(id: UUID, kind: Kind, frame: CGRect, area: UUID? = nil) {
+    public init(id: UUID, kind: Kind, frame: CGRect, area: UUID? = nil, file: FileReference? = nil) {
         self.id = id
         self.kind = kind
         self.frame = frame
         self.area = area
+        self.file = file
     }
 
     public init(terminal: UUID, frame: CGRect, area: UUID? = nil) {
@@ -32,7 +35,7 @@ public struct CanvasNode: Codable, Equatable, Sendable {
     public var isTerminal: Bool { kind == .terminal }
 
     private enum Key: String, CodingKey {
-        case terminal, id, kind, area
+        case terminal, id, kind, area, file
     }
 
     /// A terminal has its id under its own name, as in the first version of the file.
@@ -48,6 +51,8 @@ public struct CanvasNode: Codable, Equatable, Sendable {
         frame = try CGRect(flat: decoder)
         // A bad one does not take the place away.
         area = try? container.decodeIfPresent(UUID.self, forKey: .area)
+        // Without it there is nothing to show.
+        file = try container.decodeIfPresent(FileReference.self, forKey: .file)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -59,6 +64,7 @@ public struct CanvasNode: Codable, Equatable, Sendable {
             try container.encode(name, forKey: .kind)
         }
         try container.encodeIfPresent(area, forKey: .area)
+        try container.encodeIfPresent(file, forKey: .file)
         try frame.encodeFlat(to: encoder)
     }
 }
@@ -155,8 +161,8 @@ private extension CGRect {
 }
 
 public struct CanvasDocument: Codable, Equatable, Sendable {
-    /// 2: the areas, and places that are not of terminals. 3: the wires. A Nexo from before them would write the file without
-    /// them, and leaves alone the one of a newer version.
+    /// 2: the areas, and places that are not of terminals. 3: the wires. 4: the files of the person. 5: the groups. A Nexo from
+    /// before them would write the file without them, and leaves alone the one of a newer version.
     public static let currentVersion = StorageFileVersion.layout
 
     public var version: Int
@@ -171,10 +177,12 @@ public struct CanvasDocument: Codable, Equatable, Sendable {
     public var activeArea: UUID?
     /// Between terminals that have a place here. What each one lets through is not here: it ends with the service.
     public var wires: [CanvasWire]
+    /// The same goes for them. Each terminal is inside one at the most.
+    public var groups: [CanvasGroup]
 
     public init(
         id: UUID, nodes: [CanvasNode] = [], camera: SavedCamera? = nil, areas: [CanvasArea] = [], activeArea: UUID? = nil,
-        wires: [CanvasWire] = []
+        wires: [CanvasWire] = [], groups: [CanvasGroup] = []
     ) {
         version = Self.currentVersion
         self.id = id
@@ -183,5 +191,6 @@ public struct CanvasDocument: Codable, Equatable, Sendable {
         self.areas = areas
         self.activeArea = activeArea
         self.wires = wires
+        self.groups = groups
     }
 }

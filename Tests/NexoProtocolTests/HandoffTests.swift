@@ -10,19 +10,19 @@ import Testing
 
     /// A helper stays alive through an update, and talks to a service of another version.
     @Test func `the request says its version first of all`() throws {
-        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":29}"#)
+        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":30}"#)
         for cursor in [nil, "v1:3:ab"] {
             let frame = try AgentMessage.encode(.previousContext(cursor: cursor))
             #expect(AgentMessage.readRequest(frame) == .success(.previousContext(cursor: cursor)))
         }
         #expect(request(#"{"version":28,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
-        #expect(request(#"{"version":30}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":31}"#) == .failure(AgentFailure(.versionMismatch)))
     }
 
     @Test func `an agent says which conversation it is in with its id alone`() throws {
         let id = try #require(UUID(uuidString: "ABCDEFAB-2222-3333-4444-555555555555"))
         let frame = try AgentMessage.encode(.conversation(id: id, hasStarted: true))
-        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":29}"#)
+        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":30}"#)
         for hasStarted in [true, false] {
             let request = AgentRequest.conversation(id: id, hasStarted: hasStarted)
             #expect(AgentMessage.readRequest(try AgentMessage.encode(request)) == .success(request))
@@ -33,10 +33,10 @@ import Testing
             "", "..", "../abcdefab-2222-3333-4444-5555555555", "abcdefab-2222-3333-4444-55555555555/", "abcdefab-2222-3333-4444-5555555555555",
             "{abcdefab-2222-3333-4444-555555555555}", "abcdefab-2222-3333-4444-555555555555/../..", "abcdefab222233334444555555555555",
         ] {
-            #expect(request(#"{"version":29,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":30,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
         }
         for told in [#"{}"#, #"{"id":7,"hasStarted":true}"#, #"{"id":"abcdefab-2222-3333-4444-555555555555"}"#, "[]", "null"] {
-            #expect(request(#"{"version":29,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":30,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
         }
     }
 
@@ -60,8 +60,8 @@ import Testing
     @Test func `nothing else is a request`() throws {
         let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
         for json in [
-            "", "{", "[]", "{}", #"{"version":"29"}"#, #"{"version":29}"#, #"{"version":29,"previousContext":{"cursor":7}}"#,
-            #"{"version":29,"previousContext":{"cursor":""}}"#, #"{"version":29,"previousContext":{"cursor":"\#(long)"}}"#,
+            "", "{", "[]", "{}", #"{"version":"30"}"#, #"{"version":30}"#, #"{"version":30,"previousContext":{"cursor":7}}"#,
+            #"{"version":30,"previousContext":{"cursor":""}}"#, #"{"version":30,"previousContext":{"cursor":"\#(long)"}}"#,
             #"{"n":1,"body":{"list":{}}}"#,
         ] {
             #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
@@ -78,7 +78,7 @@ import Testing
         // Each one of these takes six bytes on the way.
         let largest = String(repeating: "\u{1}", count: AgentRequest.maxText)
         for request in [
-            AgentRequest.connectedAgents, .ask(wire: nil, text: "a"), .ask(wire: id, text: largest), .readAnswer(id), .answer(id, text: ""),
+            AgentRequest.connectedAgents, .ask(to: nil, text: "a"), .ask(to: AgentTag(of: id), text: largest), .readAnswer(id), .answer(id, text: ""),
             .answer(id, text: largest), .listen,
         ] {
             let frame = try AgentMessage.encode(request)
@@ -86,8 +86,8 @@ import Testing
             #expect(AgentMessage.isListening(frame) == (request == .listen) && !AgentMessage.isOfCodex(frame))
         }
         for json in [
-            #"{"version":29,"ask":{}}"#, #"{"version":29,"ask":{"id":"x","text":"a"}}"#, #"{"version":29,"readAnswer":{}}"#,
-            #"{"version":29,"answer":{"text":"a"}}"#, #"{"version":29,"answer":{"id":"\#(id)"}}"#,
+            #"{"version":30,"ask":{}}"#, #"{"version":30,"ask":{"to":"x","text":"a"}}"#, #"{"version":30,"readAnswer":{}}"#,
+            #"{"version":30,"answer":{"text":"a"}}"#, #"{"version":30,"answer":{"id":"\#(id)"}}"#,
         ] {
             #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
         }
@@ -100,16 +100,33 @@ import Testing
             .refused(.conversationUnreadable, agent: .claudeCode), .nothingEarlier, .noted, .page(text: "", next: nil, wasCut: false),
             .page(text: "olá\n\"\\\u{1}", next: "p", wasCut: true),
         ]
-        let other = ConnectedAgent(id: UUID(), agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false)
+        let other = ConnectedAgent(id: AgentTag(of: UUID()), agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false)
         answers += [
             .agents([], questions: []), .agents([other], questions: [ReceivedQuestion(id: UUID(), from: other, text: "?")]), .woken("a\nb"),
             .asked(AskedQuestion(id: UUID(), to: other, state: .waiting(.notListening))),
             .asked(AskedQuestion(id: UUID(), to: other, state: .answered("sim", at: Date(timeIntervalSince1970: 1), isLate: false))),
         ]
-        for answer in answers { #expect(AgentMessage.readAnswer(try AgentMessage.encode(answer)) == answer) }
+        // Each one of these takes six bytes on the way.
+        let largest = String(repeating: "\u{1}", count: AgentRequest.maxText), id = UUID()
+        answers += [
+            .agents([other], groups: [ConnectedGroup(id: AgentTag(of: id), name: "Filtros", agents: [other])], questions: []),
+            .askedAll((1..<AgentGroup.maxMembers).map { _ in
+                AskedQuestion(id: id, to: other, state: .answered(largest, at: Date(timeIntervalSince1970: 1), isLate: false))
+            } + [AskedQuestion(id: id, to: other, state: .notDelivered(.wouldGoAround))]),
+        ]
+        for answer in answers {
+            let frame = try AgentMessage.encode(answer)
+            #expect(AgentMessage.readAnswer(frame) == answer && frame.body.count <= AgentMessage.answerLimit)
+        }
         func read(_ json: String) -> AgentAnswer? { AgentMessage.readAnswer(Frame(kind: .control, body: Data(json.utf8))) }
         #expect(read(#"{"refused":{"reason":"somethingNew"}}"#) == .refused(.unavailable))
         #expect(read("{}") == nil && read("[") == nil)
+    }
+
+    @Test func `an agent is called by eight digits, and by nothing else`() throws {
+        let id = try #require(UUID(uuidString: "ABCDEF01-2222-3333-4444-555555555555"))
+        #expect(AgentTag(of: id).value == "abcdef01" && AgentTag("ABCDEF01") == AgentTag(of: id))
+        for text in ["", "abcdef0", "abcdef012", "abcdefg1", " abcdef0", "abcdef0\n", "ábcdef0", id.uuidString] { #expect(AgentTag(text) == nil) }
     }
 
     @Test func `the bytes of the question and of its answer`() throws {

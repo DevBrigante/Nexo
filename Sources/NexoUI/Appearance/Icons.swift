@@ -2,7 +2,8 @@ import AppKit
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable, Sendable {
-    case terminal, folder, file, close, minus, plus, expand, side, down, arrow, bothWays, pause, branch, find, map, check, clock, alert
+    case terminal, folder, file, close, minus, plus, expand, side, down, arrow, bothWays, pause, branch, find, map, check, clock
+    case alert, note, dots, tasks, bell
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
@@ -94,6 +95,26 @@ enum Icon: String, CaseIterable, Sendable {
             drawing.addEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16), transform: t)
             move(10, 6); line(10, 11)
             move(10, 14); line(10, 14.2)
+        case .note:
+            move(3, 2); line(17, 2); line(17, 12); line(11, 18); line(3, 18)
+            drawing.closeSubpath()
+            move(11, 18); line(11, 12); line(17, 12)
+        case .dots:
+            for x in [3, 9.5, 16] as [CGFloat] {
+                move(x, 10)
+                line(x + 1, 10)
+            }
+        case .tasks:
+            move(2, 5); line(4, 7); line(7, 3)
+            move(10, 5); line(18, 5)
+            move(2, 14); line(4, 16); line(7, 12)
+            move(10, 14); line(18, 14)
+        case .bell:
+            move(3, 15); line(17, 15); curve(15, 13, 15, 9); line(15, 8)
+            drawing.addArc(center: point(10, 8), radius: 5, startAngle: 0, endAngle: .pi, clockwise: true, transform: t)
+            line(5, 9); curve(5, 13, 3, 15)
+            move(8, 17); curve(10, 20, 12, 17)
+            move(10, 2); line(10, 1)
         }
         return drawing
     }
