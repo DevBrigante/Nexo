@@ -184,6 +184,43 @@ struct SurfaceButtonStyle: ButtonStyle {
     }
 }
 
+/// A key at the foot of a card that also takes a click, as "Esc  Fechar". Still, it is only its text. Under the pointer the text
+/// is stronger and sits on a pill. With the keyboard it is stronger too, and whoever has it draws the ring.
+struct KeyButtonStyle: ButtonStyle {
+    let isFocused: Bool
+    let theme: Theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, isFocused: isFocused, theme: theme)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        let isFocused: Bool
+        let theme: Theme
+        @State private var isHovered = false
+
+        var body: some View {
+            let tokens = Tokens.of(theme), isUnderPointer = isHovered || configuration.isPressed
+            configuration.label
+                .foregroundStyle(KeyButtonStyle.text(isUnderPointer: isUnderPointer, isFocused: isFocused, tokens).swiftUI)
+                .background {
+                    if isUnderPointer {
+                        Color.clear.surface(.subtle, state: configuration.isPressed ? .pressed : .normal, theme: theme)
+                    }
+                }
+                .contentShape(Rectangle())
+                .background { ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true) }
+                .onHover { isHovered = $0 }
+        }
+    }
+
+    /// Of the letters.
+    nonisolated static func text(isUnderPointer: Bool, isFocused: Bool, _ tokens: Tokens) -> ColorValue {
+        isUnderPointer || isFocused ? tokens.text : tokens.secondary
+    }
+}
+
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
     enum Style { case normal, primary, secondary, destructive, unavailable }

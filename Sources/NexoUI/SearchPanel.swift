@@ -911,21 +911,20 @@ private struct SearchPanelView: View {
         .padding(.bottom, layout.legendBottom)
     }
 
-    /// The last key of the footer also closes with a click. What takes the click goes beyond the text without moving it.
+    /// The last key of the footer also closes with a click. What takes the click goes beyond the text without moving it. Still,
+    /// it looks like the other keys. The pointer and the keyboard make its text stronger, and the ring is next to it.
     private func closeButton(_ font: Font) -> some View {
-        Button(action: model.onClose) {
+        let isFocused = model.showsFocusRing && model.focus == .close
+        return Button(action: model.onClose) {
             Text(SearchPanelModel.closeLegend)
                 .font(font)
-                .foregroundStyle(tokens.secondary.swiftUI)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, P.closePadding)
                 .frame(height: P.closeHit)
         }
-        .buttonStyle(SurfaceButtonStyle(kind: nil, theme: model.theme))
-        .focusOutline(
-            model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, gap: Metrics.Button.ringGap, tokens: tokens
-        )
+        .buttonStyle(KeyButtonStyle(isFocused: isFocused, theme: model.theme))
+        .focusOutline(isFocused, radius: P.closeHit / 2, tokens: tokens)
         .padding(.horizontal, -P.closePadding)
         .padding(.vertical, -(P.closeHit - layout.legendLine) / 2)
         .accessibilityLabel(SearchPanelModel.closeTitle)
