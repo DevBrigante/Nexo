@@ -61,4 +61,25 @@ import Testing
         #expect(try MarkdownList(in: made.path, looking: 3).isPartial)
         #expect(throws: UserFile.Problem.missing) { try MarkdownList(in: made.path + "/none") }
     }
+
+    @Test func `in the home folder nothing makes the Mac ask, and a folder that the person chose there is looked at`() throws {
+        let home = TestFolder.new("home"), manager = FileManager.default
+        defer { try? manager.removeItem(at: home) }
+        for name in [
+            "a.md", "Library/b.md", "Documents/c.md", "Documents/app/Library/d.md", "Downloads/e.md", "app/Documents/f.md",
+        ] {
+            let file = home.appending(path: name)
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        // Not even a look at what it has.
+        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: home.path + "/Library")
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path + "/Library") }
+        func names(_ folder: String) throws -> Set<String> {
+            Set(try MarkdownList(in: home.path + folder, home: home.path).entries.map(\.file.name))
+        }
+        #expect(try names("") == ["a.md", "f.md"] && MarkdownList(in: home.path, home: home.path).isPartial)
+        #expect(try names("/Documents") == ["c.md", "d.md"] && names("/Documents/app") == ["d.md"])
+        #expect(try MarkdownList(in: home.path + "/..", home: home.path).entries.allSatisfy { !$0.folder.hasSuffix("/Downloads") })
+    }
 }
