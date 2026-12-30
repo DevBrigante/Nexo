@@ -41,6 +41,14 @@ private actor SlowDisk {
     }
 }
 
+/// What comes next is another thing that the person did. The undo itself closes the group when the turn of the run loop ends, and
+/// takes nothing else in that turn if the test closes it before.
+@MainActor
+private func pause(_ history: UndoManager) async throws {
+    await withCheckedContinuation { next in RunLoop.main.perform { next.resume() } }
+    try #require(await waitUntil { history.groupingLevel == 0 })
+}
+
 /// A window with the notes of the app, and with clocks that only the test moves.
 @MainActor
 private final class NoteDesk {
@@ -436,8 +444,6 @@ struct NoteFlowTests {
 
     @Test func `a task that was emptied loses its mark, and the undo brings back both`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), history = try #require(note.text.undoManager)
-        /// What comes next is another thing that the person did.
-        func pause() { while history.groupingLevel > 0 { history.endUndoGrouping() } }
         desk.write("Lista\num", in: note)
         try desk.pick(.convert(to: .tasks), in: note)
         try #require(note.paper.boxes.first).onClick?()
@@ -446,17 +452,17 @@ struct NoteFlowTests {
             note.text.setSelectedRange(selected)
             // One letter at a time when nothing is selected.
             for _ in 0..<(selected.length > 0 ? 1 : 2) {
-                pause()
+                try await pause(history)
                 note.text.deleteBackward(nil)
             }
             #expect(note.text.string == "Lista\n" && note.note.done.isEmpty)
-            pause()
+            try await pause(history)
             history.undo()
             #expect(!note.text.isBlank(1) && note.note.done == [1])
-            pause()
+            try await pause(history)
             history.redo()
             #expect(note.text.isBlank(1) && note.note.done.isEmpty)
-            pause()
+            try await pause(history)
             while note.text.string != "Lista\num", history.canUndo { history.undo() }
             #expect(note.note.done == [1])
         }
@@ -464,7 +470,6 @@ struct NoteFlowTests {
 
     @Test func `among tasks that say the same, the mark stays with the one it was put on, there and back`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), history = try #require(note.text.undoManager)
-        func pause() { while history.groupingLevel > 0 { history.endUndoGrouping() } }
         desk.write("T\nx\nx", in: note)
         try desk.pick(.convert(to: .tasks), in: note)
         try #require(note.paper.boxes.first).onClick?()
@@ -478,17 +483,17 @@ struct NoteFlowTests {
             (NSRange(location: 4, length: 0), { note.text.paste(nil) }, "T\nx\nx\nx\nx", [1]),
         ]
         for change in changes {
-            pause()
+            try await pause(history)
             note.text.setSelectedRange(change.place)
             change.does()
             #expect(note.note.text == change.text && note.note.done == change.done)
-            pause()
+            try await pause(history)
             history.undo()
             #expect(note.note.text == "T\nx\nx" && note.note.done == [1])
-            pause()
+            try await pause(history)
             history.redo()
             #expect(note.note.text == change.text && note.note.done == change.done)
-            pause()
+            try await pause(history)
             history.undo()
             #expect(note.note.text == "T\nx\nx" && note.note.done == [1])
         }
