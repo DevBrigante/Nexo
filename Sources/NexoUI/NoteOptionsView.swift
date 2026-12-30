@@ -6,6 +6,9 @@ final class NoteOptionsView: ModalView {
     enum Option: Equatable {
         case convert(to: Note.Kind)
         case addReminder, removeReminder, delete
+        case saveCopy, openMarkdown
+        /// Of a file.
+        case review, rename, takeOff
 
         var title: String {
             switch self {
@@ -14,6 +17,11 @@ final class NoteOptionsView: ModalView {
             case .addReminder: "Adicionar lembrete"
             case .removeReminder: "Remover lembrete"
             case .delete: "Excluir nota"
+            case .saveCopy: "Salvar como Markdown…"
+            case .openMarkdown: "Abrir Markdown…"
+            case .review: "Abrir em foco"
+            case .rename: "Renomear…"
+            case .takeOff: "Remover do canvas"
             }
         }
 
@@ -21,16 +29,25 @@ final class NoteOptionsView: ModalView {
             switch self {
             case .convert(let kind): kind.icon
             case .addReminder, .removeReminder: .bell
-            case .delete: .close
+            case .delete, .takeOff: .close
+            case .saveCopy: .folder
+            case .openMarkdown, .rename: .note
+            case .review: .expand
             }
         }
 
         /// Only what does something to this note. One that cannot be read may only leave.
-        static func all(for note: Note?) -> [Option] {
+        static func all(for note: Note?, withFiles: Bool = false) -> [Option] {
             guard let note else { return [.delete] }
-            return [
-                .convert(to: note.kind == .tasks ? .text : .tasks), note.reminder == nil ? .addReminder : .removeReminder, .delete,
-            ]
+            return [.convert(to: note.kind == .tasks ? .text : .tasks), note.reminder == nil ? .addReminder : .removeReminder]
+                + (withFiles ? [.saveCopy, .openMarkdown] : []) + [.delete]
+        }
+
+        /// `nil` while nobody knows what the person had written in it.
+        static func all(forFile state: MarkdownState?) -> [Option] {
+            guard let state else { return [.openMarkdown, .takeOff] }
+            let hasFile = state.note.text != nil && state.note.trouble == nil
+            return [.review] + (hasFile ? [.rename] : []) + [.openMarkdown, .takeOff]
         }
     }
 
