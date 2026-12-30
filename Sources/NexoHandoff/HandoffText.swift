@@ -311,6 +311,12 @@ public enum HandoffText {
             if fmt.wasTruncated { anyFileCut = true }
             fileLines.append("- [\(file.isCommitted ? "commit" : "pendente")] \(fmt.quoted)")
         }
+        var fileBytes = 0
+        let keptFiles = fileLines.prefix { fileBytes += 1 + $0.utf8.count; return fileBytes <= limits.maxPackageBytes / 4 }.count
+        if keptFiles < fileLines.count {
+            notices.append("Aviso: \(fileLines.count - keptFiles) arquivo(s) alterado(s) omitido(s) por limite total do pacote.")
+            fileLines.removeSubrange(keptFiles...)
+        }
         if anyFileCut { notices.append("Aviso: um ou mais caminhos de arquivo foram encurtados por limite de tamanho.") }
 
         var entriesNewestFirst: [PreparedHandoff.Entry] = []
@@ -365,8 +371,7 @@ public enum HandoffText {
                 notices.append("Aviso: parte mais antiga do histórico de \(quotedAgent) ficou de fora por limite de tamanho.")
             }
             if conv.skippedOversizedLines > 0 {
-                let extra = conv.chainBrokenBySkippedLine ? "; a ligação da conversa continuou do ponto anterior legível." : "."
-                notices.append("Aviso: \(conv.skippedOversizedLines) registro(s) acima do limite de tamanho em \(quotedAgent) foram pulados\(extra)")
+                notices.append("Aviso: \(conv.skippedOversizedLines) registro(s) acima do limite de tamanho em \(quotedAgent) foram pulados.")
             }
             if !conv.ignoredKinds.isEmpty {
                 notices.append("Aviso: tipos desconhecidos ignorados em \(quotedAgent) (\(formatIgnoredKinds(conv.ignoredKinds, limits: limits))); parte da conversa pode estar ausente.")
@@ -399,6 +404,9 @@ public enum HandoffText {
             notices.append("Aviso: uma ou mais falas excederam o limite individual e tiveram o trecho do meio cortado.")
         }
 
+        if !leftOutBeginning && fixedBytes() + usedEntryBytes > limits.maxPackageBytes {
+            notices.append(PreparedHandoff.olderOmittedTailNotice)
+        }
         while !entriesNewestFirst.isEmpty && fixedBytes() + usedEntryBytes > limits.maxPackageBytes {
             usedEntryBytes -= PreparedHandoff.renderedEntryByteCost(entriesNewestFirst.removeLast())
             leftOutBeginning = true

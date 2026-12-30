@@ -23,8 +23,11 @@ private final class CodexCounter: @unchecked Sendable {
                   "content": [
                     {"type": "text", "text": "<environment_context>\\nCANARY_ENV_WHOLE\\n</environment_context>"},
                     {"type": "text", "text": "<turn_aborted>CANARY_ABORT_WHOLE</turn_aborted>"},
+                    {"type": "text", "text": "<instructions>Keep unmeasured whole tag</instructions>"},
+                    {"type": "text", "text": "<permissions>Keep permissions tag</permissions>"},
                     {"type": "text", "text": "<environment_context>cited</environment_context>\\nKeep text after tag too."},
-                    {"type": "text", "text": "O manifesto abre <permissions> e nao fecha."}
+                    {"type": "text", "text": "O manifesto abre <permissions> e nao fecha."},
+                    {"type": "image", "url": "https://example.invalid/shot.png"}
                   ]
                 },
                 {"type": "reasoning", "id": "r1", "summary": ["CANARY_REASON"]},
@@ -64,16 +67,27 @@ private final class CodexCounter: @unchecked Sendable {
 
         #expect(counter.cursors == [nil, "p2"])
         #expect(!conv.hasOlderUnread)
+        #expect(conv.omittedUncertainCount == 2)
         #expect(conv.entries.map(\.text) == [
             "[A pessoa enviou uma imagem]",
             "Reply 1.",
-            "‹environment_context>cited‹/environment_context>\nKeep text after tag too.\n\nO manifesto abre ‹permissions> e nao fecha.",
+            "‹instructions>Keep unmeasured whole tag‹/instructions>\n\n‹permissions>Keep permissions tag‹/permissions>\n\n‹environment_context>cited‹/environment_context>\nKeep text after tag too.\n\nO manifesto abre ‹permissions> e nao fecha.\n[A pessoa enviou uma imagem]",
             "Reply 2.",
         ])
         let all = conv.entries.map(\.text).joined(separator: "\n")
         for canary in ["CANARY_ENV_WHOLE", "CANARY_ABORT_WHOLE", "CANARY_REASON", "CANARY_CMD", "CANARY_DIFF"] {
             #expect(!all.contains(canary))
         }
+
+        // Verify omitted system blocks surface as a notice in prepared handoff text.
+        let prepared = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "Codex", kind: .codex(fetchPage: { req in
+                Data((req.cursor == nil ? page1 : page2).utf8)
+            }))],
+            branch: nil, files: []
+        )
+        let pageText = try prepared.page(after: nil, limit: 8_192).text
+        #expect(pageText.contains("autoria incerta"))
 
         // Tight budget stops after page 1 without fetching page 2.
         let tightCounter = CodexCounter()
@@ -86,6 +100,23 @@ private final class CodexCounter: @unchecked Sendable {
         )
         #expect(tightCounter.cursors == [nil])
         #expect(tight.hasOlderUnread)
+
+        // maxCodexPages ceiling stops fetching and marks hasOlderUnread.
+        var pageLimits = HandoffLimits.standard
+        pageLimits.maxCodexPages = 2
+        let pageCounter = CodexCounter()
+        let capped = try ConversationReader.codex(
+            fetchPage: { req in
+                let idx = pageCounter.cursors.count
+                pageCounter.cursors.append(req.cursor)
+                let body = #"{"data":[{"id":"t\#(idx)","status":"completed","itemsView":"full","items":[{"type":"agentMessage","id":"a\#(idx)","text":"M\#(idx)"}]}],"nextCursor":"c\#(idx + 1)"}"#
+                return Data(body.utf8)
+            },
+            limits: pageLimits
+        )
+        #expect(pageCounter.cursors == [nil, "c1"])
+        #expect(capped.hasOlderUnread)
+        #expect(capped.entries.map(\.text) == ["M1", "M0"])
     }
 
     @Test func `rejects ascending order, cursor loops, truncated itemsView, malformed payloads, and fetcher errors`() {

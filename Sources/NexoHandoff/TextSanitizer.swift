@@ -21,10 +21,9 @@ enum TextSanitizer {
         "user-prompt-submit-hook",
     ]
 
-    /// System wrappers measured as complete standalone user text items in Codex samples/docs.
+    /// System wrappers measured as complete standalone user text items in Codex samples.
     static let codexWholeBlockTags: Set<String> = [
-        "environment_context", "turn_aborted", "instructions",
-        "collaboration_mode", "permissions", "skills_instructions",
+        "environment_context", "turn_aborted",
     ]
 
     private static let middleCutMarker = "\n[... trecho do meio cortado por limite de tamanho ...]\n"
@@ -114,50 +113,109 @@ enum TextSanitizer {
         return output.map { String(decoding: $0, as: UTF8.self) } ?? input
     }
 
-    /// Unwraps `<pasted_content id="…">...</pasted_content id="…">` with explicit start and end markers.
+    /// Unwraps `<pasted_content id="…">...</pasted_content id="…">` with explicit start and end markers in O(N) time.
     static func unwrapPastedContent(_ input: String, isPerson: Bool) -> String {
-        guard input.range(of: "<pasted_content", options: [.caseInsensitive]) != nil else { return input }
+        let bytes = Array(input.utf8)
+        let openNeedle = Array("<pasted_content".utf8)
+        let closeNeedle = Array("</pasted_content".utf8)
+        guard findASCIICaseInsensitive(openNeedle, in: bytes, from: 0) != nil else { return input }
+
+        // Single linear pass to index all closing tags by optional `id="..."` and bare closes.
+        var closesByID: [String: [(start: Int, end: Int)]] = [:]
+        var bareCloses: [(start: Int, end: Int)] = []
+        var scan = 0
+        while let cStart = findASCIICaseInsensitive(closeNeedle, in: bytes, from: scan),
+              let cEnd = bytes[cStart...].firstIndex(of: 0x3E) {
+            let entry = (cStart, cEnd + 1)
+            if let id = extractQuotedID(in: bytes, from: cStart + closeNeedle.count, to: cEnd) {
+                closesByID[id, default: []].append(entry)
+            } else {
+                bareCloses.append(entry)
+            }
+            scan = cEnd + 1
+        }
+        guard !closesByID.isEmpty || !bareCloses.isEmpty else { return input }
+
+        func nextTag(in list: [(start: Int, end: Int)], cursor: inout Int, after offset: Int) -> (start: Int, end: Int)? {
+            while cursor < list.count && list[cursor].start < offset { cursor += 1 }
+            return cursor < list.count ? list[cursor] : nil
+        }
+
         let startLabel = isPerson ? "[Texto colado pela pessoa]" : "[Texto colado]"
+        var idCursors: [String: Int] = [:]
+        var bareCursor = 0
         var output = ""
-        var cursor = input.startIndex
+        var pos = 0
         var found = false
 
-        while cursor < input.endIndex {
-            guard let openStart = input.range(of: "<pasted_content", options: [.caseInsensitive], range: cursor..<input.endIndex),
-                  let openEnd = input.range(of: ">", range: openStart.upperBound..<input.endIndex)
+        while pos < bytes.count {
+            guard let oStart = findASCIICaseInsensitive(openNeedle, in: bytes, from: pos),
+                  let oEnd = bytes[oStart...].firstIndex(of: 0x3E)
             else {
-                output.append(contentsOf: input[cursor..<input.endIndex])
+                output.append(String(decoding: bytes[pos..<bytes.count], as: UTF8.self))
                 break
             }
-            let header = String(input[openStart.lowerBound..<openEnd.upperBound])
-            let closeMatch: Range<String.Index>?
-            if let idRange = header.range(of: "id=\"", options: [.caseInsensitive]),
-               let qEnd = header.range(of: "\"", range: idRange.upperBound..<header.endIndex) {
-                let id = String(header[idRange.upperBound..<qEnd.lowerBound])
-                closeMatch = input.range(of: "</pasted_content id=\"\(id)\">", options: [.caseInsensitive], range: openEnd.upperBound..<input.endIndex)
-                    ?? input.range(of: "</pasted_content", options: [.caseInsensitive], range: openEnd.upperBound..<input.endIndex)
+            let bodyStart = oEnd + 1
+            let openID = extractQuotedID(in: bytes, from: oStart + openNeedle.count, to: oEnd)
+            let closeMatch: (start: Int, end: Int)?
+            if let id = openID, let list = closesByID[id] {
+                var c = idCursors[id, default: 0]
+                let matched = nextTag(in: list, cursor: &c, after: bodyStart)
+                idCursors[id] = c
+                closeMatch = matched ?? nextTag(in: bareCloses, cursor: &bareCursor, after: bodyStart)
             } else {
-                closeMatch = input.range(of: "</pasted_content", options: [.caseInsensitive], range: openEnd.upperBound..<input.endIndex)
+                closeMatch = nextTag(in: bareCloses, cursor: &bareCursor, after: bodyStart)
             }
-            guard let closeStart = closeMatch,
-                  let closeEnd = input.range(of: ">", range: closeStart.lowerBound..<input.endIndex)
-            else {
-                output.append(contentsOf: input[cursor..<input.endIndex])
+            guard let close = closeMatch else {
+                output.append(String(decoding: bytes[pos..<bytes.count], as: UTF8.self))
                 break
             }
 
             found = true
-            let before = input[cursor..<openStart.lowerBound]
+            let before = String(decoding: bytes[pos..<oStart], as: UTF8.self)
             if !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                output.append(contentsOf: before)
+                output.append(before)
                 if !output.hasSuffix("\n") { output.append("\n") }
             }
-            let inner = String(input[openEnd.upperBound..<closeStart.lowerBound]).trimmingCharacters(in: .newlines)
+            let inner = String(decoding: bytes[bodyStart..<close.start], as: UTF8.self).trimmingCharacters(in: .newlines)
             if !output.isEmpty && !output.hasSuffix("\n") { output.append("\n") }
             output.append("\(startLabel)\n\(inner)\n[Fim do texto colado]")
-            cursor = closeEnd.upperBound
+            pos = close.end
         }
         return found ? output.trimmingCharacters(in: .whitespacesAndNewlines) : input
+    }
+
+    private static func findASCIICaseInsensitive(_ needle: [UInt8], in haystack: [UInt8], from start: Int) -> Int? {
+        let n = needle.count
+        guard n > 0, start + n <= haystack.count else { return nil }
+        let limit = haystack.count - n
+        let first = needle[0]
+        var i = start
+        while i <= limit {
+            let b = haystack[i]
+            if b == first || (b >= 0x41 && b <= 0x5A && b + 32 == first) {
+                var j = 1
+                while j < n {
+                    let hb = haystack[i + j]
+                    let lb = (hb >= 0x41 && hb <= 0x5A) ? hb + 32 : hb
+                    if lb != needle[j] { break }
+                    j += 1
+                }
+                if j == n { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func extractQuotedID(in bytes: [UInt8], from start: Int, to end: Int) -> String? {
+        let needle: [UInt8] = [0x69, 0x64, 0x3D, 0x22] // id="
+        guard start + 5 <= end else { return nil }
+        let slice = Array(bytes[start..<end])
+        guard let rel = findASCIICaseInsensitive(needle, in: slice, from: 0) else { return nil }
+        let valStart = rel + needle.count
+        guard let qEnd = slice[valStart...].firstIndex(of: 0x22) else { return nil }
+        return String(decoding: slice[valStart..<qEnd], as: UTF8.self).lowercased()
     }
 
     /// Returns `true` iff the ENTIRE trimmed text is one balanced `<tag ...>...</tag>` for a tag in `tags`.

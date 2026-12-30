@@ -112,7 +112,6 @@ struct Conversation: Equatable, Sendable {
     let omittedUncertainCount: Int
     let incompleteStatusCount: Int
     let skippedOversizedLines: Int
-    let chainBrokenBySkippedLine: Bool
     let hasOlderUnread: Bool
     let hitReadByteLimit: Bool
 
@@ -122,7 +121,6 @@ struct Conversation: Equatable, Sendable {
         omittedUncertainCount: Int = 0,
         incompleteStatusCount: Int = 0,
         skippedOversizedLines: Int = 0,
-        chainBrokenBySkippedLine: Bool = false,
         hasOlderUnread: Bool = false,
         hitReadByteLimit: Bool = false
     ) {
@@ -131,7 +129,6 @@ struct Conversation: Equatable, Sendable {
         self.omittedUncertainCount = omittedUncertainCount
         self.incompleteStatusCount = incompleteStatusCount
         self.skippedOversizedLines = skippedOversizedLines
-        self.chainBrokenBySkippedLine = chainBrokenBySkippedLine
         self.hasOlderUnread = hasOlderUnread
         self.hitReadByteLimit = hitReadByteLimit
     }

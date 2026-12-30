@@ -15,19 +15,21 @@ import Testing
         let file = try fixture.writeJSONLines("agy.jsonl", lines: [
             // Missing <USER_REQUEST>: MUST be omitted with notice (no fallback!)
             #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"PLAIN_WITHOUT_USER_REQUEST"}"#,
-            // Outer <USER_REQUEST> containing a quoted </USER_REQUEST> inside user speech
-            #"{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCite </USER_REQUEST> inside speech.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCANARY_META\n</ADDITIONAL_METADATA>"}"#,
-            // Tool step ACTIVE then DONE on the same step_index MUST NOT fail!
-            #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"ACTIVE","content":"CANARY_TOOL_RUNNING"}"#,
+            // Outer <USER_REQUEST> containing a quoted </USER_REQUEST> inside user speech + attached media
+            #"{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCite </USER_REQUEST> inside speech.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCANARY_META\n</ADDITIONAL_METADATA>","media":[{"mimeType":"image/png"}]}"#,
+            // Non-speech step repeating on same step_index with WAITING/PENDING/GENERATING/DONE MUST NOT fail!
+            #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"WAITING","content":"CANARY_TOOL_RUNNING"}"#,
+            #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"GENERATING","content":"CANARY_TOOL_RUNNING"}"#,
+            #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"CANARY_TOOL_DONE"}"#,
             #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"CANARY_TOOL_DONE"}"#,
             // Incomplete speech status != DONE (both PLANNER_RESPONSE and USER_INPUT) -> omitted WITH notice!
             #"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","content":"CANARY_INCOMPLETE_SPEECH"}"#,
             #"{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"ACTIVE","content":"<USER_REQUEST>CANARY_INCOMPLETE_USER</USER_REQUEST>"}"#,
-            // Valid rewind discarding step 5/6 and replacing with new 5/6 (including PLANNER ACTIVE -> DONE)
+            // Valid rewind discarding step 5/6 and replacing with new 5/6 (including PLANNER PENDING -> DONE)
             #"{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nOLD_REWOUND\n</USER_REQUEST>"}"#,
             #"{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"OLD_REPLY"}"#,
             #"{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nFinal prompt\n</USER_REQUEST>"}"#,
-            #"{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ACTIVE","content":"Fin"}"#,
+            #"{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"PENDING","content":"Fin"}"#,
             #"{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Final reply"}"#,
         ])
 
@@ -35,7 +37,7 @@ import Testing
         #expect(conv.omittedUncertainCount == 1)
         #expect(conv.incompleteStatusCount == 2)
         #expect(conv.entries.map(\.text) == [
-            "Cite ‹/USER_REQUEST> inside speech.",
+            "Cite ‹/USER_REQUEST> inside speech.\n[A pessoa enviou uma imagem]",
             "Final prompt",
             "Final reply",
         ])

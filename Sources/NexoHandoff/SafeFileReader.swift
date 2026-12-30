@@ -167,6 +167,37 @@ final class OpenedRegularFile {
         return BackwardScanSummary(reachedStartOfFile: true, stoppedByByteBudget: false)
     }
 
+    /// Link of an oversized line read without materializing the line. `nil`: not a main-thread record.
+    func oversizedLink(
+        start: Int64,
+        end: Int64,
+        expected: String?
+    ) throws(ConversationFailure) -> (isExpected: Bool, parent: String?)? {
+        guard end > start else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Self.chunkSize)
+        let headCount = Int(min(512, end - start))
+        guard try preadExact(into: &buffer, count: headCount, offset: start) == headCount else { throw .truncated }
+        let head = String(decoding: buffer[0..<headCount], as: UTF8.self)
+        guard !head.contains("\"isSidechain\":true"),
+              let match = head.firstMatch(of: /"parentUuid":(?:null|"([^"\\]+)")/) else { return nil }
+        let parent = match.1.map(String.init)
+        guard let expected else { return (true, parent) }
+
+        // Inside a JSON string quotes would be escaped; raw `"uuid":"..."` only appears as a JSON key-value.
+        let needle = Data("\"uuid\":\"\(expected)\"".utf8)
+        var carry = Data()
+        var offset = start
+        while offset < end {
+            let count = Int(min(Int64(Self.chunkSize), end - offset))
+            guard try preadExact(into: &buffer, count: count, offset: offset) == count else { throw .truncated }
+            carry.append(contentsOf: buffer[0..<count])
+            if carry.range(of: needle) != nil { return (true, parent) }
+            carry = Data(carry.suffix(needle.count - 1))
+            offset += Int64(count)
+        }
+        return (false, parent)
+    }
+
     private func preadExact(into buffer: inout [UInt8], count: Int, offset: Int64) throws(ConversationFailure) -> Int {
         var total = 0
         while total < count {
