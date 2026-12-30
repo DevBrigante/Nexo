@@ -862,6 +862,7 @@ final class CanvasView: NSView {
     func show(searchPanel replacement: SearchPanelHostView?) {
         guard replacement != nil || searchPanel != nil else { return }
         changeCards {
+            searchPanel?.model.cancelFileSearch()
             searchPanel?.removeFromSuperview()
             searchPanel = replacement
             guard let replacement else { return placePanelAndNotice() }
