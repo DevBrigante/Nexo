@@ -319,7 +319,8 @@ struct QuitFlowTests {
         let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
         for content in [
             DialogContent.closing(TerminalID(), program: "npm", folder: "/tmp", home: "/"), .question(.running(many), home: "/"),
-            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.silentService, home: "/"),
+            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.notesNotSaved, home: "/"),
+            .question(.silentService, home: "/"),
             .damagedLayout, .otherVersion(version, home: "/"), .otherVersionNotSaved,
         ] {
             let dialog = DialogView(content, theme: theme) { _ in }

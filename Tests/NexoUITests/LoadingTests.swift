@@ -442,6 +442,7 @@ struct ScreenPolishTests {
             .question(.running(many), home: "/"),
             .question(.layoutNotSaved, home: "/"),
             .question(.textNotSaved, home: "/"),
+            .question(.notesNotSaved, home: "/"),
             .question(.silentService, home: "/"),
             .damagedLayout,
             .otherVersion(version, home: "/"),

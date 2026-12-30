@@ -1,0 +1,438 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+import NexoTestSupport
+@testable import NexoUI
+import Testing
+
+private final class FakeMacNotifications: MacNotifications {
+    var allows = true
+    private(set) var questions = 0
+    private(set) var titles: [String] = []
+
+    func allow() async -> Bool {
+        questions += 1
+        return allows
+    }
+
+    func post(title: String) { titles.append(title) }
+}
+
+/// A window with the notes of the app, and with clocks that only the test moves.
+@MainActor
+private final class NoteDesk {
+    let scene: Scene
+    let mac = FakeMacNotifications()
+    let saving = ManualClock(), waiting = ManualClock()
+    private(set) var openedLinks: [URL] = []
+    static let zone = TimeZone(identifier: "America/Sao_Paulo")!
+    /// A Monday, at 10:00 in `zone`.
+    var now = Date(timeIntervalSince1970: 1_799_067_600)
+    static let area = CGRect(x: 300, y: 200, width: 320, height: 240)
+
+    /// With `previous`, it closes and this one opens on the same files, `later` seconds after.
+    init(after previous: NoteDesk? = nil, later: TimeInterval = 0) async {
+        previous?.scene.controller.shutDown()
+        if let previous {
+            now = previous.now.addingTimeInterval(later)
+            scene = Scene(service: previous.scene.service, base: previous.scene.base, elementTypes: [NoteFrameView.type])
+        } else {
+            scene = Scene(elementTypes: [NoteFrameView.type])
+        }
+        scene.controller.environment.noteSaveClock = saving
+        scene.controller.environment.reminderClock = waiting
+        scene.controller.environment.macNotifications = mac
+        scene.controller.environment.now = { [weak self] in self?.now ?? .distantPast }
+        scene.controller.environment.timeZone = { Self.zone }
+        scene.controller.environment.openLink = { [weak self] in
+            self?.openedLinks.append($0)
+            return true
+        }
+        await scene.controller.start()
+    }
+
+    var notes: [NoteFrameView] { scene.canvas.elementViews.compactMap { $0 as? NoteFrameView } }
+    var tool: ToolButton { scene.canvas.toolbar.elementButtons[0].button }
+    var due: DueReminderView? { scene.canvas.dueReminder }
+    var wall: WallTime { WallTime(now, in: Self.zone) }
+    var folder: NotesFolder { NotesFolder(base: scene.base, project: Scene.project) }
+    var notice: String? { scene.canvas.notice?.text.text }
+
+    func onDisk(_ id: UUID) -> Note? {
+        if case .current(let note) = folder.read(id) { note } else { nil }
+    }
+
+    /// With the button and the pointer, as the person does.
+    @discardableResult
+    func draw(_ area: CGRect = NoteDesk.area) throws -> NoteFrameView {
+        scene.click(tool)
+        scene.mouse(.leftMouseDown, area.minX, area.minY)
+        scene.mouse(.leftMouseDragged, area.maxX, area.maxY)
+        scene.mouse(.leftMouseUp, area.maxX, area.maxY)
+        scene.window.layoutIfNeeded()
+        return try #require(notes.last)
+    }
+
+    func write(_ text: String, in note: NoteFrameView) {
+        note.text.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        scene.window.layoutIfNeeded()
+    }
+
+    /// From the dots of the note.
+    func pick(_ option: NoteOptionsView.Option, in note: NoteFrameView) throws {
+        note.dotsButton.onClick?()
+        let options = try #require(scene.canvas.modal as? NoteOptionsView)
+        try #require(options.rows.first { $0.option == option }).onClick?()
+        scene.window.layoutIfNeeded()
+    }
+
+    func actOnNotice() throws {
+        try #require(scene.canvas.notice?.button).onClick?()
+        scene.window.layoutIfNeeded()
+    }
+
+    var reminderDialog: ReminderDialog? { scene.canvas.modal as? ReminderDialog }
+
+    /// The form is open, and gets this time.
+    func remind(in minutes: Int) throws {
+        let dialog = try #require(reminderDialog), time = wall.adding(minutes: minutes)
+        dialog.day.text = ReminderText.day(time, now: wall)
+        dialog.time.text = ReminderText.time(time)
+        dialog.confirmButton.onClick?()
+        try #require(reminderDialog == nil)
+    }
+
+    /// The clock on the wall goes on, or back, and the window looks at it again.
+    func pass(minutes: Double) {
+        now.addTimeInterval(minutes * 60)
+        scene.controller.notes.checkReminders()
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct NoteFlowTests {
+    // MARK: On the canvas
+
+    @Test func `a note is born from a stroke, with its size, and a click makes none`() async throws {
+        let desk = await NoteDesk(), scene = desk.scene
+        #expect(desk.tool.accessibilityLabel() == "Nota")
+        scene.click(desk.tool)
+        #expect(scene.canvas.tool == NoteFrameView.element && desk.tool.isActive && !scene.canvas.toolbar.terminalButton.isActive)
+        scene.click(at: CGPoint(x: 400, y: 400))
+        #expect(desk.notes.isEmpty)
+        if scene.canvas.isToolActive { scene.click(desk.tool) }
+
+        let note = try desk.draw()
+        #expect(desk.notes.count == 1 && note.isFocused && scene.window.firstResponder === note.text)
+        #expect(scene.canvas.convert(note.bounds, from: note) == NoteDesk.area && !desk.tool.isActive)
+        #expect(note.name.text == "Sem título" && !note.paper.placeholder.isHidden)
+        // Nothing for the service, and nothing on the disk before there is something to keep.
+        #expect(scene.service.shells.isEmpty && scene.controller.notes.save() && desk.folder.ids() == [])
+    }
+
+    @Test func `the layout has the place of a note, and never its text`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("segredo", in: note)
+        #expect(desk.scene.controller.notes.save())
+        let layout = try String(contentsOf: desk.scene.json, encoding: .utf8)
+        #expect(layout.contains(note.elementID.uuidString) && !layout.contains("segredo"))
+        #expect(desk.onDisk(note.elementID)?.text == "segredo")
+    }
+
+    @Test func `the tools of a note show only while the keyboard is in it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        #expect(desk.scene.canvas.elementTools === note.tools)
+        #expect(note.tools.frame.minY >= NoteDesk.area.maxY && desk.scene.canvas.bounds.contains(note.tools.frame))
+        desk.scene.esc()
+        #expect(desk.scene.canvas.elementTools == nil && !note.isFocused && note.isSelected)
+    }
+
+    // MARK: Text
+
+    @Test func `what is written goes to the disk after a pause, and comes back`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Antes de publicar", in: note)
+        #expect(desk.onDisk(note.elementID) == nil && note.name.text == "Nota" && note.paper.placeholder.isHidden)
+        try #require(await waitUntil { desk.saving.waits == [.seconds(1), .seconds(5)] })
+        desk.saving.advance(by: .seconds(1))
+        try #require(await waitUntil { desk.onDisk(note.elementID)?.text == "Antes de publicar" })
+
+        // Closing does not wait for the pause.
+        desk.write("\nRevisar", in: note)
+        let again = await NoteDesk(after: desk)
+        #expect(again.notes.map(\.text.string) == ["Antes de publicar\nRevisar"])
+    }
+
+    @Test func `what is pasted is only letters, and one that does not fit changes nothing`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.scene.clipboard.text = "um\r\ndois\u{07}"
+        note.text.paste(nil)
+        #expect(note.text.string == "um\ndois")
+        #expect(note.text.readablePasteboardTypes == [.string])
+        desk.scene.clipboard.text = String(repeating: "x", count: Note.byteLimit)
+        note.text.paste(nil)
+        #expect(note.text.string == "um\ndois" && note.note.text == "um\ndois")
+        #expect(desk.notice?.hasPrefix("Esta nota chegou ao limite") == true)
+    }
+
+    @Test func `the undo of the menu is of the text while the keyboard is in it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("um", in: note)
+        desk.scene.window.undoLayout(nil)
+        #expect(note.text.string == "" && note.note.text == "" && desk.notes.count == 1)
+        desk.scene.window.redoLayout(nil)
+        #expect(note.text.string == "um" && note.note.text == "um")
+    }
+
+    @Test func `a link shows where it goes, and opens only with a click`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Ver\nhttps://example.com/a e file:///tmp/a", in: note)
+        let storage = try #require(note.text.textStorage), text = storage.string as NSString
+        let link = text.range(of: "https://example.com/a").location, file = text.range(of: "file:").location
+        let url = try #require(storage.attribute(.link, at: link, effectiveRange: nil) as? URL)
+        #expect(storage.attribute(.toolTip, at: link, effectiveRange: nil) as? String == "https://example.com/a")
+        #expect(storage.attribute(.link, at: file, effectiveRange: nil) == nil && desk.openedLinks.isEmpty)
+        note.text.clicked(onLink: url, at: link)
+        #expect(desk.openedLinks == [url])
+    }
+
+    // MARK: Tasks
+
+    @Test func `a list counts its tasks, tells when all are done, and may take that back`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Publicar\num\ndois", in: note)
+        note.tools.buttons[1].onClick?()
+        desk.scene.window.layoutIfNeeded()
+        #expect(note.note.kind == .tasks && note.name.text == "Tarefas" && note.text.string == "Publicar\num\ndois")
+        #expect(note.paper.boxes.count == 2 && note.paper.count.text == "0 / 2")
+        #expect(note.paper.boxes.map { $0.accessibilityLabel() } == ["um", "dois"])
+        for i in 0...1 { note.paper.boxes[i].onClick?() }
+        #expect(note.note.done == [1, 2] && note.paper.count.text == "2 / 2" && note.paper.boxes.allSatisfy(\.isDone))
+        #expect(desk.notice == ReminderText.allDone(2))
+        try desk.actOnNotice()
+        #expect(note.note.done == [1])
+
+        // The marks wait for the list to come back.
+        try desk.pick(.convert(to: .text), in: note)
+        #expect(note.paper.boxes.isEmpty && note.note.done == [1])
+        try desk.pick(.convert(to: .tasks), in: note)
+        #expect(note.paper.boxes.map(\.isDone) == [true, false])
+    }
+
+    @Test func `the button of the list starts a new line, and Command Return marks the one with the keyboard`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Lista\num", in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        note.paper.addButton.onClick?()
+        #expect(note.text.string == "Lista\num\n" && note.text.currentLine == 2)
+        // The empty one has a box to show where the task goes, which does nothing yet.
+        #expect(note.paper.boxes.map(\.isEnabled) == [true, false])
+        desk.write("dois", in: note)
+        note.text.onToggleTask?(note.text.currentLine)
+        #expect(note.note.done == [2])
+    }
+
+    // MARK: Out of the canvas
+
+    @Test func `a note that was removed comes back with its text and its place`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID
+        desk.write("um", in: note)
+        #expect(desk.scene.controller.notes.save())
+        let node = desk.scene.controller.document.nodes
+        try desk.pick(.delete, in: note)
+        #expect(desk.notes.isEmpty && desk.folder.ids() == [] && desk.notice == "Nota removida do canvas.")
+        try desk.actOnNotice()
+        #expect(desk.notes.map(\.elementID) == [id] && desk.notes.first?.text.string == "um")
+        #expect(desk.scene.controller.document.nodes == node && desk.scene.controller.notes.save())
+        #expect(desk.onDisk(id)?.text == "um")
+    }
+
+    @Test func `a note that the layout lost gets another place`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("um", in: note)
+        desk.scene.controller.shutDown()
+        try desk.scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: []))
+        let again = await NoteDesk(after: desk)
+        #expect(again.notes.map(\.elementID) == [note.elementID] && again.notes.first?.text.string == "um")
+    }
+
+    @Test func `a damaged file stays, and its note says so`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID
+        desk.write("um", in: note)
+        desk.scene.controller.shutDown()
+        let files = desk.scene.base.appending(path: "notes/\(Scene.project.uuidString.lowercased())")
+        let file = files.appending(path: "\(id.uuidString.lowercased()).json")
+        try Data("{".utf8).write(to: file)
+        try? FileManager.default.removeItem(at: URL(filePath: file.path + ".previous"))
+
+        let again = await NoteDesk(after: desk), damaged = try #require(again.notes.first)
+        #expect(!damaged.text.isEditable && damaged.paper.message.text.contains("danificado"))
+        #expect(damaged.toolsBelow == nil && again.scene.controller.notes.save())
+        #expect(try Data(contentsOf: file) == Data("{".utf8))
+    }
+
+    // MARK: Disk
+
+    @Test func `without a disk the text stays, and leaving asks first`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), blocker = desk.scene.base.appending(path: "notes")
+        try? FileManager.default.removeItem(at: blocker)
+        try Data().write(to: blocker)
+        desk.write("um", in: note)
+        #expect(!desk.scene.controller.notes.save() && note.text.string == "um")
+        #expect(try await desk.scene.notice("Não foi possível salvar as notas neste Mac.").button?.label.text == "Tentar de novo")
+
+        let quitting = desk.scene.startQuitting(), dialog = try await desk.scene.dialog("Não foi possível salvar as notas")
+        #expect(dialog.titles == ["Voltar", "Sair sem salvar", "Tentar de novo"])
+        desk.scene.click(dialog.buttons[0])
+        #expect(await quitting.value == false)
+        #expect(note.text.string == "um")
+
+        try FileManager.default.removeItem(at: blocker)
+        #expect(await desk.scene.controller.quit())
+        #expect(desk.onDisk(note.elementID)?.text == "um")
+    }
+
+    @Test func `a note does not hold the exit`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("um", in: note)
+        #expect(await desk.scene.controller.quit())
+        #expect(desk.scene.canvas.dialog == nil && desk.onDisk(note.elementID)?.text == "um")
+    }
+
+    // MARK: Reminders
+
+    private func remindedDesk(in minutes: Int = 10) async throws -> (NoteDesk, NoteFrameView) {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Ligar para a gráfica", in: note)
+        note.tools.buttons[2].onClick?()
+        try desk.remind(in: minutes)
+        return (desk, note)
+    }
+
+    @Test func `a reminder comes once, waits for the person, and stays told after the window reopens`() async throws {
+        let (desk, note) = try await remindedDesk()
+        #expect(note.note.kind == .reminder && note.paper.reminder.text == "Hoje às 10:10" && desk.due == nil)
+        desk.pass(minutes: 9)
+        #expect(desk.due == nil)
+        desk.pass(minutes: 1)
+        let card = try #require(desk.due), place = desk.scene.canvas.bounds
+        #expect(card.title.text == "Ligar para a gráfica" && card.time.text == "10:10" && place.contains(card.frame))
+        #expect(desk.scene.announcements.filter { $0 == "Lembrete: Ligar para a gráfica" }.count == 1)
+        // The clock goes back, and on again.
+        for minutes in [-60, 55, 10] as [Double] { desk.pass(minutes: minutes) }
+        #expect(desk.due === card && desk.scene.announcements.filter { $0.hasPrefix("Lembrete:") }.count == 1)
+        // The person did not ask for it on the Mac.
+        #expect(desk.mac.titles.isEmpty && desk.mac.questions == 0 && desk.scene.service.shells.isEmpty)
+
+        let again = await NoteDesk(after: desk)
+        #expect(again.due != nil && !again.scene.announcements.contains { $0.hasPrefix("Lembrete:") })
+    }
+
+    @Test func `one that came while Nexo was closed shows when it comes back`() async throws {
+        let (desk, _) = try await remindedDesk()
+        let again = await NoteDesk(after: desk, later: 3 * 24 * 60 * 60)
+        #expect(again.due?.title.text == "Ligar para a gráfica")
+        #expect(again.scene.announcements.filter { $0.hasPrefix("Lembrete:") }.count == 1)
+    }
+
+    @Test func `putting it off leaves one time, and done may be taken back`() async throws {
+        let (desk, note) = try await remindedDesk()
+        desk.pass(minutes: 10)
+        try #require(desk.due).laterButton.onClick?()
+        #expect(desk.due == nil && desk.notice == "Novo horário definido para 10:25.")
+        desk.pass(minutes: 14)
+        #expect(desk.due == nil)
+        desk.pass(minutes: 1)
+        try #require(desk.due).doneButton.onClick?()
+        #expect(desk.due == nil && note.note.reminder == nil && note.paper.reminder.isHidden)
+        #expect(desk.onDisk(note.elementID)?.reminder == nil && desk.notice == "Lembrete concluído.")
+        try desk.actOnNotice()
+        #expect(desk.due != nil && note.note.reminder != nil)
+    }
+
+    @Test func `the window waits for the next reminder without looking all the time`() async throws {
+        let (desk, _) = try await remindedDesk()
+        try #require(await waitUntil { desk.waiting.waits == [.seconds(600)] })
+        desk.now.addTimeInterval(600)
+        desk.waiting.advance(by: .seconds(600))
+        #expect(await waitUntil { desk.due != nil })
+    }
+
+    @Test(arguments: [true, false])
+    func `macOS is asked only when the person wants it, and its refusal turns the box off`(allows: Bool) async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.mac.allows = allows
+        desk.write("Título\nresto do texto", in: note)
+        try desk.pick(.addReminder, in: note)
+        let dialog = try #require(desk.reminderDialog)
+        #expect(desk.mac.questions == 0 && !dialog.box.isOn)
+        dialog.box.onClick?()
+        #expect(!dialog.confirmButton.isEnabled)
+        try #require(await waitUntil { dialog.confirmButton.isEnabled })
+        #expect(desk.mac.questions == 1 && dialog.box.isOn == allows && dialog.refusal.text.isEmpty == allows)
+        try desk.remind(in: 10)
+        #expect(note.note.reminder?.alsoOnMac == allows)
+        desk.pass(minutes: 10)
+        // Only the title.
+        #expect(desk.mac.titles == (allows ? ["Título"] : []) && desk.due != nil)
+    }
+
+    @Test func `a time that was, or that is not one, does not leave the form`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        try desk.pick(.addReminder, in: note)
+        let dialog = try #require(desk.reminderDialog)
+        for (day, time, field) in [("hoje", "9:00", dialog.time), ("hoje", "25:00", dialog.time), ("nunca", "9:00", dialog.day)] {
+            (dialog.day.text, dialog.time.text) = (day, time)
+            dialog.confirmButton.onClick?()
+            #expect(desk.reminderDialog === dialog && field.isWrong && !dialog.problem.text.isEmpty, "\(day) \(time)")
+        }
+        dialog.backButton.onClick?()
+        #expect(desk.reminderDialog == nil && note.note.reminder == nil && note.note.kind == .text)
+    }
+
+    // MARK: Around it
+
+    @Test func `the options have only what works in this version`() {
+        let id = UUID()
+        #expect(NoteOptionsView.Option.all(for: Note(id: id)).map(\.title)
+            == ["Converter em tarefas", "Adicionar lembrete", "Excluir nota"])
+        #expect(NoteOptionsView.Option.all(for: nil).map(\.title) == ["Excluir nota"])
+    }
+
+    @Test func `the menu bar has the options of the note in use, only where there are notes`() async throws {
+        #expect(NexoApp.menu().item(withTitle: "Nota") == nil)
+        let item = try #require(NexoApp.menu(hasNotes: true).item(withTitle: "Nota")?.submenu?.items.first)
+        let desk = await NoteDesk()
+        #expect(!desk.scene.window.validateMenuItem(item))
+        try desk.draw()
+        #expect(desk.scene.window.validateMenuItem(item))
+        desk.scene.window.showNoteOptions(nil)
+        #expect(desk.scene.canvas.modal is NoteOptionsView)
+        desk.scene.esc()
+        #expect(desk.scene.canvas.modal == nil && desk.notes.count == 1)
+    }
+
+    @Test func `the search finds a note by its title and by what is in it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Compras\npapel", in: note)
+        let item = try #require(note.searchItem(in: "main"))
+        #expect(item.title == "Compras" && item.subtitleLeading == "main" && item.searchableContext == "Compras\npapel")
+        #expect(item.action == .element(note.elementID))
+    }
+
+    @Test func `every notice about the notes shows whole in the smallest window`() throws {
+        let scene = Scene()
+        scene.window.setContentSize(Metrics.minWindow)
+        for notice in [
+            NoteNotice.removed, .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
+            .recovered(12), .damaged(1), .damaged(12), .unreadable, .newer, .full, .notSaved, .linkNotOpened,
+        ] {
+            scene.canvas.show(notice: .notes(notice))
+            scene.window.layoutIfNeeded()
+            let shown = try #require(scene.canvas.notice)
+            #expect(scene.canvas.bounds.contains(shown.frame) && shown.text.frame.width >= shown.text.naturalWidth, "\(notice)")
+            #expect((shown.button != nil) == (notice.action != nil), "\(notice)")
+        }
+    }
+}
