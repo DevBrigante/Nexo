@@ -32,6 +32,16 @@ public struct CodexOptions: Equatable, Sendable {
         "--add-dir", "--worktree", "--profile", "--remote", "--remote-auth-token-env", "--cloud", "--env", "--oss",
         "--local-provider", "--no-daemon",
     ]
+    /// With a server, Codex does not go back to a conversation with other permissions than the ones it had.
+    private static let permitting: Set<String> = [
+        "--sandbox", "--ask-for-approval", "--approvals-reviewer", "--yolo", "--dangerously-bypass-approvals-and-sandbox",
+    ]
+    private static let permissions: Set<String> = [
+        "approval_policy", "approvals_reviewer", "default_permissions", "sandbox_mode", "sandbox_workspace_write", "permissions",
+        "network",
+    ]
+    /// Nor does it start another one from it.
+    private static let approving: Set<String> = ["--approve-for-me", "--not-so-yolo"]
     private static let settingServer: Set<String> = ["--config", "--enable", "--disable"]
     /// The ones that open a conversation in the terminal.
     private static let conversations: Set<String> = ["resume", "fork"]
@@ -42,18 +52,14 @@ public struct CodexOptions: Equatable, Sendable {
     ]
 
     public init(_ arguments: [String]) {
-        var command: String?, hasPrompt = false, found: Set<String> = [], settings: [String] = []
+        var command: String?, found: Set<String> = [], settings: [String] = [], changed: [Setting] = []
         var rest = arguments[...]
         while let argument = rest.popFirst() {
             if argument == "--" { break }
             guard argument.hasPrefix("-"), argument != "-" else {
-                // Only the first one may be a command. After it comes the conversation, or what to say.
-                if command == nil, !hasPrompt {
-                    if Self.commands.contains(argument) || Self.conversations.contains(argument) || argument == "agents" {
-                        command = argument
-                    } else {
-                        hasPrompt = true
-                    }
+                // Codex looks for it also after what to say. What comes after the command is of the command.
+                if command == nil, Self.commands.contains(argument) || Self.conversations.contains(argument) || argument == "agents" {
+                    command = argument
                 }
                 continue
             }
@@ -66,16 +72,39 @@ public struct CodexOptions: Equatable, Sendable {
             }
             found.insert(name)
             if Self.settingServer.contains(name), let value { settings += [name, value] }
+            if name == "--config", let value { changed.append(Setting(value)) }
         }
         hasFolder = found.contains("--cd")
         self.settings = settings
-        let approvesOnResume = command == "resume" && !found.isDisjoint(with: ["--approve-for-me", "--not-so-yolo"])
+        let isRefused = switch command {
+        case "resume":
+            !found.isDisjoint(with: Self.permitting.union(Self.approving)) || changed.contains { Self.permissions.contains($0.name) }
+        case "fork": !found.isDisjoint(with: Self.approving)
+        default: false
+        }
         opening = if !found.isDisjoint(with: ["--help", "--version"]) || command.map(Self.commands.contains) == true {
             .unrelated
-        } else if !found.isDisjoint(with: Self.unlinking) || command == "agents" || approvesOnResume {
+        } else if !found.isDisjoint(with: Self.unlinking) || command == "agents" || isRefused || changed.contains(where: \.addsFolders) {
             .plain
         } else {
             .linked
+        }
+    }
+
+    /// What came with `-c`, as `sandbox_workspace_write.writable_roots=["/tmp"]`.
+    private struct Setting {
+        /// Up to the first dot.
+        let name: String
+        /// Whether it says where else Codex may write, by itself or in the table it is of. Of a server, only its own settings do.
+        let addsFolders: Bool
+
+        init(_ text: String) {
+            let parts = text.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let path = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false)
+            name = String(path[0])
+            // A table with that word anywhere: at worst, the plain one opens.
+            addsFolders = name == "sandbox_workspace_write"
+                && (path.count > 1 ? path[1] == "writable_roots" : parts.last?.contains("writable_roots") == true)
         }
     }
 

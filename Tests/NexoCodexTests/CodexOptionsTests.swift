@@ -7,8 +7,10 @@ import Testing
     @Test(arguments: [
         [], ["explique isto"], ["--", "--profile"], ["resume"], ["resume", "--last"], ["fork"], ["-m", "exec"], ["-mgpt"],
         ["-c", "model=\"x\"", "faça login"], ["--search", "olá"], ["-i", "a.png", "b.png", "--", "login"], ["-i", "a.png", "login"],
-        ["--image=a.png", "diga"], ["diga", "exec"], ["-C", "/tmp"], ["-a", "never"], ["--model", "--profile"], [""], ["-"],
-        ["--approve-for-me"], ["resume", "--add-directory"],
+        ["--image=a.png", "diga"], ["diga", "--", "exec"], ["-C", "/tmp"], ["-a", "never"], ["--model", "--profile"], [""], ["-"],
+        ["--approve-for-me"], ["resume", "--add-directory"], ["--yolo"], ["-c", "sandbox_mode=\"read-only\""], ["fork", "-s", "read-only"],
+        ["fork", "-c", "approval_policy=\"never\""], ["resume", "-c", "model=\"sandbox_mode\""], ["resume", "--", "--yolo"],
+        ["-c", "sandbox_workspace_write.network_access=true"], ["-c", "x=\"sandbox_workspace_write.writable_roots\""],
     ])
     func `what opens a conversation in the terminal is linked`(arguments: [String]) {
         #expect(CodexOptions(arguments).opening == .linked)
@@ -17,15 +19,33 @@ import Testing
     @Test(arguments: [
         ["--add-dir", "/tmp"], ["--add-dir=/tmp"], ["--worktree"], ["--worktree=a"], ["--profile", "x"], ["-p", "x"], ["-px"], ["-p=x"],
         ["resume", "--add-dir", "/tmp"], ["diga", "--profile=x"], ["--remote", "ws://a"], ["--oss"], ["--no-daemon"], ["agents"],
-        ["resume", "--approve-for-me"],
+        ["fork", "--approve-for-me"], ["--not-so-yolo", "fork"],
+        ["-c", "sandbox_workspace_write.writable_roots=[\"/tmp\"]"], ["-csandbox_workspace_write.writable_roots=[]"],
+        ["fork", "--config= sandbox_workspace_write = {writable_roots=[\"/tmp\"]}"],
     ])
     func `an option that does not work with a server opens the plain one`(arguments: [String]) {
         #expect(CodexOptions(arguments).opening == .plain)
     }
 
+    /// Codex refuses them with a server, wherever they come, and the person would be left without any Codex.
+    @Test(arguments: [
+        ["--approve-for-me"], ["--not-so-yolo"], ["-s", "read-only"], ["-sread-only"], ["--sandbox=read-only"], ["-a", "never"],
+        ["--ask-for-approval", "never"], ["--approvals-reviewer", "user"], ["--yolo"], ["--dangerously-bypass-approvals-and-sandbox"],
+        ["-c", "approval_policy=\"never\""], ["-c", "approvals_reviewer=\"user\""], ["-c", "default_permissions=\"x\""],
+        ["--config=sandbox_mode=\"read-only\""], ["-c", " sandbox_mode = \"read-only\""],
+        ["-c", "sandbox_workspace_write.network_access=true"], ["-c", "permissions.x.network=true"], ["-c", "network.enabled=true"],
+    ])
+    func `going back to a conversation with other permissions opens the plain one`(options: [String]) {
+        for arguments in [["resume", "--last"] + options, options + ["resume"], ["diga"] + options + ["resume"]] {
+            #expect(CodexOptions(arguments).opening == .plain, "\(arguments)")
+        }
+    }
+
     @Test(arguments: [
         ["login"], ["exec", "--profile", "x", "diga"], ["e"], ["mcp", "list"], ["--version"], ["-V"], ["--help"], ["-h"], ["resume", "--help"],
         ["-c", "a=1", "exec"], ["app-server"], ["cloud"], ["-m", "gpt", "exec"],
+        // Codex looks for the command after what to say, too.
+        ["diga", "exec"], ["diga", "--search", "login"], ["--image=a.png", "exec"],
     ])
     func `what opens no conversation is left alone`(arguments: [String]) {
         #expect(CodexOptions(arguments).opening == .unrelated)
