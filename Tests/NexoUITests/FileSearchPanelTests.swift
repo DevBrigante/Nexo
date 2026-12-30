@@ -45,6 +45,66 @@ struct FileSearchPanelTests {
         #expect(model.results.isEmpty && model.displayedItems.isEmpty && model.confirmTitle == "Abrir")
     }
 
+    @Test func scopeIgnoresOnlyChangesIrrelevantToFiles() {
+        func scope(_ tree: Worktree) -> ProjectFileSearch.Scope {
+            .init(folder: "/app", name: "app", report: .repository([tree], .complete))
+        }
+        var tree = Worktree(path: "/app", branch: "main", commit: "1111111")
+        let main = scope(tree)
+        tree.commit = "2222222"
+        #expect(main == scope(tree))
+        tree.branch = nil
+        let detached = scope(tree)
+        #expect(main != detached)
+        tree.commit = "3333333"
+        #expect(detached != scope(tree))
+        tree.branch = "main"
+        tree.folder = .missing
+        #expect(main != scope(tree))
+        tree.folder = .ready
+        tree.creation = .underway
+        #expect(main != scope(tree))
+    }
+
+    @Test func changedReportKeepsChosenFileThroughReplacement() async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "report.txt")
+        try Data().write(to: file)
+        var opened: [SearchItem.Action] = []
+        let model = makeModel(folder.path) { opened.append($0) }
+        model.query = "report"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        let chosen = try #require(model.selectedTarget)
+        let scroll = model.scroll
+        model.fileScope = .init(folder: folder.path, name: "updated", report: .noRepository)
+        #expect(model.isLoadingFiles && model.selectedTarget == chosen && model.results.count == 1)
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.first?.subtitleLeading == "updated")
+        #expect(model.selectedTarget == chosen && model.scroll == scroll)
+        model.confirmSelection()
+        #expect(opened == [.file(file.path)])
+    }
+
+    @Test func typingKeepsOnlyMatchingFilesUntilTheNewAnswer() async throws {
+        let folder = TestFolder.new(), source = folder.appending(path: "src")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        for name in ["first.md", "last.md"] { try Data().write(to: source.appending(path: name)) }
+        let model = makeModel(folder.path)
+        model.query = ".md"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        try #require(model.results.count == 2)
+        model.query = "SRC/last"
+        #expect(model.isLoadingFiles && model.results.map(\.title) == ["last.md"])
+        let target = try #require(model.selectedTarget)
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.map(\.title) == ["last.md"] && model.selectedTarget == target)
+        model.query = "absent"
+        #expect(model.results.isEmpty && model.selectedTarget == nil)
+        model.clearSearch()
+        #expect(!model.isLoadingFiles)
+    }
+
     @Test func newQueryAndPartialResults() async throws {
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

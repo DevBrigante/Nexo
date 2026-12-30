@@ -58,7 +58,7 @@ final class SearchPanelModel {
     var projectName: String
     var items: [SearchItem] {
         didSet {
-            results = matchedItems + fileItems
+            results = matches(in: items) + fileItems
             syncSelection()
             announceResultCount()
             notifyHeightChange()
@@ -89,7 +89,12 @@ final class SearchPanelModel {
         }
     }
     @ObservationIgnored private var fileTask: Task<Void, Never>?
-    @ObservationIgnored private var fileItems: [SearchItem] = []
+    @ObservationIgnored private var fileItems: [SearchItem] = [] {
+        didSet {
+            let remaining = Set(fileItems.map(\.target))
+            for item in oldValue where !remaining.contains(item.target) { rowsOutOfView.remove(item.target) }
+        }
+    }
     @ObservationIgnored private var canSelectFirstFile = false
     private(set) var selectedTarget: SearchCandidate.Target?
     var focus: Focus = .field
@@ -175,7 +180,7 @@ final class SearchPanelModel {
     var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
     var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
 
-    private var matchedItems: [SearchItem] {
+    private func matches(in items: [SearchItem]) -> [SearchItem] {
         guard isSearching else { return [] }
         let candidates = items.enumerated().map { index, item in
             SearchCandidate(
@@ -201,10 +206,10 @@ final class SearchPanelModel {
 
     private func refreshSearch(reset: Bool) {
         cancelFileSearch()
-        for item in fileItems { rowsOutOfView.remove(item.target) }
-        fileItems = []
+        if reset { fileItems = matches(in: fileItems) }
+        if fileScope == nil { fileItems = [] }
         partialTitle = nil
-        results = matchedItems
+        results = matches(in: items) + fileItems
         if reset { canSelectFirstFile = results.isEmpty }
         isLoadingFiles = fileScope != nil && isSearching
         if let fileScope, fileScope.report != nil, isSearching {
@@ -215,7 +220,7 @@ final class SearchPanelModel {
                 self?.receiveFiles(answer)
             }
         }
-        syncSelection(reset: reset)
+        syncSelection(reset: reset && !fileItems.contains { $0.target == selectedTarget })
         announceResultCount()
         notifyHeightChange()
     }
@@ -232,17 +237,21 @@ final class SearchPanelModel {
         } else if answer.limited {
             partialTitle = "A busca atingiu o limite de arquivos"
         }
-        fileItems = answer.files.map { file in
+        let incoming = answer.files.map { file in
             SearchItem(
                 target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.folder), title: file.name,
-                subtitleLeading: file.worktree, subtitleTrailing: file.relative, searchableContext: nil,
+                subtitleLeading: file.worktree, subtitleTrailing: file.relative, searchableContext: file.relative,
                 action: .file(file.path)
             )
         }
         let selectsFirst = canSelectFirstFile && results.isEmpty
-        results += fileItems
+        // Refresh labels in place. New matches follow the rows that survived the edit.
+        var byTarget = Dictionary(uniqueKeysWithValues: incoming.map { ($0.target, $0) })
+        let kept = fileItems.compactMap { byTarget.removeValue(forKey: $0.target) }
+        fileItems = kept + incoming.filter { byTarget[$0.target] != nil }
+        results = matches(in: items) + fileItems
         syncSelection(reset: selectsFirst)
-        if selectsFirst || partialTitle != nil, let selectedTarget { scroll(to: selectedTarget) }
+        if selectsFirst, let selectedTarget { scroll(to: selectedTarget) }
         announceResultCount()
         notifyHeightChange()
     }

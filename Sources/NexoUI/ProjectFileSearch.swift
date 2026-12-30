@@ -11,6 +11,19 @@ struct ProjectFileSearch: Sendable {
         /// Nil only while waiting for the first list.
         let report: WorktreeReport?
         var readFailed = false
+
+        // A new commit only changes the displayed title in a detached worktree.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.readFailed == rhs.readFailed else { return false }
+            if case .repository(let left, let leftExtent) = lhs.report,
+               case .repository(let right, let rightExtent) = rhs.report {
+                return leftExtent == rightExtent && left.elementsEqual(right) {
+                    $0.path.utf8.elementsEqual($1.path.utf8) && $0.title == $1.title
+                        && $0.folder == $1.folder && $0.creation == $1.creation
+                }
+            }
+            return lhs.report == rhs.report && lhs.folder.utf8.elementsEqual(rhs.folder.utf8) && lhs.name == rhs.name
+        }
     }
 
     struct File: Equatable, Sendable {
