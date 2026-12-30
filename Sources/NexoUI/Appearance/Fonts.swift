@@ -78,9 +78,19 @@ enum Fonts {
     static var areaStatus: NSFont { inter(14, weight: 500) }
     static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
-    static var searchPanelTitle: NSFont { inter(18, weight: 400) }
-    static var searchField: NSFont { inter(15, weight: 400) }
-    static var searchSectionTitle: NSFont { inter(15, weight: 600) }
+    /// Of the search. In a low window its card is compact, and the letters are half a point smaller.
+    static func searchField(isCompact: Bool) -> NSFont { inter(isCompact ? 16.5 : 18, weight: 400) }
+    static func searchRowTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 14.5 : 15, weight: 500) }
+    static func searchRowDetail(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 400) }
+    /// Of "Itens recentes".
+    static func searchSection(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 500) }
+    /// Of what is said when there are no rows, and of the text below it.
+    static func searchEmptyTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 16 : 17, weight: 600) }
+    static func searchEmptyText(isCompact: Bool) -> NSFont { inter(isCompact ? 14.5 : 15, weight: 400) }
+    static func searchNotice(isCompact: Bool) -> NSFont { inter(isCompact ? 13 : 14, weight: 400) }
+    static func searchLegend(isCompact: Bool) -> NSFont { inter(isCompact ? 12.5 : 13, weight: 400) }
+    /// Of the button that clears the search.
+    static var searchButton: NSFont { inter(14, weight: 500) }
     static var searchHint: NSFont { inter(13, weight: 400) }
     static var mapPanelTitle: NSFont { inter(18, weight: 400) }
     static var mapBranch: NSFont { inter(14, weight: 600) }

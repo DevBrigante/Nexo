@@ -107,7 +107,8 @@ struct TextPositionTests {
         }
     }
 
-    @Test func `the first recent row, the button without results and the legend of the search sit where the design has them`() async throws {
+    @Test func `the first recent row, the button without results and the keys of the search sit where the design has them`() async throws {
+        typealias P = Metrics.SearchPanel
         let scene = Scene()
         let recent = SearchItem(
             target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .symbol(.branch), title: "feat/filtros",
@@ -118,43 +119,41 @@ struct TextPositionTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
-        let background = Tokens.of(.light).dialogBackground
-        /// Where something is drawn below the hint, in this column.
-        func top(_ x: Int) async throws -> Int? {
-            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
-            let screenshot = try scene.screenshot(panel)
-            try #require(screenshot.color(x, 325).isClose(background))
-            return (325..<430).first { !screenshot.color(x, $0).isClose(background) }
+        /// What takes a click, from the top down. Everything counts from the corner of the card.
+        func buttons() -> [CGRect] {
+            func areas(_ view: NSView) -> [ClickArea] {
+                view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+            }
+            scene.window.layoutIfNeeded()
+            let card = panel.cardFrame
+            return areas(panel).map { panel.convert($0.bounds, from: $0).offsetBy(dx: -card.minX, dy: -card.minY) }
+                .sorted { $0.minY < $1.minY }
         }
-        /// The middle of what is drawn of the legend, against the same text in its place of the design. That is the same with
-        /// recent items, with results and without them, when it only tells how to close.
-        func checkLegend(_ state: String, _ legend: String = "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar") throws {
-            let text = NSAttributedString(string: legend, attributes: [.font: Fonts.rowSubtitle])
-            let letters = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(text), .useGlyphPathBounds)
-            let screenshot = try scene.screenshot(panel)
-            let drawn = (442..<482).filter { y in (308..<620).contains { !screenshot.color($0, y).isClose(background) } }
-            let first = try #require(drawn.first), last = try #require(drawn.last)
-            let middle = CGFloat(first + last + 1) / 2, expected = line(449, 12) - letters.midY
-            #expect(abs(middle - expected) <= 1.5, "\(state): \(middle) of \(expected)")
-            // Nothing more is drawn after the last letter.
-            let columns = (308..<820).filter { x in (first...last).contains { !screenshot.color(x, $0).isClose(background) } }
-            let end = CGFloat(try #require(columns.last) + 1), expectedEnd = 308 + letters.maxX
-            #expect(abs(end - expectedEnd) <= 2, "\(state): \(end) of \(expectedEnd)")
+        func isRow(_ area: CGRect, top: CGFloat) -> Bool {
+            isClose(area.minX, 14) && isClose(area.minY, top) && isClose(area.width, 612) && isClose(area.height, 60)
         }
-        // Between the text of the row and its arrow.
-        try #require(await waitUntil { (try? await top(700)) != nil })
-        let row = try #require(try await top(700))
-        #expect(abs(CGFloat(row) - 334) <= 1.5, "\(row)")
-        try checkLegend("recent")
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+        /// The key that closes is the last thing in the card, in the line of the other keys, and what takes its click is taller
+        /// than that line. Alone, it starts where the keys start.
+        func checkClose(_ state: String, height: CGFloat, isAlone: Bool) throws {
+            let close = try #require(buttons().last)
+            #expect(panel.cardFrame.height == height, "\(state): \(panel.cardFrame.height)")
+            #expect(isClose(close.midY, height - 28) && isClose(close.height, P.closeHit), "\(state): \(close)")
+            #expect(close.width >= P.closeHit && (isAlone ? isClose(close.minX, 22) : close.minX > 22), "\(state): \(close)")
+            #expect(close.maxX < 640 - 14 && close.maxY < height, "\(state): \(close)")
+        }
+        // The card is 640 wide, in the middle of a window of 1120, and 126 from its top.
+        try #require(await waitUntil { buttons().count == 2 })
+        #expect(panel.cardFrame.origin == CGPoint(x: 240, y: 126) && panel.cardFrame.width == 640)
+        // Below the field and "Itens recentes".
+        #expect(isRow(buttons()[0], top: 114), "\(buttons())")
+        try checkClose("recent", height: 226, isAlone: false)
 
         model.query = "reembolso"
-        try #require(await waitUntil { (try? await top(700)) == nil })
-        // Between the edge of the button and its text.
-        let button = try #require(try await top(325))
-        #expect(abs(CGFloat(button) - 353.5) <= 1.5, "\(button)")
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
-        try checkLegend("no results", "Esc  Fechar")
+        try #require(await waitUntil { buttons().count == 2 && buttons()[0].height == Metrics.Button.smallHeight })
+        // Below the title and the text, as far from the side as they are.
+        let clear = buttons()[0]
+        #expect(isClose(clear.minX, 32) && isClose(clear.minY, 165), "\(clear)")
+        try checkClose("no results", height: 271, isAlone: true)
 
         model.items = (0..<3).map { index in
             SearchItem(
@@ -163,10 +162,9 @@ struct TextPositionTests {
             )
         }
         model.query = "reembolso-"
-        // The first row, which is selected, now covers a place that was empty.
-        try #require(await waitUntil { (try? scene.screenshot(panel).color(700, 300).isClose(background)) == false })
-        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
-        try checkLegend("results")
+        try #require(await waitUntil { buttons().count == 4 })
+        for (index, top) in [80, 140, 200].enumerated() { #expect(isRow(buttons()[index], top: CGFloat(top)), "\(buttons())") }
+        try checkClose("results", height: 312, isAlone: false)
     }
 
     /// Everything counts from the top of the card.
