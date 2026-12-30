@@ -26,11 +26,15 @@ public final class ManualClock: Clock {
         state.withLock { state in state.sleepers.values.map { state.now.duration(to: $0.deadline) }.sorted() }
     }
 
-    public init() {}
+    private let wakes: Bool
+
+    /// Without `wakes`, who sleeps only stops when it is cancelled, and the time alone goes on.
+    public init(wakes: Bool = true) { self.wakes = wakes }
 
     public func advance(by duration: Duration) {
         state.withLock { state in
             state.now = state.now.advanced(by: duration)
+            guard wakes else { return }
             for (id, sleeper) in state.sleepers where sleeper.deadline <= state.now {
                 state.sleepers[id] = nil
                 sleeper.wake.finish()

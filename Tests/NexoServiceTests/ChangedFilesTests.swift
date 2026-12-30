@@ -95,7 +95,9 @@ import Testing
         #expect(head("refs/heads/a\u{202E}b\u{200B}c\n", commit) == .branch("abc"))
         #expect(head("refs/heads/\u{3164}a\u{115F}b\u{1160}\u{FFA0}c\u{00A0}d\u{00A0}\n", commit) == .branch("abc d"))
         // Nothing to see in the name is no name.
-        #expect(head("refs/heads/\u{3164}\u{00A0}\u{115F}\n", commit) == .commit("4c1e9ab"))
+        for name in ["\u{3164}\u{00A0}\u{115F}", "\u{200D}", "\u{200C}", "\u{200C}\u{00A0}\u{200D}"] {
+            #expect(head("refs/heads/\(name)\n", commit) == .commit("4c1e9ab"))
+        }
         #expect(head(nil, commit) == .commit("4c1e9ab"))
         // Of something that is not a branch, and has a commit.
         #expect(head("refs/tags/v1\n", commit) == .commit("4c1e9ab"))

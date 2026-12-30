@@ -272,6 +272,17 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         }
     }
 
+    /// By itself, whoever asks for it.
+    @Test func `the name of a branch has nothing that the window would take out of it`() {
+        #expect(HandoffText.branchName("👩\u{200D}💻/a\u{200C}b\u{070F}c")?.utf8.elementsEqual("👩💻/abc".utf8) == true)
+        #expect(HandoffText.branchName(" \u{200D} a \u{200D}") == "a")
+        for name in ["\u{200D}", "\u{200C}", "\u{200D}\u{00A0}\u{200C}", "\u{2028}", "\u{1B}[31m", ""] { #expect(HandoffText.branchName(name) == nil) }
+        // What is taken out does not count for the size.
+        let long = String(repeating: "a", count: 120)
+        #expect(HandoffText.branchName(long + String(repeating: "\u{200D}", count: 40)) == long)
+        #expect(HandoffText.branchName(long + "b").map { $0.utf8.count <= 120 && $0.hasSuffix("…") } == true)
+    }
+
     @Test func `only reports empty history when truly empty with no notices or omitted sources`() throws {
         let empty = try HandoffText.prepare(sources: [], branch: nil, files: [])
         let emptyPage = try empty.page(after: nil, limit: 1_024)

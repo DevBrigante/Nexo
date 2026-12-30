@@ -321,6 +321,32 @@ struct HandoffScreenTests {
         #expect(await waitUntil { await agents.answers == [next.id: true] })
     }
 
+    @Test func `a press ends when its button leaves the window, also if it comes back`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let button = ActionButton("Enviar", style: .normal, theme: .light)
+        var clicks = 0
+        button.onClick = { clicks += 1 }
+        button.frame = CGRect(x: 300, y: 300, width: 100, height: 30)
+        scene.canvas.addSubview(button)
+        func event(_ kind: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: kind, location: button.convert(CGPoint(x: 50, y: 15), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        let down = try event(.leftMouseDown), up = try event(.leftMouseUp)
+        button.mouseDown(with: down)
+        button.removeFromSuperview()
+        scene.canvas.addSubview(button)
+        button.mouseUp(with: up)
+        #expect(clicks == 0)
+        button.mouseDown(with: down)
+        button.mouseUp(with: up)
+        #expect(clicks == 1)
+        button.removeFromSuperview()
+    }
+
     @Test func `a question that already left does not answer the next one`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
@@ -430,8 +456,9 @@ struct HandoffScreenTests {
 
     enum Elsewhere: CaseIterable { case canvas, search, projects, connections }
 
-    @Test(arguments: Elsewhere.allCases)
-    func `without a terminal in use it is a notice, also after one is`(place: Elsewhere) async throws {
+    /// Over a panel, the first click only closes it, as with any other notice. VoiceOver goes straight to the question.
+    @Test(arguments: Elsewhere.allCases, [false, true])
+    func `without a terminal in use it is a notice, also after one is`(place: Elsewhere, byVoiceOver: Bool) async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
         let frameView = try await scene.open(), question = question(frameView.id)
@@ -456,7 +483,17 @@ struct HandoffScreenTests {
             scene.controller.handoffs.resume()
             #expect(scene.canvas.dialog == nil && scene.canvas.hasCard)
         }
-        scene.controller.notices.onAction?(notice.notice)
+        if byVoiceOver {
+            let button = try #require(scene.canvas.notice?.button)
+            #expect(button.accessibilityPerformPress())
+        } else {
+            if place != .canvas {
+                scene.click(try #require(scene.canvas.notice?.button))
+                #expect(!scene.canvas.hasCard && scene.canvas.dialog == nil)
+                #expect(scene.canvas.notice?.notice == notice.notice)
+            }
+            scene.click(try #require(scene.canvas.notice?.button))
+        }
         let dialog = try await scene.dialog(title)
         #expect(scene.canvas.searchPanel == nil && scene.canvas.workspacePanel == nil && scene.canvas.agentConnectionPanel == nil)
         scene.click(dialog.cancelButton)
@@ -594,14 +631,16 @@ struct HandoffScreenTests {
         try await ask(question, scene)
         let notice = try await scene.notice(waiting)
         scene.canvas.frameViews = []
-        scene.controller.notices.onAction?(notice.notice)
+        let button = try #require(notice.button)
+        #expect(button.accessibilityPerformPress())
         #expect(scene.canvas.dialog == nil && scene.canvas.notice?.notice == notice.notice && scene.canvas.searchPanel != nil)
 
         scene.canvas.frameViews = [frameView]
         scene.controller.handoffs.resume()
         #expect(scene.canvas.dialog == nil && scene.canvas.searchPanel != nil)
         // The person asks again.
-        scene.controller.notices.onAction?(notice.notice)
+        let again = try #require(scene.canvas.notice?.button)
+        #expect(again.accessibilityPerformPress())
         _ = try await scene.dialog(title)
         #expect(scene.canvas.searchPanel == nil && scene.canvas.notice == nil)
     }

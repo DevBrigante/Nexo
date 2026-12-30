@@ -509,9 +509,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(await inbox.questions.isEmpty)
     }
 
-    /// The reading ends right at the deadline, before whoever waits for it has given up.
+    /// The reading ends right at the deadline, and whoever waits for it never gives up: only the reading can say it.
     @Test func `what was cut short by the deadline is not told as something else`() async throws {
-        let clock = ManualClock(), limits = AgentDoor.Limits(), house = House(limits: limits, clock: clock)
+        let clock = ManualClock(wakes: false), limits = AgentDoor.Limits(), house = House(limits: limits, clock: clock)
         let (_, inbox) = try await house.open()
         try await house.switchAgents(inbox)
         house.writer.meanwhile.withLock { $0 = { clock.advance(by: limits.writing) } }

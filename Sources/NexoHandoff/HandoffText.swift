@@ -279,9 +279,15 @@ public struct PreparedHandoff: Equatable, Sendable {
 
 public enum HandoffText {
     /// A branch as the text says it, for whoever also says it somewhere else: `prepare` leaves this name as it is. `nil` when
-    /// there is nothing to see in it.
+    /// there is nothing to see in it. The window takes every control and format out of what it shows, and here they go too, even
+    /// the ones that join two emojis in what was said.
     public static func branchName(_ name: String) -> String? {
-        let clean = TextSanitizer.sanitizeSingleLine(name)
+        let clean = String(TextSanitizer.sanitizeSingleLine(name).unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: true
+            }
+        }).trimmingCharacters(in: .whitespaces)
         return clean.isEmpty ? nil : TextSanitizer.fit(clean, maxBytes: HandoffLimits.standard.maxBranchBytes).text
     }
 
