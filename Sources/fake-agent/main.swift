@@ -4,7 +4,8 @@ import Darwin
 // the app.
 //
 // Invoked as `node`, it starts the `codex` that sits next to the script, when there is one. With `--child <path>`, it
-// starts that program. Both stay in the same process group, as the real ones do. With `--hook <script>`, a shell runs it.
+// starts that program. Both stay in the same process group, as the real ones do. With `--hook <script>`, a shell runs it. With
+// `--hook-apart <script>` too, in a session of its own and without the terminal, as Claude Code does.
 
 let arguments = CommandLine.arguments
 let invokedName = arguments[0].split(separator: "/").last.map(String.init) ?? ""
@@ -23,10 +24,13 @@ if let child = child() {
     guard posix_spawn(&pid, child, nil, nil, &childArguments, environ) == 0 else { exit(1) }
 }
 
-if let i = arguments.firstIndex(of: "--hook"), i + 1 < arguments.count {
-    var pid: pid_t = 0
+for (option, flags) in [("--hook", 0), ("--hook-apart", POSIX_SPAWN_SETSID)] {
+    guard let i = arguments.firstIndex(of: option), i + 1 < arguments.count else { continue }
+    var pid: pid_t = 0, attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    posix_spawnattr_setflags(&attributes, Int16(flags))
     var shellArguments = [strdup("sh"), strdup(arguments[i + 1]), nil]
-    guard posix_spawn(&pid, "/bin/sh", nil, nil, &shellArguments, environ) == 0 else { exit(1) }
+    guard posix_spawn(&pid, "/bin/sh", nil, &attributes, &shellArguments, environ) == 0 else { exit(1) }
 }
 
 // Ends along with whoever started it, so that no test leaves one behind.
