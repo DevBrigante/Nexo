@@ -420,6 +420,19 @@ struct WireScreensTests {
         #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.canvas.reconnectButton != nil })
     }
 
+    @Test func `the way back leaves when the person writes in a terminal`() async throws {
+        let pair = try await Pair()
+        _ = try await pair.connect()
+        try pair.open()
+        try pair.act(.disconnect)
+        try #require(await waitUntil { pair.canvas.reconnectButton != nil && pair.model == nil })
+        pair.claude.takeKeyboard()
+        try #require(pair.claude.isFocused && pair.canvas.reconnectButton != nil)
+        pair.scene.key("a")
+        #expect(pair.canvas.reconnectButton == nil)
+        #expect(await waitUntil { pair.scene.service.shells[0].typed.contains("a") })
+    }
+
     @Test func `it says which questions and answers are lost`() {
         let claude = TerminalID(UUID()), codex = TerminalID(UUID()), route = Self.route()
         func content(_ questions: [AgentQuestion], _ access: WireState.Access = .open) -> DialogContent {
