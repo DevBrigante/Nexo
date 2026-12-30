@@ -108,12 +108,6 @@ extension WireDesk {
     }
     func isGroup(_ tag: AgentTag) -> Bool { circles.contains { AgentTag(of: $0.id) == tag } }
     func isOfGroup(_ question: UUID) -> Bool { messages[question] != nil }
-    /// There is nothing else to wait for, and it may go to the one who asked.
-    func isReady(_ question: UUID) -> Bool { messages[question].map { !$0.isOpen && isSeen($0.question.group) } == true }
-
-    func isSeen(_ group: UUID) -> Bool { !hidden.contains(group) }
-    /// These, and no others. In them nothing goes by, and the time goes on.
-    func hide(_ groups: Set<UUID>) { hidden = groups }
 
     private func state(_ circle: Circle) -> LiveGroup {
         LiveGroup(id: circle.id, project: circle.project, name: circle.name, members: circle.seats.map(\.live), isPaused: circle.row >= limits.row)
@@ -401,7 +395,7 @@ extension WireDesk {
         }
         let seats = circles[index].receivers(for: who).filter { seat == nil || $0.id == seat }
         guard !seats.isEmpty else { throw AgentFailure(seat == nil ? .nobodyInGroup : .notConnected) }
-        guard !hidden.contains(group) else { throw AgentFailure(.noWindow) }
+        guard isSeen(group) else { throw AgentFailure(.noWindow) }
         guard let conversation, !conversation.isEmpty else { throw AgentFailure(.askerUnknown) }
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
