@@ -17,7 +17,8 @@ extension Server {
     ///
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`, and puts `nexo` in the terminals. The
     /// conversations are the ones in `home`, and of the Codex opened with `nexo codex`. The file `known` in the folder of the service
-    /// has the number of the last process that the service found a conversation for, and the terminal already keeps.
+    /// has the number of the last process that the service found a conversation for, and the terminal already keeps. `codex-known` has
+    /// the last one of Codex, and whether something was said in it.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {
@@ -41,7 +42,11 @@ extension Server {
         var finder = value(of: "--agents").map { ConversationFinder(home: URL(filePath: $0, directoryHint: .isDirectory)) }
         if finder != nil {
             guard let address = ServiceAddress.given(), (try? address.prepareFolder()) != nil else { return EX_UNAVAILABLE }
-            finder?.codex = CodexServers(folder: address.codexFolder)
+            var codex = CodexServers(folder: address.codexFolder)
+            codex.isKept = { id, hasStarted in
+                try? Data("\(id) \(hasStarted)\n".utf8).write(to: address.folder.appending(path: "codex-known"), options: .atomic)
+            }
+            finder?.codex = codex
             shell = shell.finding(commandsIn: programBeside("nexo-cli").flatMap { CommandLink.place(in: address, to: $0) })
         }
         let core = ServiceCore(

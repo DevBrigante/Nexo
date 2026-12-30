@@ -201,7 +201,8 @@ private let start = String(first.prefix(29))
 
 @Suite(.timeLimit(.minutes(1))) final class CodexServersTests {
     private let folder = TestFolder.new("codex")
-    private let live: ScriptedServer, disk: ScriptedServer
+    /// The one of the terminal, the one that reads after it left, and the one that is only tried.
+    private let live: ScriptedServer, disk: ScriptedServer, trial = ScriptedServer(home: "")
     private let home: String, program: String
     private var readers: [ProcessRun] { started.runs }
     private let started = Started()
@@ -233,7 +234,8 @@ private let start = String(first.prefix(29))
         var servers = CodexServers(folder: folder)
         servers.connect = { [live] _ in live.connect() }
         servers.peer = { _ in peer }
-        servers.startReader = { [disk, started] _, descriptor in
+        servers.startReader = { [disk, trial, started] home, kind, descriptor in
+            if kind == .trial { trial.home = home.folder.path }
             let command = ["sleep", "100"]
             var arguments = command.map { strdup($0) } + [nil], pid: pid_t = 0
             defer { arguments.forEach { free($0) } }
@@ -242,7 +244,7 @@ private let start = String(first.prefix(29))
             }
             started.add(run)
             let own = dup(descriptor)
-            Thread.detachNewThread { disk.serve(own, asLines: true) }
+            Thread.detachNewThread { (kind == .trial ? trial : disk).serve(own, asLines: true) }
             return run
         }
         return servers
@@ -250,68 +252,121 @@ private let start = String(first.prefix(29))
 
     private func link(isOpen: Bool = true) throws -> CodexLink {
         let gone = ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)
-        var link = CodexLink(name: "0123456789abcdef", terminal: TerminalID(), interface: isOpen ? me : gone)
+        var link = CodexLink(name: Self.name, terminal: TerminalID(), interface: isOpen ? me : gone)
         link.server = isOpen ? me : gone
-        link.home = try #require(CodexHome(program: program, folder: home))
+        link.hasTitle = true
+        link.program = try #require(CodexHome.Place.program(program))
+        link.home = try #require(CodexHome(program: link.program!, folder: home))
         return link
     }
 
     private func find(_ prefix: String = start, within limit: Duration = .seconds(10), in link: CodexLink? = nil) throws -> AgentTrail.Reading {
-        servers().find(prefix, in: try link ?? self.link(), until: .init(awakeFor: limit))
+        servers().find(prefix, in: try link ?? self.link(), until: .init(awakeFor: limit)).reading
     }
 
     // MARK: Whether it works
 
-    private func check(_ server: ProcessRun? = nil, within limit: Duration = .seconds(10), peer: pid_t = getpid()) -> CodexServers.Check {
-        servers(peer: peer).check("0123456789abcdef", server: server ?? me, until: .init(awakeFor: limit), stop: .init())
+    private static let name = "0123456789abcdef"
+    /// The program of this process, which stands for the server.
+    private var own: CodexHome.Place? { ProcessRecord.program(of: getpid()).flatMap(CodexHome.Place.program) }
+    private var trials: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { $0.hasPrefix("trial-") } ?? []
     }
 
-    private var isWorking: Bool { if case .works(let found) = check() { found.folder.path == home } else { false } }
+    private func check(_ server: ProcessRun? = nil, within limit: Duration = .seconds(10), peer: pid_t = getpid()) -> CodexServers.Check {
+        servers(peer: peer).check(Self.name, server: server ?? me, until: .init(awakeFor: limit), stop: .init())
+    }
 
-    @Test func `a server that answers what is asked works, and its folder may be behind a link`() throws {
+    private var isWorking: Bool { own.map { check() == .works($0) } ?? false }
+
+    /// Codex takes the first one that says hello as the origin of what the person asks.
+    @Test func `nothing is said to the server before the screen, and another one of the same program is tried`() async throws {
         #expect(isWorking)
-        // Nothing of this connection is told as if it were the Codex of the person.
-        let hello = try #require(live.messages.first), params = try #require(hello["params"] as? [String: Any])
-        #expect((params["clientInfo"] as? [String: Any])?["name"] as? String == CodexConnection.discreetName)
-        #expect(Set(live.methods) == ["initialize", "initialized", "thread/loaded/list", "thread/read", "thread/turns/list"])
+        #expect(live.count == 1 && live.messages.isEmpty)
+        let hello = try #require(trial.messages.first), params = try #require(hello["params"] as? [String: Any])
+        #expect((params["clientInfo"] as? [String: Any])?["name"] as? String == "nexo")
+        #expect(Set(trial.methods) == ["initialize", "initialized", "thread/loaded/list", "thread/read", "thread/turns/list"])
+        // In a folder of its own, which goes away with it.
+        #expect(trial.home != home && trial.home.contains("/trial-"))
+        #expect(await areGone(readers) && readers.count == 1)
+        for _ in 0..<1000 where !trials.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trials.isEmpty)
+    }
 
-        let link = folder.appending(path: "link").path
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: home)
-        let behind = ScriptedServer(home: link)
-        var servers = servers()
-        servers.connect = { _ in behind.connect() }
-        guard case .works(let found) = servers.check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: .init())
-        else { Issue.record("refused"); return }
-        #expect(found.folder.path == home)
+    @Test func `a program is only tried once, unless there was no answer`() {
+        let servers = servers()
+        func check(within limit: Duration = .seconds(10)) -> CodexServers.Check {
+            servers.check(Self.name, server: me, until: .init(awakeFor: limit), stop: .init())
+        }
+        trial.manner = .mute
+        #expect(check(within: .milliseconds(300)) == .late)
+        trial.manner = .leaving
+        #expect(check() == .unchecked)
+        trial.manner = .good
+        #expect(own.map { check() == .works($0) } == true && readers.count == 3)
+        trial.version = "0.1.0"
+        #expect(own.map { check() == .works($0) } == true && readers.count == 3)
+    }
+
+    /// Only what was never told apart is thrown away.
+    @Test func `what a trial of an earlier service left is cleaned`() throws {
+        try FileManager.default.createDirectory(at: folder.appending(path: "trial-1/tmp"), withIntermediateDirectories: true)
+        servers().cleanAbandoned()
+        #expect(trials.isEmpty && FileManager.default.fileExists(atPath: home))
+    }
+
+    @Test func `without the title of the screen after it was linked, the server hears nothing`() throws {
+        var link = try link()
+        link.hasTitle = false
+        #expect(try find(in: link) == .nothing)
+        // What was said is on the disk.
+        #expect(try pages(of: link) == ["dois", "um"])
+        #expect(live.count == 0 && readers.count == 1)
+    }
+
+    @Test func `the folder is the one that the server says, may be behind a link, and stays the same`() throws {
+        let path = folder.appending(path: "link").path
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: home)
+        live.home = path
+        var link = try link()
+        let known = link.home
+        link.home = nil
+        let found = servers().find(start, in: link, until: .init(awakeFor: .seconds(10)))
+        #expect(found.home == known && known != nil && found.reading == .found(id: first, folder: "/a", hasStarted: true))
+        let elsewhere = folder.appending(path: "elsewhere").path
+        try FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: false)
+        live.home = elsewhere
+        link.home = known
+        #expect(try find(in: link) == .doubtful)
     }
 
     @Test(arguments: ["0.179.9", "1.0.0", "0.x.1", "", "0.180"]) func `another version is not checked`(version: String) {
-        live.version = version
+        trial.version = version
         #expect(check() == .unchecked)
     }
 
     @Test(arguments: ["0.180.0", "0.181.2", "0.200.0-alpha.1"]) func `a version from the first one on is tried`(version: String) {
-        live.version = version
+        trial.version = version
         #expect(isWorking)
     }
 
     @Test(arguments: ["thread/loaded/list", "thread/read", "thread/turns/list"])
     func `a server without one of the methods is not checked`(method: String) {
-        live.unknownMethods = [method]
+        trial.unknownMethods = [method]
         #expect(check() == .unchecked)
     }
 
     @Test func `a server that does not answer, or is not the one, does not work`() throws {
         for (manner, result) in [(ScriptedServer.Manner.mute, CodexServers.Check.late), (.slow, .late), (.leaving, .unchecked), (.notTalking, .unchecked)] {
-            live.manner = manner
+            trial.manner = manner
             #expect(check(within: .milliseconds(300)) == result)
         }
-        live.manner = .good
+        trial.manner = .good
         // The other side is not what the keeper started.
         #expect(check(peer: 1) == .lost && check(ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)) == .lost)
         let stop = GitCommand.Stop()
         stop.ask()
-        #expect(servers().check("0123456789abcdef", server: me, until: .init(awakeFor: .seconds(10)), stop: stop) == .late)
+        #expect(servers().check(Self.name, server: me, until: .init(awakeFor: .seconds(10)), stop: stop) == .late)
         #expect(servers().check("../../../../etc", server: me, until: .init(awakeFor: .seconds(10)), stop: .init()) == .lost)
     }
 
@@ -358,7 +413,7 @@ private let start = String(first.prefix(29))
         var gone = try link()
         gone.server = ProcessRun(pid: getpid(), seconds: 1, microseconds: 0)
         #expect(try find(in: gone) == .nothing)
-        #expect(servers(peer: 1).find(start, in: try link(), until: .init(awakeFor: .seconds(5))) == .doubtful)
+        #expect(servers(peer: 1).find(start, in: try link(), until: .init(awakeFor: .seconds(5))).reading == .doubtful)
     }
 
     // MARK: What was said
@@ -478,5 +533,89 @@ private let start = String(first.prefix(29))
                       "● " + start + "...", start + "…", "0198a4c2x1111-7000-8000-01234..."] {
             #expect(CodexLink.start(inTitle: title) == nil, "\(title)")
         }
+    }
+}
+
+/// The service with a terminal where `nexo codex` opened a Codex. The processes are real, and what they say is not.
+@Suite(.timeLimit(.minutes(1))) final class LinkedCodexInServiceTests {
+    private let folder = TestFolder.new("codex")
+    private let live: ScriptedServer
+    private let factory = Factory()
+    private let core: ServiceCore
+    private let terminal = TerminalID()
+    private let me = ProcessRecord.read(getpid())!.run
+    private var sleeping: [ProcessRun] = []
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let live = ScriptedServer(home: try #require(CodexHome.realFolder(folder.path))), factory = factory
+        self.live = live
+        live.conversations = [first: .init(), other: .init()]
+        var servers = CodexServers(folder: folder)
+        servers.connect = { _ in live.connect() }
+        core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), power: FakePower(),
+            opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
+            inspectFolder: { await inspector(nil).inspect($0, $1) }, codex: servers
+        )
+    }
+
+    deinit {
+        for run in sleeping {
+            kill(run.pid, SIGKILL)
+            waitpid(run.pid, nil, 0)
+        }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func sleeper() throws -> ProcessRun {
+        let command = ["sleep", "100"]
+        var arguments = command.map { strdup($0) } + [nil], pid: pid_t = 0
+        defer { arguments.forEach { free($0) } }
+        let result = nexo_spawn_detached("/bin/sleep", &arguments, nil, nil, 0, &pid)
+        try #require(result == 0)
+        let run = try #require(ProcessRecord.read(pid)?.run)
+        sleeping.append(run)
+        return run
+    }
+
+    /// This process is the Codex of the terminal, in front.
+    private func open(keeper: ProcessRun, server: ProcessRun) async throws -> (name: String, NexoClient) {
+        let (client, _) = try window(core)
+        _ = try await client.request(.list, as: Session.self)
+        _ = try await NexoServiceTests.open(client, terminal)
+        let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
+        factory.created[0].group = getpgid(getpid())
+        let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: me)))
+        try #require(await link(name, keeper: keeper, server: server))
+        return (name, client)
+    }
+
+    private func link(_ name: String, keeper: ProcessRun, server: ProcessRun) async -> Bool {
+        guard let program = CodexHome.Place.program("/bin/sleep") ?? CodexHome.realFolder("/bin/sleep").flatMap(CodexHome.Place.program)
+        else { return false }
+        return await core.linkCodex(name, keeper: keeper, server: server, program: program)
+    }
+
+    /// A title of before does not say that the screen connected to the server that is there now.
+    @Test func `after each server is linked, only a title of the screen lets Nexo talk to it`() async throws {
+        let keeper = try sleeper(), (name, client) = try await open(keeper: keeper, server: sleeper())
+        defer { withExtendedLifetime(client) {} }
+        func hasScreen() async -> Bool { await core.codex(named: name)?.hasScreen == true }
+        #expect(await !hasScreen())
+        factory.created[0].emit("\u{1B}]0;\(start)...\u{07}")
+        #expect(await waitUntil { await hasScreen() })
+        // The same server, said again.
+        let server = try #require(await core.codex(named: name)?.server)
+        #expect(await link(name, keeper: keeper, server: server))
+        #expect(await hasScreen())
+
+        kill(server.pid, SIGKILL)
+        #expect(await waitUntil { await !hasScreen() })
+        #expect(try await link(name, keeper: keeper, server: sleeper()))
+        #expect(await !hasScreen() && live.count == 0)
+        // The same conversation, written again by the new connection.
+        factory.created[0].emit("\u{1B}]0;\(start)...\u{07}")
+        #expect(await waitUntil { await hasScreen() })
     }
 }

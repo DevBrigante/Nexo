@@ -58,14 +58,11 @@ final class CodexConnection {
 
     // MARK: What is asked
 
-    /// Codex takes the name of whoever connects as the origin of what the person asks from then on, and tells OpenAI. This is the
-    /// one it has for a connection that only looks after the server: with it, nothing of the person's Codex changes.
-    static let discreetName = "codex_app_server_daemon"
-
-    /// The first thing that is said. Nothing else is answered before it.
-    func hello(as name: String = discreetName) throws(Failure) -> Server {
+    /// The first thing that is said. Nothing else is answered before it. To the server of the person, only after the screen said its
+    /// own: see `CodexLink.hasScreen`.
+    func hello() throws(Failure) -> Server {
         let answer = try call("initialize", [
-            "clientInfo": ["name": name, "title": "Nexo", "version": "1"], "capabilities": ["experimentalApi": true],
+            "clientInfo": ["name": "nexo", "title": "Nexo", "version": "1"], "capabilities": ["experimentalApi": true],
         ])
         guard let home = answer["codexHome"] as? String, let agent = answer["userAgent"] as? String else { throw .invalid }
         try send(["method": "initialized"])

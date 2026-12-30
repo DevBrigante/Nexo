@@ -32,7 +32,7 @@ public actor ServiceCore {
     private var codexes: [String: CodexLink] = [:]
     /// The servers that nobody looks after anymore and are being ended.
     private var endingCodexes: Set<String> = []
-    private let codexReadings = FreshReadings<String, AgentTrail.Reading>(
+    private let codexReadings = FreshReadings<String, CodexServers.Found>(
         queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
     )
     private let localFiles = LocalFileRequests()
@@ -1340,6 +1340,7 @@ public actor ServiceCore {
         let isFollowed = codex != nil && seen.agent == .codex
         let reading = isFollowed ? await findCodexConversation(of: seen, in: terminal) : await findConversation(seen)
         terminal.trail.know(reading, of: seen.run)
+        if isFollowed, case .found(let id, _, let hasStarted) = reading { codex?.isKept(id, hasStarted) }
     }
 
     /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
@@ -1516,12 +1517,14 @@ public actor ServiceCore {
     func codex(named name: String) -> CodexLink? { codexes[name] }
 
     /// The server of this one answers. It may be another one, in the place of one that crashed.
-    func linkCodex(_ name: String, keeper: ProcessRun, server: ProcessRun, home: CodexHome) -> Bool {
+    func linkCodex(_ name: String, keeper: ProcessRun, server: ProcessRun, program: CodexHome.Place) -> Bool {
         guard phase != .ending, let link = codexes[name], terminals[link.terminal] != nil, link.interface.isAlive, server.isAlive,
-              link.keeper == nil || link.keeper == keeper, link.home == nil || link.home == home else { return false }
+              link.keeper == nil || link.keeper == keeper, link.program == nil || link.program == program else { return false }
+        // The screen still has to connect to this one.
+        if link.server != server { codexes[name]?.hasTitle = false }
         codexes[name]?.keeper = keeper
         codexes[name]?.server = server
-        codexes[name]?.home = home
+        codexes[name]?.program = program
         return true
     }
 
@@ -1538,7 +1541,9 @@ public actor ServiceCore {
         let id = terminal.state.id
         guard let link = codexes.values.first(where: {
             $0.terminal == id && $0.server != nil && $0.interface.isAlive && getpgid($0.interface.pid) == group
-        }), link.titleStart != start else { return }
+        }) else { return }
+        codexes[link.name]?.hasTitle = true
+        guard link.titleStart != start else { return }
         codexes[link.name]?.titleStart = start
         // If Codex leaves before anyone looks, the one from before is not what it was in.
         for run in [link.interface, terminal.agentInFront?.run].compactMap(\.self) {
@@ -1552,9 +1557,15 @@ public actor ServiceCore {
             if let known = link.current, known.hasStarted, known.id.hasPrefix(start) {
                 return .found(id: known.id, folder: known.folder, hasStarted: true)
             }
-            let reading = await codexReadings.read(link.name, within: .milliseconds(1500)) {
+            guard link.hasScreen else {
+                // Its server crashed. The screen goes on in the same conversation, where something may have been said since.
+                guard let known = link.current, known.id.hasPrefix(start) else { return .nothing }
+                return .found(id: known.id, folder: known.folder, hasStarted: true)
+            }
+            let found = await codexReadings.read(link.name, within: .milliseconds(1500)) {
                 codex.find(start, in: link, until: .init(awakeFor: .milliseconds(1500)))
-            } ?? .nothing
+            } ?? .init(reading: .nothing)
+            let reading = found.reading
             guard let now = codexes[link.name], now.interface.isInFront else { return .nothing }
             // The person went to another one meanwhile.
             guard now.titleStart == start else { continue }
@@ -1562,6 +1573,7 @@ public actor ServiceCore {
                 guard id.hasPrefix(start) else { return .nothing }
                 codexes[link.name]?.current = .init(id: id, folder: folder, hasStarted: hasStarted)
                 codexes[link.name]?.conversations.insert(id)
+                codexes[link.name]?.home = found.home
             }
             return reading
         }

@@ -59,7 +59,7 @@ final class CodexInTerminalTests {
     // MARK: What the test does
 
     private func set(_ settings: [String: Any]) throws {
-        try JSONSerialization.data(withJSONObject: settings).write(to: URL(filePath: codexHome + "/fake.json"), options: .atomic)
+        try JSONSerialization.data(withJSONObject: settings).write(to: URL(filePath: bin + "/fake.json"), options: .atomic)
     }
 
     private var lines: [[String]] {
@@ -69,6 +69,11 @@ final class CodexInTerminalTests {
 
     /// The processes with this part.
     private func log(_ part: String) -> [pid_t] { lines.filter { $0.first == part }.compactMap { $0.count > 1 ? pid_t($0[1]) : nil } }
+
+    /// Who said hello to this server, in order.
+    private func hellos(to server: pid_t) -> [String] {
+        lines.filter { $0.first == "hello" && $0.last == String(server) }.map { $0[1] }
+    }
 
     @discardableResult private func open(_ terminal: TerminalID = TerminalID(), hasCodex: Bool = true) async throws -> TerminalID {
         _ = try await window.client.request(.list, as: Session.self)
@@ -112,9 +117,8 @@ final class CodexInTerminalTests {
     private func talk(_ text: String, in id: String, of terminal: TerminalID) async throws {
         try await codex("new \(id)", in: terminal)
         try await codex("say \(text)", in: terminal)
-        try #require(await waitUntil { lines.contains(["turns", id, "short 1"]) })
-        // From the answer to the list of the service.
-        try await Task.sleep(for: .milliseconds(500))
+        let known = service.base.appending(path: "service/codex-known")
+        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(id) true\n" })
     }
 
     private func leaveCodex(_ terminal: TerminalID) async throws {
@@ -176,7 +180,8 @@ final class CodexInTerminalTests {
     private func hasNothingLeft(_ keepers: [pid_t]) async -> Bool {
         await waitUntil(.seconds(30)) {
             let runs = log("server") + log("command") + log("reader") + keepers
-            return !runs.contains { ProcessRecord.read($0) != nil } && CodexSocket.all(in: address.codexFolder).isEmpty
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: address.codexFolder.path)) ?? []
+            return !runs.contains { ProcessRecord.read($0) != nil } && files.isEmpty
         }
     }
 
@@ -303,6 +308,9 @@ final class CodexInTerminalTests {
         window.sendInput(terminal, "ask\n")
         let question = try await question(in: terminal)
         #expect(question.from == [.claudeCode] && question.to == .codex)
+        // Without the title there is no proof that the screen is there, and its server hears nothing.
+        let server = try #require(log("server").first)
+        #expect(hellos(to: server) == ["codex-tui"])
         let isEarly = await window.text(terminal).contains(said)
         #expect(!isEarly)
         #expect(try await window.client.answer(question, allow: true))
@@ -352,8 +360,11 @@ final class CodexInTerminalTests {
         let counts = await [count(said, in: terminal), count(saidLater, in: terminal)]
         #expect(counts == [2, 0])
         #expect(log("reader").isEmpty)
-        // The connection of Nexo does not say that it is another Codex.
-        #expect(Set(lines.filter { $0.first == "hello" }.map { $0[1] }) == ["codex-tui", CodexConnection.discreetName])
+        // Codex takes the first one as the origin of what the person asks, and Nexo says who it is.
+        for server in log("server") {
+            let said = hellos(to: server)
+            #expect(said.first == "codex-tui" && Set(said) == ["codex-tui", "nexo"], "\(said)")
+        }
         for one in [terminal, neighbor] { _ = try await window.client.request(.close(one, evenIfRunning: true), as: CloseResult.self) }
         #expect(await hasNothingLeft([]))
     }
@@ -362,8 +373,9 @@ final class CodexInTerminalTests {
         let terminal = try await open()
         try await startCodex(in: terminal)
         try await talk(said, in: first, of: terminal)
+        let looks = log("loaded").count
         try await codex("title \(second)", in: terminal)
-        try await Task.sleep(for: .seconds(2))
+        try #require(await waitUntil { log("loaded").count > looks })
         try await leaveCodex(terminal)
         try await askAsClaude(in: terminal)
         #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)] })
@@ -412,12 +424,24 @@ final class CodexInTerminalTests {
         let server = try #require(log("server").first), keeper = parent(of: server)
         kill(server, SIGKILL)
         try #require(await waitUntil { log("server").count == 2 })
-        // The service still has to hear of the new one.
-        try await Task.sleep(for: .seconds(2))
-        window.sendInput(terminal, "ask\n")
+        // The service still has to hear of the new one, and refuses until then.
+        var asked = 0
+        try #require(await waitUntil {
+            if await window.inbox.events.contains(where: { if case .handoffAsked = $0 { true } else { false } }) { return true }
+            if await count("=DONE= ask", in: terminal) == asked {
+                window.sendInput(terminal, "ask\n")
+                asked += 1
+            }
+            return false
+        })
         let question = try await question(in: terminal)
         #expect(try await window.client.answer(question, allow: true))
         #expect(await window.saw(terminal, said))
+        // Also in the new one the screen came first.
+        let other = try #require(log("server").last)
+        #expect(hellos(to: other) == ["codex-tui"])
+        try await talk(saidLater, in: second, of: terminal)
+        #expect(hellos(to: other).first == "codex-tui" && hellos(to: other).contains("nexo"))
         try await leaveCodex(terminal)
         #expect(await hasNothingLeft([keeper]))
     }

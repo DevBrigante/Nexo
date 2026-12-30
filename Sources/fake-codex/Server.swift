@@ -110,15 +110,17 @@ final class Server: @unchecked Sendable {
         switch method {
         case "initialize":
             let name = (params["clientInfo"] as? [String: Any])?["name"] as? String ?? ""
-            Home.log("hello \(name)")
+            Home.log("hello \(name) \(getpid())")
             let version = Home.settings["version"] as? String ?? "0.180.0"
             return .success(["userAgent": "\(name)/\(version) (Mac OS 26.0.0; arm64) fake", "codexHome": Home.path, "platformOs": "macos"])
-        case "thread/loaded/list": return .success(["data": lock.withLock { loaded }, "nextCursor": NSNull()])
+        case "thread/loaded/list":
+            Home.log("loaded \(getpid())")
+            return .success(["data": lock.withLock { loaded }, "nextCursor": NSNull()])
         case "thread/read":
-            guard let one = Home.read("sessions/\(id).json") else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
             return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
         case "thread/turns/list":
-            guard let one = Home.read("sessions/\(id).json") else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
             let said = one["said"] as? [String] ?? [], isWhole = params["itemsView"] as? String == "full"
             Home.log("turns \(id) \(isWhole ? "full" : "short") \(said.count)")
             let turns: [[String: Any]] = said.enumerated().reversed().map { index, text in
@@ -132,11 +134,11 @@ final class Server: @unchecked Sendable {
             return .success(["data": turns, "nextCursor": NSNull()])
         // The rest is between the two parts of the fake one.
         case "fake/open":
-            if Home.read("sessions/\(id).json") == nil { Home.write(["cwd": params["cwd"] ?? "", "said": []], "sessions/\(id).json") }
+            if Home.session(id) == nil { Home.write(["cwd": params["cwd"] ?? "", "said": []], "sessions/\(id).json") }
             lock.withLock { if !loaded.contains(id) { loaded.append(id) } }
             return .success([:])
         case "fake/say":
-            guard var one = Home.read("sessions/\(id).json") else { return .failure(Failure(text: "thread not found")) }
+            guard var one = Home.session(id) else { return .failure(Failure(text: "thread not found")) }
             one["said"] = (one["said"] as? [String] ?? []) + [params["text"] as? String ?? ""]
             Home.write(one, "sessions/\(id).json")
             return .success([:])

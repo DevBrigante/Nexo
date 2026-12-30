@@ -36,8 +36,8 @@ struct CodexDoor: Sendable {
                     throw AgentFailure(.unrecognized)
                 }
                 switch await check(codex, link.name, record.run) {
-                case .works(let home):
-                    guard await core.linkCodex(name, keeper: keeper, server: record.run, home: home) else {
+                case .works(let program):
+                    guard await core.linkCodex(name, keeper: keeper, server: record.run, program: program) else {
                         throw AgentFailure(.unavailable)
                     }
                     return .done

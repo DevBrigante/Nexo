@@ -1,11 +1,14 @@
 import Foundation
+import MachO
 
 // Stands for Codex in the tests, with its server, and never goes into the app. It says the same things in the same socket, as
 // Codex 0.180 does, and keeps everything in `CODEX_HOME`, which the test makes:
 //
-// - `fake.json`: `version`, and `lacks`, a method that the server does not know. With `mute` it never answers.
 // - `sessions/<id>.json`: the folder of a conversation, and what was said in it.
 // - `tmp/log`: a line for everything that the test needs to know of. It is where even the server that only reads can write.
+//
+// How it behaves is of the program, whatever its folder, in the `fake.json` beside it: `version`, and `lacks`, a method that the
+// server does not know. With `mute` it never answers.
 //
 // The interface does what it reads, one line at a time: see `Interface`.
 
@@ -34,10 +37,17 @@ enum Home {
         return String(cString: real)
     }()
 
-    static var settings: [String: Any] { read("fake.json") ?? [:] }
+    static var settings: [String: Any] {
+        var program = [CChar](repeating: 0, count: Int(PATH_MAX)), size = UInt32(PATH_MAX)
+        guard _NSGetExecutablePath(&program, &size) == 0, let real = realpath(program, nil) else { return [:] }
+        defer { free(real) }
+        return read(URL(filePath: String(cString: real)).deletingLastPathComponent().appending(path: "fake.json").path) ?? [:]
+    }
 
-    static func read(_ name: String) -> [String: Any]? {
-        FileManager.default.contents(atPath: "\(path)/\(name)").flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    static func session(_ id: String) -> [String: Any]? { read("\(path)/sessions/\(id).json") }
+
+    private static func read(_ file: String) -> [String: Any]? {
+        FileManager.default.contents(atPath: file).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
     }
 
     static func write(_ object: [String: Any], _ name: String) {

@@ -14,10 +14,17 @@ struct CodexLink: Equatable, Sendable {
     var keeper: ProcessRun?
     /// Only of one that answered.
     var server: ProcessRun?
-    /// How to read its conversations after it leaves.
+    /// What the server runs.
+    var program: CodexHome.Place?
+    /// The screen wrote its title after this server was linked, and so it had already connected to it.
+    var hasTitle = false
+    /// How to read its conversations after it leaves. The server says it once the screen is there.
     var home: CodexHome?
     /// Its server does not answer what Nexo asks, and it opened without it.
     var isUnchecked = false
+    /// Whether Nexo may say something to the server. Codex takes the first one that does as the origin of all that the person asks,
+    /// and tells OpenAI: that has to be the screen, also with a server that takes the place of another.
+    var hasScreen: Bool { hasTitle && server?.isAlive == true }
     /// The start of the conversation on the screen, as the title says.
     var titleStart: String?
     /// The one that was confirmed to be it.
@@ -45,7 +52,7 @@ struct CodexLink: Equatable, Sendable {
 
 /// The program and the folder of a Codex, as they were when it answered. Anything else in their place is not read.
 struct CodexHome: Equatable, Sendable {
-    struct Place: Equatable, Sendable {
+    struct Place: Hashable, Sendable {
         let path: String
         private let device: dev_t
         private let number: ino_t
@@ -63,15 +70,18 @@ struct CodexHome: Equatable, Sendable {
             device = info.st_dev
             number = info.st_ino
             size = kind == S_IFREG ? info.st_size : 0
-            changed = kind == S_IFREG ? Int(info.st_mtimespec.tv_sec) : 0
+            changed = kind == S_IFREG ? Int(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int(info.st_mtimespec.tv_nsec) : 0
         }
+
+        static func program(_ path: String) -> Place? { Place(path, S_IFREG) }
+        var isStill: Bool { Place(path, S_IFREG) == self }
     }
 
     let program: Place
     let folder: Place
 
-    init?(program: String, folder: String) {
-        guard let program = Place(program, S_IFREG), let folder = Place(folder, S_IFDIR) else { return nil }
+    init?(program: Place, folder: String) {
+        guard let folder = Place(folder, S_IFDIR) else { return nil }
         self.program = program
         self.folder = folder
     }
@@ -84,7 +94,7 @@ struct CodexHome: Equatable, Sendable {
     }
 
     /// Whether both are still the same ones.
-    var isStill: Bool { CodexHome(program: program.path, folder: folder.path) == self }
+    var isStill: Bool { program.isStill && Place(folder.path, S_IFDIR) == folder }
 }
 
 /// Talks to the servers of Codex: the one of each terminal while it is there and, after that, one that only reads and leaves.
@@ -104,8 +114,27 @@ struct CodexServers: Sendable {
         socket.find().flatMap { try? ServiceAddress.connect(toPath: $0) }
     }
     var peer: @Sendable (Int32) -> pid_t? = { ProcessToken(peerOf: $0)?.pid }
-    /// Starts the one that only reads. The descriptor becomes its input and output.
-    var startReader: @Sendable (CodexHome, Int32) -> ProcessRun? = Self.startReader
+    /// Starts one that nobody else talks to. The descriptor becomes its input and output.
+    var startReader: @Sendable (CodexHome, Reader, Int32) -> ProcessRun? = Self.startReader
+    private let checked = Checked()
+    /// For the tests, which have to know when the terminal keeps this conversation, and whether something was said in it.
+    var isKept: @Sendable (_ id: String, _ hasStarted: Bool) -> Void = { _, _ in }
+
+    enum Reader: Equatable, Sendable {
+        /// Reads the folder of the person.
+        case conversations
+        /// Only says what it knows how to do, in an empty folder that is ours.
+        case trial
+    }
+
+    /// The programs that were tried, and whether they have what Nexo asks for. It only depends on the program.
+    private final class Checked: Sendable {
+        private let known = Mutex<[CodexHome.Place: Bool]>([:])
+        subscript(program: CodexHome.Place) -> Bool? {
+            get { known.withLock { $0[program] } }
+            set { known.withLock { $0[program] = newValue } }
+        }
+    }
 
     init(folder: URL) { self.folder = folder }
 
@@ -122,12 +151,16 @@ struct CodexServers: Sendable {
         for socket in CodexSocket.all(in: folder) {
             if let descriptor = connect(socket) { close(descriptor) } else { socket.clean() }
         }
+        let path = folder.path(percentEncoded: false), files = FileManager.default
+        for name in (try? files.contentsOfDirectory(atPath: path)) ?? [] where name.hasPrefix(Self.trialPrefix) {
+            try? files.removeItem(atPath: "\(path)/\(name)")
+        }
     }
 
     // MARK: The one of a terminal
 
     enum Check: Equatable, Sendable {
-        case works(CodexHome)
+        case works(CodexHome.Place)
         case unchecked
         /// It did not answer in time, which says nothing of what it is.
         case late
@@ -135,7 +168,8 @@ struct CodexServers: Sendable {
         case lost
     }
 
-    /// Waits for the server to open and finds out whether it answers what Nexo asks of it.
+    /// Waits for the server to open, and finds out whether its program answers what Nexo asks for. Nothing is said to this server:
+    /// the screen has to be the first.
     func check(_ name: String, server: ProcessRun, until deadline: Deadline, stop: Stop) -> Check {
         guard let socket = CodexSocket(folder: folder, name: name) else { return .lost }
         while deadline.remaining() > 0, !stop.isAsked, server.isAlive {
@@ -144,14 +178,11 @@ struct CodexServers: Sendable {
                 continue
             }
             do throws(CodexConnection.Failure) {
+                // Only the way in, which it has to open itself.
                 let connection = try CodexConnection(descriptor, .webSocket, until: deadline, stop: stop)
-                let found = try connection.hello()
-                guard let pid = peer(descriptor), ProcessRecord.descends(pid, from: server), let program = ProcessRecord.program(of: pid)
-                else { return .lost }
-                guard found.isChecked, try connection.hasWhatIsNeeded(), let folder = CodexHome.realFolder(found.home),
-                      let home = CodexHome(program: program, folder: folder)
-                else { return .unchecked }
-                return .works(home)
+                guard let pid = peer(connection.descriptor), ProcessRecord.descends(pid, from: server),
+                      let program = ProcessRecord.program(of: pid).flatMap(CodexHome.Place.program) else { return .lost }
+                return try hasWhatIsNeeded(program, until: deadline, stop: stop) ? .works(program) : .unchecked
             } catch {
                 return error == .late ? .late : .unchecked
             }
@@ -159,33 +190,67 @@ struct CodexServers: Sendable {
         return server.isAlive ? .late : .lost
     }
 
-    /// The server of this link, and no other that took its place.
-    private func open(_ link: CodexLink, until deadline: Deadline, stop: Stop) throws(CodexConnection.Failure) -> CodexConnection {
-        guard let server = link.server, server.isAlive, let socket = CodexSocket(folder: folder, name: link.name),
-              let descriptor = connect(socket) else { throw .lost }
-        let connection = try CodexConnection(descriptor, .webSocket, until: deadline, stop: stop)
-        let found = try connection.hello()
-        guard let pid = peer(descriptor), ProcessRecord.descends(pid, from: server), let home = link.home,
-              CodexHome.realFolder(found.home) == home.folder.path else {
-            throw .invalid
+    private static let trialPrefix = "trial-"
+
+    /// Asks another one of the same program, which has nothing of the person and leaves right after.
+    private func hasWhatIsNeeded(
+        _ program: CodexHome.Place, until deadline: Deadline, stop: Stop
+    ) throws(CodexConnection.Failure) -> Bool {
+        if let known = checked[program] { return known }
+        let trial = folder.appending(path: Self.trialPrefix + UUID().uuidString).path(percentEncoded: false)
+        guard mkdir(trial, 0o700) == 0, mkdir(trial + "/tmp", 0o700) == 0, let path = CodexHome.realFolder(trial),
+              let home = CodexHome(program: program, folder: path) else {
+            try? FileManager.default.removeItem(atPath: trial)
+            throw .lost
         }
-        return connection
+        // It may still write there until it is gone.
+        let clean: @Sendable () -> Void = { try? FileManager.default.removeItem(atPath: trial) }
+        let (connection, version, reader) = try start(.trial, home, until: deadline, stop: stop, clean)
+        defer { Self.end(reader, clean) }
+        let answer = version.isChecked ? try connection.hasWhatIsNeeded() : false
+        // Another one in its place was not the one that answered.
+        guard program.isStill else { throw .lost }
+        checked[program] = answer
+        return answer
     }
 
-    /// Which conversation is on the screen: the only one open in that server that starts like this. `nil` when the server does not
-    /// tell, and `.doubtful` when what it tells does not do.
-    func find(_ start: String, in link: CodexLink, until deadline: Deadline) -> AgentTrail.Reading {
+    /// The server of this link, and no other that took its place.
+    private func open(
+        _ link: CodexLink, until deadline: Deadline, stop: Stop
+    ) throws(CodexConnection.Failure) -> (CodexConnection, CodexHome) {
+        guard link.hasScreen, let server = link.server, let program = link.program,
+              let socket = CodexSocket(folder: folder, name: link.name), let descriptor = connect(socket) else { throw .lost }
+        let connection = try CodexConnection(descriptor, .webSocket, until: deadline, stop: stop)
+        let found = try connection.hello()
+        // The folder of the first time, if it is not the first.
+        guard let pid = peer(descriptor), ProcessRecord.descends(pid, from: server),
+              let home = CodexHome.realFolder(found.home).flatMap({ CodexHome(program: program, folder: $0) }),
+              link.home == nil || link.home == home else {
+            throw .invalid
+        }
+        return (connection, home)
+    }
+
+    struct Found: Equatable, Sendable {
+        let reading: AgentTrail.Reading
+        /// Only with a conversation.
+        var home: CodexHome?
+    }
+
+    /// Which conversation is on the screen: the only one open in that server that starts like this. `.nothing` when the server does
+    /// not tell, and `.doubtful` when what it tells does not do.
+    func find(_ start: String, in link: CodexLink, until deadline: Deadline) -> Found {
         do throws(CodexConnection.Failure) {
-            let connection = try open(link, until: deadline, stop: Stop())
+            let (connection, home) = try open(link, until: deadline, stop: Stop())
             let ids = try connection.loaded().filter { $0.hasPrefix(start) }
-            guard let id = ids.first else { return .nothing }
-            guard ids.count == 1, CodexLink.start(inTitle: id) == id else { return .doubtful }
+            guard let id = ids.first else { return Found(reading: .nothing) }
+            guard ids.count == 1, CodexLink.start(inTitle: id) == id else { return Found(reading: .doubtful) }
             let about = try connection.about(id)
             // It is not written anywhere, and nothing of it could be read later.
-            guard !about.isEphemeral else { return .doubtful }
-            return .found(id: id, folder: about.folder, hasStarted: try connection.hasStarted(id))
+            guard !about.isEphemeral else { return Found(reading: .doubtful) }
+            return Found(reading: .found(id: id, folder: about.folder, hasStarted: try connection.hasStarted(id)), home: home)
         } catch {
-            return error == .invalid ? .doubtful : .nothing
+            return Found(reading: error == .invalid ? .doubtful : .nothing)
         }
     }
 
@@ -240,8 +305,9 @@ struct CodexServers: Sendable {
         private func open(until deadline: Deadline, stop: Stop) throws(CodexConnection.Failure) -> CodexConnection {
             if let open = current.withLock({ $0 }) { return open.connection }
             let found: Open
-            if link.interface.isAlive {
-                found = Open(connection: try servers.open(link, until: deadline, stop: stop), reader: nil)
+            // With another server in the place of the one it was in, what is on the disk is enough.
+            if link.interface.isAlive, link.hasScreen {
+                found = Open(connection: try servers.open(link, until: deadline, stop: stop).0, reader: nil)
             } else {
                 let (connection, reader) = try servers.openReader(link, until: deadline, stop: stop)
                 found = Open(connection: connection, reader: reader)
@@ -264,8 +330,11 @@ struct CodexServers: Sendable {
     private static let ending = DispatchQueue(label: "nexo.codex-ending", attributes: .concurrent)
 
     /// A child of this service.
-    private static func end(_ reader: ProcessRun) {
-        ending.async { ProcessEnding().end(reader) { waitpid(reader.pid, nil, WNOHANG) } }
+    private static func end(_ reader: ProcessRun, _ clean: @escaping @Sendable () -> Void = {}) {
+        ending.async {
+            ProcessEnding().end(reader) { waitpid(reader.pid, nil, WNOHANG) }
+            clean()
+        }
     }
 
     /// The one of a terminal whose keeper is gone too.
@@ -280,22 +349,34 @@ struct CodexServers: Sendable {
     private func openReader(
         _ link: CodexLink, until deadline: Deadline, stop: Stop
     ) throws(CodexConnection.Failure) -> (CodexConnection, ProcessRun) {
-        guard let home = link.home, home.isStill else { throw .invalid }
+        guard let home = link.home else { throw .invalid }
+        let (connection, _, reader) = try start(.conversations, home, until: deadline, stop: stop)
+        return (connection, reader)
+    }
+
+    /// `clean` is for when it could not be talked to. Otherwise whoever asked for it ends it.
+    private func start(
+        _ kind: Reader, _ home: CodexHome, until deadline: Deadline, stop: Stop, _ clean: @escaping @Sendable () -> Void = {}
+    ) throws(CodexConnection.Failure) -> (CodexConnection, CodexConnection.Server, ProcessRun) {
         var ends: [Int32] = [0, 0]
-        guard socketpair(AF_UNIX, Int32(SOCK_STREAM), 0, &ends) == 0 else { throw .lost }
+        guard home.isStill, socketpair(AF_UNIX, Int32(SOCK_STREAM), 0, &ends) == 0 else {
+            clean()
+            throw home.isStill ? .lost : .invalid
+        }
         for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
-        let reader = startReader(home, ends[1])
+        let reader = startReader(home, kind, ends[1])
         close(ends[1])
         guard let reader else {
             close(ends[0])
+            clean()
             throw .lost
         }
         do throws(CodexConnection.Failure) {
-            let connection = try CodexConnection(ends[0], .lines, until: deadline, stop: stop)
-            guard CodexHome.realFolder(try connection.hello(as: "nexo").home) == home.folder.path, home.isStill else { throw .invalid }
-            return (connection, reader)
+            let connection = try CodexConnection(ends[0], .lines, until: deadline, stop: stop), server = try connection.hello()
+            guard CodexHome.realFolder(server.home) == home.folder.path, home.isStill else { throw .invalid }
+            return (connection, server, reader)
         } catch {
-            Self.end(reader)
+            Self.end(reader, clean)
             throw error
         }
     }
@@ -318,11 +399,15 @@ struct CodexServers: Sendable {
             (require-all (subpath (param "HOME")) (regex #"/[^/]+\\.sqlite(-wal|-shm|-journal)?$")))
         """
 
-    private static func startReader(_ home: CodexHome, _ descriptor: Int32) -> ProcessRun? {
-        let command = ["sandbox-exec", "-p", sandbox, "-D", "HOME=\(home.folder.path)", home.program.path, "app-server", "--stdio"]
+    private static func startReader(_ home: CodexHome, _ kind: Reader, _ descriptor: Int32) -> ProcessRun? {
+        // The folder of a trial is thrown away.
+        let rules = kind == .trial ? sandbox + "\n" + #"(allow file-write* (subpath (param "HOME")))"# : sandbox
+        let command = ["sandbox-exec", "-p", rules, "-D", "HOME=\(home.folder.path)", home.program.path, "app-server", "--stdio"]
         var environment = UserShell.fromAccount().environment
         environment["SSH_AUTH_SOCK"] = nil
         environment["CODEX_HOME"] = home.folder.path
+        // Codex makes it, and it can write in no other.
+        environment["TMPDIR"] = home.folder.path + "/tmp"
         var arguments = command.map { strdup($0) } + [nil], variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (arguments + variables).forEach { free($0) } }
         var pid: pid_t = 0
