@@ -177,6 +177,15 @@ extension DialogContent {
                 note: lost,
                 buttons: saveButtons
             )
+        case .notesNotSaved:
+            return DialogContent(
+                layout: .save,
+                title: "Não foi possível salvar as notas",
+                text: "O que você escreveu continua na tela.",
+                secondary: "Libere espaço e tente de novo.",
+                note: lost,
+                buttons: saveButtons
+            )
         case .silentService:
             return DialogContent(
                 title: "O serviço do Nexo não respondeu",

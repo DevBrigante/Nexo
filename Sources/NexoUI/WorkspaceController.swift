@@ -34,6 +34,10 @@ final class WorkspaceController {
     private(set) lazy var wires = WireFlow(
         canvasView: canvasView, connection: connection, questions: questions, notices: notices, environment: settings
     )
+    /// What is written in the notes, and the reminders of every project.
+    private(set) lazy var notes = NoteFlow(
+        canvasView: canvasView, questions: questions, notices: notices, environment: settings
+    )
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
     /// Until the version is known, quitting cannot assume that the service is stopped.
@@ -101,6 +105,7 @@ final class WorkspaceController {
         self.canvasView = canvasView
         shared = Shared(environment)
         file = WorkspaceFile(base: environment.base)
+        canvasView.show(tools: environment.elementTypes)
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
@@ -151,6 +156,7 @@ final class WorkspaceController {
         }
         handoffs.window = self
         wires.window = self
+        notes.window = self
         handoffs.onRefused = { [weak self] in self?.agentConnection.record($0) }
         connection.onCodexNotice = { [weak self] notice in
             switch notice {
@@ -307,6 +313,7 @@ final class WorkspaceController {
         if case .missing = readResult, hasLegacyHomeLayout() {
             list.adopt(firstProject, folder: environment.home)
         }
+        notes.open()
         active.deactivate()
         // The list may have another folder for the one in the home folder.
         canvases = [:]
@@ -418,6 +425,9 @@ final class WorkspaceController {
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
         saveList()
         canvases.values.forEach { $0.stopSaving() }
+        // The service has nothing to do with them.
+        notes.save()
+        notes.close()
         active.finishLoading()
         active.worktrees.leave()
         connection.close()
@@ -1424,6 +1434,10 @@ final class WorkspaceController {
             wires.refresh()
         }
         canvas.onGesture = { [weak self] in self?.wires.personMovedOn() }
+        canvas.onShowElement = { [weak self] in self?.notes.show($0, of: workspace.id) }
+        canvas.lostElements = { [weak self] in self?.notes.lost(of: workspace.id, placed: $0) ?? [] }
+        canvas.onEnter = { [weak self] in self?.notes.projectCame(workspace.id) }
+        canvas.onLeave = { [weak self] in self?.notes.projectLeaves() }
         canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
@@ -1516,6 +1530,7 @@ final class WorkspaceController {
         questions.isClosed = true
         questions.answer(nil)
         _ = saveEverything()
+        notes.save()
         // Nobody can give up on this one, so it may also arrive late.
         let remaining = clock.now.duration(to: deadline)
         if remaining > .zero {
@@ -1585,7 +1600,8 @@ final class WorkspaceController {
                 self.bringForward()
                 let answer = await self.questions.askAboutLeaving(.question(question, home: self.environment.home))
                 return answer.map { question.answers[$0] } ?? .cancel
-            }
+            },
+            saveNotes: { self.dataAccess == nil || self.notes.save() }
         )
         guard await flow.run() else {
             questions.isLeaving = false
@@ -1606,6 +1622,9 @@ final class WorkspaceController {
         dataCheck.finish()
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
+        // What was written while the service ended.
+        notes.save()
+        notes.close()
         keepsListFile = true
     }
 
@@ -1773,6 +1792,7 @@ final class WorkspaceController {
         case .handoffRefused: handoffs.dismiss(notice)
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         case _ where notice.isAboutWire: wires.act(on: notice)
+        case .notes(let notice): notes.act(on: notice)
         default: notices.dismiss(notice)
         }
     }
@@ -1782,6 +1802,12 @@ extension WorkspaceController: WireWindow {
     var canvasOnScreen: CanvasController? { isShowingProject && active.isOnScreen ? active : nil }
 
     func explainCodexConnection() { handoffs.show(.connect) }
+}
+
+extension WorkspaceController: NoteWindow {
+    var projectsWithNotes: [UUID] { list.workspaces.map(\.id) }
+
+    func placeName(ofNote id: UUID, in project: UUID) -> String? { canvases[project]?.placeName(ofElement: id) }
 }
 
 extension TerminalState {
@@ -1930,7 +1956,8 @@ extension WorkspaceController: UpdateWindow {
                 active.tellFailureLater()
             }
         }
-        guard saveEverything() else { return .failed }
+        let areNotesSaved = notes.save()
+        guard saveEverything(), areNotesSaved else { return .failed }
         // The opening record is best effort, just as on a normal exit.
         connection.openings.stable()
         let result = await connection.endForUpdate(

@@ -27,6 +27,13 @@ final class CanvasController {
     var onMapChange: (() -> Void)?
     /// The person asked for the panel of the worktrees.
     var onShowWorktrees: (() -> Void)?
+    /// One that is not a terminal came to the screen, with nothing in it yet.
+    var onShowElement: ((ElementFrameView) -> Void)?
+    /// What there is of this project that has no place among these, as when the layout was lost.
+    var lostElements: ((_ placed: Set<UUID>) -> [(id: UUID, element: CanvasElement)])?
+    /// The project came to the screen, and is about to leave it.
+    var onEnter: (() -> Void)?
+    var onLeave: (() -> Void)?
     /// The folders of all the projects of the window, which a worktree may not take along.
     var projectFolders: () -> [String] = { [] }
     /// True while the person is locating a project folder, so automatic shell recovery waits.
@@ -404,6 +411,7 @@ final class CanvasController {
         if isLayoutNewer { notices.notify(.newerLayout) }
         if isLayoutUnreadable { notices.notify(.damagedLayout) }
         if saveFailed { showSaveFailure() }
+        onEnter?()
     }
 
     /// From here on, what the person does on the canvas is about this project.
@@ -489,7 +497,10 @@ final class CanvasController {
 
     /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
     func deactivate() {
-        if isActive { openings.leave() }
+        if isActive {
+            openings.leave()
+            onLeave?()
+        }
         awaitingRestoreChoice = false
         retryPending = []
         notices.showRecovery(running: nil)
@@ -599,7 +610,7 @@ final class CanvasController {
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces, settingAside: Set(kept.map(\.value))
         )
-        let hasNewElements = addPendingElements()
+        let hasPending = addPendingElements(), hasNewElements = addLostElements() || hasPending
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
         if openings.retrying == workspace.id { retryPending = Set(alive.map(\.id)) }
@@ -1302,6 +1313,9 @@ final class CanvasController {
         }
     }
 
+    /// Where this one is, as the search says it.
+    func placeName(ofElement id: UUID) -> String? { model.place(of: id).flatMap { placeName(of: $0.node) } }
+
     private func branchLabel(for node: CanvasNode, state: TerminalState) -> String? {
         if model.area(node.area) == nil, let branch = state.branch, !branch.isEmpty {
             return WorktreePresentation.cleanBranch(branch)
@@ -1624,6 +1638,18 @@ final class CanvasController {
         return true
     }
 
+    /// A layout that this session does not touch may have the places of these.
+    private func addLostElements() -> Bool {
+        guard !keepsLayoutFile, !connection.keepsLayoutFiles,
+              let lost = lostElements?(Set(model.savedDocument.nodes.map(\.id))), !lost.isEmpty else { return false }
+        typealias N = Metrics.Note
+        let places = model.placesForLost(
+            lost.count, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea
+        )
+        for (lost, place) in zip(lost, places) { model.add(lost.id, as: lost.element, at: place) }
+        return true
+    }
+
     /// Only once, and only of the types that the service knows nothing about.
     private func showElement(_ node: CanvasNode) {
         guard canvasView.elementView(node.id) == nil,
@@ -1635,13 +1661,34 @@ final class CanvasController {
             self.removeElement(node.id)
         }
         listen(to: view)
+        onShowElement?(view)
         canvasView.elementViews.append(view)
+    }
+
+    /// Takes one that is not a terminal off the canvas. Returns what `putBack` needs.
+    func takeAway(_ id: UUID) -> (node: CanvasNode, below: UUID?)? {
+        guard let place = model.place(of: id), !place.node.isTerminal else { return nil }
+        removeElement(id)
+        return place
+    }
+
+    /// The person wants it where it was.
+    func putBack(_ place: (node: CanvasNode, below: UUID?)) {
+        model.restore(place.node, above: place.below)
+        if isOnScreen, let node = model.place(of: place.node.id)?.node {
+            showElement(node)
+            reorder()
+            showAreas()
+            onWorktreesChange?()
+        }
+        save()
     }
 
     /// What the canvas does with a click is the same for every element.
     private func listen(to view: ElementFrameView) {
         let id = view.elementID
         view.onClick = { [weak self] in self?.focus(id) }
+        view.onLeave = { [weak self] in self?.pick([id]) }
         view.onDoubleClick = { [weak self] in
             guard let self, !self.canvasView.isCovered else { return }
             self.toggleEnlarged(id)
@@ -2157,6 +2204,11 @@ final class CanvasController {
     /// The one the commands are about.
     private var elementInUse: ElementFrameView? {
         canvasView.enlarged ?? canvasView.elementViews.first(where: \.isFocused) ?? onlySelected
+    }
+
+    /// The note the commands are about.
+    var noteInUse: NoteFrameView? {
+        canvasView.isCovered || questions.isLeaving ? nil : elementInUse as? NoteFrameView
     }
 
     func toggleEnlargedFocused() {

@@ -110,6 +110,7 @@ enum CanvasNotice: Equatable, Sendable {
     case wirePaused(UUID, WireRoute)
     /// The service did not answer.
     case wireNotMade, wireNotRemoved, wireNotCancelled, wireNotResumed
+    case notes(NoteNotice)
 
     var text: String { text(nameLetters: .max) }
 
@@ -178,6 +179,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireReady(let route): route.ready
         case .wirePaused(_, let route): route.paused
         case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
+        case .notes(let notice): notice.text(short: short)
         }
     }
 
@@ -208,6 +210,7 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
+        case .notes(let notice): notice.tone
         case .update(.none), .update(.done): .success
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
@@ -228,7 +231,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
              .wireToItself, .wireExists, .wireStillApart, .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)),
-             .layout(.done(.distribute, _, _)): true
+             .layout(.done(.distribute, _, _)), .notes: true
         case .layout(.done(_, let count, _)): count > 1
         default: false
         }
@@ -237,15 +240,19 @@ enum CanvasNotice: Equatable, Sendable {
     /// Notices with a stronger outline and no minimum width.
     var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart: true
+        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart, .notes: true
         default: false
         }
     }
+
+    /// The design has all of these with one width, and the action in one place.
+    var isAboutNotes: Bool { if case .notes = self { true } else { false } }
 
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
         case .update(let notice): notice.action
+        case .notes(let notice): notice.action
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
@@ -588,15 +595,18 @@ final class NoticeView: NSView {
 
     /// The label is centered in the button, so this width is what makes it start where the design puts it.
     private var buttonWidth: CGFloat {
-        button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
+        typealias A = Metrics.Notice
+        let start = max(actionWidth + A.actionInset, notice.isAboutNotes ? A.notesActionStart : 0)
+        return button.map { start * 2 - $0.label.naturalWidth } ?? 0
     }
 
     func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
+        let least = notice.isAboutNotes ? A.notesWidth : notice.hasStrongOutline ? 0 : A.minWidth
         let wanted = button == nil
             ? text.naturalWidth + A.margin * 2
-            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.hasStrongOutline ? 0 : A.minWidth)
+            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, least)
         let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,

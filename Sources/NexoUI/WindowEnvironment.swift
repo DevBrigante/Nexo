@@ -28,6 +28,10 @@ struct WindowEnvironment {
     var wires: (@MainActor (ServiceConnection) -> any WireService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
+    /// Opens an address the person clicked in a note. False when nothing took it.
+    var openLink: @MainActor (URL) -> Bool = { _ in false }
+    /// Where a reminder also shows when the person asks for that.
+    var macNotifications: any MacNotifications = NoMacNotifications()
     var revealFolder: @MainActor (String) -> Void = { folder in
         Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
     }
@@ -89,6 +93,12 @@ struct WindowEnvironment {
     var systemExitClock: any Clock<Duration> = ContinuousClock()
     /// For delayed camera layout saves.
     var cameraSaveClock: any Clock<Duration> = ContinuousClock()
+    /// For the notes, which are saved a little after the person stops writing, and for the wait until a reminder.
+    var noteSaveClock: any Clock<Duration> = ContinuousClock()
+    var reminderClock: any Clock<Duration> = ContinuousClock()
+    /// What the clock of the Mac shows, and where.
+    var now: () -> Date = { Date() }
+    var timeZone: () -> TimeZone = { .autoupdatingCurrent }
     /// A service that stops again this soon is not started again by itself.
     var relapse: Duration = .seconds(10)
     /// How long to wait before covering the canvas with the loading screen.

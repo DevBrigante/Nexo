@@ -224,8 +224,10 @@ class CanvasWindow: NSWindow {
     }
 
     // Not `undo` and `redo`, which AppKit gives to whatever text is being edited.
-    @objc func undoLayout(_ sender: Any?) { run { $0.undoLayout() } }
-    @objc func redoLayout(_ sender: Any?) { run { $0.redoLayout() } }
+    @objc func undoLayout(_ sender: Any?) { if let history = noteHistory { history.undo() } else { run { $0.undoLayout() } } }
+    @objc func redoLayout(_ sender: Any?) { if let history = noteHistory { history.redo() } else { run { $0.redoLayout() } } }
+    /// While the person writes in a note, these are about its text.
+    private var noteHistory: UndoManager? { (firstResponder as? NoteTextView)?.undoManager }
 
     @objc func focusTerminalToTheLeft(_ sender: Any?) { run { $0.focusNeighbor(.left) } }
     @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
@@ -234,6 +236,7 @@ class CanvasWindow: NSWindow {
     @objc func toggleEnlargedTerminal(_ sender: Any?) { run { $0.toggleEnlargedFocused() } }
     @objc func returnFocusToCanvas(_ sender: Any?) { run { $0.returnFocusToCanvas() } }
     @objc func connectTerminal(_ sender: Any?) { run { $0.connectTerminal() } }
+    @objc func showNoteOptions(_ sender: Any?) { run { $0.noteInUse?.onAction?(.showOptions) } }
 
     @objc func toggleWorktreePanel(_ sender: Any?) {
         canvasView.shortcutUsed()
@@ -268,12 +271,14 @@ class CanvasWindow: NSWindow {
             return controller?.canToggleEnlarged == true
         case #selector(returnFocusToCanvas):
             return controller?.canReturnFocusToCanvas == true
+        case #selector(showNoteOptions):
+            return controller?.noteInUse?.hasOptions == true
         case #selector(connectTerminal):
             return controller?.canConnectTerminal == true
         case #selector(undoLayout):
-            return controller?.canUndoLayout == true
+            return noteHistory?.canUndo ?? (controller?.canUndoLayout == true)
         case #selector(redoLayout):
-            return controller?.canRedoLayout == true
+            return noteHistory?.canRedo ?? (controller?.canRedoLayout == true)
         case #selector(openFolder):
             return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading == nil
                 && attachedSheet == nil && canvasView.openingView == nil

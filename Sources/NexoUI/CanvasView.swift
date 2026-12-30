@@ -114,6 +114,10 @@ final class CanvasView: NSView {
     private(set) var highlightedFrame: TerminalFrameView?
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
+    /// What the element with the keyboard shows under it.
+    private(set) var elementTools: NSView?
+    /// The reminder the person has not answered yet.
+    private(set) var dueReminder: DueReminderView?
     private weak var tipOwner: TerminalFrameView?
     /// All frames in logical drawing order (last is in front), even while one sits in `highlightedFrameLayer`.
     private var allFrames: [ElementFrameView] = []
@@ -128,6 +132,7 @@ final class CanvasView: NSView {
     // What may cover the rest has a level of its own, so that it does not matter which one comes first.
     private let welcomeLayer = LayerView()
     private let noticeLayer = LayerView()
+    private let reminderLayer = LayerView()
     private let loadingLayer = LayerView()
     private let panelLayer = LayerView()
     private let openingLayer = LayerView()
@@ -154,7 +159,7 @@ final class CanvasView: NSView {
         // From the bottom to the top.
         for layerView in [
             areasLayer, wiresLayer, framesLayer, previewLayer, arrange.overlay, wiring.overlay, overlayLayer, welcomeLayer,
-            noticeLayer, loadingLayer, panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
+            noticeLayer, reminderLayer, loadingLayer, panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -211,7 +216,10 @@ final class CanvasView: NSView {
             if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
             for view in newValue where view.moreActions == nil {
                 view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
-                view.onFocusChange = { [weak self] in self?.wiring.refresh() }
+                view.onFocusChange = { [weak self] in
+                    self?.wiring.refresh()
+                    self?.placeElementTools()
+                }
             }
             hideOtherFrames()
             placeWires()
@@ -314,11 +322,31 @@ final class CanvasView: NSView {
 
     /// Something came or left under the pointer, which may not move for a while.
     private func contentChanged() {
+        placeElementTools()
         layoutSubtreeIfNeeded()
         arrange.refresh()
         wiring.refresh()
         elementViews.forEach { $0.updateHover() }
         updateCursor()
+    }
+
+    /// Under the element, or as near as it still shows whole.
+    private func placeElementTools() {
+        let view = modal == nil && enlarged == nil ? elementViews.first(where: \.isFocused) : nil
+        let tools = view?.toolsBelow
+        if tools !== elementTools {
+            elementTools?.removeFromSuperview()
+            elementTools = tools
+            if let tools { overlayLayer.addSubview(tools, positioned: .below, relativeTo: toolbar) }
+        }
+        guard let view, let tools else { return }
+        typealias T = Metrics.NoteTools
+        let area = shownFrame(of: view), size = tools.frame.size
+        tools.isHidden = !area.intersects(bounds)
+        tools.frame.origin = CGPoint(
+            x: max(T.margin, min(area.minX, bounds.width - T.margin - size.width)).rounded(),
+            y: max(T.margin, min(area.maxY + T.gap, bounds.height - T.margin - size.height)).rounded()
+        )
     }
 
     func showTip(for frameView: TerminalFrameView, _ visible: Bool) {
@@ -542,7 +570,7 @@ final class CanvasView: NSView {
     var visibleNoticeButton: ActionButton? {
         guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
               sidePanel == nil, window?.attachedSheet == nil else { return nil }
-        return notice?.button
+        return notice?.button ?? dueReminder?.doneButton
     }
 
     /// The modal view when it has scrollable content of its own.
@@ -931,6 +959,19 @@ final class CanvasView: NSView {
         }
     }
 
+    /// It stays until the person answers, and does not take the keyboard.
+    func show(reminder replacement: DueReminderView?) {
+        guard replacement !== dueReminder else { return }
+        ignoresSecondClick = true
+        dueReminder?.removeFromSuperview()
+        dueReminder = replacement
+        if let replacement {
+            reminderLayer.addSubview(replacement)
+            replacement.place(in: bounds)
+        }
+        contentChanged()
+    }
+
     // MARK: Notice and dialog
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
@@ -1114,7 +1155,7 @@ final class CanvasView: NSView {
     /// While there is one, pressing the canvas draws an area for an element of this type.
     private(set) var tool: CanvasElement? {
         didSet {
-            toolbar.terminalButton.isActive = tool == .terminal
+            toolbar.show(tool: tool)
             areaViews.forEach { $0.showsEmptyContent = !isToolActive }
             updateChromeVisibility()
             updateCursor()
@@ -1128,6 +1169,15 @@ final class CanvasView: NSView {
         previewFolder = folder
         previewBranch = branch
         preview?.update(folder: folder, branch: branch)
+    }
+
+    /// The ones with a tool get a button.
+    func show(tools types: [ElementType]) {
+        for type in types {
+            guard let tool = type.tool else { continue }
+            toolbar.add(tool, for: type.element) { [weak self] in self?.toggleTool(type.element) }
+        }
+        needsLayout = true
     }
 
     func toggleTool(_ element: CanvasElement) {
@@ -1737,7 +1787,7 @@ final class CanvasView: NSView {
     private func isControl(_ point: CGPoint) -> Bool {
         [
             toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, reconnectButton, arrange.bar,
-            mapPanel, isToolActive ? nil : notice,
+            mapPanel, elementTools, dueReminder, isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
         } || noticeButton(at: point) != nil
@@ -1972,6 +2022,7 @@ final class CanvasView: NSView {
         welcomeView?.apply(newTheme)
         openingView?.apply(newTheme)
         notice?.apply(newTheme)
+        dueReminder?.apply(newTheme)
         loading?.apply(newTheme)
         backdropLayer.apply(newTheme)
         modal?.apply(newTheme)
@@ -1993,6 +2044,7 @@ final class CanvasView: NSView {
                 if !zoomControls.isHidden { children.append(zoomControls) }
             }
             if let notice { children.append(notice) }
+            if let dueReminder { children.append(dueReminder) }
             return children
         }
         return super.accessibilityChildren()
@@ -2028,7 +2080,8 @@ final class CanvasView: NSView {
     override func layout() {
         super.layout()
         typealias B = Metrics.Toolbar
-        toolbar.frame = CGRect(x: (bounds.width - B.size.width) / 2, y: B.y, width: B.size.width, height: B.size.height)
+        let tools = toolbar.size
+        toolbar.frame = CGRect(x: (bounds.width - tools.width) / 2, y: B.y, width: tools.width, height: tools.height)
         workspaceBar.place(in: bounds, toolbarMinX: toolbar.frame.minX)
         searchButton.place(in: bounds)
         emptyCanvasView.frame = bounds
@@ -2039,6 +2092,8 @@ final class CanvasView: NSView {
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
         placePanelAndNotice()
+        dueReminder?.place(in: bounds)
+        placeElementTools()
         arrange.bar.place(in: bounds)
     }
 
