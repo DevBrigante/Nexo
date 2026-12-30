@@ -57,7 +57,9 @@ struct ProjectFileSearch: Sendable {
     ]
 
     // Serialize blocking disk work, even if the previous panel closed while the disk was busy.
-    private static let queue = DispatchQueue(label: "nexo.file-search", qos: .userInitiated)
+    private static let sharedQueue = DispatchQueue(label: "nexo.file-search", qos: .userInitiated)
+
+    var queue = sharedQueue
 
     func search(_ query: String, in scope: Scope) async -> Results {
         let stop = Mutex(false)
@@ -73,7 +75,7 @@ struct ProjectFileSearch: Sendable {
             watchdog.cancel()
             reply.finish()
         }
-        Self.queue.async {
+        queue.async {
             guard !stop.withLock({ $0 }) else { return }
             let scan = Scan(self, query: query, deadline: deadline, cancelled: { stop.withLock { $0 } })
             reply.yield(scan.search(scope))
@@ -137,8 +139,10 @@ struct ProjectFileSearch: Sendable {
                 }
             case .noRepository, .unreadable:
                 // A Mac without Git also reports an unreadable list. Never fall back to walking a repository.
-                guard validRoot(scope.folder), outsideGit(scope.folder) else { return Results(unreadable: true) }
-                let fd = open(scope.folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+                guard validRoot(scope.folder) else { return Results(unreadable: true) }
+                let root = URL(filePath: scope.folder, directoryHint: .isDirectory).resolvingSymlinksInPath()
+                guard outsideGit(root) else { return Results(unreadable: true) }
+                let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
                 walk(fd, root: scope.folder, title: CleanName.withoutControls(scope.name), prefix: "", depth: 0)
             }
             result.files = matches.map(\.file)
@@ -149,8 +153,8 @@ struct ProjectFileSearch: Sendable {
             path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= Self.pathLimit
         }
 
-        private func outsideGit(_ folder: String) -> Bool {
-            var path = URL(filePath: folder, directoryHint: .isDirectory).resolvingSymlinksInPath()
+        private func outsideGit(_ folder: URL) -> Bool {
+            var path = folder
             while !stopped {
                 var info = stat()
                 guard lstat(path.appending(path: ".git").path, &info) != 0, errno == ENOENT else { return false }
@@ -243,7 +247,15 @@ struct ProjectFileSearch: Sendable {
         }
 
         private func readGit(_ git: String, root: String, title: String) {
+            // Let Git discover the repository so its ownership and bare-repository checks apply.
+            // A linked worktree has a file here. Never let discovery continue into a parent repository.
+            var info = stat()
+            guard lstat(root + "/.git", &info) == 0,
+                  info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFREG
+            else { result.unreadable = true; return }
+            let parent = URL(filePath: root, directoryHint: .isDirectory).resolvingSymlinksInPath().deletingLastPathComponent()
             var record: [UInt8] = []
+            var warning = Data()
             // Match GitCommand's read-only protections. Listing names needs no filters, content or user-supplied arguments.
             let fixedSettings = [
                 "core.fsmonitor=false", "safe.bareRepository=explicit", "core.hooksPath=/dev/null",
@@ -253,10 +265,11 @@ struct ProjectFileSearch: Sendable {
                 "diff.suppressBlankEmpty=false", "commit.gpgSign=false", "gpg.program=false",
                 "gpg.ssh.program=false", "gpg.x509.program=false",
             ]
-            let arguments = ["-C", root, "--git-dir=.git", "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
+            let arguments = ["-C", root, "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
                 + ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z", "--"]
             let outcome = SystemAgentCLIRunner.runSynchronously(
                 executable: git, arguments: arguments, environment: [
+                    "GIT_CEILING_DIRECTORIES": parent.path,
                     "HOME": self.settings.home, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
                     "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_REPLACE_OBJECTS": "1",
                     "GIT_GRAFT_FILE": "/dev/null", "GIT_PAGER": "cat", "GIT_EDITOR": "false", "GIT_EXTERNAL_DIFF": "",
@@ -266,7 +279,16 @@ struct ProjectFileSearch: Sendable {
             ) { bytes, isError in
                 self.bytesLeft -= bytes.count
                 // Even a successful ls-files may warn that it skipped a directory.
-                if isError { self.result.unreadable = true; return }
+                if isError {
+                    warning.append(contentsOf: bytes)
+                    let text = String(decoding: warning, as: UTF8.self)
+                    if text.contains("warning: could not open directory") || text.contains("warning: could not read directory") {
+                        self.result.unreadable = true
+                    }
+                    // A diagnostic can straddle reads. Keep only enough bytes for its prefix.
+                    warning = warning.suffix(64)
+                    return
+                }
                 for byte in bytes {
                     if byte != 0 {
                         if record.count <= Self.pathLimit { record.append(byte) }

@@ -4,7 +4,7 @@ import NexoTestSupport
 import Testing
 @testable import NexoUI
 
-@Suite(.timeLimit(.minutes(2)))
+@Suite(.serialized, .timeLimit(.minutes(2)))
 struct ProjectFileSearchTests {
     private typealias Search = ProjectFileSearch
 
@@ -21,7 +21,7 @@ struct ProjectFileSearchTests {
     }
 
     private func search(in root: String) -> Search {
-        var search = Search(home: root)
+        var search = Search(home: root, queue: DispatchQueue(label: "test.file-search"))
         #if os(Linux)
         search.gitPaths = ["/usr/bin"]
         #endif
@@ -50,6 +50,17 @@ struct ProjectFileSearchTests {
         }
         #expect(await search.search("content-only", in: scope).files.isEmpty)
         #expect(await search.search("  ", in: scope).files.isEmpty)
+    }
+
+    @Test func onlyTheProjectRootCanBeALink() async throws {
+        let root = try folder(), other = try folder(), alias = other + "/alias"
+        try write(root + "/visible.md")
+        try write(other + "/hidden.md")
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: root)
+        try manager.createSymbolicLink(atPath: root + "/outside", withDestinationPath: other)
+        let scope = Search.Scope(folder: alias, name: "alias", report: .noRepository)
+        let answer = await search(in: root).search("md", in: scope)
+        #expect(!answer.unreadable && answer.files.map(\.name) == ["visible.md"])
     }
 
     @Test func boundedFolderAndMissingRoot() async throws {
@@ -100,6 +111,7 @@ struct ProjectFileSearchTests {
     @Test func interruptedGitKeepsOnlyWholeSafeNames() async throws {
         let root = try folder()
         let tool = root + "/git"
+        try write(root + "/.git")
         try write(root + "/visible")
         try write(root + "/visible-incomplete")
         try write(tool, """
@@ -110,7 +122,7 @@ struct ProjectFileSearchTests {
         try #require(chmod(tool, 0o700) == 0)
         let tree = Worktree(path: root, branch: "feature", commit: "")
         let scope = Search.Scope(folder: root, name: "app", report: .repository([tree], .complete))
-        let search = Search(home: root, gitPaths: [root])
+        let search = Search(home: root, gitPaths: [root], queue: DispatchQueue(label: "test.file-search"))
         let answer = await search.search("visible", in: scope)
         #expect(answer.files.map(\.name) == ["visible"] && answer.unreadable)
 
@@ -136,6 +148,62 @@ struct ProjectFileSearchTests {
         let end = ContinuousClock.now + .seconds(5)
         while kill(pid, 0) == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         #expect(kill(pid, 0) != 0 && errno == ESRCH)
+    }
+
+    @Test func refuseDifferentOwnerAndNeverSearchParentRepository() async throws {
+        let home = try folder(), root = home + "/app", child = root + "/nested"
+        let search = search(in: home)
+        let git = try #require(SystemAgentCLIRunner().findExecutable(named: "git", in: search.gitPaths))
+        let initResult = SystemAgentCLIRunner.runSynchronously(
+            executable: git, arguments: ["init", root], environment: ["HOME": home], workingDirectory: nil,
+            timeout: .seconds(10), outputLimit: 64 << 10, killProcessGroupOnExit: true
+        )
+        guard case .completed(let answer) = initResult, answer.exitCode == 0 else {
+            Issue.record("Could not create a temporary repository")
+            return
+        }
+        try manager.createDirectory(atPath: child, withIntermediateDirectories: false)
+        try write(child + "/example.md")
+        func scope(_ path: String) -> Search.Scope {
+            let tree = Worktree(path: path, branch: "main", commit: "")
+            return .init(folder: path, name: "app", report: .repository([tree], .complete))
+        }
+        #expect(await search.search("example", in: scope(root)).files.count == 1)
+        let nested = await search.search("example", in: scope(child))
+        #expect(nested.files.isEmpty && nested.unreadable)
+
+        try manager.createSymbolicLink(atPath: home + "/system-git", withDestinationPath: git)
+        try write(home + "/git", """
+        #!/bin/sh
+        if [ -f "$HOME/other-owner" ]; then export GIT_TEST_ASSUME_DIFFERENT_OWNER=1; fi
+        exec "$HOME/system-git" "$@"
+        """)
+        try #require(chmod(home + "/git", 0o700) == 0)
+        let untrusted = Search(home: home, gitPaths: [home], queue: search.queue)
+        #expect(await untrusted.search("example", in: scope(root)).files.count == 1)
+        try write(home + "/other-owner")
+        let refused = await untrusted.search("example", in: scope(root))
+        #expect(refused.files.isEmpty && refused.unreadable)
+    }
+
+    @Test func onlyDirectoryReadWarningsMarkSuccessfulListingsIncomplete() async throws {
+        let root = try folder()
+        let tree = Worktree(path: root, branch: "main", commit: "")
+        let scope = Search.Scope(folder: root, name: "app", report: .repository([tree], .complete))
+        let search = Search(home: root, gitPaths: [root], queue: DispatchQueue(label: "test.file-search"))
+        try write(root + "/.git")
+        try write(root + "/visible")
+        try write(root + "/git", """
+        #!/bin/sh
+        printf 'visible\\000'
+        /bin/cat "$HOME/diagnostic" >&2
+        """)
+        try #require(chmod(root + "/git", 0o700) == 0)
+        for (message, denied) in [("warning: unrelated advice", false), ("warning: could not open directory 'sub/': Permission denied", true)] {
+            try write(root + "/diagnostic", message)
+            let result = await search.search("visible", in: scope)
+            #expect(result.files.count == 1 && result.unreadable == denied)
+        }
     }
 
     @Test func gitNamesOnly() async throws {
@@ -166,9 +234,9 @@ struct ProjectFileSearchTests {
         try write(root + "/probe", "#!/bin/sh\ntouch ran\n")
         try #require(chmod(root + "/probe", 0o700) == 0)
         try run("-C", "app", "config", "core.fsmonitor", "./probe")
-        try run("-C", "app", "config", "filter.probe.clean", "./probe")
-        try write(root + "/.gitattributes", "*.txt filter=probe\n")
 
+        var info = stat()
+        try #require(lstat(second + "/.git", &info) == 0 && info.st_mode & S_IFMT == S_IFREG)
         let main = Worktree(path: root, branch: "main", commit: "", isMain: true, isCurrent: true)
         let other = Worktree(path: second, branch: "feature", commit: "")
         let scope = Search.Scope(folder: root, name: "app", report: .repository([main, other], .complete))
@@ -182,6 +250,13 @@ struct ProjectFileSearchTests {
         let stale = Search.Scope(folder: root, name: "app", report: .noRepository)
         let fallback = await search.search("ignored", in: stale)
         #expect(fallback.files.isEmpty && fallback.unreadable)
+        let bare = home + "/bare"
+        try run("init", "--bare", "bare")
+        try write(bare + "/example.txt")
+        let bareTree = Worktree(path: bare, branch: "main", commit: "")
+        let bareScope = Search.Scope(folder: bare, name: "bare", report: .repository([bareTree], .complete))
+        let refused = await search.search("txt", in: bareScope)
+        #expect(refused.unreadable && refused.files.isEmpty)
         let partial = Search.Scope(folder: root, name: "app", report: .repository([main], .truncated))
         #expect(await search.search("txt", in: partial).limited)
         search.limits.bytes = 1
