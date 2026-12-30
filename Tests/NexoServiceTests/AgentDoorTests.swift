@@ -718,7 +718,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let house = House(limits: limits)
         let silent = [try house.connect(), try house.connect()]
         defer { silent.forEach { $0.close() } }
-        #expect(try await waitUntil { try await house.ask() == .refused(.tooMany) })
+        // A request before that would take the place of one of them.
+        try #require(await waitUntil { house.door.placesTaken == silent.count })
+        #expect(try await house.ask() == .refused(.tooMany))
         let asking = try house.connect()
         defer { asking.close() }
         asking.send(try AgentMessage.encode(CodexRequest.open))

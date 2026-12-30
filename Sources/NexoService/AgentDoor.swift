@@ -78,6 +78,8 @@ final class AgentDoor: Sendable {
     private let looking = DispatchQueue(label: "nexo.agent-caller")
     private let disk = DispatchQueue(label: "nexo.handoff", attributes: .concurrent)
     private let connections = Mutex(0)
+    /// How many have a place now.
+    var placesTaken: Int { connections.withLock { $0 } }
     private let refusals = Mutex(0)
     private let readings = Mutex(0)
 

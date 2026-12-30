@@ -299,7 +299,13 @@ final class CodexInTerminalTests {
         let text = await window.text(terminal)
         #expect(text.contains("Não deu para ligar ao Nexo. Abrindo o Codex comum") && !text.contains("ainda não foi conferida"))
         #expect(await hasNothingLeft([]))
+        // Before another one is linked, which would clear what this one left.
+        try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
         try await leaveCodex(terminal)
+        try await askAsClaude(in: terminal)
+        #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)] })
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
         try set([:])
         try await startCodex(in: terminal)
         try await leaveCodex(terminal)
