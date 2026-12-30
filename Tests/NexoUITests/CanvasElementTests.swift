@@ -98,7 +98,7 @@ private let scales: [CGFloat] = [0.42, 1, 1.56]
 private let terminalPlace = CGRect(x: 100, y: 200, width: 180, height: 120)
 private let cardPlaces = [CGRect(x: 340, y: 240, width: 120, height: 70), CGRect(x: 100, y: 400, width: 120, height: 70)]
 /// Free at every scale.
-private let grid = CGPoint(x: 60, y: 720)
+private let emptyDesk = CGPoint(x: 60, y: 720)
 
 /// Puts the start of the terminal at (200, 130) of the canvas, under the selection bar.
 private func camera(_ scale: CGFloat) -> Camera {
@@ -153,7 +153,7 @@ private extension Scene {
     }
 
     func select(_ points: CGPoint...) {
-        click(at: grid)
+        click(at: emptyDesk)
         for point in points {
             mouse(.leftMouseDown, point.x, point.y, .shift)
             mouse(.leftMouseUp, point.x, point.y, .shift)
@@ -322,7 +322,7 @@ struct CanvasElementTests {
         let inside = scene.shown(320, 280)
         scene.drawArea(CGRect(x: inside.x, y: inside.y, width: 300, height: 200))
         scene.draw(CGRect(x: 100, y: 240, width: 120, height: 70))
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         link.isDown = false
         await start.value
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
@@ -490,7 +490,7 @@ struct CanvasElementTests {
         #expect(cards[0].isFocused && cards[0].isOutlined && !frameView.isFocused && scene.canvas.elementViews.last === cards[0])
         scene.key("a")
         #expect(cards[0].text.typed == "a" && scene.service.shells[0].typed.isEmpty)
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         #expect(!cards[0].isFocused && scene.window.firstResponder === scene.canvas)
     }
 
@@ -578,7 +578,7 @@ struct CanvasElementTests {
         scene.scroll(6, 50, at: scene.center(card.text))
         #expect(card.gestures == 1 && card.scrolled == CGSize(width: 6 / scale, height: 50 / scale))
         #expect(scene.canvas.camera == camera(scale))
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         scene.scroll(6, 50, at: scene.center(card.text))
         #expect(card.gestures == 1 && scene.canvas.camera == camera(scale).panned(by: CGSize(width: 6, height: 50)))
     }
