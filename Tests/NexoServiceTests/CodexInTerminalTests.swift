@@ -614,10 +614,12 @@ final class CodexInTerminalTests {
     /// Two real helpers and two servers, each in its terminal. Only the question goes through, and only as a message in line.
     @Test func `a Codex asks another one and gets its answer, with nothing typed for them`() async throws {
         let project = UUID(), asker = try await open(project: project), other = try await open(project: project)
-        try await startCodex(in: asker)
-        try await codex("new \(first)", in: asker)
         try await startCodex(in: other)
         try await talk(said, in: second, of: other)
+        // Only now: the service looks again and again at one where nothing was said, and `isKnown` has the last one it looked at.
+        try await startCodex(in: asker)
+        try await codex("new \(first)", in: asker)
+        try await need(await waitUntil(.seconds(20)) { isKnown(first, hasStarted: false) }, in: asker)
         guard case .connected = try await connect(WireEnd(terminal: asker, agent: .codex), WireEnd(terminal: other, agent: .codex)) else {
             Issue.record("not connected")
             return
