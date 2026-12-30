@@ -2,6 +2,8 @@ import AppKit
 import NexoCanvas
 import NexoProcess
 @testable import NexoProtocol
+import NexoStorage
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -27,8 +29,11 @@ private struct Team {
     let groups = FakeGroups(project: Scene.project)
     let wires = FakeWires()
 
-    init(_ agents: [Agent?] = [.claudeCode, .claudeCode, .antigravity], _ camera: Camera = Camera()) async throws {
-        let (scene, frames) = try await openScene(Array(places.prefix(agents.count)), camera)
+    init(
+        _ agents: [Agent?] = [.claudeCode, .claudeCode, .antigravity], _ camera: Camera = Camera(), notes: [CanvasNode] = [],
+        home: String = Scene.home
+    ) async throws {
+        let (scene, frames) = try await openScene(Array(places.prefix(agents.count)), camera, notes: notes, home: home)
         self.scene = scene
         self.frames = frames
         for (index, agent) in agents.enumerated() { if let agent { put(agent, in: index) } }
@@ -157,6 +162,79 @@ struct GroupCanvasTests {
         #expect(lines.allSatisfy { $0.style == .init(isBlue: true, isDashed: false) && !$0.isAccessibilityElement() })
         #expect(scene.savedGroups.map(\.name) == ["Filtros"] && scene.savedGroups.map(\.frame) == [node.frame])
         #expect(scene.notice == "Grupo Filtros criado.")
+    }
+
+    // MARK: With notes
+
+    @Test func `a lasso around a group and a note takes the note along, and only terminals make a group`() async throws {
+        // Where the node would go.
+        let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
+        let team = try await Team([.claudeCode, .claudeCode], notes: [note]), scene = team.scene
+        let view = try #require(team.canvas.elementView(note.id))
+        func lasso() { scene.dragAndDrop(CGPoint(x: 30, y: 640), by: 1050, -540) }
+        lasso()
+        #expect(Set(team.canvas.arrange.selectedTerminals) == Set(team.ids) && scene.actions.first == "Agrupar…")
+        scene.click(team.canvas.arrange.bar.group)
+        #expect(scene.draft?.inside.map(\.id) == team.ids)
+        try scene.act(.create)
+        try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
+        let node = try #require(team.node), before = node.frame
+        #expect(!node.frame.intersects(note.frame) && view.frame == note.frame)
+
+        // The node of a group has its own place, and what is in the selection leaves together.
+        lasso()
+        scene.dragAndDrop(scene.header(team.frames[0]), by: 20, 10)
+        // It may have stopped at a line of the grid.
+        let x = view.frame.minX - note.frame.minX, y = view.frame.minY - note.frame.minY
+        #expect(x > 0 && y > 0 && node.frame == before)
+        #expect(team.frames.map(\.frame) == places.prefix(2).map { $0.offsetBy(dx: x, dy: y) })
+        guard case .current(let document) = scene.layoutFile.read() else {
+            Issue.record("the layout did not come back")
+            return
+        }
+        #expect(document.nodes.map(\.id).contains(note.id) && document.groups.map(\.frame) == [before])
+    }
+
+    @Test func `a wire goes over a note, and ends in no note`() async throws {
+        let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
+        let team = try await Team(notes: [note]), scene = team.scene, over = scene.shown(note.frame.midX, note.frame.midY)
+        team.pull(from: 0, to: over)
+        #expect(team.canvas.wiring.overlay.target == nil)
+        scene.release(over)
+        #expect(team.canvas.wirePanel == nil && scene.groupPanel == nil && !team.canvas.isBusy)
+
+        let end = scene.shown(places[2].midX, places[2].midY)
+        team.pull(from: 0, to: over)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        #expect(team.canvas.wiring.overlay.target != nil)
+        scene.release(end)
+        #expect(team.canvas.wirePanel != nil && team.canvas.elementView(note.id)?.frame == note.frame)
+    }
+
+    @Test func `closing one of a group leaves what was just written in a file on its way there`() async throws {
+        let made = TestFolder.new("project")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        let home = try UserFile.real(made.path), url = URL(filePath: home).appending(path: "a.md")
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try Data("text".utf8).write(to: url)
+        let note = CanvasNode(
+            id: UUID(), kind: MarkdownFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150),
+            file: try #require(FileReference("a.md"))
+        )
+        let team = try await Team([.claudeCode, .claudeCode], notes: [note], home: home), scene = team.scene
+        let file = try #require(team.canvas.elementView(note.id) as? MarkdownFrameView)
+        try #require(await waitUntil { file.state.note.text != nil })
+        let group = try await team.make().group.id
+        file.text.insertText("my ", replacementRange: NSRange(location: 0, length: 0))
+        team.frames[1].takeKeyboard()
+        scene.controller.closeFocused()
+        try #require(await waitUntil { team.canvas.dialog != nil })
+        #expect(team.canvas.dialog?.note?.text == "O grupo Filtros será desfeito.")
+        scene.click(try #require(team.canvas.dialog).confirmButton)
+        try #require(await waitUntil { team.canvas.frameViews.count == 1 })
+        team.groups.end(group, hasConversation: false)
+        #expect(team.canvas.groupNodes.isEmpty && file.text.string == "my text" && team.canvas.elementView(note.id) === file)
+        #expect(await waitUntil { (try? Data(contentsOf: url)) == Data("my text".utf8) && !file.state.note.isEdited })
     }
 
     @Test(arguments: scales)
