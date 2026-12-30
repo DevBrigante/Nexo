@@ -1,4 +1,5 @@
 import CNexoPosix
+import Darwin
 import Dispatch
 import Foundation
 import MachO
@@ -139,7 +140,7 @@ public enum CodexProgram {
         var arguments = ([name] + arguments).map { strdup($0) } + [nil], pid: pid_t = 0
         defer { arguments.forEach { free($0) } }
         let result = nexo_spawn_detached(
-            program, &arguments, _NSGetEnviron().pointee, descriptors, Int32(descriptors.count), &pid
+            program, &arguments, environ, descriptors, Int32(descriptors.count), &pid
         )
         guard result == 0 else { return nil }
         return pid
