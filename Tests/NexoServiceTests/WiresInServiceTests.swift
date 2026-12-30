@@ -382,6 +382,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
     /// The server already said that the first one is on the screen, and only the last step is missing.
     @Test func `a question does not go to a conversation that left the screen meanwhile`() async throws {
         let house = try House(), window = try await house.open()
+        house.live.conversations[otherConversation] = .init()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         _ = try await house.connect(claude, codex, window.0)
         let isThere = DispatchSemaphore(value: 0), mayGo = DispatchSemaphore(value: 0)
@@ -390,7 +391,6 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
             isThere.signal()
             _ = mayGo.wait(timeout: .now() + 20)
         }
-        house.live.conversations[otherConversation] = .init()
         async let state = claude.ask()
         defer { mayGo.signal() }
         #expect(await comes(isThere))
