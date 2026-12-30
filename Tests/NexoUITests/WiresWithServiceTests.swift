@@ -592,7 +592,8 @@ struct GroupsWithServiceTests {
         #expect(scene.talk?.messages.first { $0.text == "Fica." }?.notes.isEmpty == true)
     }
 
-    @Test func `an answer that the person already read stays when they take out who gave it, and goes nowhere`() async throws {
+    @Test(arguments: [false, true])
+    func `an answer that the person already read stays when they take out who gave it, and goes nowhere`(undo: Bool) async throws {
         let house = try await House(terminals: 3), scene = house.scene, group = try await scene.groupBoth()
         let out = house.callers[1].terminal.value
         scene.controller.groups.open(group)
@@ -605,17 +606,32 @@ struct GroupsWithServiceTests {
 
         try scene.actInGroup(.showTerminals)
         try scene.actInGroup(.remove(out))
-        try #require(await waitUntil { scene.savedGroups.first?.members.count == 2 })
+        // The service sends the new membership before it answers the removal and the panel closes.
+        try #require(await waitUntil { scene.canvas.groupPanel == nil && scene.notice?.hasSuffix(" saiu de Grupo 1.") == true })
+        #expect(scene.savedGroups.first?.members.count == 2)
+        let button = try #require(scene.canvas.notice?.button)
+        #expect(button.label.text == "Desfazer")
+        if undo {
+            // Opening the panel dismisses the notice. The same agent can come back at once.
+            scene.click(button)
+            try #require(await waitUntil { scene.savedGroups.first?.inside.contains(out) == true })
+        }
+        scene.controller.groups.open(group)
         try scene.actInGroup(.showConversation)
         try #require(await waitUntil { scene.talk?.messages.last?.notes.count == 1 })
         #expect(scene.talk?.messages.map(\.text) == ["Alguém mexeu?", "Sai."])
         #expect(scene.talk?.messages.last?.notes.first?.text.hasPrefix("Não foi entregue ao Claude Code") == true)
 
-        // Undone, only the terminal is back.
-        scene.click(try #require(scene.canvas.notice?.button))
-        try #require(await waitUntil { scene.canvas.groupPanel?.model.page.title == "Ligar a Grupo 1" })
-        try scene.actInGroup(.join(isOutside: false))
-        try #require(await waitUntil { scene.savedGroups.first?.members.count == 3 })
+        if !undo {
+            // After reading, the person can still pull a new line to the group.
+            scene.esc()
+            let drop = try #require(scene.canvas.wiring.onDropOnGroup)
+            drop(out, group)
+            try #require(scene.canvas.groupPanel?.model.page.title == "Ligar a Grupo 1")
+            try scene.actInGroup(.join(isOutside: false))
+            try #require(await waitUntil { scene.savedGroups.first?.inside.contains(out) == true && scene.canvas.groupPanel == nil })
+        }
+        #expect(scene.savedGroups.first?.members.count == 3)
         try await house.core.answer(house.callers[2], last, "Fica.")
         #expect(await House.heard(asking) == ["Fica."])
     }
