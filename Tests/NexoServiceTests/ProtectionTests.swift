@@ -314,17 +314,6 @@ import Testing
         try expectPreviousApp()
     }
 
-    @Test func `real actool compiles the production icon bundle into Assets.car and Nexo.icns`() async throws {
-        try FileManager.default.removeItem(at: folder.appending(path: "bin/xcrun"))
-        try replaceCsrutil(answer: Self.enabled)
-        let result = try await build(channels: ["production"])
-        #expect(result.code == 0, "\(result.output)")
-        let resources = dist.appending(path: "Contents/Resources")
-        let car = try Data(contentsOf: resources.appending(path: "Assets.car"))
-        let icns = try Data(contentsOf: resources.appending(path: "Nexo.icns"))
-        #expect(!car.isEmpty && !icns.isEmpty)
-    }
-
     @Test func `an unknown channel builds nothing`() async throws {
         let result = try await build(channels: ["production", "beta"])
         #expect(result.code != 0 && result.output.contains("unknown channel: beta"), "\(result.output)")

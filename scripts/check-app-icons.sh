@@ -98,9 +98,10 @@ let expectedSides: Set<Int> = [16, 32, 128, 256, 512]
 
 var genericRect = CGRect(x: 0, y: 0, width: compareSide, height: compareSide)
 let genericNSImage = NSWorkspace.shared.icon(for: UTType.applicationBundle)
-let genericPixels: [UInt8]? = genericNSImage
-    .cgImage(forProposedRect: &genericRect, context: nil, hints: nil)
-    .map { renderRGBA($0, side: compareSide) }
+guard let genericCGImage = genericNSImage.cgImage(forProposedRect: &genericRect, context: nil, hints: nil) else {
+    fail("could not load generic macOS application icon for comparison")
+}
+let genericPixels = renderRGBA(genericCGImage, side: compareSide)
 
 var renderedByChannel: [(channel: String, pixels: [UInt8])] = []
 
@@ -151,11 +152,9 @@ for entry in entries {
     guard opaqueCount > compareSide * compareSide / 4 else {
         fail("\(entry.name).icns looks empty (opaque pixels: \(opaqueCount))")
     }
-    if let genericPixels {
-        let diffFromGeneric = differingPixelFraction(pixels, genericPixels)
-        guard diffFromGeneric > 0.05 else {
-            fail("\(entry.name).icns matches the generic macOS app icon (diff: \(diffFromGeneric))")
-        }
+    let diffFromGeneric = differingPixelFraction(pixels, genericPixels)
+    guard diffFromGeneric > 0.05 else {
+        fail("\(entry.name).icns matches the generic macOS app icon (diff: \(diffFromGeneric))")
     }
 
     let pngURL = outDir.appending(path: "\(entry.name).png")
