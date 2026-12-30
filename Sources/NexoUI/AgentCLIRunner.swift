@@ -463,8 +463,12 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         workingDirectory: String?,
         timeout: Duration,
         outputLimit: Int,
-        killProcessGroupOnExit: Bool
+        killProcessGroupOnExit: Bool,
+        isCancelled: () -> Bool = { false },
+        // With a consumer, keep neither stream in memory. It sees each chunk before the next read.
+        consume: ((_ bytes: ArraySlice<UInt8>, _ isError: Bool) -> Void)? = nil
     ) -> SpawnOutcome {
+        guard !isCancelled() else { return .failed(.terminated, partialStdout: "") }
         let deadline = ContinuousClock.now + timeout
 
         var outFDs: [Int32] = [-1, -1]
@@ -600,18 +604,19 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             // Leader is still unreaped, so pgid `pid` strictly belongs to this session.
             // Kill the entire group even if the leader exited during grace, so descendants never linger.
             _ = kill(-pid, SIGKILL)
-            reapChild()
+            Self.reapAfterKill(pid)
         }
 
-        func drainReadyBytes() -> Bool {
+        func drainReadyBytes() -> AgentCLIRunFailure? {
             for index in sources.indices where sources[index].fd >= 0 {
                 while true {
+                    if isCancelled() { return .terminated }
+                    if ContinuousClock.now >= deadline { return .timedOut }
                     let count = Self.posixRead(sources[index].fd, &chunk, chunk.count)
                     if count < 0 {
                         if errno == EINTR { continue }
                         if errno == EAGAIN || errno == EWOULDBLOCK { break }
-                        sources[index].fd = -1
-                        break
+                        return .terminated
                     }
                     if count == 0 {
                         sources[index].fd = -1
@@ -619,22 +624,29 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
                     }
                     totalBytes += count
                     if totalBytes > outputLimit {
-                        return false
+                        return .outputLimitExceeded
                     }
-                    if index == 0 {
+                    if let consume {
+                        consume(chunk.prefix(count), index != 0)
+                    } else if index == 0 {
                         stdoutData.append(contentsOf: chunk.prefix(count))
                     } else {
                         stderrData.append(contentsOf: chunk.prefix(count))
                     }
                 }
             }
-            return true
+            return nil
         }
 
         while true {
-            if !drainReadyBytes() {
+            if let failure = drainReadyBytes() {
                 terminateSession()
-                return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
+                return .failed(failure, partialStdout: String(decoding: stdoutData, as: UTF8.self))
+            }
+
+            if isCancelled() {
+                terminateSession()
+                return .failed(.terminated, partialStdout: "")
             }
 
             if hasChildExitedUnreaped() {
@@ -643,9 +655,9 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
                 var drainPoll = sources
                 if drainPoll.contains(where: { $0.fd >= 0 }) {
                     _ = poll(&drainPoll, nfds_t(drainPoll.count), 10)
-                    if !drainReadyBytes() {
+                    if let failure = drainReadyBytes() {
                         terminateSession()
-                        return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
+                        return .failed(failure, partialStdout: String(decoding: stdoutData, as: UTF8.self))
                     }
                 }
                 if killProcessGroupOnExit {
@@ -688,6 +700,28 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             stdout: String(decoding: stdoutData, as: UTF8.self),
             stderr: String(decoding: stderrData, as: UTF8.self)
         ))
+    }
+
+    /// A child blocked in the kernel may take arbitrarily long to receive SIGKILL. Give the common case a
+    /// short bounded wait, then poll just this child off the calling queue, without occupying a waiting thread.
+    static func reapAfterKill(_ pid: pid_t) {
+        let deadline = ContinuousClock.now + .milliseconds(100)
+        repeat {
+            if reapIfExited(pid) { return }
+            usleep(5_000)
+        } while ContinuousClock.now < deadline
+        reapLater(pid)
+    }
+
+    private static func reapIfExited(_ pid: pid_t) -> Bool {
+        let status = waitpid(pid, nil, WNOHANG)
+        return status == pid || (status < 0 && errno == ECHILD)
+    }
+
+    private static func reapLater(_ pid: pid_t) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(250)) {
+            if !reapIfExited(pid) { reapLater(pid) }
+        }
     }
 
     private static func closeAll(_ fds: [Int32]) {

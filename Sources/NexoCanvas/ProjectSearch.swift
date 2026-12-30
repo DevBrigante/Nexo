@@ -8,6 +8,7 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
         /// Anything else on the canvas.
         case element = 2
         case project = 3
+        case file = 4
 
         public static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
     }
@@ -20,6 +21,8 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
         case terminal(UUID)
         case element(UUID)
         case project(UUID)
+        /// Absolute path bytes distinguish disk names even when their Unicode spellings compare equal.
+        case file(Data)
     }
 
     public var target: Target
@@ -44,7 +47,8 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
 public enum ProjectSearch {
     /// Normalizes case, accents and canonical Unicode forms (NFC/NFD) so they never interfere with matching.
     public static func normalize(_ text: String) -> String {
-        text.decomposedStringWithCanonicalMapping
+        if text.utf8.allSatisfy({ $0 < 128 }) { return text.lowercased() }
+        return text.decomposedStringWithCanonicalMapping
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
@@ -55,15 +59,12 @@ public enum ProjectSearch {
 
     /// Filters and ranks `candidates` against `query`. Returns empty for a blank query (the caller shows recent items).
     public static func results(for query: String, in candidates: [SearchCandidate]) -> [SearchCandidate] {
-        let terms = trimmed(query)
-            .split(whereSeparator: \.isWhitespace)
-            .map { normalize(String($0)) }
-            .filter { !$0.isEmpty }
-        guard !terms.isEmpty else { return [] }
+        let query = Query(query)
+        guard !query.isEmpty else { return [] }
 
         var matched: [(candidate: SearchCandidate, rank: Rank)] = []
         for candidate in candidates {
-            if let rank = match(terms: terms, candidate: candidate) {
+            if let rank = query.rank(name: candidate.name, context: candidate.context) {
                 matched.append((candidate, rank))
             }
         }
@@ -74,7 +75,23 @@ public enum ProjectSearch {
         }.map(\.candidate)
     }
 
-    private struct Rank: Comparable {
+    /// One preparation per query, including when the candidates arrive one at a time.
+    package struct Query {
+        private let terms: [String]
+
+        package init(_ query: String) {
+            terms = trimmed(query).split(whereSeparator: \.isWhitespace)
+                .map { normalize(String($0)) }.filter { !$0.isEmpty }
+        }
+
+        package var isEmpty: Bool { terms.isEmpty }
+
+        package func rank(name: String, context: String?) -> Rank? {
+            match(terms: terms, name: normalize(name), context: context.map(normalize) ?? "")
+        }
+    }
+
+    package struct Rank: Comparable {
         /// Worst (largest) tier across all query terms; lower is better.
         var worstTier: Int
         /// Sum of tiers across terms so multi-term name matches beat mixed name+context matches.
@@ -82,28 +99,20 @@ public enum ProjectSearch {
         /// Earlier match position in the primary name wins within the same tier.
         var earliestOffset: Int
 
-        static func < (lhs: Rank, rhs: Rank) -> Bool {
+        package static func < (lhs: Rank, rhs: Rank) -> Bool {
             (lhs.worstTier, lhs.totalTier, lhs.earliestOffset) < (rhs.worstTier, rhs.totalTier, rhs.earliestOffset)
         }
     }
 
-    private static func match(terms: [String], candidate: SearchCandidate) -> Rank? {
-        let name = normalize(candidate.name)
-        let context = candidate.context.map(normalize) ?? ""
+    private static func match(terms: [String], name: String, context: String) -> Rank? {
         var worst = 0
         var total = 0
         var earliest = Int.max
 
         for term in terms {
             let nameMatch = termTier(term, in: name, baseTier: 0)
-            let contextMatch = context.isEmpty ? nil : termTier(term, in: context, baseTier: 4)
-            let best: (tier: Int, offset: Int)? = switch (nameMatch, contextMatch) {
-            case (let a?, let b?): a.tier <= b.tier ? a : b
-            case (let a?, nil): a
-            case (nil, let b?): b
-            case (nil, nil): nil
-            }
-            guard let best else { return nil }
+            let contextMatch = nameMatch != nil || context.isEmpty ? nil : termTier(term, in: context, baseTier: 4)
+            guard let best = nameMatch ?? contextMatch else { return nil }
             worst = max(worst, best.tier)
             total += best.tier
             if nameMatch != nil {

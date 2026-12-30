@@ -31,7 +31,15 @@ struct WindowEnvironment {
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
     var revealFolder: @MainActor (String) -> Void = { folder in
-        Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
+        Task { await Self.reveal(folder) { Self.selectInFinder($0) } }
+    }
+    /// The search panel already checked this path before closing.
+    var revealFile: @MainActor (String) -> Void = { path in
+        Self.selectInFinder(URL(filePath: path, directoryHint: .notDirectory))
+    }
+
+    private static func selectInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     /// Without the folder the Finder might open another in its place, so nothing opens. A disk that does not answer must not
