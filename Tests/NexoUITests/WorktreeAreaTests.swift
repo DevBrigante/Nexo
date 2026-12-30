@@ -539,7 +539,7 @@ struct WorktreeAreaTests {
         }
         let long = "feat/" + String(repeating: "exportar-", count: 20) + "fim"
         try await scene.read(exporting(long), git)
-        for (size, x, end) in [(Metrics.window, 481, 1088), (Metrics.minWindow, 262, 608)] as [(CGSize, CGFloat, CGFloat)] {
+        for (size, x, end) in [(Metrics.window, 481, 1088), (Metrics.minWindow, 238, 622)] as [(CGSize, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
             #expect(label.frame.minX == x && label.frame.maxX == end && !label.frame.intersects(canvas.exitButton.frame))

@@ -662,14 +662,25 @@ final class Scene {
     nonisolated static let empty = CGPoint(x: 110, y: 750)
 
     /// Turns the tool on, in the menu of the button that creates, or off, with the button alone.
-    func pickTool(_ element: CanvasElement = .terminal) {
+    func pickTool(_ element: CanvasElement = .terminal) { pick(.element(element)) }
+
+    func pick(_ choice: CreateMenuView.Choice) {
         click(at: Self.icon)
-        if let item = canvas.createMenu?.item(.element(element)) { click(item) }
+        if let item = canvas.createMenu?.item(choice) { click(item) }
+    }
+
+    /// On the rail, or in the menu of a window without it.
+    func pressMap() {
+        if canvas.isNarrow { pick(.map) } else { click(canvas.toolbar.mapButton) }
+    }
+
+    func pressSearch() {
+        if canvas.isNarrow { pick(.search) } else { click(canvas.searchButton) }
     }
 
     /// The card of the map, which has the zoom.
     func openMap() {
-        if canvas.mapPanel == nil { click(canvas.toolbar.mapButton) }
+        if canvas.mapPanel == nil { pressMap() }
     }
 
     /// Draws from the top left corner to the opposite one.

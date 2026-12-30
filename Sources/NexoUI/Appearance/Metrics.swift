@@ -133,13 +133,14 @@ enum Metrics {
     /// Close, minimize and zoom, in the middle of the header.
     enum MacButtons {
         static let firstCenterX: CGFloat = 28
+        static let narrowFirstCenterX: CGFloat = 24
         static let spacing: CGFloat = 20
-        static let centerY = CanvasMetrics.header / 2
     }
 
     /// Where the elements are, in `CanvasMetrics.desk`.
     enum Desk {
-        static let radius = Radius.well
+        /// In a window as wide as this.
+        static func radius(in width: CGFloat) -> CGFloat { CanvasMetrics.isNarrow(width) ? 22 : Radius.well }
         /// Without a project there is no rail, and it takes its place too.
         static let marginWithoutRail: CGFloat = 16
         static let topWithoutRail = CanvasMetrics.header
@@ -150,6 +151,8 @@ enum Metrics {
         static let x: CGFloat = 12
         static let width: CGFloat = 72
         static let create = CGPoint(x: 20, y: 80)
+        /// Over the desk, in a window without the rail.
+        static let narrowCreate = CGPoint(x: 18, y: 68)
         static let createIcon: CGFloat = 25
         static let search = CGPoint(x: 22, y: 164)
         /// From the last button to the end of the rail.
@@ -253,8 +256,11 @@ enum Metrics {
         /// To the edges of the desk.
         static let margin: CGFloat = 16
         static let exit = CGRect(x: 112, y: 17, width: 150, height: 34)
+        /// In a narrow window, in the place of the project. There the terminal takes all of the desk.
+        static let narrowExit = CGRect(x: 88, y: 13, width: 150, height: 34)
         /// Of the name of its area, which starts this much before the middle of the canvas.
         static let labelY: CGFloat = 22.5
+        static let narrowLabelY: CGFloat = 18.5
         static let labelBeforeMiddle: CGFloat = 67
         /// At the least, after the button.
         static let labelGap: CGFloat = 12
@@ -565,6 +571,7 @@ enum Metrics {
         static let height: CGFloat = 52
         /// From the end of the desk, which is as far from the end of the window as the notice.
         static let bottomInset: CGFloat = 18
+        static let narrowBottomInset: CGFloat = 12
         static let padding: CGFloat = 22
         static let endPadding: CGFloat = 9
         /// From the count to the first button.
@@ -610,6 +617,7 @@ enum Metrics {
     /// The names of the projects, at the top of the window.
     enum WorkspaceStrip {
         static let y: CGFloat = 11
+        static let narrowY: CGFloat = 7
         static let height: CGFloat = 46
         static let radius: CGFloat = 23
         static let padding: CGFloat = 5
@@ -626,6 +634,10 @@ enum Metrics {
         static let dotSide: CGFloat = 6
         /// On the button of the list.
         static let dot = CGPoint(x: 26, y: 12)
+        /// Of the only one of a narrow window, which also has the arrow: from the name to it, and from it to the end.
+        static let narrowArrow: CGFloat = 15
+        static let narrowArrowGap: CGFloat = 9
+        static let narrowArrowEnd: CGFloat = 12
     }
 
     enum WorkspacePanel {
@@ -755,9 +767,11 @@ enum Metrics {
 
     enum WorktreeBar {
         static let y: CGFloat = 11
+        static let narrowY: CGFloat = 7
         static let height: CGFloat = 46
         /// From what it shows to the edge of the window.
         static let margin: CGFloat = 22
+        static let narrowMargin: CGFloat = 18
         /// Around what it shows, it takes clicks too.
         static let padding: CGFloat = 12
         static let icon: CGFloat = 17
@@ -1130,6 +1144,7 @@ enum Metrics {
         static let padding: CGFloat = 14
         /// To the right and to the bottom of the window.
         static let margin: CGFloat = 34
+        static let narrowMargin: CGFloat = 24
         /// At the least, from the top of the window.
         static let topMargin: CGFloat = 80
         static let mini = CGSize(width: 272, height: 150)

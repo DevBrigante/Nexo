@@ -89,12 +89,15 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         let m = model([terminal(100, 100), terminal(2200, 200)], saved)
         #expect(m.reopeningCamera(in: window) == saved.camera)
         let small = m.reopeningCamera(in: CGSize(width: 800, height: 600))
-        #expect((small.scale * 100).rounded() == 24)
+        #expect((small.scale * 100).rounded() == 26)
         #expect(m.camera == saved.camera)
     }
 
     @Test func whatIsUnderTheRailOrTheHeaderIsNotInView() {
         #expect(CanvasMetrics.desk(in: window) == CGRect(x: 96, y: 72, width: window.width - 112, height: window.height - 88))
+        // A narrow one has no rail, and the desk takes its place.
+        #expect(CanvasMetrics.desk(in: CGSize(width: 900, height: 480)).minX == 96)
+        #expect(CanvasMetrics.desk(in: CGSize(width: 899, height: 480)) == CGRect(x: 12, y: 60, width: 875, height: 408))
         #expect(CanvasMetrics.desk(in: .zero).size == .zero)
         let saved = SavedCamera(camera: Camera(), viewport: window), hidden = CGRect(x: -500, y: 100, width: 590, height: 342)
         let m = model([hidden, terminal(100, 100)], saved)
@@ -102,6 +105,12 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         #expect(m.neighbor(of: nil, to: .right, viewport: window) == m.document.nodes.last?.id)
         let all = m.cameraShowingAll(in: window)?.toView(hidden.union(terminal(100, 100))) ?? .zero
         #expect(abs(all.minX - 120) < 0.01 && abs(all.maxX - window.width + 40) < 0.01 && all.minY > 96)
+    }
+
+    @Test func whatFitsANarrowWindowIsClearOfTheButtonThatCreates() {
+        let narrow = CGSize(width: 640, height: 480), wide = terminal(100, 100)
+        let shown = model([wide]).cameraShowingAll(in: narrow)?.toView(wide) ?? .zero
+        #expect(abs(shown.minX - 84) < 0.01 && abs(shown.maxX - 604) < 0.01 && shown.minY > 84 && shown.maxY < 444)
     }
 
     @Test func aTerminalThatWasOutOfViewDoesNotCount() {

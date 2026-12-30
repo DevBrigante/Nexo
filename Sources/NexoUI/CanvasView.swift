@@ -209,7 +209,6 @@ final class CanvasView: NSView {
         overlayLayer.addSubview(createButton)
         overlayLayer.addSubview(exitButton)
         for view in [arrange.bar, arrange.countTag, arrange.sizeTag] { overlayLayer.addSubview(view) }
-        exitButton.frame = Metrics.Enlarged.exit
         exitButton.isHidden = true
         exitButton.onClick = { [weak self] in self?.onLeaveEnlarged?() }
         grouping.onClick = { [weak self] in self?.onGroupClick?($0) }
@@ -241,9 +240,11 @@ final class CanvasView: NSView {
 
     // MARK: Desk
 
+    var isNarrow: Bool { CanvasMetrics.isNarrow(bounds.width) }
+
     /// Where the elements show, in view points.
     var desk: CGRect {
-        guard welcomeView != nil else { return CanvasMetrics.desk(in: bounds.size) }
+        guard welcomeView != nil, !isNarrow else { return CanvasMetrics.desk(in: bounds.size) }
         typealias D = Metrics.Desk
         return CGRect(
             x: D.marginWithoutRail, y: D.topWithoutRail, width: max(0, bounds.width - D.marginWithoutRail * 2),
@@ -272,7 +273,7 @@ final class CanvasView: NSView {
             // In the same points as the canvas.
             overlay.bounds = desk
         }
-        let side = min(Metrics.Desk.radius, desk.width / 2, desk.height / 2)
+        let side = min(Metrics.Desk.radius(in: bounds.width), desk.width / 2, desk.height / 2)
         for (index, corner) in deskCorners.enumerated() {
             let isRight = index == 1 || index == 2, isBottom = index > 1
             let place = CGRect(
@@ -589,10 +590,10 @@ final class CanvasView: NSView {
 
     private func updateChromeVisibility() {
         let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
-        toolbar.isHidden = !showCanvasChrome
+        toolbar.isHidden = !showCanvasChrome || isNarrow
         workspaceStrip.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
-        searchButton.isHidden = !showCanvasChrome
+        searchButton.isHidden = toolbar.isHidden
         createButton.isHidden = !showCanvasChrome
         areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
         wiresLayer.isHidden = areasLayer.isHidden
@@ -610,7 +611,8 @@ final class CanvasView: NSView {
 
     private func placeEnlarged() {
         typealias E = Metrics.Enlarged
-        enlarged?.frame = desk.insetBy(dx: E.margin, dy: E.margin)
+        exitButton.frame = isNarrow ? E.narrowExit : E.exit
+        enlarged?.frame = isNarrow ? desk : desk.insetBy(dx: E.margin, dy: E.margin)
         placeEnlargedLabel()
         modal?.needsLayout = true
     }
@@ -624,19 +626,27 @@ final class CanvasView: NSView {
             return
         }
         // The label has its icon a little after its start.
-        let start = max((bounds.midX - E.labelBeforeMiddle).rounded(), E.exit.maxX + E.labelGap) - Metrics.Area.labelX
+        let first = exitButton.frame.maxX + E.labelGap
+        let start = (isNarrow ? first : max((bounds.midX - E.labelBeforeMiddle).rounded(), first)) - Metrics.Area.labelX
+        let end = isNarrow ? bounds.maxX - Metrics.WorktreeBar.narrowMargin : desk.maxX - E.margin
         let display = AreaDisplay(
             id: enlargedArea.id, title: enlargedArea.title, isDetached: enlargedArea.isDetached, folder: "",
             areaFrame: CGRect(
-                x: start, y: E.labelY + CanvasMetrics.areaLabel, width: max(0, desk.maxX - E.margin - start), height: 0
+                x: start, y: (isNarrow ? E.narrowLabelY : E.labelY) + CanvasMetrics.areaLabel, width: max(0, end - start),
+                height: 0
             ),
             isEmpty: false, isHighlighted: true, isActive: true
         )
-        if let enlargedLabel { return enlargedLabel.update(display) }
-        let label = AreaView(display, theme: theme, showsEmptyContent: false)
-        label.isHidden = exitButton.isHidden
-        overlayLayer.addSubview(label)
-        enlargedLabel = label
+        let label = enlargedLabel ?? AreaView(display, theme: theme, showsEmptyContent: false)
+        if label === enlargedLabel {
+            label.update(display)
+        } else {
+            label.isHidden = exitButton.isHidden
+            overlayLayer.addSubview(label)
+            enlargedLabel = label
+        }
+        // It ends where the branch does on the canvas.
+        if isNarrow { label.frame.origin.x += max(0, label.frame.width - label.nameEnd) }
     }
 
     // MARK: Camera
@@ -930,7 +940,7 @@ final class CanvasView: NSView {
         guard isShown != (createMenu != nil) else { return }
         // Asked before the terminal in use leaves the keyboard.
         let replacement = !isShown ? nil : CreateMenuView(
-            createEntries, theme: theme, isEnabled: { if case .element = $0 { true } else { canCreate?($0) == true } },
+            createEntries, theme: theme, isEnabled: { [.wire, .worktree].contains($0) ? canCreate?($0) == true : true },
             onChoose: { [weak self] in self?.create($0) }
         )
         changeCards {
@@ -948,7 +958,12 @@ final class CanvasView: NSView {
 
     private func create(_ choice: CreateMenuView.Choice) {
         show(createMenu: false)
-        if case .element(let element) = choice { toggleTool(element) } else { onCreate?(choice) }
+        switch choice {
+        case .element(let element): toggleTool(element)
+        case .wire, .worktree: onCreate?(choice)
+        case .search: onToggleSearch?()
+        case .map: onToggleMap?()
+        }
     }
 
     private func showCreateState() {
@@ -958,8 +973,10 @@ final class CanvasView: NSView {
         createButton.setAccessibilityValue(entry?.tool.label)
     }
 
-    /// What can be drawn, and then what joins the elements.
-    private var createEntries: [CreateMenuView.Entry] { [.terminal] + drawnTypes + [.wire, .worktree] }
+    /// What can be drawn, and then what joins the elements. Without the rail, also what it has.
+    private var createEntries: [CreateMenuView.Entry] {
+        [.terminal] + drawnTypes + [.wire, .worktree] + (isNarrow ? [.search, .map] : [])
+    }
 
     func show(panel replacement: WorkspacePanelHostView?) {
         guard replacement != nil || workspacePanel != nil else { return }
@@ -1187,7 +1204,6 @@ final class CanvasView: NSView {
             return
         }
         // In the middle of the desk, and counted from the end of the window. A narrow one gives it all its width.
-        let isNarrow = bounds.width < CanvasMetrics.narrowWidth
         let area = isNarrow ? bounds : CGRect(x: desk.minX, y: 0, width: desk.width, height: bounds.height)
         let usual = isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset
         notice.place(in: area, bottomInset: bar.map { bounds.maxY - $0.minY + Metrics.SelectionBar.noticeGap } ?? usual)
@@ -1514,7 +1530,7 @@ final class CanvasView: NSView {
                 onGesture?()
                 // As any click on the empty canvas.
                 if !isAdding { mouseDown(with: event) }
-            } else if point.y < CanvasMetrics.header, let target = view(at: point), target !== self {
+            } else if point.y < desk.minY, let target = view(at: point), target !== self {
                 isContentDrag = element(withContent: target) != nil
                 forward(event, to: target)
             } else {
@@ -2279,7 +2295,8 @@ final class CanvasView: NSView {
             if !searchButton.isHidden { children.append(searchButton) }
             if mapPanel != nil {
                 children.append(zoomControls)
-                if !toolbar.isHidden { children += [toolbar, createButton] }
+                if !toolbar.isHidden { children.append(toolbar) }
+                if !createButton.isHidden { children.append(createButton) }
             }
             if let notice { children.append(notice) }
             if let dueReminder { children.append(dueReminder) }
@@ -2295,11 +2312,14 @@ final class CanvasView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let changed = newSize != frame.size
+        let changed = newSize != frame.size, wasNarrow = isNarrow
         super.setFrameSize(newSize)
         guard changed else { return }
         needsDisplay = true
-        placeDesk()
+        // It would have other choices.
+        if isNarrow != wasNarrow { show(createMenu: false) }
+        // Also puts the desk in its place.
+        updateChromeVisibility()
         placeEnlarged()
         updateShowItems()
         modal?.needsLayout = true
@@ -2321,7 +2341,8 @@ final class CanvasView: NSView {
         super.layout()
         typealias R = Metrics.Rail
         toolbar.frame = rail
-        createButton.frame = CGRect(origin: R.create, size: CGSize(width: Metrics.Button.create, height: Metrics.Button.create))
+        let create = isNarrow ? R.narrowCreate : R.create
+        createButton.frame = CGRect(origin: create, size: CGSize(width: Metrics.Button.create, height: Metrics.Button.create))
         searchButton.frame = CGRect(origin: R.search, size: CGSize(width: Metrics.Button.rail, height: Metrics.Button.rail))
         createMenu?.place(around: createButton.frame)
         placeHeader()
@@ -2341,7 +2362,7 @@ final class CanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let tokens = Tokens.of(theme)
-        DeskPainting.draw(in: bounds, desk: desk, rail: welcomeView == nil ? rail : nil, theme, context)
+        DeskPainting.draw(in: bounds, desk: desk, rail: welcomeView == nil && !isNarrow ? rail : nil, theme, context)
         guard !arrange.previousPlaces.isEmpty else { return }
         context.clip(to: desk)
         tokens.previousPlace.ns.setStroke()

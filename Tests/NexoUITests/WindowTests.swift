@@ -1037,11 +1037,15 @@ struct DrawingTests {
         for size in [Metrics.window, Metrics.minWindow, CGSize(width: 1400, height: 900)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            for (kind, x) in [(NSWindow.ButtonType.closeButton, 28), (.miniaturizeButton, 48), (.zoomButton, 68)] as [(NSWindow.ButtonType, CGFloat)] {
+            // A narrow window has a lower header.
+            let isNarrow = size == Metrics.minWindow, first: CGFloat = isNarrow ? 24 : 28, middleY: CGFloat = isNarrow ? 30 : 34
+            for (kind, x) in [
+                (NSWindow.ButtonType.closeButton, first), (.miniaturizeButton, first + 20), (.zoomButton, first + 40),
+            ] as [(NSWindow.ButtonType, CGFloat)] {
                 let button = try #require(scene.window.standardWindowButton(kind))
                 let middle = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
                 let center = scene.canvas.convert(middle, from: button)
-                #expect(isClose(center.x, x) && isClose(center.y, 34), "\(center)")
+                #expect(isClose(center.x, x) && isClose(center.y, middleY), "\(center)")
                 // Outside its container a button shows but does not take the click.
                 let windowView = try #require(scene.canvas.superview)
                 #expect(windowView.hitTest(windowView.convert(middle, from: button)) === button)

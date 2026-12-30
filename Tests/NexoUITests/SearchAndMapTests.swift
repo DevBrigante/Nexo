@@ -451,7 +451,7 @@ struct SearchAndMapTests {
         await emptyScene.controller.start()
         try await emptyScene.settleWorktrees()
 
-        emptyScene.click(emptyScene.canvas.toolbar.mapButton)
+        emptyScene.pressMap()
         let emptyMap = try #require(emptyScene.canvas.mapPanel)
         emptyScene.window.layoutIfNeeded()
         #expect(emptyMap.model.branchContent == .noRepository)
@@ -459,7 +459,7 @@ struct SearchAndMapTests {
         #expect(emptyScene.canvas.bounds.contains(emptyMap.frame))
         #expect(emptyMap.frame.contains(emptyScene.canvas.zoomControls.frame))
 
-        emptyScene.click(emptyScene.canvas.searchButton)
+        emptyScene.pressSearch()
         let emptySearch = try #require(emptyScene.canvas.searchPanel)
         emptyScene.window.layoutIfNeeded()
         #expect(emptyScene.canvas.bounds.contains(emptySearch.cardFrame))
@@ -488,7 +488,7 @@ struct SearchAndMapTests {
         reopened.window.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
         try await reopened.settleWorktrees()
 
-        reopened.click(reopened.canvas.toolbar.mapButton)
+        reopened.pressMap()
         let manyMap = try #require(reopened.canvas.mapPanel)
         reopened.window.layoutIfNeeded()
         #expect(manyMap.model.branches.count == 26)
@@ -1041,7 +1041,7 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
         scene.window.layoutIfNeeded()
 
-        scene.click(scene.canvas.searchButton)
+        scene.pressSearch()
         let search = try #require(scene.canvas.searchPanel)
         scene.window.layoutIfNeeded()
 

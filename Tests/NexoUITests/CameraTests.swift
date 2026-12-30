@@ -279,7 +279,7 @@ struct ScaledContentTests {
 struct ZoomControlsTests {
     private func press(_ scene: Scene, _ button: NSView) { scene.click(button) }
 
-    @Test(arguments: [(Metrics.window, CGPoint(x: 800, y: 648)), (Metrics.minWindow, CGPoint(x: 320, y: 348))])
+    @Test(arguments: [(Metrics.window, CGPoint(x: 800, y: 648)), (Metrics.minWindow, CGPoint(x: 330, y: 358))])
     func `each control works, whole, around the middle of the desk`(window: CGSize, corner: CGPoint) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -310,7 +310,7 @@ struct ZoomControlsTests {
         #expect(zoom.percentage.text == "\(Int((scene.canvas.camera.scale * 100).rounded()))%")
         #expect(scene.canvas.desk.contains(scene.shownFrame(scene.canvas.frameViews[0])))
         // The map gives the keyboard back.
-        scene.click(scene.canvas.toolbar.mapButton)
+        scene.pressMap()
         #expect(scene.canvas.mapPanel == nil && scene.canvas.frameViews[0].isFocused)
         #expect(scene.service.shells[0].typed.isEmpty)
     }
@@ -605,7 +605,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 68, y: 25, width: 140, height: 130)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 69, y: 26, width: 140, height: 130)] })
     }
 }
 

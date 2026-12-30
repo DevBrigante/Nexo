@@ -169,14 +169,15 @@ class CanvasWindow: NSWindow {
         placingMacButtons = true
         defer { placingMacButtons = false }
         // The container has to reach the buttons, or they would not take clicks.
-        let height = B.centerY + button.frame.height / 2
+        let isNarrow = CanvasMetrics.isNarrow(windowView.bounds.width)
+        let height = (isNarrow ? CanvasMetrics.narrowHeader : CanvasMetrics.header) / 2 + button.frame.height / 2
         container.frame = CGRect(
             x: 0, y: windowView.isFlipped ? 0 : windowView.bounds.height - height, width: windowView.bounds.width, height: height
         )
         titleBar.frame = container.bounds
         for (index, button) in macButtons.enumerated() {
             button.setFrameOrigin(CGPoint(
-                x: B.firstCenterX + CGFloat(index) * B.spacing - button.frame.width / 2,
+                x: (isNarrow ? B.narrowFirstCenterX : B.firstCenterX) + CGFloat(index) * B.spacing - button.frame.width / 2,
                 y: titleBar.isFlipped ? height - button.frame.height : 0
             ))
         }

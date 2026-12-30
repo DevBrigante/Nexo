@@ -63,8 +63,12 @@ final class ArrangeInteraction {
 
     /// Beside the card of the map when there is room, and otherwise the card leaves it free.
     func placeBar() {
+        typealias B = Metrics.SelectionBar
         let map = canvas.mapPanel?.frame(fitting: canvas.bounds)
-        bar.place(in: canvas.desk, endingBefore: map.map { $0.minX - Metrics.SelectionBar.mapGap })
+        bar.place(
+            in: canvas.desk, bottomInset: canvas.isNarrow ? B.narrowBottomInset : B.bottomInset,
+            endingBefore: map.map { $0.minX - B.mapGap }
+        )
     }
 
     // MARK: Target

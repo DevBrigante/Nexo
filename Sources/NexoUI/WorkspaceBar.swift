@@ -2,8 +2,8 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// The projects at the top of the window: the names of a few, and the button of the list of all. Nothing else in the
-/// header depends on it, so it may leave and come back by itself.
+/// The projects at the top of the window: the names of a few, and the button of the list of all. A narrow window has only
+/// the button, with the open one on it. Nothing else in the header depends on it, so it may leave and come back by itself.
 final class WorkspaceStrip: NSView {
     private struct Item: Equatable {
         let id: UUID
@@ -31,6 +31,7 @@ final class WorkspaceStrip: NSView {
         setAccessibilityLabel("Projetos")
         addSubview(well)
         addSubview(listButton)
+        listButton.onLook = { [weak self] in self?.showLook($0) }
     }
 
     @available(*, unavailable)
@@ -62,14 +63,20 @@ final class WorkspaceStrip: NSView {
     private func add(_ id: UUID) -> WorkspaceTab {
         let tab = WorkspaceTab(id, theme: theme)
         tab.onClick = { [weak self] in self?.onChoose?(id) }
-        addSubview(tab)
+        // In a narrow window the button covers it.
+        addSubview(tab, positioned: .below, relativeTo: listButton)
         return tab
     }
 
     /// In the middle of the window, or as near to it as the bar of the worktrees lets.
     func place(in area: CGRect, endingBefore end: CGFloat) {
         typealias S = Metrics.WorkspaceStrip
-        let around = S.padding * 2 + S.item, available = max(0, end - S.gapBeforeBranch - S.minX)
+        let available = max(0, end - S.gapBeforeBranch - S.minX), alone = CanvasMetrics.isNarrow(area.width) ? openTab : nil
+        listButton.project = alone?.name.text
+        for tab in tabs { tab.sharesPlace = tab === alone }
+        showLook(listButton.look)
+        if let alone { return place(alone: alone, in: available) }
+        let around = S.padding * 2 + S.item
         let room = max(0, available - around - S.gap)
         let kept = ProjectStrip.fitting(tabs.map(\.width), open: tabs.firstIndex { $0.isOpen }, gap: S.gap, in: room)
         var x = S.padding, moved = false
@@ -92,8 +99,24 @@ final class WorkspaceStrip: NSView {
         if moved { for tab in tabs where tab.isHovered { tab.findPointer() } }
     }
 
+    private func place(alone open: WorkspaceTab, in available: CGFloat) {
+        typealias S = Metrics.WorkspaceStrip
+        for tab in tabs { tab.isHidden = tab !== open }
+        let width = min(open.width, max(0, available - S.padding * 2))
+        open.frame = CGRect(x: S.padding, y: 0, width: width, height: S.height)
+        frame = CGRect(x: S.minX, y: S.narrowY, width: width + S.padding * 2, height: S.height)
+        well.frame = bounds
+        listButton.frame = bounds
+    }
+
+    private func showLook(_ look: Surface.State) {
+        for tab in tabs { tab.lookOfButton = tab.sharesPlace ? look : nil }
+    }
+
     override var isFlipped: Bool { true }
-    override func accessibilityChildren() -> [Any]? { tabs.filter { !$0.isHidden } + [listButton] }
+    override func accessibilityChildren() -> [Any]? {
+        (listButton.project == nil ? tabs.filter { !$0.isHidden } : []) + [listButton]
+    }
 }
 
 /// The name of a project, which goes to it.
@@ -102,7 +125,16 @@ final class WorkspaceTab: Clickable {
     let name: TextLabel
     private(set) var isOpen = false
     /// With the whole name, up to a limit.
-    private(set) var width: CGFloat = 0
+    var width: CGFloat {
+        min(name.naturalWidth, Metrics.WorkspaceStrip.nameWidth) + Metrics.WorkspaceStrip.itemPadding + afterName
+    }
+    /// Under the button of the list, which draws the arrow after the name and answers for the pointer.
+    fileprivate var sharesPlace = false { didSet { if sharesPlace != oldValue { needsLayout = true } } }
+    fileprivate var lookOfButton: Surface.State? { didSet { if lookOfButton != oldValue { showLook() } } }
+    private var afterName: CGFloat {
+        typealias S = Metrics.WorkspaceStrip
+        return sharesPlace ? S.narrowArrowGap + S.narrowArrow + S.narrowArrowEnd : S.itemPadding
+    }
     private var theme: Theme
     private let face: SurfaceView
     private lazy var bright = FaceView { [unowned self] in drawBright() }
@@ -125,7 +157,6 @@ final class WorkspaceTab: Clickable {
         self.isOpen = isOpen
         name.text = text
         name.font = isOpen ? Fonts.openWorkspaceTab : Fonts.workspaceTab
-        width = min(name.naturalWidth, Metrics.WorkspaceStrip.nameWidth) + Metrics.WorkspaceStrip.itemPadding * 2
         setAccessibilityLabel(text)
         setAccessibilityValue(isOpen)
         showLook()
@@ -144,7 +175,7 @@ final class WorkspaceTab: Clickable {
     private func showLook() {
         let tokens = Tokens.of(theme)
         face.isHidden = !isOpen
-        face.state = look
+        face.state = lookOfButton ?? look
         // The letters of the open one have a gradient.
         name.isHidden = isOpen
         name.color = (isOpen || look != .normal ? tokens.text : tokens.secondary).ns
@@ -157,7 +188,7 @@ final class WorkspaceTab: Clickable {
         super.layout()
         typealias S = Metrics.WorkspaceStrip
         face.frame = bounds.insetBy(dx: 0, dy: S.padding)
-        name.place(x: S.itemPadding, midY: bounds.midY, width: max(0, bounds.width - S.itemPadding * 2))
+        name.place(x: S.itemPadding, midY: bounds.midY, width: max(0, bounds.width - S.itemPadding - afterName))
         bright.frame = name.frame
         bright.needsDisplay = true
     }
@@ -183,7 +214,8 @@ final class WorkspaceTab: Clickable {
     }
 }
 
-/// Opens the list of all the projects. Shows a blue dot when another project has a foreground program running.
+/// Opens the list of all the projects. In a narrow window it is over the name of the open one.
+/// Shows a blue dot when another project has a foreground program running.
 final class WorkspaceBar: Clickable {
     let runningDot: RunningDotView
     private var theme: Theme
@@ -196,6 +228,17 @@ final class WorkspaceBar: Clickable {
             updateAccessibility()
         }
     }
+
+    /// The one it is over. `nil` when it has only the arrow.
+    fileprivate(set) var project: String? {
+        didSet {
+            guard project != oldValue else { return }
+            setAccessibilityValue(project)
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+    fileprivate var onLook: ((Surface.State) -> Void)?
 
     var isOpen = false {
         didSet {
@@ -229,19 +272,30 @@ final class WorkspaceBar: Clickable {
     override func layout() {
         super.layout()
         typealias S = Metrics.WorkspaceStrip
-        runningDot.frame = CGRect(x: S.dot.x, y: S.dot.y, width: S.dotSide, height: S.dotSide)
+        // As far from the arrow in both.
+        runningDot.frame = CGRect(x: circle.minX + S.dot.x, y: S.dot.y, width: S.dotSide, height: S.dotSide)
+    }
+
+    override func hoverChanged() { onLook?(look) }
+    override func pressChanged() { onLook?(look) }
+
+    /// Around the arrow.
+    private var circle: CGRect {
+        typealias S = Metrics.WorkspaceStrip
+        let x = project == nil ? 0 : bounds.width - S.padding - S.narrowArrowEnd - (S.narrowArrow + S.item) / 2
+        return CGRect(x: x, y: S.padding, width: S.item, height: S.item)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         typealias S = Metrics.WorkspaceStrip
-        let circle = CGRect(x: 0, y: S.padding, width: S.item, height: S.item), tokens = Tokens.of(theme)
-        if let color = Surface.pointer(look, theme) {
+        let circle = circle, tokens = Tokens.of(theme), side = project == nil ? S.arrow : S.narrowArrow
+        if project == nil, let color = Surface.pointer(look, theme) {
             color.ns.setFill()
             NSBezierPath(ovalIn: circle).fill()
         }
         DeskIcon.down.draw(
-            in: circle.insetBy(dx: (S.item - S.arrow) / 2, dy: (S.item - S.arrow) / 2),
-            color: (isOpen ? tokens.blue : look == .normal ? tokens.secondary : tokens.text).ns
+            in: circle.insetBy(dx: (S.item - side) / 2, dy: (S.item - side) / 2),
+            color: (isOpen || project != nil ? tokens.blue : look == .normal ? tokens.secondary : tokens.text).ns
         )
     }
 }

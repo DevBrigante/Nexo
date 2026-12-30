@@ -164,6 +164,8 @@ final class AreaView: NSView {
 
     /// The area without terminals, below the strip where the label of the others is.
     private var box: CGRect { CGRect(x: 0, y: CanvasMetrics.areaLabel, width: areaFrame.width, height: areaFrame.height) }
+    /// Where the name ends.
+    var nameEnd: CGFloat { titleLabel.frame.minX + titleLabel.naturalWidth }
     private var labelX: CGFloat { isEmpty ? Metrics.Area.innerLabelX : Metrics.Area.labelX }
     private var labelMiddle: CGFloat { isEmpty ? box.minY + Metrics.Area.innerLabelMiddle : Metrics.Area.labelMiddle }
 

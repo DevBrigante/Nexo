@@ -135,7 +135,8 @@ struct WorkspaceScreensTests {
         scene.picker.answers = [appFolder]
         await scene.controller.chooseFolder()
         #expect(scene.canvas.welcomeView == nil)
-        #expect(!scene.canvas.workspaceStrip.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
+        // A narrow window has no rail.
+        #expect(!scene.canvas.workspaceStrip.isHidden && scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
         #expect(scene.canvas.workspaceStrip.openTab?.name.text == "app-pedidos")
         #expect(!scene.canvas.emptyCanvasView.isHidden)
         #expect(scene.canvas.emptyCanvasView.title.text == "app-pedidos")

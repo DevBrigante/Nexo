@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 
 /// The worktree button at the top right of the window. Shows the active branch, or "Sem Git" outside a repository.
@@ -59,11 +60,14 @@ final class WorktreeBar: Clickable {
 
     func place(in area: CGRect) {
         typealias B = Metrics.WorktreeBar
+        let isNarrow = CanvasMetrics.isNarrow(area.width), margin = isNarrow ? B.narrowMargin : B.margin
         let shown = fitMiddle(fullLabel, width: min(B.nameWidth, (area.width * B.nameShare).rounded()), font: name.font)
         if name.text != shown { name.text = shown }
         let nameX = B.padding + B.icon + B.gap, nameWidth = name.naturalWidth
         let width = nameX + nameWidth + B.gap + B.arrow + B.padding
-        let place = CGRect(x: area.maxX - B.margin + B.padding - width, y: B.y, width: width, height: B.height)
+        let place = CGRect(
+            x: area.maxX - margin + B.padding - width, y: isNarrow ? B.narrowY : B.y, width: width, height: B.height
+        )
         if frame != place {
             frame = place
             needsDisplay = true

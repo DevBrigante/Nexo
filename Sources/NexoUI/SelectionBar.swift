@@ -38,7 +38,9 @@ final class SelectionBar: NSView {
     }
 
     /// As wide as what it shows, in the middle. With something beside it, it ends before that if it still fits.
-    func place(in desk: CGRect, endingBefore end: CGFloat? = nil) {
+    func place(
+        in desk: CGRect, bottomInset: CGFloat = Metrics.SelectionBar.bottomInset, endingBefore end: CGFloat? = nil
+    ) {
         typealias B = Metrics.SelectionBar
         count.place(x: B.padding, midY: B.height / 2, width: count.naturalWidth)
         let inset = (B.height - Metrics.Button.smallHeight) / 2
@@ -54,7 +56,7 @@ final class SelectionBar: NSView {
         let width = x - B.gap + B.endPadding
         var start = desk.midX - width / 2
         if let end, end - width >= desk.minX + B.mapGap { start = min(start, end - width) }
-        frame = CGRect(x: start.rounded(), y: desk.maxY - B.bottomInset - B.height, width: width, height: B.height)
+        frame = CGRect(x: start.rounded(), y: desk.maxY - bottomInset - B.height, width: width, height: B.height)
         card.frame = bounds
     }
 

@@ -57,7 +57,7 @@ struct WorkspaceStripTests {
             for width in stride(from: CGFloat(1440), through: 640, by: -50) {
                 resize(canvas, width)
                 let names = shown(strip), all = list.map(\.name)
-                #expect(names.contains(project.name), "\(width)")
+                #expect(width < 900 ? names == [project.name] : names.contains(project.name), "\(width)")
                 let others = names.filter { $0 != project.name }
                 #expect(others == Array(all.filter { $0 != project.name }.prefix(others.count)), "\(width)")
                 #expect(strip.frame.minX >= 88 && strip.frame.maxX <= canvas.worktreeBar.frame.minX - 12, "\(width)")
@@ -76,10 +76,10 @@ struct WorkspaceStripTests {
         canvas.worktreeBar.label = String(repeating: "feat/exportar-", count: 8)
         canvas.layoutSubtreeIfNeeded()
         let tab = try #require(strip.openTab)
-        #expect(tab.frame.width <= 212 && tab.accessibilityLabel() == long)
+        #expect(tab.frame.width <= 232 && tab.accessibilityLabel() == long)
         let bar = canvas.worktreeBar
         #expect(bar.name.text.contains("…") && bar.name.frame.width <= 160 && bar.accessibilityLabel() == bar.label)
-        #expect(strip.frame.maxX < bar.frame.minX && bar.frame.maxX == 630)
+        #expect(strip.frame.maxX < bar.frame.minX && bar.frame.maxX == 634)
     }
 
     @Test func `the same list keeps the same names, and another one keeps what is still there`() {
