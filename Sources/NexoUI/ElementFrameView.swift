@@ -14,6 +14,8 @@ class ElementFrameView: NSView {
     let headerHeight: CGFloat
     /// A click asks for the keyboard. What is inside has to say so too: its clicks do not come through here.
     var onClick: (() -> Void)?
+    /// What is inside has the keyboard now, whoever gave it. Only for what may get it by itself, as a text does.
+    var onTakeKeyboard: (() -> Void)?
     /// What the canvas lets VoiceOver do with it.
     var moreActions: (() -> [NSAccessibilityCustomAction])?
     /// On one of the bars.

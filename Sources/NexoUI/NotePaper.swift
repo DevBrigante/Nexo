@@ -7,6 +7,8 @@ final class NotePaper: NSView {
     var onSetDone: ((_ isDone: Bool, _ line: Int) -> Void)?
     /// The person clicked the time of the reminder.
     var onReminder: (() -> Void)?
+    /// They want to write another task.
+    var onAddLine: (() -> Void)?
 
     let text: NoteTextView
     let scrollView = NSScrollView()
@@ -48,7 +50,7 @@ final class NotePaper: NSView {
         // The text says it.
         placeholder.setAccessibilityElement(false)
         addButton.text = "Adicionar item"
-        addButton.onClick = { [weak self] in self?.text.addLine() }
+        addButton.onClick = { [weak self] in self?.onAddLine?() }
         reminder.onClick = { [weak self] in self?.onReminder?() }
         line.color = tokens.noteLine.ns
     }

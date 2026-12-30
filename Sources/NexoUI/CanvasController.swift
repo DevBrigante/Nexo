@@ -204,6 +204,7 @@ final class CanvasController {
     /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
     /// change it.
     private var keyboardChoice = 0
+    private var isGivingKeyboard = false
     /// The one that made the active area what it is. A terminal drawn before it does not change the area when it opens.
     private var areaChoice = 0
     /// The worktree the service is making. Its place on the canvas comes first, and the area only when it is ready.
@@ -1688,6 +1689,7 @@ final class CanvasController {
     private func listen(to view: ElementFrameView) {
         let id = view.elementID
         view.onClick = { [weak self] in self?.focus(id) }
+        view.onTakeKeyboard = { [weak self] in self?.tookKeyboard(id) }
         view.onLeave = { [weak self] in self?.pick([id]) }
         view.onDoubleClick = { [weak self] in
             guard let self, !self.canvasView.isCovered else { return }
@@ -2097,7 +2099,17 @@ final class CanvasController {
         inUse = view.elementID
         select([])
         guard connection.client != nil || !(view is TerminalFrameView), !canvasView.hasCard else { return }
+        isGivingKeyboard = true
         view.takeKeyboard()
+        isGivingKeyboard = false
+    }
+
+    /// It did not wait for `giveKeyboard`, as when VoiceOver goes into a text. For everything else that is a click on it.
+    private func tookKeyboard(_ id: UUID) {
+        guard !isGivingKeyboard else { return }
+        keyboardChoice += 1
+        inUse = id
+        select([])
     }
 
     private func giveKeyboardBack() {

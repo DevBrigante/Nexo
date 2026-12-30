@@ -201,7 +201,6 @@ final class NoteTextView: NSTextView {
 
     /// Goes on in a new line at the end of the text, or in the last one if it is still empty.
     func addLine() {
-        window?.makeFirstResponder(self)
         let end = NSRange(location: (string as NSString).length, length: 0)
         setSelectedRange(end)
         if lines.count == 1 || lines.range(of: lines.count - 1).length > 0 { insertNewline(nil) }

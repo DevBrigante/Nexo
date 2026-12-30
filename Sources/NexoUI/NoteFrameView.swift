@@ -52,6 +52,11 @@ final class NoteFrameView: ElementFrameView {
         dotsButton.onClick = { [weak self] in self?.onAction?(.showOptions(fromKeyboard: false)) }
         tools.onPick = { [weak self] in self?.onAction?(.show($0)) }
         paper.onSetDone = { [weak self] in self?.setDone($0, line: $1) }
+        paper.onAddLine = { [weak self] in
+            // The canvas gives the keyboard, as with a click in the text.
+            self?.onClick?()
+            self?.text.addLine()
+        }
         paper.onReminder = { [weak self] in self?.onAction?(.changeReminder) }
         listenToText()
         showNote()
@@ -66,6 +71,7 @@ final class NoteFrameView: ElementFrameView {
         text.onFocusChange = { [weak self] in
             self?.isFocused = $0
             self?.paper.placeBoxes()
+            if $0 { self?.onTakeKeyboard?() }
         }
         text.onSelect = { [weak self] in self?.paper.placeBoxes() }
         text.accepts = { [weak self] in self?.note.accepts($0) ?? false }

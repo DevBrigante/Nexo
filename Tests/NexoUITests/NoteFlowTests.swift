@@ -277,6 +277,32 @@ struct NoteFlowTests {
         }
     }
 
+    enum WayIn: CaseIterable { case newLine, text, click }
+
+    @Test(arguments: WayIn.allCases)
+    func `a terminal that takes time to open does not take the keyboard of a note`(way: WayIn) async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), scene = desk.scene
+        desk.write("Lista\num", in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        scene.click(at: CGPoint(x: 20, y: 700))
+        try #require(!note.isFocused)
+        scene.service.holdsOpening = true
+        scene.drawArea(CGRect(x: 650, y: 450, width: 300, height: 200))
+        switch way {
+        case .newLine: note.paper.addButton.onClick?()
+        // As VoiceOver does.
+        case .text: scene.window.makeFirstResponder(note.text)
+        case .click: note.text.onClick?()
+        }
+        #expect(note.isFocused && scene.window.firstResponder === note.text)
+        scene.service.gate.signal()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        #expect(note.isFocused && scene.window.firstResponder === note.text)
+        #expect(scene.canvas.frameViews.filter(\.isFocused).isEmpty)
+        desk.write("dois", in: note)
+        #expect(note.note.text.contains("dois") && scene.service.shells.map(\.typed) == [""])
+    }
+
     @Test func `the count starts at the same place until it no longer fits there`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), width = NoteDesk.area.width
         desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)
