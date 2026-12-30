@@ -244,7 +244,8 @@ final class WireFlow {
         guard isThere, isSame || !subject.isDraft else { return closePanel() }
         // `connect` waits for the service, and goes on from here.
         if case .form(let form) = model.page, form.isSending { return }
-        guard case .form(let form) = model.page, service.state(of: subject.wire.id)?.isAllowed != true else {
+        // One that was made late, after the person was told that it was not, is on its way out.
+        guard case .form(let form) = model.page, subject.isDraft || service.state(of: subject.wire.id)?.isAllowed != true else {
             return show(page(of: subject.wire), about: onCanvas(subject.wire))
         }
         let route = currentRoute(of: subject.wire, canvas)

@@ -478,6 +478,72 @@ struct GroupPanelTests {
         #expect(team.groups.dissolved == [id] && team.canvas.frameViews.count == 3)
     }
 
+    /// To undo brings back what was there, and allows nobody else.
+    @Test func `another agent does not come back to the group before the person confirms it`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id, terminal = team.frames[2].id
+        func takeOut() async throws {
+            scene.controller.groups.open(id)
+            try scene.act(.remove(terminal.value))
+            try #require(await waitUntil { scene.notice?.hasSuffix(" saiu de Filtros.") == true })
+        }
+        func put(_ agent: Agent?) async throws {
+            team.put(agent, in: 2)
+            try #require(await waitUntil { team.frames[2].state.agent == agent })
+        }
+        func undo() throws { scene.click(try #require(team.canvas.notice?.button)) }
+
+        // The person had not confirmed the one that was there.
+        try await put(.antigravity)
+        team.groups.put(.antigravity, in: terminal, of: id)
+        try await takeOut()
+        try undo()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.isEmpty)
+        try scene.act(.join(isOutside: true))
+        #expect(await waitUntil { scene.savedGroups.first?.outside == [terminal.value] && scene.groupPanel == nil })
+        #expect(team.groups.joined == [GroupMember(terminal: terminal, agent: .antigravity, isOutside: true)])
+
+        // It changed between the two clicks.
+        try await takeOut()
+        try await put(.claudeCode)
+        try undo()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.count == 1)
+        scene.esc()
+        #expect(team.node?.group.count == 2 && scene.savedGroups.first?.outside.isEmpty == true && team.groups.joined.count == 1)
+    }
+
+    @Test func `one that closed and opened again was not confirmed, from outside too`() async throws {
+        let team = try await Team(), scene = team.scene, id = try await team.make([0, 1, 2]).group.id
+        let press = try #require(team.canvas.onGroupLineClick)
+        press(team.ids[2], id)
+        try scene.act(.disconnect)
+        try #require(await waitUntil { scene.notice == "Antigravity saiu de Filtros." })
+        for agent in [nil, .antigravity] as [Agent?] {
+            team.put(agent, in: 2)
+            try #require(await waitUntil { team.frames[2].state.agent == agent })
+        }
+        scene.click(try #require(team.canvas.notice?.button))
+        #expect(scene.titles == ["Cancelar", "Ligar"] && team.groups.joined.isEmpty)
+    }
+
+    @Test func `a group that waits for the person stays when the service was late, and says that it is over`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, id = try await team.make().group.id
+        let live = try #require(team.groups.ledger.active[id]).live
+        team.groups.ledger = GroupLedger()
+        scene.controller.groups.open(id)
+        team.groups.refusal = .failed
+        try scene.act(.confirmAll)
+        #expect(await waitUntil { scene.notice == "Não foi possível mudar o grupo. Tente de novo." })
+        // It was made after all, and undone because nobody waited for it.
+        team.groups.ledger.apply(live)
+        team.groups.end(id, as: .dissolved, hasConversation: false)
+        #expect(team.looks == [.inactive] && scene.savedGroups.map(\.id) == [id])
+        scene.esc()
+        scene.service.shells[1].exit()
+        #expect(await waitUntil { scene.notice == "O grupo Filtros foi desfeito." })
+        #expect(team.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty)
+    }
+
     @Test func `after opening again the group waits for the person, who confirms all of it at once`() async throws {
         let team = try await Team([.claudeCode, .claudeCode])
         let id = try await team.make().group.id, frame = team.node?.frame

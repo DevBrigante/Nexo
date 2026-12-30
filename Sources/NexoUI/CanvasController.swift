@@ -23,6 +23,8 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// What the person loses in the wires of this terminal when it closes.
     var lostInWires: ((TerminalID) -> String?)?
+    /// This group left the canvas with a terminal, because only one would be in it.
+    var onGroupGone: ((CanvasGroup) -> Void)?
     /// The person wants to put these terminals together.
     var onGroup: (([UUID]) -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
@@ -2414,6 +2416,7 @@ final class CanvasController {
         }
         // Its undo would be of something else now.
         notices.dropMessage(about: id)
+        let group = model.group(around: id)
         if model.remove(id) { save() }
         guard isActive else { return }
         showAreas()
@@ -2422,6 +2425,7 @@ final class CanvasController {
         if canvasView.dialog?.terminal?.value == id { questions.answer(nil) }
         showSelection()
         onWorktreesChange?()
+        if let group, model.group(group.id) == nil { onGroupGone?(group) }
     }
 
     // MARK: Arrange

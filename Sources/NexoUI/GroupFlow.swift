@@ -37,6 +37,9 @@ final class GroupFlow {
     private var goneAnyway: Set<UUID> = []
     /// Those that wait for the service, to come or to leave.
     private var forming: Set<UUID> = [], leaving: Set<UUID> = []
+    /// The service did not answer when the person allowed these again. If it did it late, it undoes it, and they still wait for
+    /// the person on the canvas.
+    private var unanswered: Set<UUID> = []
     /// The notice of each conversation that is still kept, until the person opens it. After that it is only in the menu.
     private var endings: [UUID: CanvasNotice] = [:]
     private var seen: Set<UUID> = []
@@ -93,6 +96,7 @@ final class GroupFlow {
         syncDocument(canvas)
         syncPanel(canvas)
         canvasView.show(groups: canvas.groups.map(display), joining: joining)
+        syncLeft()
         tellPauses(canvas)
         tellEndings(canvas)
     }
@@ -177,10 +181,25 @@ final class GroupFlow {
 
     private func ended(_ group: EndedGroup) {
         guard let canvas = window?.canvasOnScreen, group.project == canvas.workspace.id, !leaving.contains(group.id) else { return }
+        if group.reason == .dissolved, unanswered.remove(group.id) != nil { return refresh() }
         // Without the conversation, the ledger has nothing of it.
         canvas.removeGroup(group.id)
         refresh()
         if group.reason == .terminalClosed, !group.hasConversation { notices.notifyForAMoment(.groupGone(group.name)) }
+    }
+
+    /// A terminal closed, and the canvas does not have this group anymore. Of one that is active, the service tells.
+    func gone(_ group: CanvasGroup) {
+        guard service != nil, live(group.id) == nil, ledger.ended[group.id] == nil, !leaving.contains(group.id) else { return }
+        notices.notifyForAMoment(.groupGone(group.name))
+    }
+
+    /// Another agent came to the terminal that the person took out, or the same one was closed: to undo gives it nothing.
+    private func syncLeft() {
+        guard let notice = notices.temporary, case .groupLeft(var member, let group, let name, let who) = notice,
+              let agent = member.agent, state(of: member.terminal.value)?.agent != agent else { return }
+        member.agent = nil
+        notices.update(notice, to: .groupLeft(member, group, name, who: who))
     }
 
     /// The person clicked the action of this one.
@@ -582,7 +601,11 @@ final class GroupFlow {
         let allowed = AgentGroup(id: id, name: group.name, members: rows.map { row in
             GroupMember(terminal: TerminalID(row.id), agent: row.agent, isOutside: row.isOutside || role(of: row.id) == .onlyAsks)
         })
-        send(from: model, members) { await service.form(allowed) } then: { [weak self] in
+        send(from: model, members) { [weak self] in
+            let answer = await service.form(allowed)
+            if answer == .failed { self?.unanswered.insert(id) } else { self?.unanswered.remove(id) }
+            return answer
+        } then: { [weak self] in
             self?.closePanel()
             self?.environment().announce("Grupo \(group.name) confirmado.")
         }
@@ -622,8 +645,10 @@ final class GroupFlow {
         if !member.isOutside, group.inside.count < 3 { return askToDissolve(id, without: terminal) }
         let rows = rows(of: group)
         guard let row = rows.first(where: { $0.id == terminal }) else { return }
+        // Only what the person had allowed comes back without asking them.
+        let known = live(id)?.members.first { $0.terminal.value == terminal }, agent = known?.isAllowed == true ? known?.agent : nil
         let left = CanvasNotice.groupLeft(
-            GroupMember(terminal: TerminalID(terminal), agent: row.agent, isOutside: row.isOutside), id, group.name,
+            GroupMember(terminal: TerminalID(terminal), agent: agent, isOutside: row.isOutside), id, group.name,
             who: GroupText.who(row, among: rows)
         )
         guard live(id) != nil else {
@@ -647,7 +672,8 @@ final class GroupFlow {
         }
     }
 
-    /// Nothing that was cancelled goes again.
+    /// Nothing that was cancelled goes again. The agent is the one that was allowed there, or `nil`. Another one comes back only
+    /// by the card, as any that the person joins, and a terminal without an agent gives nothing to anybody.
     private func bringBack(_ member: GroupMember, to id: UUID) {
         guard let service, let canvas = window?.canvasOnScreen, let group = group(id) else {
             return notices.notifyForAMoment(.groupNotChanged)
@@ -657,14 +683,20 @@ final class GroupFlow {
             if !canvas.setGroup(id, name: group.name, members: group.members + [back]) { notices.notifyForAMoment(.groupNotChanged) }
             return refresh()
         }
+        let terminal = member.terminal.value, agent = state(of: terminal)?.agent
+        guard agent == nil || agent == member.agent else {
+            return role(of: terminal) == .notLinked ? notices.notifyForAMoment(.wireNotLinked) : pull(terminal, to: id)
+        }
         Task { [weak self] in
-            let answer = await service.join(member, group: id)
+            let answer = await service.join(GroupMember(terminal: member.terminal, agent: agent, isOutside: member.isOutside), group: id)
             guard let self, window?.canvasOnScreen === canvas else { return }
-            if case .done(let live) = answer {
+            switch answer {
+            case .done(let live):
                 place(live, canvas)
                 refresh()
-            } else {
-                pauses.tell(.groupNotChanged, about: id)
+            // The window had not heard of it.
+            case .refused(.terminal(_, .agentChanged)): pull(terminal, to: id)
+            case .refused, .failed: pauses.tell(.groupNotChanged, about: id)
             }
         }
     }

@@ -1446,6 +1446,9 @@ final class WorkspaceController {
             groups.refresh()
         }
         canvas.onGroup = { [weak self] in self?.groups.propose($0) }
+        canvas.onGroupGone = { [weak self, weak canvas] in
+            if let self, active === canvas { groups.gone($0) }
+        }
         canvas.lostInWires = { [weak self] in self?.wires.lost(closing: $0) }
         canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }

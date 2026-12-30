@@ -64,6 +64,10 @@ private let home = "/tmp/sample-user"
         #expect(text([.claudeCode, .codex], [.antigravity])
             == "Claude Code e Codex perguntam e respondem entre si. O Antigravity só pergunta.")
         #expect(text([.codex, .codex, nil]) == "Os dois Codex perguntam e respondem entre si.")
+        let apart = GroupRow.all([
+            source(a, .claudeCode), source(b, .claudeCode, "fix/timeout"), source(c, .codex, role: .notLinked, isAllowed: false),
+        ], home: home)
+        #expect(GroupText.introduction(inside: apart, outside: []) == "Os dois Claude Code perguntam e respondem entre si.")
         #expect(text([.codex, .codex, .codex]) == "Os 3 Codex perguntam e respondem entre si.")
         #expect(text([.claudeCode, .codex, .codex], [.antigravity, .antigravity])
             == "Claude Code e Codex perguntam e respondem entre si. Os 2 Antigravity só perguntam.")

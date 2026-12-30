@@ -155,7 +155,7 @@ final class ConnectedGroups: GroupService {
     }
 
     func dissolve(_ group: UUID) async -> Bool {
-        // No group outlives the connection of the window.
+        // There is nobody to ask. If the service still has it, the canvas shows it again as soon as the service is back.
         guard let client = connection.client else { return true }
         let isDone = await ends { _ = try await client.dissolve(group: group) }
         // The service does not tell of one that it had already ended.

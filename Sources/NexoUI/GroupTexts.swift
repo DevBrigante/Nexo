@@ -17,6 +17,8 @@ struct GroupRow: Equatable, Identifiable {
     var note: String?
     /// There is an agent in it that the person has not allowed.
     var needsConfirmation = false
+    /// The others may ask it.
+    var isAsked = false
 
     /// For VoiceOver.
     var spokenName: String { "\(name), de \(place)" }
@@ -47,6 +49,7 @@ extension GroupRow {
                 id: source.terminal, agent: source.agent, name: name(source),
                 place: branch.isEmpty ? folder : hasTwin ? "\(branch) (\(folder))" : branch, isOutside: source.isOutside
             )
+            row.isAsked = source.role == .asksAndAnswers
             row.explain(source)
             return row
         }
@@ -387,9 +390,9 @@ enum GroupText {
         "O \(name) só recebe respostas enquanto está trabalhando. Por isso, fica ligado de fora."
     }
 
-    /// Without the ones that are still to have an agent.
+    /// Without the ones inside that nobody can ask yet: with only the shell, or with an agent that Nexo does not follow.
     static func introduction(inside: [GroupRow], outside: [GroupRow]) -> String {
-        let agents = inside.filter { $0.agent != nil }.map(\.name), names = unique(agents)
+        let agents = inside.filter(\.isAsked).map(\.name), names = unique(agents)
         var sentences: [String] = []
         if agents.count > 1 {
             let who = names.count > 1 ? list(names) : agents.count == 2 ? "Os dois \(names[0])" : "Os \(agents.count) \(names[0])"

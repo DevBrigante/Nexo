@@ -170,7 +170,7 @@ final class ConnectedWires: WireService {
     }
 
     func disconnect(_ wire: UUID) async -> Bool {
-        // No wire outlives the connection of the window.
+        // There is nobody to ask. If the service still has it, the canvas shows it again as soon as the service is back.
         guard let client = connection.client else { return true }
         let isDone = await ServiceConnection.race(limit) {
             do {
