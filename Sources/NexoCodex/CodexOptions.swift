@@ -27,10 +27,9 @@ public struct CodexOptions: Equatable, Sendable {
         "c": "--config", "i": "--image", "m": "--model", "p": "--profile", "s": "--sandbox", "C": "--cd", "a": "--ask-for-approval",
         "h": "--help", "V": "--version",
     ]
-    /// Codex refuses these with a server, or does something else with them.
+    /// Codex refuses these with a server, or does something else with them. It only looks at `--local-provider` with `--oss`.
     private static let unlinking: Set<String> = [
-        "--add-dir", "--worktree", "--profile", "--remote", "--remote-auth-token-env", "--cloud", "--env", "--oss",
-        "--local-provider", "--no-daemon",
+        "--add-dir", "--worktree", "--profile", "--remote", "--remote-auth-token-env", "--cloud", "--env", "--oss", "--no-daemon",
     ]
     /// With a server, Codex does not go back to a conversation with other permissions than the ones it had.
     private static let permitting: Set<String> = [
@@ -56,7 +55,7 @@ public struct CodexOptions: Equatable, Sendable {
         var rest = arguments[...]
         while let argument = rest.popFirst() {
             if argument == "--" { break }
-            guard argument.hasPrefix("-"), argument != "-" else {
+            guard Self.isOption(argument) else {
                 // Codex looks for it also after what to say. What comes after the command is of the command.
                 if command == nil, Self.commands.contains(argument) || Self.conversations.contains(argument) || argument == "agents" {
                     command = argument
@@ -66,7 +65,7 @@ public struct CodexOptions: Equatable, Sendable {
             var (name, value) = Self.split(argument)
             if name == "--image" {
                 // It takes everything up to the next option.
-                if value == nil { rest = rest.drop { !$0.hasPrefix("-") || $0 == "-" } }
+                if value == nil { rest = rest.drop { !Self.isOption($0) } }
             } else if value == nil, Self.takingValue.contains(name) {
                 value = rest.popFirst()
             }
@@ -84,39 +83,46 @@ public struct CodexOptions: Equatable, Sendable {
         }
         opening = if !found.isDisjoint(with: ["--help", "--version"]) || command.map(Self.commands.contains) == true {
             .unrelated
-        } else if !found.isDisjoint(with: Self.unlinking) || command == "agents" || isRefused || changed.contains(where: \.addsFolders) {
+        } else if !found.isDisjoint(with: Self.unlinking) || command == "agents" || isRefused || changed.contains(where: \.isUnlinking) {
             .plain
         } else {
             .linked
         }
     }
 
-    /// What came with `-c`, as `sandbox_workspace_write.writable_roots=["/tmp"]`.
+    /// What came with `-c`, as `sandbox_workspace_write.writable_roots=["/tmp"]`. Codex takes the name as it is, and only what comes
+    /// after the `=` is TOML, which is not read here.
     private struct Setting {
         /// Up to the first dot.
         let name: String
-        /// Whether it says where else Codex may write, by itself or in the table it is of. Of a server, only its own settings do.
-        let addsFolders: Bool
+        /// It says where else Codex may write, which of a server only its own settings do, or what goes in the title, which is how
+        /// Nexo knows the conversation. A whole table may have that inside, written in many ways: at worst, the plain one opens.
+        let isUnlinking: Bool
+
+        private static let unlinking = ["sandbox_workspace_write": "writable_roots", "tui": "terminal_title"]
 
         init(_ text: String) {
-            let parts = text.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            let path = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false)
-            name = String(path[0])
-            // A table with that word anywhere: at worst, the plain one opens.
-            addsFolders = name == "sandbox_workspace_write"
-                && (path.count > 1 ? path[1] == "writable_roots" : parts.last?.contains("writable_roots") == true)
+            let path = (text.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            name = path.first ?? ""
+            isUnlinking = Self.unlinking[name].map { path.count == 1 || path[1] == $0 } ?? false
         }
     }
 
+    // By the bytes, as Codex does: a mark at the start of a value joins the letter before it.
+
+    private static func isOption(_ argument: String) -> Bool { argument.utf8.first == 0x2D && argument.utf8.count > 1 }
+
     /// The long name, and the value that comes in the same argument.
     private static func split(_ argument: String) -> (name: String, value: String?) {
-        if argument.hasPrefix("--") {
-            guard let equals = argument.firstIndex(of: "=") else { return (argument, nil) }
-            return (String(argument[..<equals]), String(argument[argument.index(after: equals)...]))
+        let bytes = argument.utf8
+        if bytes.starts(with: "--".utf8) {
+            guard let equals = bytes.firstIndex(of: 0x3D) else { return (argument, nil) }
+            return (String(argument[..<equals]), String(argument[bytes.index(after: equals)...]))
         }
-        let letters = argument.dropFirst(), value = letters.dropFirst()
-        guard let letter = letters.first, let name = long[letter] else { return (argument, nil) }
-        return (name, value.isEmpty ? nil : String(value.first == "=" ? value.dropFirst() : value))
+        let letters = bytes.dropFirst(), value = letters.dropFirst()
+        guard let letter = letters.first, let name = long[Character(UnicodeScalar(letter))] else { return (argument, nil) }
+        return (name, value.isEmpty ? nil : String(Substring(value.first == 0x3D ? value.dropFirst() : value)))
     }
 }
 

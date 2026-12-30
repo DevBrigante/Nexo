@@ -11,6 +11,8 @@ import Testing
         ["--approve-for-me"], ["resume", "--add-directory"], ["--yolo"], ["-c", "sandbox_mode=\"read-only\""], ["fork", "-s", "read-only"],
         ["fork", "-c", "approval_policy=\"never\""], ["resume", "-c", "model=\"sandbox_mode\""], ["resume", "--", "--yolo"],
         ["-c", "sandbox_workspace_write.network_access=true"], ["-c", "x=\"sandbox_workspace_write.writable_roots\""],
+        // Codex only looks at it with `--oss`.
+        ["--local-provider", "ollama"], ["--local-provider=ollama"], ["-c", "tui.theme=\"x\""], ["-c", "projects.\"/a b\".trust_level=\"x\""],
     ])
     func `what opens a conversation in the terminal is linked`(arguments: [String]) {
         #expect(CodexOptions(arguments).opening == .linked)
@@ -21,7 +23,11 @@ import Testing
         ["resume", "--add-dir", "/tmp"], ["diga", "--profile=x"], ["--remote", "ws://a"], ["--oss"], ["--no-daemon"], ["agents"],
         ["fork", "--approve-for-me"], ["--not-so-yolo", "fork"],
         ["-c", "sandbox_workspace_write.writable_roots=[\"/tmp\"]"], ["-csandbox_workspace_write.writable_roots=[]"],
-        ["fork", "--config= sandbox_workspace_write = {writable_roots=[\"/tmp\"]}"],
+        ["fork", "--config= sandbox_workspace_write = {writable_roots=[\"/tmp\"]}"], ["--oss", "--local-provider", "ollama"],
+        // The same name, as TOML may write it. Nothing in a whole table is read.
+        ["-c", #"sandbox_workspace_write={"writable\u005Froots"=["/tmp"]}"#], ["-c", "sandbox_workspace_write={network_access=true}"],
+        // Without its title, nobody knows which conversation it is.
+        ["-c", "tui.terminal_title=[]"], ["-ctui.terminal_title=[\"project\"]"], ["-c", "tui={}"],
     ])
     func `an option that does not work with a server opens the plain one`(arguments: [String]) {
         #expect(CodexOptions(arguments).opening == .plain)
@@ -56,6 +62,9 @@ import Testing
         #expect(options.settings == ["--config", "a=1", "--enable", "b", "--config", "c=2", "--config", "d=3", "--disable", "e"])
         #expect(!options.hasFolder)
         #expect(CodexOptions(["-C", "/tmp"]).hasFolder && CodexOptions(["--cd=/tmp"]).hasFolder && CodexOptions(["-C/tmp"]).hasFolder)
+        // A mark at the start of the name joins what comes before it.
+        for mark in ["\u{301}a", "=\u{301}a"] { #expect(CodexOptions(["-C" + mark]).hasFolder, "\(mark)") }
+        #expect(CodexOptions(["--cd=\u{301}a"]).hasFolder && CodexOptions(["-c\u{301}=1"]).settings == ["--config", "\u{301}=1"])
         // One without its value is for Codex to complain of.
         #expect(CodexOptions(["-c"]).settings.isEmpty && CodexOptions(["-c"]).opening == .linked)
     }
