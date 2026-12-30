@@ -21,8 +21,8 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
-    /// The person started something on the canvas, or wrote in a terminal.
-    var onGesture: (() -> Void)?
+    /// What the person loses in the wires of this terminal when it closes.
+    var lostInWires: ((TerminalID) -> String?)?
     /// The person wants to put these terminals together.
     var onGroup: (([UUID]) -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
@@ -447,10 +447,7 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
-        canvasView.onGesture = { [weak self] in
-            self?.notices.dropMessage()
-            self?.onGesture?()
-        }
+        canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
         canvasView.wiring.onConsider = { [weak self] target, wire in
@@ -1666,10 +1663,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
-        frameView.surface.screen.onTyping = { [weak self, weak questions] in
-            questions?.edited()
-            self?.onGesture?()
-        }
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -2324,7 +2318,10 @@ final class CanvasController {
     /// `change` is `nil` when it stayed where it was.
     private func show(_ change: LayoutChange?, of group: UUID) {
         if let frame = model.group(group)?.frame { canvasView.place([group: frame]) }
-        if let change { finish(change, .groupMoved) }
+        guard let change else { return }
+        finish(change)
+        // The node shows it by itself.
+        environment().announce("Grupo movido.")
     }
 
     // MARK: Close
@@ -2362,7 +2359,9 @@ final class CanvasController {
         guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
         var content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
         // With one less, there is no group.
-        if let group = model.group(around: id.value), group.inside.count < 3 { content.note = GroupText.ends(group.name) }
+        let ending = model.group(around: id.value).flatMap { $0.inside.count < 3 ? GroupText.ends($0.name) : nil }
+        let lost = [lostInWires?(id), ending].compactMap(\.self)
+        if !lost.isEmpty { content.note = lost.joined(separator: " ") }
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }
             Task { await self?.close(id, evenIfRunning: true) }
@@ -2458,12 +2457,13 @@ final class CanvasController {
     }
 
     /// The views are in place.
-    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+    /// Without a message, the one before leaves: what it offers to undo is not the last change anymore.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage? = nil) {
         questions.edited()
         fitGrids(change)
         save()
         showSelection()
-        notices.tell(message, about: Set(change.after.keys))
+        if let message { notices.tell(message, about: Set(change.after.keys)) } else { notices.dropMessage() }
     }
 
     /// What was undone or redone may be out of view.

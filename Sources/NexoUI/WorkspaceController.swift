@@ -1446,7 +1446,7 @@ final class WorkspaceController {
             groups.refresh()
         }
         canvas.onGroup = { [weak self] in self?.groups.propose($0) }
-        canvas.onGesture = { [weak self] in self?.wires.personMovedOn() }
+        canvas.lostInWires = { [weak self] in self?.wires.lost(closing: $0) }
         canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
@@ -1775,7 +1775,7 @@ final class WorkspaceController {
         case .listNotSaved: saveList()
         case .folderMissing(let folder): Task { await active.locate(folder) }
         case .shellFailedToReopen: Task { await active.reopenFailedShells() }
-        case .layout(.done), .layout(.groupMoved), .layout(.redone): active.undoLayout()
+        case .layout(.done), .layout(.redone): active.undoLayout()
         case .layout(.undone): active.redoLayout()
         case .layout(.resizeCancelled): break
         case .alreadyOpen:

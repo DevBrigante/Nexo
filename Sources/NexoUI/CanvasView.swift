@@ -72,8 +72,6 @@ final class CanvasView: NSView {
     /// The conversations of the groups that ended, for the menu, and the one that the person picked there.
     var keptConversations: (() -> [(id: UUID, title: String)])?
     var onOpenConversation: ((UUID) -> Void)?
-    /// They want back the wire that has just left.
-    var onReconnect: (() -> Void)?
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
@@ -89,7 +87,6 @@ final class CanvasView: NSView {
     )
     /// Shows while there are elements or empty areas and none is in view.
     private(set) var showItems: ActionButton?
-    private(set) var reconnectButton: ActionButton?
     /// Shows while an element is enlarged.
     private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .canvas, theme: theme)
     /// The element that takes the whole canvas. The camera waits as it was.
@@ -498,7 +495,6 @@ final class CanvasView: NSView {
         wiresLayer.isHidden = areasLayer.isHidden
         groupsLayer.isHidden = areasLayer.isHidden
         zoomControls.isHidden = !showCanvasChrome
-        reconnectButton?.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !elementViews.isEmpty || !areaViews.isEmpty || isToolActive
@@ -782,30 +778,6 @@ final class CanvasView: NSView {
         showItems = button
         placeShowItems()
         contentChanged()
-    }
-
-    /// Below the place of the notices, while the wire that left may still come back.
-    func show(reconnect isShown: Bool) {
-        guard isShown != (reconnectButton != nil) else { return }
-        reconnectButton?.removeFromSuperview()
-        reconnectButton = nil
-        if isShown {
-            let button = ActionButton("Conectar novamente", style: .canvasPrimary, theme: theme)
-            button.onClick = { [weak self] in self?.onReconnect?() }
-            button.isHidden = zoomControls.isHidden
-            overlayLayer.addSubview(button, positioned: .below, relativeTo: toolbar)
-            reconnectButton = button
-            placeReconnectButton()
-        }
-        contentChanged()
-    }
-
-    private func placeReconnectButton() {
-        let size = Metrics.Wire.reconnectSize
-        reconnectButton?.frame = CGRect(
-            x: (bounds.midX - size.width / 2).rounded(), y: bounds.maxY - Metrics.Wire.reconnectBottom - size.height,
-            width: size.width, height: size.height
-        )
     }
 
     private func placeShowItems() {
@@ -1850,8 +1822,8 @@ final class CanvasView: NSView {
     /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
         [
-            toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, reconnectButton, arrange.bar,
-            mapPanel, isToolActive ? nil : notice,
+            toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, arrange.bar, mapPanel,
+            isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
         } || noticeButton(at: point) != nil
@@ -2068,7 +2040,6 @@ final class CanvasView: NSView {
         emptyCanvasView.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
-        reconnectButton?.apply(newTheme)
         exitButton.apply(newTheme)
         enlargedLabel?.apply(newTheme)
         areaViews.forEach { $0.apply(newTheme) }
@@ -2151,7 +2122,6 @@ final class CanvasView: NSView {
         zoomControls.place(in: bounds)
         worktreeBar.place(in: bounds, zoomMinX: zoomControls.frame.minX)
         placeShowItems()
-        placeReconnectButton()
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
         placePanelAndNotice()

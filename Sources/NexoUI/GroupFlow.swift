@@ -233,7 +233,12 @@ final class GroupFlow {
                 messages: GroupMessage.all(active.questions, group: group.name, goneAnyway: goneAnyway)
             ))
         case .outside(let terminal, let id):
-            guard let group = group(id), group.outside.contains(terminal), let active = ledger.active[id] else { return nil }
+            guard let group = group(id), group.outside.contains(terminal) else { return nil }
+            guard let active = ledger.active[id] else {
+                return .conversation(GroupConversation(
+                    group: group.name, kind: .cutOff(name: name(of: terminal), canConfirm: canConfirm(group)), messages: []
+                ))
+            }
             return .conversation(GroupConversation(
                 group: group.name, kind: .outside(name: name(of: terminal)),
                 messages: GroupMessage.all(active.questions, group: group.name, outside: terminal, goneAnyway: goneAnyway)
@@ -292,12 +297,13 @@ final class GroupFlow {
 
     private func members(of group: CanvasGroup) -> GroupMembers {
         let rows = rows(of: group), live = live(group.id)
-        let answering = group.inside.count { role(of: $0) == .asksAndAnswers }
         return GroupMembers(
-            group: group.name, access: live.map { $0.isPaused ? .paused : .active } ?? .inactive(canConfirm: answering > 1),
+            group: group.name, access: live.map { $0.isPaused ? .paused : .active } ?? .inactive(canConfirm: canConfirm(group)),
             inside: rows.filter { !$0.isOutside }, outside: rows.filter(\.isOutside)
         )
     }
+
+    private func canConfirm(_ group: CanvasGroup) -> Bool { group.inside.count { role(of: $0) == .asksAndAnswers } > 1 }
 
     // MARK: Panel
 
@@ -391,10 +397,10 @@ final class GroupFlow {
         show(.members(id))
     }
 
-    /// They pressed the line of one that is connected from outside. Of a group that is not active there is nothing to read.
+    /// They pressed the line of one that is connected from outside.
     private func openOutside(_ terminal: UUID, of id: UUID) {
         guard service != nil, !leaving.contains(id) else { return }
-        show(live(id) == nil ? .members(id) : .outside(terminal, group: id))
+        show(.outside(terminal, group: id))
     }
 
     /// The conversation of one that ended.
@@ -441,7 +447,7 @@ final class GroupFlow {
         case (.confirmAll, .members(let group)): confirmAll(group, model)
         case (.dissolve, .members(let group)): askToDissolve(group)
         case (.showConversation, .members(let group)): show(.conversation(group))
-        case (.showTerminals, .conversation(let group)): show(.members(group))
+        case (.showTerminals, .conversation(let group)), (.showTerminals, .outside(_, let group)): show(.members(group))
         case (.goOn, .members(let group)), (.goOn, .conversation(let group)): goOn(group)
         case (.cancel(let question), _): cancel(question)
         case (.disconnect, .outside(let terminal, let group)): remove(terminal, from: group)

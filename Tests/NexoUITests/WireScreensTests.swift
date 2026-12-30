@@ -60,6 +60,11 @@ private struct Pair {
         scene.click(at: scene.shown(middle.x, middle.y))
     }
 
+    /// What the notice offers.
+    var wayBack: String? { canvas.notice?.button?.label.text }
+
+    func reconnect() throws { scene.click(try #require(canvas.notice?.button)) }
+
     func answer(_ button: Int) throws { scene.click(try #require(canvas.dialog).buttons[button]) }
 }
 
@@ -484,15 +489,13 @@ struct WireScreensTests {
         try pair.answer(1)
         #expect(await waitUntil { pair.canvas.wireViews.isEmpty })
         #expect(pair.wires.disconnected == [wire] && pair.saved.isEmpty && pair.canvas.frameViews.count == 2)
-        let button = try #require(pair.canvas.reconnectButton)
-        #expect(button.frame == CGRect(x: 470, y: 724, width: 180, height: 32))
-        pair.scene.click(button)
-        #expect(pair.canvas.reconnectButton == nil && pair.form == WireForm(isOnCanvas: false, canGoBothWays: true))
+        #expect(pair.scene.notice == "Claude Code e Codex foram desconectados.")
+        #expect(pair.scene.announcements.last == "Claude Code e Codex foram desconectados.")
+        try pair.reconnect()
+        #expect(pair.scene.notice == nil && pair.form == WireForm(isOnCanvas: false, canGoBothWays: true))
         pair.scene.esc()
-        #expect(pair.scene.notice == "Os terminais continuam independentes." && pair.canvas.reconnectButton != nil)
-        #expect(pair.canvas.wireViews.isEmpty)
-        pair.scene.click(at: pair.scene.shown(580, 600))
-        #expect(pair.canvas.reconnectButton == nil)
+        #expect(pair.scene.notice == "Os terminais continuam independentes." && pair.canvas.wireViews.isEmpty)
+        #expect(pair.wires.allowed.count == 1)
     }
 
     @Test func `without a conversation it goes at once`() async throws {
@@ -501,20 +504,66 @@ struct WireScreensTests {
         try pair.open()
         try pair.act(.disconnect)
         #expect(pair.canvas.dialog == nil)
-        #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.canvas.reconnectButton != nil })
+        #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.wayBack == "Conectar novamente" })
     }
 
-    @Test func `the way back leaves when the person writes in a terminal`() async throws {
-        let pair = try await Pair()
+    @Test func `the way back is there only while the two can be connected`() async throws {
+        let pair = try await Pair([.claudeCode, .claudeCode]), shell = pair.scene.service.shells[1]
         _ = try await pair.connect()
         try pair.open()
         try pair.act(.disconnect)
-        try #require(await waitUntil { pair.canvas.reconnectButton != nil && pair.model == nil })
-        pair.claude.takeKeyboard()
-        try #require(pair.claude.isFocused && pair.canvas.reconnectButton != nil)
-        pair.scene.key("a")
-        #expect(pair.canvas.reconnectButton == nil)
-        #expect(await waitUntil { pair.scene.service.shells[0].typed.contains("a") })
+        let text = "Os dois Claude Code foram desconectados."
+        try #require(await waitUntil { pair.scene.notice == text && pair.wayBack == "Conectar novamente" })
+        let heard = pair.scene.announcements.count
+        shell.inForeground = .shell
+        #expect(await waitUntil { pair.scene.notice == text && pair.wayBack == nil })
+        shell.inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        #expect(await waitUntil { pair.wayBack == "Conectar novamente" })
+        // It is the same notice, told once.
+        #expect(!pair.scene.announcements.dropFirst(heard).contains(text))
+        try pair.reconnect()
+        try pair.act(.connect)
+        #expect(await waitUntil { pair.looks == [.active] && pair.saved.count == 1 })
+    }
+
+    // MARK: Closing a terminal
+
+    @Test func `closing a terminal says what is lost with its wire`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect()
+        func note(closing frame: TerminalFrameView) async throws -> String? {
+            frame.takeKeyboard()
+            try #require(frame.isFocused)
+            pair.scene.controller.closeFocused()
+            try #require(await waitUntil { pair.canvas.dialog != nil })
+            let note = pair.canvas.dialog?.note?.text
+            pair.scene.esc()
+            try #require(pair.canvas.dialog == nil)
+            return note
+        }
+        #expect(try await note(closing: pair.claude) == nil)
+        pair.wires.change(wire, [.sample(pair.claude.id, .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false))])
+        #expect(try await note(closing: pair.claude) == "O cabo com o Codex sai, e a conversa entre eles é apagada.")
+        #expect(try await note(closing: pair.codex) == "O cabo com o Claude Code sai, e a conversa entre eles é apagada.")
+        pair.wires.change(wire, [.sample(pair.claude.id, .waiting(.busy))])
+        #expect(try await note(closing: pair.claude)
+            == "O cabo com o Codex sai. A pergunta que está esperando é cancelada, e a conversa é apagada.")
+        #expect(pair.saved.count == 1)
+    }
+
+    @Test func `the line about the wires says how many leave, and nothing when nothing was said`() {
+        let claude = TerminalID(UUID()), codex = TerminalID(UUID()), wire = Self.wire(claude, codex)
+        let quiet = WireState(wire: wire), asked = WireState(wire: wire, questions: [.sample(claude, .waiting(.busy))])
+        let other = WireName("Codex"), twin = Self.route("Claude Code", "Claude Code").targetName
+        #expect(WireText.closing([]) == nil && WireText.closing([(other, nil), (twin, quiet)]) == nil)
+        #expect(WireText.closing([(other, asked), (twin, asked)])
+            == "Os 2 cabos deste terminal saem, e as conversas são apagadas.")
+        #expect(WireText.closing([(other, quiet), (twin, asked)]) == "Os 2 cabos deste terminal saem, e a conversa é apagada.")
+        let two = WireState(wire: wire, questions: [.sample(claude, .waiting(.busy)), .sample(codex, .waiting(.busy))])
+        #expect(WireText.closing([(other, two)])
+            == "O cabo com o Codex sai. As 2 perguntas que estão esperando são canceladas, e a conversa é apagada.")
+        // Without permission nothing waits anymore.
+        let over = WireState(wire: wire, access: .over(left: codex), questions: [.sample(claude, .waiting(.busy))])
+        #expect(WireText.closing([(twin, over)])?.hasSuffix(" sai, e a conversa entre eles é apagada.") == true)
     }
 
     @Test func `it says which questions and answers are lost`() {
@@ -541,7 +590,7 @@ struct WireScreensTests {
         try pair.open()
         try pair.act(.disconnect)
         #expect(await waitUntil { pair.scene.notice == "Não foi possível desconectar os terminais. Tente de novo." })
-        #expect(pair.saved.count == 1 && pair.canvas.wireViews.count == 1 && pair.canvas.reconnectButton == nil)
+        #expect(pair.saved.count == 1 && pair.canvas.wireViews.count == 1 && pair.wayBack == nil)
     }
 
     // MARK: Without permission
@@ -587,7 +636,7 @@ struct WireScreensTests {
         try pair.open()
         pair.scene.service.shells[1].exit()
         #expect(await waitUntil { pair.canvas.wireViews.isEmpty && pair.model == nil && pair.saved.isEmpty })
-        #expect(pair.canvas.frameViews.count == 1 && pair.canvas.reconnectButton == nil)
+        #expect(pair.canvas.frameViews.count == 1 && pair.scene.notice?.contains("desconectados") != true)
     }
 
     @Test func `after opening again it is there without permission, and can be taken away`() async throws {
@@ -615,7 +664,70 @@ struct WireScreensTests {
         try pair.act(.disconnect)
         #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil })
         // There is nobody to connect to.
-        #expect(pair.canvas.dialog == nil && pair.canvas.reconnectButton == nil)
+        #expect(pair.canvas.dialog == nil && pair.wayBack == nil)
+        #expect(pair.scene.notice?.hasSuffix(" foram desconectados.") == true)
+    }
+
+    // MARK: What the service lets through
+
+    @Test func `a wire that is still alive comes back as it was, with its conversation`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect()
+        pair.wires.change(wire, [.sample(pair.claude.id, .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false))])
+        let scene = await pair.scene.reopen()
+        try #require(await waitUntil { scene.canvas.frameViews.compactMap(\.state.agent).count == 2 })
+        scene.controller.environment.wires = { [wires = pair.wires] _ in wires }
+        scene.controller.wires.start()
+        #expect(scene.canvas.wireViews.map(\.display.look) == [.active])
+        scene.controller.wires.open(wire)
+        guard case .conversation(let conversation) = scene.canvas.wirePanel?.model.page else {
+            Issue.record("the conversation did not come back")
+            return
+        }
+        #expect(conversation.messages.count == 2 && conversation.access == .open && pair.wires.allowed.count == 1)
+    }
+
+    @Test func `the canvas shows every wire that is alive, the way it goes, and keeps the others without permission`() async throws {
+        let pair = try await Pair(), old = try await pair.connect()
+        pair.wires.states = [:]
+        pair.wires.onChange?()
+        #expect(pair.looks == [.idle] && pair.saved.map(\.id) == [old])
+        // The document does not have this one, and the two of them have another one there.
+        var live = Wire(
+            id: UUID(), first: WireEnd(terminal: pair.codex.id, agent: .codex),
+            second: WireEnd(terminal: pair.claude.id, agent: .claudeCode), firstAsks: true, secondAsks: false
+        )
+        pair.wires.states = [live.id: WireState(wire: live)]
+        pair.wires.onChange?()
+        #expect(pair.looks == [.active] && pair.saved.map(\.id) == [live.id])
+        #expect(pair.saved.first?.source == pair.codex.elementID && pair.saved.first?.goesBothWays == false)
+        live.secondAsks = true
+        pair.wires.states = [live.id: WireState(wire: live)]
+        pair.wires.onChange?()
+        #expect(pair.saved.map(\.goesBothWays) == [true] && pair.canvas.wireViews.count == 1)
+        // One of a terminal that is not here has no place.
+        live.id = UUID()
+        live.first.terminal = TerminalID(UUID())
+        pair.wires.states[live.id] = WireState(wire: live)
+        pair.wires.onChange?()
+        #expect(pair.canvas.wireViews.count == 1 && pair.saved.count == 1)
+    }
+
+    @Test func `a wire that the person gave up on does not show, even while the service has it`() async throws {
+        let pair = try await Pair()
+        pair.pull(to: pair.scene.shown(850, 300))
+        pair.wires.holdsAnswers = true
+        try pair.act(.connect)
+        try #require(await waitUntil { pair.wires.isHolding })
+        let wire = try #require(pair.wires.allowed.first)
+        // The service tells of it before it answers.
+        pair.wires.states[wire.id] = WireState(wire: wire)
+        pair.wires.onChange?()
+        #expect(pair.looks == [.draft] && pair.saved.isEmpty)
+        pair.scene.esc()
+        #expect(pair.canvas.wireViews.isEmpty && pair.saved.isEmpty)
+        pair.wires.release()
+        #expect(await waitUntil { pair.wires.disconnected == [wire.id] && pair.wires.states.isEmpty })
+        #expect(pair.canvas.wireViews.isEmpty && pair.saved.isEmpty)
     }
 
     // MARK: As in the design

@@ -182,7 +182,8 @@ struct GroupCanvasTests {
 
         scene.dragAndDrop(middle, by: 40, 30)
         #expect(node.frame == moved && scene.savedGroups.map(\.frame) == [moved] && scene.groupPanel == nil)
-        #expect(scene.notice == "Grupo movido." && team.canvas.notice?.button?.label.text == "Desfazer")
+        // The node shows it, and only VoiceOver tells.
+        #expect(scene.announcements.last == "Grupo movido." && scene.notice?.contains("movido") != true)
         scene.shortcut("Desfazer")
         #expect(node.frame == before && scene.savedGroups.map(\.frame) == [before])
         scene.shortcut("Refazer")
@@ -496,6 +497,26 @@ struct GroupPanelTests {
         #expect(team.groups.formed.map(\.id) == [id, id] && scene.savedGroups.map(\.id) == [id])
     }
 
+    @Test func `who is outside of a group without permission has a panel of its own, to take its wire away`() async throws {
+        let team = try await Team(), scene = team.scene, id = try await team.make([0, 1, 2]).group.id
+        let press = try #require(team.canvas.onGroupLineClick)
+        press(team.ids[2], id)
+        #expect(scene.groupPanel?.page.title == "Conversa" && scene.titles == ["Desconectar"])
+        // The service forgot what the person had allowed.
+        team.groups.ledger = GroupLedger()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && scene.titles == ["Remover cabo", "Ver terminais"])
+        #expect(scene.conversation?.kind == .cutOff(name: "Antigravity", canConfirm: true))
+        #expect(scene.conversation?.interruption == "O grupo foi interrompido. Confirme de novo.")
+        try scene.act(.showTerminals)
+        #expect(scene.members?.access == .inactive(canConfirm: true))
+        press(team.ids[2], id)
+        try scene.act(.disconnect)
+        #expect(scene.groupPanel == nil && scene.savedGroups.map { $0.outside } == [[]] && team.groups.left.isEmpty)
+        #expect(scene.notice == "Antigravity saiu de Filtros.")
+        scene.click(try #require(team.canvas.notice?.button))
+        #expect(scene.savedGroups.map { $0.outside } == [[team.ids[2]]])
+    }
+
     // MARK: Pause and conversation
 
     @Test func `a pause tells the person once, and goes on from the notice or from the panel`() async throws {
@@ -617,6 +638,23 @@ struct GroupPanelTests {
         #expect(try scene.conversationItems().isEmpty)
     }
 
+    @Test func `closing one with a wire and a group tells of the two`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene
+        try await team.make()
+        let wire = Wire(
+            id: UUID(), first: WireEnd(terminal: team.frames[0].id, agent: .claudeCode),
+            second: WireEnd(terminal: team.frames[1].id, agent: .claudeCode), firstAsks: true, secondAsks: false
+        )
+        team.wires.states[wire.id] = WireState(wire: wire, questions: [.sample(team.frames[0].id, .delivered)])
+        team.wires.onChange?()
+        team.frames[1].takeKeyboard()
+        scene.controller.closeFocused()
+        try #require(await waitUntil { team.canvas.dialog != nil })
+        let note = try #require(team.canvas.dialog?.note?.text)
+        #expect(note.hasPrefix("O cabo com o ") && note.hasSuffix(" é apagada. O grupo Filtros será desfeito."))
+        scene.esc()
+    }
+
     @Test func `with three inside, closing one says nothing of the group`() async throws {
         let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
         try await team.make([0, 1, 2])
@@ -647,7 +685,7 @@ struct GroupPanelTests {
         try scene.act(.create)
         try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
         let id = try #require(team.node).group.id
-        #expect(scene.notice == "Grupo Grupo 1 criado. O Antigravity ficou ligado de fora.")
+        #expect(scene.notice == "Grupo Grupo 1 criado. Antigravity ficou ligado de fora.")
         scene.controller.groups.open(id)
         #expect(scene.notice == nil)
         try check("members")

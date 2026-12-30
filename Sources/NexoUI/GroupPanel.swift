@@ -280,7 +280,7 @@ private struct GroupPanelView: View {
     @ViewBuilder
     private func conversationContent(_ conversation: GroupConversation) -> some View {
         let hasHeader = conversationHasHeader(conversation)
-        if case .outside(let name) = conversation.kind {
+        if let name = conversation.outsider {
             HStack(spacing: W.arrowGap) {
                 Text(name).lineLimit(1)
                 SwiftUIIcon(icon: .arrow, size: W.arrow, color: tokens.blue).frame(height: 0)
@@ -297,7 +297,9 @@ private struct GroupPanelView: View {
             explanation(introduction, below: G.companyGap).padding(.top, G.contentTop)
             divider
         }
-        if conversation.messages.isEmpty {
+        if let interruption = conversation.interruption {
+            strong(interruption).padding(.top, W.contentTop)
+        } else if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
                 Text(conversation.hint).text(Fonts.wireText, tokens.secondary, pitch: W.textPitch)
@@ -315,7 +317,7 @@ private struct GroupPanelView: View {
     private func conversationHasHeader(_ conversation: GroupConversation) -> Bool {
         switch conversation.kind {
         case .active(let isPaused): isPaused
-        case .outside, .ended: true
+        case .outside, .cutOff, .ended: true
         }
     }
 

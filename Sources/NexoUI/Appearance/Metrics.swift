@@ -404,10 +404,6 @@ enum Metrics {
         static let previewEnd = CGSize(width: 16, height: 40)
         /// With less than this between the ends, it hangs less.
         static let previewReach: CGFloat = 105
-
-        /// The button that brings back the wire that left.
-        static let reconnectSize = CGSize(width: 180, height: 32)
-        static let reconnectBottom: CGFloat = 24
     }
 
     /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of

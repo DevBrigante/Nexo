@@ -33,6 +33,7 @@ private let home = "/tmp/sample-user"
         let apart = try row(source(a, .codex, role: .notLinked, isAllowed: false))
         #expect(apart.note == "Não está ligado ao Nexo. Abra de novo e confirme aqui." && !apart.needsConfirmation)
         #expect(try row(source(a, .antigravity)).note == "Só pergunta por enquanto. O Antigravity não recebe.")
+        #expect(try row(source(a, .antigravity, isAllowed: nil)).note == "Só pergunta. Ao confirmar, fica ligado de fora.")
         // In a group that is not active, one button is for all of them.
         #expect(try !row(source(a, .claudeCode, isAllowed: nil)).needsConfirmation)
     }

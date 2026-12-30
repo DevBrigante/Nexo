@@ -39,6 +39,14 @@ struct WireRoute: Equatable, Sendable {
         return route
     }
 
+    /// From the other side.
+    var reversed: WireRoute {
+        WireRoute(
+            source: target, target: source, project: project, sourcePlace: targetPlace, targetPlace: sourcePlace,
+            goesBothWays: goesBothWays
+        )
+    }
+
     var spokenName: String { goesBothWays ? both : "\(source) para \(targetName.named)" }
 
     var sourceName: WireName { WireName(source) }
@@ -79,6 +87,8 @@ struct WireRoute: Equatable, Sendable {
         goesBothWays ? "Peça a um dos agentes, no terminal dele, para falar com o outro."
             : "Peça ao \(source), no terminal dele, para falar com o \(targetName.named)."
     }
+
+    var apart: String { isSameAgent ? "Os dois \(source) foram desconectados." : "\(both) foram desconectados." }
 
     var paused: String { "\(WireText.maxRow) mensagens sem você. O cabo entre \(both) está em pausa." }
 }
@@ -271,6 +281,23 @@ enum WireText {
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
     }
 
+    /// In the question about a terminal that is about to close, with who is at the other end of each of its wires. `nil` when
+    /// nothing was said in them.
+    static func closing(_ wires: [(other: WireName, state: WireState?)]) -> String? {
+        let conversations = wires.compactMap(\.state).filter { !$0.questions.isEmpty }
+        guard let wire = wires.first, let state = conversations.first else { return nil }
+        guard wires.count == 1 else {
+            let lost = conversations.count == 1 ? "a conversa é apagada" : "as conversas são apagadas"
+            return "Os \(wires.count) cabos deste terminal saem, e \(lost)."
+        }
+        return switch state.waiting {
+        case 0: "O cabo com o \(wire.other.named) sai, e a conversa entre eles é apagada."
+        case 1: "O cabo com o \(wire.other.named) sai. A pergunta que está esperando é cancelada, e a conversa é apagada."
+        case let waiting:
+            "O cabo com o \(wire.other.named) sai. As \(waiting) perguntas que estão esperando são canceladas, e a conversa é apagada."
+        }
+    }
+
     // MARK: Pieces
 
     /// Written by an agent, which may put anything in it. The lines stay.
@@ -292,12 +319,16 @@ enum WireText {
     }
 }
 
+private extension WireState {
+    /// How many questions go no further when the wire leaves.
+    var waiting: Int { isAllowed ? questions.count { if case .waiting = $0.state { true } else { false } } : 0 }
+}
+
 extension DialogContent {
     /// Everything that was said goes with the wire.
     static func disconnecting(_ route: WireRoute, _ state: WireState) -> DialogContent {
-        let isOver = !state.isAllowed
-        let waiting = isOver ? 0 : state.questions.count { if case .waiting = $0.state { true } else { false } }
-        let askers = isOver ? [] : Set(state.questions.filter { $0.state == .delivered }.map(\.from))
+        let waiting = state.waiting
+        let askers = state.isAllowed ? Set(state.questions.filter { $0.state == .delivered }.map(\.from)) : []
         let conversation = "a conversa entre \(route.both) é apagada."
         let lost: String = switch waiting {
         case 0: "A" + conversation.dropFirst()
