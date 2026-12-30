@@ -18,6 +18,8 @@ class ElementFrameView: NSView {
     var moreActions: (() -> [NSAccessibilityCustomAction])?
     /// On one of the bars.
     var onDoubleClick: (() -> Void)?
+    /// The person is done with what is inside, and goes back to the canvas with this one selected.
+    var onLeave: (() -> Void)?
     /// The person took it off the canvas.
     var onRemove: (() -> Void)?
     private let outline: FocusOutline
@@ -49,6 +51,9 @@ class ElementFrameView: NSView {
     var takesEsc: Bool { false }
     /// Over what is inside, at a point of this view. With `nil` what is inside sets its own, as a text with links does.
     func contentCursor(at point: CGPoint) -> NSCursor? { .arrow }
+
+    /// What shows under it, at its real size, while the keyboard is inside. It does not take the keyboard.
+    var toolsBelow: NSView? { nil }
 
     func takeKeyboard() { window?.makeFirstResponder(content) }
 
@@ -139,7 +144,16 @@ class ElementFrameView: NSView {
 /// the layout file.
 struct ElementType {
     let element: CanvasElement
+    /// Its button in the toolbar. Without one, only the app puts it on the canvas.
+    var tool: ElementTool?
     let makeView: @MainActor (_ node: CanvasNode, _ theme: Theme) -> ElementFrameView
+}
+
+struct ElementTool {
+    let icon: Icon
+    let label: String
+    /// For VoiceOver.
+    let help: String
 }
 
 /// How many there are, as the canvas says it.
