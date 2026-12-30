@@ -30,7 +30,8 @@ struct QuitFlow {
     /// Ends the shells and the service, unless a program is running in a terminal that is not in `confirmed`.
     var end: (_ confirmed: [TerminalID], _ saving: Bool) async -> EndResult
     var ask: (Question) async -> Answer
-    /// The same as `saveLayout`, of what the person wrote in the notes.
+    /// The same as `saveLayout`, of what the person wrote in the notes. They take nothing else from here on, unless the person
+    /// stays: what is on the disk now is all that there will be when `end` comes back.
     var saveNotes: () -> Bool = { true }
 
     /// True when the app may go.

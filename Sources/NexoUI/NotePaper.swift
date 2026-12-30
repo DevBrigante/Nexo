@@ -25,6 +25,7 @@ final class NotePaper: NSView {
     private let storage = NSTextStorage()
     private var theme: Theme
     private var note: Note?
+    var isHeld = false { didSet { text.isEditable = !isHeld && message.isHidden } }
     private var isList: Bool { note?.kind == .tasks && message.isHidden }
 
     init(theme: Theme) {
@@ -67,7 +68,7 @@ final class NotePaper: NSView {
         case nil: ""
         }
         message.isHidden = problem == nil
-        text.isEditable = problem == nil
+        text.isEditable = problem == nil && !isHeld
         text.show(note.text)
         text.show(isList: note.kind == .tasks, done: note.done)
         placeholder.isHidden = problem != nil || !text.string.isEmpty

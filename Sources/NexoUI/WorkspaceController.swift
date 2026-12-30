@@ -1524,12 +1524,16 @@ final class WorkspaceController {
         if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             updates?.leave()
             questions.isClosed = true
+            // The files of the notes are not of the service, and nothing covers what was just written in them.
+            notes.hold()
+            notes.save()
             questions.answer(nil)
             return true
         }
         questions.isClosed = true
         questions.answer(nil)
         _ = saveEverything()
+        notes.hold()
         notes.save()
         // Nobody can give up on this one, so it may also arrive late.
         let remaining = clock.now.duration(to: deadline)
@@ -1576,6 +1580,9 @@ final class WorkspaceController {
         if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             updates?.leave()
             questions.isClosed = true
+            // The files of the notes are not of the service, and nothing covers what was just written in them.
+            notes.hold()
+            notes.save()
             return true
         }
         guard !questions.isLeaving else { return false }
@@ -1601,10 +1608,14 @@ final class WorkspaceController {
                 let answer = await self.questions.askAboutLeaving(.question(question, home: self.environment.home))
                 return answer.map { question.answers[$0] } ?? .cancel
             },
-            saveNotes: { self.dataAccess == nil || self.notes.save() }
+            saveNotes: {
+                self.notes.hold()
+                return self.dataAccess == nil || self.notes.save()
+            }
         )
         guard await flow.run() else {
             questions.isLeaving = false
+            notes.release()
             // What went wrong meanwhile was waiting for this.
             active.tellFailure()
             return false
@@ -1622,7 +1633,7 @@ final class WorkspaceController {
         dataCheck.finish()
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
-        // What was written while the service ended.
+        // `hold` came before the last answer about them. With something still to save, the person gave up on it.
         notes.save()
         notes.close()
         keepsListFile = true
@@ -1952,10 +1963,12 @@ extension WorkspaceController: UpdateWindow {
         defer {
             if !questions.isClosed {
                 questions.isLeaving = false
+                notes.release()
                 if canvasView.loading === saving { canvasView.show(loading: nil) }
                 active.tellFailureLater()
             }
         }
+        notes.hold()
         let areNotesSaved = notes.save()
         guard saveEverything(), areNotesSaved else { return .failed }
         // The opening record is best effort, just as on a normal exit.

@@ -36,6 +36,12 @@ final class NoteFrameView: ElementFrameView {
 
     var text: NoteTextView { paper.text }
 
+    /// The app is leaving, and nothing else is written.
+    var isHeld: Bool {
+        get { paper.isHeld }
+        set { paper.isHeld = newValue }
+    }
+
     init(_ node: CanvasNode, _ theme: Theme) {
         note = Note(id: node.id)
         tokens = .of(theme)

@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 import NexoTestSupport
 @testable import NexoUI
@@ -390,7 +391,7 @@ struct NoteFlowTests {
         #expect(dialog.titles == ["Voltar", "Sair sem salvar", "Tentar de novo"])
         desk.scene.click(dialog.buttons[0])
         #expect(await quitting.value == false)
-        #expect(note.text.string == "um")
+        #expect(note.text.string == "um" && note.text.isEditable)
 
         try FileManager.default.removeItem(at: blocker)
         #expect(await desk.scene.controller.quit())
@@ -410,6 +411,32 @@ struct NoteFlowTests {
         chmod(files, 0o700)
         desk.scene.click(dialog.buttons[2])
         #expect(await quitting.value && desk.folder.ids() == [])
+    }
+
+    @Test func `nothing is written once the app is leaving, and all of it is again if the person stays`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), scene = desk.scene
+        desk.write("Ligar", in: note)
+        try desk.pick(.addReminder, in: note)
+        try desk.remind(in: 10)
+        try await scene.open(at: 650, 450)
+        try #require(scene.service.shells.last).inForeground = .program(name: "npm", agent: nil)
+        let quitting = scene.startQuitting(), dialog = try await scene.dialog("Encerrar o Nexo?")
+        // It is all on the disk by now, and stays the same until the end.
+        let saved = try #require(desk.onDisk(note.elementID))
+        #expect(saved.text == "Ligar" && !note.text.isEditable)
+        desk.write("\nmais", in: note)
+        scene.window.undoLayout(nil)
+        note.onAction?(.write("outro"))
+        desk.pass(minutes: 10)
+        #expect(note.note == saved && note.text.string == "Ligar" && desk.due == nil && scene.controller.notes.save())
+        #expect(desk.onDisk(note.elementID) == saved)
+
+        scene.click(dialog.buttons[0])
+        #expect(await quitting.value == false)
+        // The reminder that came meanwhile, too.
+        #expect(note.text.isEditable && desk.due != nil)
+        desk.write("\nmais", in: note)
+        #expect(note.note.text.contains("mais") && scene.controller.notes.save())
     }
 
     @Test func `a note does not hold the exit`() async throws {

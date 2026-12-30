@@ -30,6 +30,8 @@ final class NoteFlow {
     private var findings: [UUID: NoteBook.Findings] = [:]
     /// From `open` to `close`, if the canvas of this app has notes.
     private var isOpen = false
+    /// The app is leaving. See `hold`.
+    private var isHeld = false
 
     init(
         canvasView: CanvasView, questions: QuestionBoard, notices: NoticeBoard, environment: @escaping () -> WindowEnvironment
@@ -65,6 +67,22 @@ final class NoteFlow {
         canvasView.show(reminder: nil)
     }
 
+    /// The person asked to leave, or macOS did. Nothing else is written from here on, so that what `save` says next is still
+    /// true when the app goes: after that there is nobody to ask what to do with a letter that did not fit in the disk.
+    func hold() { setHeld(true) }
+
+    /// They stay after all.
+    func release() {
+        guard isHeld else { return }
+        setHeld(false)
+        checkReminders()
+    }
+
+    private func setHeld(_ isHeld: Bool) {
+        self.isHeld = isHeld
+        for case let view as NoteFrameView in canvasView.elementViews { view.isHeld = isHeld }
+    }
+
     private func book(of project: UUID) -> NoteBook {
         if let book = books[project] { return book }
         let book = NoteBook(folder: NotesFolder(base: environment().base, project: project))
@@ -81,6 +99,7 @@ final class NoteFlow {
     func show(_ view: ElementFrameView, of project: UUID) {
         guard isOpen, let view = view as? NoteFrameView else { return }
         view.text.clipboard = environment().clipboard
+        view.isHeld = isHeld
         view.onAction = { [weak self, weak view] in
             if let self, let view { act($0, on: view, of: project) }
         }
@@ -149,7 +168,7 @@ final class NoteFlow {
     }
 
     private func change(_ id: UUID, of project: UUID, _ change: (inout Note) -> Void) {
-        guard book(of: project).change(id, change) else { return }
+        guard !isHeld, book(of: project).change(id, change) else { return }
         questions.edited()
         if let view = view(of: id) { refresh(view, of: project) }
         saveSoon()
@@ -196,14 +215,14 @@ final class NoteFlow {
 
     /// The place goes first: a window that ends in the middle leaves a note without one, which gets another.
     private func delete(_ id: UUID, of project: UUID) {
-        guard let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
+        guard !isHeld, let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
         let book = book(of: project), note = book.remove(id)
         // Its file is still there, and would bring it back.
         if book.hasUnsaved { saveSoon() }
         checkReminders()
         guard let note else { return tell(.damagedRemoved) }
         tell(.removed) { [weak self, weak canvas] in
-            guard let self, let canvas, window?.canvasOnScreen === canvas else { return }
+            guard let self, !isHeld, let canvas, window?.canvasOnScreen === canvas else { return }
             book.restore(note)
             canvas.putBack(place)
             saveSoon()
@@ -231,7 +250,7 @@ final class NoteFlow {
 
     /// The person clicked what this one offers.
     func act(on notice: NoteNotice) {
-        guard isOpen else { return }
+        guard isOpen, !isHeld else { return }
         switch notice {
         case .notSaved, .otherNotSaved: save()
         case .unreadable: readAgain()
@@ -325,7 +344,8 @@ final class NoteFlow {
 
     /// Tells of the ones whose time came, each one once, and waits for the next.
     func checkReminders() {
-        guard isOpen else { return }
+        // The one that comes while the app leaves is for the next time, or for when the person stays.
+        guard isOpen, !isHeld else { return }
         let now = now
         var due: [(project: UUID, note: Note, reminder: NoteReminder)] = []
         for (project, book) in books {

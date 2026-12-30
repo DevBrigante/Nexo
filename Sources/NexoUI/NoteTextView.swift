@@ -215,13 +215,15 @@ final class NoteTextView: NSTextView {
         guard !isSettingText, let replacementStrings, ranges.count == replacementStrings.count else {
             return super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings)
         }
+        // The undo of the menu bar does not ask.
+        guard isEditable else { return false }
         let text = string as NSString
         // An undo only brings back what was already here.
         if !history.isUndoing, !history.isRedoing, !fits(replacementStrings, in: ranges, of: text) {
             onFull?()
             return false
         }
-        if isEditable, mayLoseMarks(replacementStrings, in: ranges, of: text) {
+        if mayLoseMarks(replacementStrings, in: ranges, of: text) {
             // With the letters that went before it, the undo would bring them back without the marks.
             breakUndoCoalescing()
             onLoseMarks?()

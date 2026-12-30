@@ -172,6 +172,9 @@ extension Scene {
 struct QuitFlowTests {
     @MainActor private final class Script {
         var layout: [Bool] = []
+        var notes: [Bool] = []
+        /// How many of `ends` had come when the notes were last saved.
+        var endsBeforeNotes: Int?
         var ends: [QuitFlow.EndResult] = []
         var answers: [QuitFlow.Answer] = []
         var asked: [QuitFlow.Question] = []
@@ -181,7 +184,11 @@ struct QuitFlowTests {
             await QuitFlow(
                 saveLayout: { self.layout.isEmpty ? true : self.layout.removeFirst() },
                 end: { self.requests.append(($0, $1)); return self.ends.removeFirst() },
-                ask: { self.asked.append($0); return self.answers.removeFirst() }
+                ask: { self.asked.append($0); return self.answers.removeFirst() },
+                saveNotes: {
+                    self.endsBeforeNotes = self.requests.count
+                    return self.notes.isEmpty ? true : self.notes.removeFirst()
+                }
             ).run()
         }
     }
@@ -229,6 +236,22 @@ struct QuitFlowTests {
         stays.answers = [.cancel]
         #expect(await stays.run() == false)
         #expect(stays.requests.isEmpty)
+    }
+
+    @Test func `notes that are not saved hold the exit before anything ends`() async {
+        let script = Script()
+        script.notes = [false, false, true]
+        script.answers = [.retry, .retry]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.notesNotSaved, .notesNotSaved] && script.endsBeforeNotes == 0)
+        // The service saves its own all the same.
+        #expect(script.requests.map(\.saving) == [true])
+
+        let stays = Script()
+        stays.notes = [false]
+        stays.answers = [.cancel]
+        #expect(await stays.run() == false && stays.requests.isEmpty)
     }
 
     @Test func `leaving without saving still asks about the programs`() async {
