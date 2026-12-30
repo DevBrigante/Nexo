@@ -123,9 +123,12 @@ final class CodexInTerminalTests {
 
     /// The service knows that this one is on the screen, and that something was said in it.
     private func knows(_ id: String, in terminal: TerminalID) async throws {
-        let known = service.base.appending(path: "service/codex-known")
-        let isKnown = await waitUntil(.seconds(20)) { (try? String(contentsOf: known, encoding: .utf8)) == "\(id) true\n" }
-        try await need(isKnown, in: terminal)
+        let hasHeard = await waitUntil(.seconds(20)) { isKnown(id) }
+        try await need(hasHeard, in: terminal)
+    }
+
+    private func isKnown(_ id: String) -> Bool {
+        (try? String(contentsOf: service.base.appending(path: "service/codex-known"), encoding: .utf8)) == "\(id) true\n"
     }
 
     /// What there is to know when something did not come: what the fake Codex wrote, what the service keeps, and the end of the screen.
@@ -659,7 +662,16 @@ final class CodexInTerminalTests {
         let hasNext = await waitUntil(.seconds(20)) { log("server").count == 2 }
         try await need(hasNext, in: terminal)
         #expect(ProcessRecord.read(server) == nil)
-        try await talk(said, in: first, of: terminal)
+        try await codex("new \(first)", in: terminal)
+        try await codex("say \(said)", in: terminal)
+        // The service may still have to hear of the new server, and only a title that comes after that counts.
+        let hasHeard = try await waitUntil(.seconds(20)) {
+            if isKnown(first) { return true }
+            try await codex("title \(first)", in: terminal)
+            try await Task.sleep(for: .milliseconds(200))
+            return isKnown(first)
+        }
+        try await need(hasHeard, in: terminal)
         try await leaveCodex(terminal)
         #expect(await hasNothingLeft([keeper]))
     }
