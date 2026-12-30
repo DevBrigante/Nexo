@@ -35,6 +35,8 @@ struct WindowEnvironment {
     var readNotes: @Sendable (@escaping @Sendable () -> NotesReading) async -> NotesReading = { read in
         await Task.detached(priority: .userInitiated) { read() }.value
     }
+    /// Reaches the Markdown files of the person, also away from the main actor.
+    var markdownDisk = MarkdownDisk()
     /// Where a reminder also shows when the person asks for that.
     var macNotifications: any MacNotifications = NoMacNotifications()
     var revealFolder: @MainActor (String) -> Void = { folder in

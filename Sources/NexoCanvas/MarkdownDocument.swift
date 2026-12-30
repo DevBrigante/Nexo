@@ -38,6 +38,16 @@ public struct MarkdownDisk: Sendable {
         return (file, reference, try file.read(limit: MarkdownText.byteLimit))
     }
 
+    public func isFolder(_ path: String) async -> Bool {
+        await ask(on: Self.queue) {
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+        }
+    }
+
+    /// What this window finds in the folder of the drafts. `nil` when the system does not let Nexo read it.
+    public func drafts(in folder: DraftsFolder) async -> DraftsFolder.Reading? { await ask(on: Self.queue) { folder.read() } }
+
     /// Never over another file.
     public func create(_ text: MarkdownText, _ name: String, in folder: String) async -> Result<UserFile, Problem> {
         await ask { () throws(Problem) in

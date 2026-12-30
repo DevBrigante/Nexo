@@ -153,6 +153,14 @@ struct ElementType {
     let makeView: @MainActor (_ node: CanvasNode, _ theme: Theme) -> ElementFrameView
 }
 
+/// Something that the person has and that no layout has a place for.
+struct LostElement {
+    let id: UUID
+    let element: CanvasElement
+    /// The one it shows.
+    var file: FileReference?
+}
+
 struct ElementTool {
     let icon: Icon
     let label: String

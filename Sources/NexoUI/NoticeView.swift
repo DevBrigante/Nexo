@@ -111,6 +111,7 @@ enum CanvasNotice: Equatable, Sendable {
     /// The service did not answer.
     case wireNotMade, wireNotRemoved, wireNotCancelled, wireNotResumed
     case notes(NoteNotice)
+    case markdown(MarkdownNotice)
 
     var text: String { text(nameLetters: .max) }
 
@@ -180,6 +181,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wirePaused(_, let route): route.paused
         case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
         case .notes(let notice): notice.text(short: short)
+        case .markdown(let notice): notice.text(short: short)
         }
     }
 
@@ -211,6 +213,7 @@ enum CanvasNotice: Equatable, Sendable {
     var tone: Tone {
         switch self {
         case .notes(let notice): notice.tone
+        case .markdown(let notice): notice.tone
         case .update(.none), .update(.done): .success
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
@@ -231,7 +234,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
              .wireToItself, .wireExists, .wireStillApart, .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)),
-             .layout(.done(.distribute, _, _)), .notes: true
+             .layout(.done(.distribute, _, _)), .notes, .markdown: true
         case .layout(.done(_, let count, _)): count > 1
         default: false
         }
@@ -240,19 +243,34 @@ enum CanvasNotice: Equatable, Sendable {
     /// Notices with a stronger outline and no minimum width.
     var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart, .notes: true
+        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart, .notes, .markdown: true
         default: false
         }
     }
 
     /// The design has all of these with one width, and the action in one place.
-    var isAboutNotes: Bool { if case .notes = self { true } else { false } }
+    var isAboutNotes: Bool {
+        switch self {
+        case .notes, .markdown: true
+        default: false
+        }
+    }
+
+    /// The person has only this one to bring back what they took off the canvas.
+    var isOffer: Bool {
+        switch self {
+        case .notes(.removed): true
+        case .markdown(let notice): notice.isOffer
+        default: false
+        }
+    }
 
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
         case .update(let notice): notice.action
         case .notes(let notice): notice.action
+        case .markdown(let notice): notice.action
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
@@ -451,7 +469,7 @@ final class NoticeBoard {
 
     private func startTimer() {
         let environment = environment()
-        let duration = temporary == .notes(.removed) ? environment.removedNoteDuration : environment.noticeDuration
+        let duration = temporary?.isOffer == true ? environment.removedNoteDuration : environment.noticeDuration
         temporaryEnd = Task { [weak self, clock = environment.noticeClock] in
             try? await clock.sleep(for: duration)
             if !Task.isCancelled { self?.dismissTemporary() }

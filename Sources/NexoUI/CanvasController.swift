@@ -30,7 +30,7 @@ final class CanvasController {
     /// One that is not a terminal came to the screen, with nothing in it yet.
     var onShowElement: ((ElementFrameView) -> Void)?
     /// What there is of this project that has no place among these, as when the layout was lost.
-    var lostElements: ((_ placed: Set<UUID>) -> [(id: UUID, element: CanvasElement)])?
+    var lostElements: ((_ placed: Set<UUID>) -> [LostElement])?
     /// The project came to the screen, and is about to leave it.
     var onEnter: (() -> Void)?
     var onLeave: (() -> Void)?
@@ -1647,7 +1647,7 @@ final class CanvasController {
         let places = model.placesForLost(
             lost.count, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea
         )
-        for (lost, place) in zip(lost, places) { model.add(lost.id, as: lost.element, at: place) }
+        for (lost, place) in zip(lost, places) { model.add(lost.id, as: lost.element, at: place, file: lost.file) }
         return true
     }
 
@@ -1660,6 +1660,27 @@ final class CanvasController {
         onWorktreesChange?()
         save()
     }
+
+    /// The person opened this file, which gets a free place in view and in the area in use. `nil` before the canvas is ready.
+    func addFile(_ file: FileReference, as element: CanvasElement) -> UUID? {
+        guard isActive, isSettled else { return nil }
+        typealias N = Metrics.Note
+        let id = UUID(), places = model.placesForLost(
+            1, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea
+        )
+        guard let place = places.first else { return nil }
+        model.add(id, as: element, at: place, in: model.activeArea, file: file)
+        guard let node = model.document.nodes.last else { return nil }
+        showElement(node)
+        reorder()
+        showAreas()
+        onWorktreesChange?()
+        save()
+        return id
+    }
+
+    /// The file has another name, or is somewhere else. Also of a project that is not on the screen.
+    func setFile(_ file: FileReference, of id: UUID) { if model.setFile(file, of: id) { save() } }
 
     /// Only once, and only of the types that the service knows nothing about.
     private func showElement(_ node: CanvasNode) {

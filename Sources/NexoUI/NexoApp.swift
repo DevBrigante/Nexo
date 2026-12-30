@@ -149,6 +149,8 @@ public enum NexoApp {
                 NSMenuItem(
                     title: "Marcar ou desmarcar tarefa", action: #selector(CanvasWindow.toggleNoteTask), keyEquivalent: "\r"
                 ),
+                .separator(),
+                NSMenuItem(title: "Abrir Markdown…", action: #selector(CanvasWindow.openMarkdown), keyEquivalent: ""),
             ]))
         }
         menuBar.addItem(submenu("Editar", [
@@ -199,7 +201,7 @@ public enum NexoApp {
                 appVersion: appVersion,
                 connectIfRunning: { try await launcher.connectIfRunning() },
                 wires: { ConnectedWires($0) },
-                elementTypes: [NoteFrameView.type],
+                elementTypes: [NoteFrameView.type, MarkdownFrameView.type],
                 openLink: { NSWorkspace.shared.open($0) },
                 macNotifications: SystemNotifications.current(),
                 quit: { NSApplication.shared.terminate(nil) },
@@ -212,6 +214,7 @@ public enum NexoApp {
                 Task { await controller?.chooseFolder() }
             }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+            window.onOpenMarkdown = { [weak controller] in controller?.files.askFile() }
             // The red button is equivalent to ⌘Q.
             window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window

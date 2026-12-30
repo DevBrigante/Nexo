@@ -33,6 +33,8 @@ final class NoteFlow {
     private var isOpen = false
     /// The app is leaving. See `hold`.
     private var isHeld = false
+    /// Opens Markdown files, and makes one of a note. Without it a note has nothing to do with files.
+    weak var files: MarkdownFlow?
 
     init(
         canvasView: CanvasView, questions: QuestionBoard, notices: NoticeBoard, environment: @escaping () -> WindowEnvironment
@@ -187,9 +189,9 @@ final class NoteFlow {
     }
 
     /// Notes that no layout has a place for.
-    func lost(of project: UUID, placed: Set<UUID>) -> [(id: UUID, element: CanvasElement)] {
+    func lost(of project: UUID, placed: Set<UUID>) -> [LostElement] {
         guard isOpen else { return [] }
-        return book(of: project).lost(from: placed).map { ($0, NoteFrameView.element) }
+        return book(of: project).lost(from: placed).map { LostElement(id: $0, element: NoteFrameView.element) }
     }
 
     func projectCame(_ project: UUID) {
@@ -268,8 +270,8 @@ final class NoteFlow {
         let id = view.elementID
         weak var shown: NoteOptionsView?
         let options = NoteOptionsView(
-            NoteOptionsView.Option.all(for: book(of: project).note(id)), isFromKeyboard: fromKeyboard,
-            theme: canvasView.theme,
+            NoteOptionsView.Option.all(for: book(of: project).note(id), withFiles: files?.isAvailable == true),
+            isFromKeyboard: fromKeyboard, theme: canvasView.theme,
             anchor: { [weak view, weak canvasView] in
                 guard let view, let canvasView else { return .zero }
                 return canvasView.convert(CGPoint(x: view.dotsButton.bounds.midX, y: view.dotsButton.bounds.midY), from: view.dotsButton)
@@ -289,6 +291,9 @@ final class NoteFlow {
         case .addReminder: askReminder(of: id, in: project)
         case .removeReminder: removeReminder(of: id, in: project)
         case .delete: delete(id, of: project)
+        case .saveCopy: if let note = book(of: project).note(id) { files?.saveCopy(of: note) }
+        case .openMarkdown: files?.askFile()
+        case .review, .rename, .takeOff: break
         }
     }
 
