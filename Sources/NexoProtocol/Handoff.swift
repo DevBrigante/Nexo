@@ -125,8 +125,6 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     case severalConnected
     case textEmpty
     case textTooLong
-    /// Too many messages went by without the person.
-    case wirePaused
     /// The other agent already waits for this one, maybe through others.
     case wouldGoAround
     /// Too many questions wait for that agent.

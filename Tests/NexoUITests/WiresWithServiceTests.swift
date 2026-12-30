@@ -131,7 +131,9 @@ struct WiresWithServiceTests {
         let asking = house.ask("Qual filtro?")
         // The other one has not ended any turn yet.
         try #require(await waitUntil {
-            scene.notes == ["Esperando. O outro Claude Code recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."]
+            scene.notes == [
+                "Esperando. Envie algo no terminal do outro Claude Code. Com o auxiliar do Nexo, ele recebe a pergunta ao terminar de responder.",
+            ]
         })
         #expect(scene.conversation?.messages.first?.canCancel == true)
         let question = try await house.receive()
@@ -181,7 +183,7 @@ struct WiresWithServiceTests {
         House.useWires(in: scene)
         #expect(scene.looks == [.idle])
         try scene.openWire()
-        #expect(scene.form?.reason == "O Nexo foi reaberto. Confirme de novo." && scene.form?.canConnect == true)
+        #expect(scene.form?.reason == "A conexão foi interrompida. Confirme de novo." && scene.form?.canConnect == true)
         #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
         try scene.act(.connect)
         #expect(await waitUntil { scene.looks == [.active] })

@@ -49,8 +49,10 @@ final class AgentDoor: Sendable {
         }
         /// The same as `caller`, for who only waits for a question.
         var hook: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal> = { _, _ in .failure(.outside) }
+        /// Whether who waits runs the helper of this very app, and not something else that Claude Code started.
+        var isHelper: @Sendable (Channel) -> Bool = { _ in false }
 
-        static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
+        static func local(_ finder: ConversationFinder = .ofAccount(), helper: CodeHash? = nil) -> Sources {
             Sources(
                 peer: { $0.ownPeer },
                 caller: { pid, shells, linked in
@@ -84,7 +86,8 @@ final class AgentDoor: Sendable {
                     do throws(AgentCaller.Refusal) { return .success(try AgentCaller.findHook(pid, among: shells)) } catch {
                         return .failure(error)
                     }
-                }
+                },
+                isHelper: { channel in helper.map(channel.isPeer) ?? false }
             )
         }
     }
@@ -222,9 +225,9 @@ final class AgentDoor: Sendable {
            let answer = try? AgentMessage.encode(.woken(message.text)), await core.mayGo(message.id) {
             channel.send(answer)
             let isTaken = await Self.wait(for: receipt, limits.farewell, closing: channel) == AgentMessage.taken
-            await core.handedOver(message.id, isTaken)
+            await core.handedOver(message.id, isTaken ? .taken : .untold)
         } else {
-            await core.handedOver(message.id, false)
+            await core.handedOver(message.id, .notSent)
             channel.close()
         }
         await end.value
@@ -374,7 +377,7 @@ final class AgentDoor: Sendable {
         let shells = await core.shells(), linked = await core.linkedCodexes()
         let found: (ProcessToken, AgentCaller)? = await withCheckedContinuation { answer in
             looking.async { [sources] in
-                guard let peer = sources.peer(channel),
+                guard let peer = sources.peer(channel), !isHook || sources.isHelper(channel),
                       case .success(let caller) = isHook ? sources.hook(peer.pid, shells) : sources.caller(peer.pid, shells, linked),
                       // In between, the number was of the same process, with the same program.
                       sources.peer(channel) == peer else { return answer.resume(returning: nil) }

@@ -177,7 +177,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireNotCancelled: "Não foi possível cancelar a pergunta. Tente de novo."
         case .wireReady(let route): route.ready
         case .wirePaused(_, let route): route.paused
-        case .wireNotResumed: "Não foi possível continuar o cabo. Tente de novo."
+        case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
         }
     }
 

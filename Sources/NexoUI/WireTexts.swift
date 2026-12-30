@@ -182,9 +182,9 @@ enum WireText {
     /// How many messages go by without the person before the pause. The service counts them.
     static let maxRow = 10
 
-    static let reopened = "O Nexo foi reaberto. Confirme de novo."
+    static let reopened = "A conexão foi interrompida. Confirme de novo."
     static let agentChanged = "Um dos agentes mudou. Confirme de novo."
-    static let tooMany = "Há cabos demais ligados. Desconecte um para ligar outro."
+    static let tooMany = "O limite é de 32 cabos ligados, somando todos os projetos. Desconecte um para ligar outro."
     static let paused = "Em pausa, depois de \(maxRow) mensagens sem você."
     static let howToGoOn = "Envie algo em um dos terminais ou continue por aqui."
     static let company = "As mensagens vão para a empresa do outro agente, inclusive uma senha colada na conversa."
@@ -202,6 +202,12 @@ enum WireText {
         return switch question.state {
         case .waiting(.busy): ("Esperando. O \(answerer.named) está ocupado.", .neutral)
         case .waiting(.notListening): ("Esperando. \(whenItListens(answerer, agent))", .neutral)
+        case .waiting(.paused): ("Esperando. O cabo está em pausa.", .neutral)
+        case .waiting(.openElsewhere):
+            (
+                "Esperando. A conversa do \(answerer.named) também está aberta em outro terminal. Feche uma delas para ele receber.",
+                .neutral
+            )
         case .delivered: ("\(sent) Esperando a resposta.", .neutral)
         case .answered: (nil, .neutral)
         case .unanswered(.timedOut): ("\(sent) Sem resposta em 30 minutos. Ela ainda pode chegar.", .neutral)
@@ -210,26 +216,25 @@ enum WireText {
         case .unanswered(.notConfirmed):
             ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
         case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
-        // The only place that knows of a question asked during a pause.
-        case .notDelivered(.tooMany): ("Não entregue. O cabo estava em pausa.", .failure)
-        case .notDelivered(.timedOut): ("Não entregue. Passaram 30 minutos.", .failure)
-        case .notDelivered(.conversationChanged): ("Não entregue. O \(answerer.named) mudou de conversa.", .failure)
-        case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não pode mais perguntar.", .failure)
-        case .notDelivered(.refused): ("Não entregue. O \(answerer.named) não recebe perguntas nesta versão.", .failure)
+        case .notDelivered(.timedOut): ("Não entregue. A pergunta esperou 30 minutos na fila.", .failure)
+        case .notDelivered(.conversationChanged): ("Não entregue. Um dos agentes mudou de conversa.", .failure)
+        case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não tem mais permissão para perguntar.", .failure)
+        case .notDelivered(.refused): ("Não entregue. O \(answerer.named) recusou a pergunta. Confira se ele está atualizado.", .failure)
         }
     }
 
     /// It only hears of a question at the end of a turn, and there was none since it opened, or the person stopped it.
     private static func whenItListens(_ name: WireName, _ agent: Agent) -> String {
         agent == .codex
-            ? "O \(name.named) recebe quando tiver uma conversa aberta."
-            : "O \(name.named) recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."
+            ? "O \(name.named) ainda não tem uma conversa. Envie algo no terminal dele para começar."
+            : "Envie algo no terminal do \(name.named). Com o auxiliar do Nexo, ele recebe a pergunta ao terminar de responder."
     }
 
     /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
     fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
         let isDelivered = question.state == .delivered
-        let reason = left.map { "O \($0.named) não está mais aberto." } ?? "Um dos agentes mudou."
+        let reason = left.map { "O \($0.named) não está mais aberto." }
+            ?? "Um dos agentes mudou ou foi fechado\(isDelivered ? " antes da resposta" : "")."
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
     }
 

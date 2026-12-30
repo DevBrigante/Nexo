@@ -246,7 +246,7 @@ private extension HelperServer {
         #expect(try await said(.answered("x", at: .now, isLate: true))[0].contains("depois do prazo"))
         var texts: Set<String> = []
         // It may still come.
-        for state in [.waiting(.busy), .waiting(.notListening), .delivered] + AgentQuestion.Unanswered.allCases.map({ .unanswered($0) })
+        for state in AgentQuestion.Waiting.allCases.map({ .waiting($0) }) + [.delivered] + AgentQuestion.Unanswered.allCases.map({ .unanswered($0) })
             as [AgentQuestion.State] {
             let text = try await said(state).joined()
             #expect(text.contains("read_answer com question_id igual a \(Self.number)"))
@@ -257,7 +257,8 @@ private extension HelperServer {
             #expect(text.contains("não foi entregue") && !text.contains("read_answer") && !text.contains(reason.rawValue))
             texts.insert(text)
         }
-        #expect(texts.count == 3 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
+        #expect(try await said(.waiting(.paused))[0].hasPrefix("A pergunta espera a pessoa"))
+        #expect(texts.count == AgentQuestion.Waiting.allCases.count + 1 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
     }
 
     @Test func `a connection that falls does not say that nothing went`() async throws {

@@ -128,10 +128,13 @@ final class Server: @unchecked Sendable {
         case "thread/turns/list":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
+            let messages = one["messages"] as? [String] ?? []
             Home.log("turns \(id) \(isWhole ? "full" : "short") \(said.count)")
             let turns: [[String: Any]] = said.enumerated().reversed().map { index, text in
+                var asked: [String: Any] = ["type": "userMessage", "id": "u\(index)", "content": [["type": "text", "text": text]]]
+                if index < messages.count { asked["clientId"] = messages[index] }
                 let items: [[String: Any]] = [
-                    ["type": "userMessage", "id": "u\(index)", "content": [["type": "text", "text": text]]],
+                    asked,
                     ["type": "agentMessage", "id": "a\(index)", "text": "Feito."],
                 ]
                 return ["id": "t\(index)", "status": "completed", "itemsView": isWhole ? "full" : "notLoaded",
@@ -215,7 +218,7 @@ final class Server: @unchecked Sendable {
             return line.removeFirst()
         }
         guard let next else { return }
-        _ = Home.say(next.text, in: next.thread)
+        _ = Home.say(next.text, in: next.thread, as: next.message)
         Home.log("began \(next.message)")
     }
 
@@ -241,6 +244,8 @@ final class Server: @unchecked Sendable {
         Home.log("answered \(pid) \(isRefusal.map { $0 ? "refused" : "page" } ?? "nothing")")
         kill(pid, SIGTERM)
         waitpid(pid, nil, 0)
-        return ((answer?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "no answer"
+        // The model of Codex reads all of them.
+        let texts = (answer?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
+        return texts.isEmpty ? "no answer" : texts.joined(separator: "\n")
     }
 }

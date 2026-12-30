@@ -293,12 +293,13 @@ final class AgentConnectionController {
 
         let service = makeService()
         Task { [weak self] in
-            let freshStatus = await service.recheckAgent(agent)
+            let fresh = await service.recheckAgent(agent)
             guard let self else { return }
             self.preparing.removeValue(forKey: agent)
             self.discoverGeneration += 1
-            self.updateStatus(freshStatus, for: agent)
-            self.announceOutcome(freshStatus, for: agent)
+            if let index = self.entries.firstIndex(where: { $0.agent == agent }) { self.entries[index].takesQuestions = fresh.takesQuestions }
+            self.updateStatus(fresh.status, for: agent)
+            self.announceOutcome(fresh.status, for: agent)
         }
     }
 

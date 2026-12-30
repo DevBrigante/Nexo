@@ -56,16 +56,14 @@ enum Texts {
         case .severalConnected: "Há mais de um agente ligado a este terminal. Diga em to qual deles. Os números vêm de connected_agents."
         case .textEmpty: "O texto está vazio. Nada foi enviado."
         case .textTooLong: "O texto passa de 64 KB. Nada foi enviado. Mande um texto menor."
-        case .wirePaused:
-            "A troca entre os dois agentes está em pausa: foram muitas mensagens seguidas sem a pessoa. Nada foi enviado. Conte a ela o que "
-                + "falta. A pausa acaba quando ela escrever em um dos dois terminais ou continuar no Nexo."
         case .wouldGoAround:
-            "O \(agent?.displayName ?? "outro agente") já espera uma resposta que depende de você. Nada foi enviado. Responda a ele com "
-                + "answer_agent antes de perguntar."
+            "O \(agent?.displayName ?? "outro agente") já espera uma resposta que depende de você. Nada foi enviado. Responda com "
+                + "answer_agent antes de perguntar. Se a pergunta dele ainda não chegou, espere por ela."
         case .queueFull:
             "Há perguntas demais esperando o \(agent?.displayName ?? "outro agente"). Nada foi enviado. Espere as respostas antes de perguntar "
                 + "de novo."
-        case .questionUnknown: "O Nexo não tem essa pergunta para você. Ela pode ter saído quando a pessoa desligou os terminais."
+        case .questionUnknown:
+            "O Nexo não tem essa pergunta para você nesta conversa. Ela é de outra conversa, ou saiu quando a pessoa desligou os terminais."
         case .alreadyAnswered: "Essa pergunta já foi respondida. A primeira resposta é a que vale."
         }
     }
@@ -88,7 +86,8 @@ enum Texts {
     static let askAgent = """
     Faz uma pergunta ao agente de outro terminal do Nexo, ligado a este pela pessoa. Ela é entregue quando ele terminar o que está \
     fazendo. A chamada espera a resposta por até dois minutos e meio. Se não der tempo, a pergunta continua valendo: busque a \
-    resposta com read_answer, sem perguntar de novo. O outro agente não vê a sua conversa: escreva tudo o que ele precisa saber.
+    resposta com read_answer, sem perguntar de novo. Depois de muitas mensagens seguidas sem a pessoa, a pergunta espera por ela. \
+    O outro agente não vê a sua conversa: escreva tudo o que ele precisa saber.
     """
     static let askedText = "A pergunta, com o contexto necessário. Até 64 KB."
     static let to = "O número do agente, que vem de connected_agents. Só é preciso com mais de um agente ligado."
@@ -144,6 +143,16 @@ enum Texts {
                 "A pergunta espera, porque o \(who) ainda não pode receber: ele recebe depois de terminar um turno. Se demorar, a pessoa pode "
                     + "escrever qualquer coisa a ele. \(later)",
             ]
+        case .waiting(.paused):
+            return [
+                "A pergunta espera a pessoa: foram muitas mensagens seguidas entre você e o \(who) sem ela, e a troca está em pausa. Conte isso a "
+                    + "ela. A pergunta sai quando ela continuar a troca no Nexo ou enviar algo em um dos dois terminais. \(later)",
+            ]
+        case .waiting(.openElsewhere):
+            return [
+                "A pergunta espera, porque a conversa do \(who) também está aberta em outro terminal, e não dá para saber qual dos dois "
+                    + "receberia. Conte isso à pessoa: a pergunta sai quando ela fechar um deles. \(later)",
+            ]
         case .delivered: return ["O \(who) recebeu a pergunta e ainda não respondeu. \(later)"]
         case .unanswered(let reason):
             let why = switch reason {
@@ -159,9 +168,8 @@ enum Texts {
         case .notDelivered(let reason):
             let why = switch reason {
             case .canceled: "a pessoa cancelou"
-            case .tooMany: "foram muitas mensagens seguidas sem a pessoa"
-            case .timedOut: "ele não ficou livre em 30 minutos"
-            case .conversationChanged: "ele mudou de conversa"
+            case .timedOut: "ela esperou 30 minutos na fila"
+            case .conversationChanged: "a conversa em um dos dois terminais mudou antes de ela sair"
             case .notAllowed: "a pessoa não permite mais que você pergunte a ele"
             case .refused: "a versão dele não aceita perguntas do Nexo"
             }

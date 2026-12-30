@@ -168,7 +168,7 @@ struct WireScreensTests {
         for (answer, error) in [
             (.refused(pair.codex.id), "O Codex não aceitou a conexão. Nada foi enviado."),
             (.refused(pair.claude.id), "O Claude Code não aceitou a conexão. Nada foi enviado."),
-            (.tooMany, "Há cabos demais ligados. Desconecte um para ligar outro."),
+            (.tooMany, "O limite é de 32 cabos ligados, somando todos os projetos. Desconecte um para ligar outro."),
         ] as [(WireAnswer, String)] {
             pair.wires.answer = answer
             try pair.act(.connect)
@@ -269,7 +269,7 @@ struct WireScreensTests {
         #expect(pair.scene.announcements.count { $0 == paused } == 1)
         pair.wires.canGoOn = false
         pair.scene.click(try #require(pair.canvas.notice?.button))
-        #expect(await waitUntil { pair.scene.notice == "Não foi possível continuar o cabo. Tente de novo." })
+        #expect(await waitUntil { pair.scene.notice == "Não foi possível tirar o cabo da pausa. Tente de novo." })
         #expect(pair.looks == [.paused])
         pair.wires.canGoOn = true
         try pair.open()
@@ -416,7 +416,7 @@ struct WireScreensTests {
         try pair.open()
         // The other way was on, and does not come checked.
         #expect(pair.form == WireForm(
-            reason: "O Nexo foi reaberto. Confirme de novo.", isOnCanvas: true, canGoBothWays: true, goesBothWays: false
+            reason: "A conexão foi interrompida. Confirme de novo.", isOnCanvas: true, canGoBothWays: true, goesBothWays: false
         ))
         #expect(pair.model?.focusOrder == [.toggleAnsweringBack, .disconnect, .connect, .close])
         // The terminals come back with a shell.
@@ -511,17 +511,22 @@ struct WireScreensTests {
         #expect(waiting[0].canCancel)
         for (state, note, tone) in [
             (.waiting(.busy), "Esperando. O Codex está ocupado.", .neutral),
-            (.waiting(.notListening), "Esperando. O Codex recebe quando tiver uma conversa aberta.", .neutral),
+            (.waiting(.notListening), "Esperando. O Codex ainda não tem uma conversa. Envie algo no terminal dele para começar.", .neutral),
+            (.waiting(.paused), "Esperando. O cabo está em pausa.", .neutral),
+            (
+                .waiting(.openElsewhere),
+                "Esperando. A conversa do Codex também está aberta em outro terminal. Feche uma delas para ele receber.", .neutral
+            ),
             (.delivered, "Entregue às 14:36. Esperando a resposta.", .neutral),
             (.unanswered(.timedOut), "Entregue às 14:36. Sem resposta em 30 minutos. Ela ainda pode chegar.", .neutral),
             (.unanswered(.turnEnded), "Entregue às 14:36. O Codex parou sem responder. A resposta ainda pode chegar.", .neutral),
             (.unanswered(.conversationChanged), "Entregue às 14:36. O Codex mudou de conversa sem responder.", .neutral),
             (.unanswered(.notConfirmed), "Não deu para confirmar a entrega. Confira no terminal do Codex.", .failure),
             (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral),
-            (.notDelivered(.timedOut), "Não entregue. Passaram 30 minutos.", .failure),
-            (.notDelivered(.conversationChanged), "Não entregue. O Codex mudou de conversa.", .failure),
-            (.notDelivered(.notAllowed), "Não entregue. O Claude Code não pode mais perguntar.", .failure),
-            (.notDelivered(.refused), "Não entregue. O Codex não recebe perguntas nesta versão.", .failure),
+            (.notDelivered(.timedOut), "Não entregue. A pergunta esperou 30 minutos na fila.", .failure),
+            (.notDelivered(.conversationChanged), "Não entregue. Um dos agentes mudou de conversa.", .failure),
+            (.notDelivered(.notAllowed), "Não entregue. O Claude Code não tem mais permissão para perguntar.", .failure),
+            (.notDelivered(.refused), "Não entregue. O Codex recusou a pergunta. Confira se ele está atualizado.", .failure),
         ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
             let message = messages(state)[0]
             #expect(message.note == note && message.tone == tone)
@@ -532,7 +537,8 @@ struct WireScreensTests {
         for (state, left, note) in [
             (.waiting(.busy), codex, "Não entregue. O Codex não está mais aberto."),
             (.waiting(.busy), claude, "Não entregue. O Claude Code não está mais aberto."),
-            (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou."),
+            (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou ou foi fechado."),
+            (.delivered, nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
             (.delivered, codex, "Entregue às 14:36. O Codex não está mais aberto."),
         ] as [(AgentQuestion.State, TerminalID?, String)] {
             let message = messages(state, .over(left: left))[0]
@@ -544,7 +550,7 @@ struct WireScreensTests {
         let claude = TerminalID(UUID()), other = TerminalID(UUID())
         let state = WireState(wire: Self.wire(claude, other), questions: [.sample(other, .waiting(.notListening))])
         #expect(WireMessage.all(in: state, route: Self.route()).map(\.note)
-            == ["Esperando. O Claude Code recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."])
+            == ["Esperando. Envie algo no terminal do Claude Code. Com o auxiliar do Nexo, ele recebe a pergunta ao terminar de responder."])
     }
 
     @Test func `with the same agent on both sides, the branch says which one is which`() {

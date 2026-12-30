@@ -280,10 +280,12 @@ enum ConversationReader {
         omittedUncertain: inout Int,
         emit: (ConversationEntry.Kind, String) -> Void
     ) throws(ConversationFailure) {
-        guard let att = record["attachment"] as? [String: Any],
-              try optionalString(att["type"]) == "queued_command",
-              try optionalString(att["commandMode"]) == "prompt"
-        else { return }
+        guard let att = record["attachment"] as? [String: Any], try optionalString(att["type"]) == "queued_command" else { return }
+        let mode = try optionalString(att["commandMode"])
+        if mode == "task-notification", try parseOriginKind(att["origin"]) != "human" {
+            return try emitWireQuestion(att["prompt"], emit)
+        }
+        guard mode == "prompt" else { return }
         guard try parseOriginKind(att["origin"]) == "human" else { omittedUncertain += 1; return }
         let extracted = try extractClaudeBlocks(att["prompt"], knownIgnored: claudeUserIgnoredBlocks, ignoredKinds: &ignoredKinds)
         let cleaned = appendAttachmentNotes(
@@ -291,6 +293,17 @@ enum ConversationReader {
             sawImage: extracted.sawImage, sawDocument: extracted.sawDocument, isPerson: true
         )
         if !cleaned.isEmpty { emit(.speech(.person), cleaned) }
+    }
+
+    /// Of what Claude Code says that it wrote by itself, only a question that came through a wire counts. A person cannot write
+    /// one of these, whatever they paste.
+    private static func emitWireQuestion(_ content: Any?, _ emit: (ConversationEntry.Kind, String) -> Void) throws(ConversationFailure) {
+        var ignored: Set<String> = []
+        guard let content, !(content is NSNull), let found = WireMark.reminder(
+            in: TextSanitizer.sanitizeMultiline(try extractClaudeBlocks(content, knownIgnored: claudeUserIgnoredBlocks, ignoredKinds: &ignored).text)
+        ) else { return }
+        let question = found.question.map { TextSanitizer.neutralizeSystemTags($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        emit(.speech(.otherAgent(found.agentName)), question ?? "[A pergunta era longa e não está neste histórico]")
     }
 
     private static func handleClaudeUser(
@@ -306,6 +319,8 @@ enum ConversationReader {
         var dummyIgnored: Set<String> = []
         if isMeta || isCompact {
             _ = try extractClaudeBlocks(content, knownIgnored: claudeUserIgnoredBlocks, ignoredKinds: &dummyIgnored)
+            // A summary may have the words of anyone in it.
+            if !isCompact { try emitWireQuestion(content, emit) }
             return
         }
 
@@ -348,7 +363,7 @@ enum ConversationReader {
             return
         }
 
-        if promptSource == "system" || originKind == "task-notification" { return }
+        if promptSource == "system" || originKind == "task-notification" { return try emitWireQuestion(content, emit) }
 
         if originKind == nil && promptSource == nil {
             if trimmedRaw == "[Request interrupted by user]" || trimmedRaw == "[Request interrupted by user for tool use]" {
@@ -388,7 +403,18 @@ enum ConversationReader {
             return
         }
 
+        if originKind == nil && promptSource == nil, WireMark.reminder(in: sanitizedRaw) != nil {
+            return emit(.speech(.unclear), formatSpeech(extracted.text, isPerson: false))
+        }
         omittedUncertain += 1
+    }
+
+    /// Whoever sends a message to Codex gives it an id, which the text does not change: Nexo gives the one of the question, and the
+    /// screen makes up another for all that the person sends. Without any, nobody can tell.
+    private static func whoseMessage(_ body: String, id: String?) -> (ConversationEntry.Speaker, String) {
+        guard let found = WireMark.message(body) else { return (.person, body) }
+        guard let id else { return (.unclear, body) }
+        return id == WireMark.shown(found.id) ? (.otherAgent(found.agentName), found.question ?? body) : (.person, body)
     }
 
     private static func appendAttachmentNotes(to text: String, sawImage: Bool, sawDocument: Bool, isPerson: Bool) -> String {
@@ -589,8 +615,9 @@ enum ConversationReader {
                                 sawImage: sawImage, sawDocument: false, isPerson: true
                             )
                             if !body.isEmpty {
-                                let c = TextSanitizer.clipSingleSpeech(body, maxBytes: limits.maxSingleSpeechBytes)
-                                turnEntries.append(ConversationEntry(kind: .speech(.person), text: c.text, wasMiddleCut: c.wasCut))
+                                let (speaker, said) = try whoseMessage(body, id: optionalString(item["clientId"]))
+                                let c = TextSanitizer.clipSingleSpeech(said, maxBytes: limits.maxSingleSpeechBytes)
+                                turnEntries.append(ConversationEntry(kind: .speech(speaker), text: c.text, wasMiddleCut: c.wasCut))
                             }
 
                         case "agentMessage":

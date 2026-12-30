@@ -91,6 +91,10 @@ struct ConversationEntry: Equatable, Sendable {
         case person
         case program
         case agent
+        /// The one with this name, in another terminal, through a wire.
+        case otherAgent(String)
+        /// It looks as if it came through a wire, and nothing tells it from what a person pasted.
+        case unclear
     }
 
     enum Kind: Equatable, Hashable, Sendable {

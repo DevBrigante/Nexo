@@ -209,6 +209,16 @@ struct AgentTrail: Sendable {
         }
     }
 
+    /// The one that this process is in, as long as there is no doubt about it.
+    func conversation(of run: ProcessRun) -> String? {
+        entries.first { $0.run == run }.flatMap { $0.isDoubtful ? nil : $0.conversation?.id }
+    }
+
+    /// Whether an agent that is still here is in this conversation, as far as it is known.
+    func isOpen(_ id: String, of agent: Agent) -> Bool {
+        entries.contains { $0.agent == agent && $0.conversation?.id == id && !$0.isDoubtful && $0.gone == nil && $0.run.isAlive }
+    }
+
     /// Whether an agent here had this conversation at the same time. From then on nobody can tell who said what in it.
     mutating func share(_ use: ConversationUse) -> Bool {
         var isShared = false

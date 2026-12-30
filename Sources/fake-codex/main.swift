@@ -55,13 +55,15 @@ enum Home {
 
     static func keep(_ id: String, in folder: String) {
         guard session(id) == nil else { return }
-        write(["cwd": folder, "began": now, "said": [String](), "times": [Int]()], "sessions/\(id).json")
+        write(["cwd": folder, "began": now, "said": [String](), "times": [Int](), "messages": [String]()], "sessions/\(id).json")
     }
 
-    static func say(_ text: String, in id: String) -> Bool {
+    /// `message` is the id that whoever sent it gave. The screen gives one of its own to each.
+    static func say(_ text: String, in id: String, as message: String = UUID().uuidString.lowercased()) -> Bool {
         guard var one = session(id) else { return false }
         one["said"] = (one["said"] as? [String] ?? []) + [text]
         one["times"] = (one["times"] as? [Int] ?? []) + [now]
+        one["messages"] = (one["messages"] as? [String] ?? []) + [message]
         write(one, "sessions/\(id).json")
         return true
     }

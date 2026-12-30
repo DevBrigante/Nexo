@@ -182,6 +182,8 @@ public struct PreparedHandoff: Equatable, Sendable {
         case .speech(.person): return "### A pessoa pediu ou decidiu [\(item.agentName)]\(s)"
         case .speech(.program): return "### Um programa pediu [\(item.agentName)]\(s)"
         case .speech(.agent): return "### O agente afirmou [\(item.agentName)]\(s)"
+        case .speech(.otherAgent(let name)): return "### O \(name) perguntou pelo cabo, de outro terminal [\(item.agentName)]\(s)"
+        case .speech(.unclear): return "### Texto recebido pelo cabo ou colado [\(item.agentName)]\(s)"
         case .interruption: return "### A pessoa interrompeu o agente [\(item.agentName)]"
         }
     }

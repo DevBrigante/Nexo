@@ -14,7 +14,8 @@ private final class Sleepers: Sendable {
     private let runs = Mutex<[ProcessRun]>([])
 
     func new() throws -> ProcessRun {
-        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("100"), nil], pid: pid_t = 0
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("100"), nil]
+        var pid: pid_t = 0
         defer { arguments.forEach { free($0) } }
         try #require(nexo_spawn_detached("/bin/sleep", &arguments, nil, nil, 0, &pid) == 0)
         let run = try #require(ProcessRecord.read(pid)?.run)
@@ -44,6 +45,7 @@ private final class Side: Sendable {
 
     private final class Seen: Sendable {
         let caller: Mutex<AgentCaller?>
+        let isHelper = Mutex(true)
         init(_ caller: AgentCaller) { self.caller = Mutex(caller) }
     }
 
@@ -58,13 +60,16 @@ private final class Side: Sendable {
             peer: { _ in ProcessToken(pid: run.pid, version: 1) },
             caller: { _, _, _ in seen.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
             conversations: { _, _, _, _ in .failure(AgentFailure(.unavailable)) }, files: { _, _, _, _ in .failure(AgentFailure(.unavailable)) },
-            hook: { _, _ in seen.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } }
+            hook: { _, _ in seen.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } }, isHelper: { _ in seen.isHelper.withLock { $0 } }
         ))
     }
 
     var end: WireEnd { WireEnd(terminal: terminal, agent: agent) }
     /// The next requests come from this one. `nil` is a program that is not recognized.
     func recognize(_ change: (AgentCaller) -> AgentCaller?) { seen.caller.withLock { $0 = $0.flatMap(change) } }
+
+    /// What waits is another program that the same agent started.
+    func waitWithAnotherProgram() { seen.isHelper.withLock { $0 = false } }
 
     func connect() throws -> Channel {
         let (agentSide, serviceSide) = try socketPair()
@@ -80,13 +85,14 @@ private final class Side: Sendable {
     }
 
     /// As the hook of Claude Code does: what woke it, or nothing.
+    /// Without `takes`, it leaves with the question and does not say that it got it.
     func listen(takes: Bool = true) -> Task<String?, any Error> {
         Task {
             let channel = try connect()
             defer { channel.close() }
             channel.send(try AgentMessage.encode(.listen))
             guard case .woken(let text)? = try await channel.next().flatMap(AgentMessage.readAnswer) else { return nil }
-            guard takes else { return nil }
+            guard takes else { return text }
             channel.send(AgentMessage.taken)
             _ = try? await channel.next()
             return text
@@ -114,6 +120,8 @@ private final class House: Sendable {
 
     final class Moments: Sendable {
         private let all = Mutex<[ProcessRun: ClaudeSession.Moment]>([:])
+        /// Whether the terminals also hear of them.
+        let areFollowed = Mutex(false)
         subscript(run: ProcessRun) -> ClaudeSession.Moment? {
             get { all.withLock { $0[run] } }
             set { all.withLock { $0[run] = newValue } }
@@ -138,7 +146,10 @@ private final class House: Sendable {
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), timing: timing, power: FakePower(),
             opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
-            inspectFolder: { await inspector(nil).inspect($0, $1) }, findConversation: { _ in .nothing }, lookAtLeft: { _ in nil },
+            inspectFolder: { await inspector(nil).inspect($0, $1) }, findConversation: { seen in
+                guard moments.areFollowed.withLock({ $0 }), let moment = moments[seen.run] else { return .nothing }
+                return .found(id: moment.id, folder: nil, hasStarted: true)
+            }, lookAtLeft: { _ in nil },
             lookAtClaude: { moments[$0] }, codex: servers
         )
     }
@@ -206,6 +217,13 @@ private func question(_ inbox: Inbox, _ isRight: @escaping @Sendable (AgentQuest
     return try #require(await inbox.questions.last)
 }
 
+/// In a thread of its own: waiting holds the one that it is in.
+private func comes(_ signal: DispatchSemaphore) async -> Bool {
+    await withCheckedContinuation { done in
+        Thread.detachNewThread { done.resume(returning: signal.wait(timeout: .now() + 20) == .success) }
+    }
+}
+
 private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bool {
     if case .answered(expected, at: _, isLate: false)? = state { true } else { false }
 }
@@ -270,18 +288,130 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(isAnswered(try await next, "Sim"))
     }
 
-    @Test func `a hook that ends before it says so leaves the question waiting for the next one`() async throws {
+    /// Claude Code may have it. Another one would be the same question twice.
+    @Test func `a hook that does not say that it got the question leaves it in doubt, and it does not go again`() async throws {
         let house = try House(), window = try await house.open()
         let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
         let hook = claude.listen(takes: false)
         try #require(await waitUntil { await house.core.listenerCount == 1 })
         _ = try await house.connect(asker, claude, window.0)
         async let state = asker.ask()
-        _ = try await hook.value
-        _ = try await question(window.1) { $0 == .waiting(.notListening) }
-        #expect(try await claude.listen().value?.contains("Qual filtro?") == true)
+        #expect(try await hook.value?.contains("Qual filtro?") == true)
+        #expect(try await state == .unanswered(.notConfirmed))
+        let asked = try #require(await window.1.questions.last)
+        let next = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        // The next question is the one that goes.
+        async let other = asker.ask("E agora?")
+        #expect(try await next.value?.contains("E agora?") == true)
+        let second = try await question(window.1) { $0 == .delivered }
+        #expect(try await claude.say(.answer(second.id, text: "b")) == .noted)
+        #expect(isAnswered(try await other, "b"))
+        // It had got there, and the answer still counts.
+        #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        guard case .asked(let read)? = try await asker.say(.readAnswer(asked.id)) else {
+            Issue.record("no answer")
+            return
+        }
+        #expect(isAnswered(read.state, "a"))
+    }
+
+    // MARK: Which conversation
+
+    @Test func `after another conversation starts, the agent neither sees, answers nor reads what was of the one before`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let hook = claude.listen()
+        _ = try await house.connect(asker, claude, window.0)
+        async let state = asker.ask()
+        #expect(try await hook.value != nil)
+        let asked = try await question(window.1) { $0 == .delivered }
+        house.moments[claude.run] = .init(id: "b", isIdle: false)
+        #expect(try await claude.say(.answer(asked.id, text: "de outra")) == .refused(.questionUnknown))
+        guard case .agents(_, questions: [])? = try await claude.say(.connectedAgents) else {
+            Issue.record("another conversation saw the question")
+            return
+        }
+        #expect(try await state == .unanswered(.conversationChanged))
+        // Back in the one that got it.
+        house.moments[claude.run] = .init(id: "a", isIdle: false)
+        #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        house.moments[asker.run] = .init(id: "b", isIdle: false)
+        #expect(try await asker.say(.readAnswer(asked.id)) == .refused(.questionUnknown))
+        house.moments[asker.run] = .init(id: "a", isIdle: false)
+        guard case .asked(let read)? = try await asker.say(.readAnswer(asked.id)) else {
+            Issue.record("no answer")
+            return
+        }
+        #expect(isAnswered(read.state, "a"))
+    }
+
+    @Test func `a question that waits does not go after who asked it went to another conversation`() async throws {
+        let house = try House(), window = try await house.open()
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        house.live.isWorking = true
+        async let state = claude.ask()
+        _ = try await question(window.1) { $0 == .waiting(.busy) }
+        house.moments[claude.run] = .init(id: "b", isIdle: false)
+        #expect(try await state == .notDelivered(.conversationChanged))
+        #expect(house.live.started.isEmpty)
+    }
+
+    /// The server already said that the first one is on the screen, and only the last step is missing.
+    @Test func `a question does not go to a conversation that left the screen meanwhile`() async throws {
+        let house = try House(), window = try await house.open()
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        let isThere = DispatchSemaphore(value: 0), mayGo = DispatchSemaphore(value: 0)
+        house.live.onAsked = {
+            guard $0 == "thread/queue/list" else { return }
+            isThere.signal()
+            _ = mayGo.wait(timeout: .now() + 20)
+        }
+        async let state = claude.ask()
+        defer { mayGo.signal() }
+        #expect(await comes(isThere))
+        let other = "0198a4c2-2222-7000-8000-0123456789ab", shell = house.factory.created[1]
+        shell.emit("\u{1B}]0;\(other.prefix(29))...\u{07}")
+        try #require(await waitUntil { await house.core.linkedTitle(of: codex.terminal) == String(other.prefix(29)) })
+        house.live.onAsked = { _ in }
+        mayGo.signal()
+        // The server does not have the other one open, and so nothing goes.
+        let asked = try await question(window.1) { $0 == .waiting(.notListening) }
+        #expect(house.live.started.isEmpty && house.live.waiting.isEmpty && !house.live.methods.contains("thread/queue/add"))
+        #expect(try await window.0.cancel(question: asked.id))
+        #expect(try await state == .notDelivered(.canceled))
+    }
+
+    @Test func `with the conversation of a Claude Code in two terminals, the question waits for one of them to close`() async throws {
+        let house = try House(), window = try await house.open()
+        house.moments.areFollowed.withLock { $0 = true }
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        let twin = try await house.add(.claudeCode, window), hook = claude.listen()
+        _ = try await house.connect(codex, claude, window.0)
+        async let state = codex.ask()
+        _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
+        #expect(await house.core.listenerCount == 1)
+        house.sleepers.end(twin.run)
+        #expect(try await hook.value != nil)
         let asked = try await question(window.1) { $0 == .delivered }
         #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await state, "a"))
+    }
+
+    @Test func `with the conversation of a Codex in two terminals, nothing goes to either`() async throws {
+        let house = try House(), window = try await house.open()
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        async let state = claude.ask()
+        _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
+        #expect(house.live.started.isEmpty)
+        // The person goes to another one there.
+        house.factory.created[2].emit("\u{1B}]0;0198a4c2-2222-7000-8000-01234...\u{07}")
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
         #expect(isAnswered(try await state, "a"))
     }
 
@@ -409,36 +539,66 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         claude.recognize { AgentCaller(terminal: $0.terminal, shell: $0.shell, agent: $0.agent, run: $0.run, chain: $0.chain, isDirect: false) }
         #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.unrecognized))
         #expect(try await claude.listen().value == nil)
+        // The one of the wire again. Something else that it started may not wait in the place of the helper.
+        claude.recognize { AgentCaller(terminal: $0.terminal, shell: $0.shell, agent: $0.agent, run: $0.run, chain: $0.chain) }
+        claude.waitWithAnotherProgram()
+        #expect(try await claude.listen().value == nil)
         claude.recognize { _ in nil }
         #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.unrecognized))
         #expect(try await claude.listen().value == nil)
         #expect(await window.1.questions.isEmpty && house.live.started.isEmpty)
     }
 
-    @Test func `after too many messages the wire waits for the person`() async throws {
+    @Test func `after too many messages a question waits for the person, and then goes by itself`() async throws {
         let house = try House { $0.wires.row = 2 }, window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let wire = try await house.connect(claude, codex, window.0)
-        func exchange() async throws {
-            async let state = claude.ask()
+        func answer() async throws -> UUID {
             let asked = try await question(window.1) { $0 == .delivered }
             #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
-            #expect(isAnswered(try await state, "a"))
             house.live.isWorking = false
+            return asked.id
         }
-        try await exchange()
-        #expect(try await claude.say(.ask(wire: nil, text: "a")) == .refused(.wirePaused))
-        #expect(try await question(window.1) { $0 == .notDelivered(.tooMany) }.number == 2)
+        async let first = claude.ask()
+        _ = try await answer()
+        #expect(isAnswered(try await first, "a"))
+        // Who asks hears of the pause at once.
+        #expect(try await claude.ask("b") == .waiting(.paused))
         let paused = await window.1.wires.last
-        #expect(paused?.wire.id == wire && paused?.isPaused == true)
+        #expect(paused?.wire.id == wire && paused?.isPaused == true && house.live.started.count == 1)
+        #expect(try await question(window.1) { $0 == .waiting(.paused) }.number == 2)
         #expect(try await window.0.goOn(wire: wire))
-        try await exchange()
-        // Writing is not enough, and sending is.
+        let second = try await answer()
+        guard case .asked(let read)? = try await claude.say(.readAnswer(second)) else {
+            Issue.record("no answer")
+            return
+        }
+        #expect(isAnswered(read.state, "a") && house.live.started.count == 2)
+        // It counted, and so this one waits again. Writing is not enough, and sending is.
+        #expect(try await claude.ask("a terceira") == .waiting(.paused))
         window.0.sendInput(codex.terminal, Data("olá".utf8))
-        #expect(try await claude.say(.ask(wire: nil, text: "a")) == .refused(.wirePaused))
+        #expect(try await claude.ask("d") == .waiting(.paused))
         window.0.sendInput(codex.terminal, Data("\r".utf8))
-        try #require(await waitUntil { await window.1.wires.last?.isPaused == false })
-        try await exchange()
+        #expect(await waitUntil { house.live.started.count == 3 })
+        #expect(house.live.started.last?.text.contains("a terceira") == true)
+    }
+
+    @Test func `with another agent there, the end of a pause lets nothing go`() async throws {
+        let house = try House { $0.wires.row = 1 }, window = try await house.open()
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        let wire = try await house.connect(claude, codex, window.0)
+        async let first = claude.ask()
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await first, "a"))
+        house.live.isWorking = false
+        #expect(try await claude.ask("b") == .waiting(.paused))
+        // Nothing came out of the terminal since.
+        house.factory.created[1].putInFront(SeenAgent(agent: .claudeCode, run: try house.sleepers.new()))
+        #expect(try await !window.0.goOn(wire: wire))
+        #expect(await waitUntil { await window.1.endings[wire] == .agentChanged })
+        #expect(house.live.started.count == 1)
+        #expect(try await claude.say(.connectedAgents) == .agents([], questions: []))
     }
 
     // MARK: The end of a wire
@@ -468,10 +628,12 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         house.live.onAsked = {
             guard $0 == "thread/queue/list" else { return }
             isThere.signal()
-            mayGo.wait()
+            _ = mayGo.wait(timeout: .now() + 20)
         }
         async let answer = claude.say(.ask(wire: nil, text: "a"))
-        await withCheckedContinuation { done in Thread.detachNewThread { isThere.wait(); done.resume() } }
+        // Also when something here fails first. This runs before the answer is waited for.
+        defer { mayGo.signal() }
+        #expect(await comes(isThere))
         #expect(try await window.0.disconnect(wire: wire) == WireCut())
         house.live.onAsked = { _ in }
         mayGo.signal()

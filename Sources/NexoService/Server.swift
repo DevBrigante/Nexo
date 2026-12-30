@@ -40,7 +40,7 @@ public enum Server {
         accept(from: listener) { await reception.receive($0) }
         // The terminals do not depend on it.
         if let listener = try? address.startListeningToAgents() {
-            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(.ofAccount(codex: codex)))
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(.ofAccount(codex: codex), helper: helperBeside()))
             accept(from: listener) { await door.receive($0) }
             // Only the service with the lock gets here, so nobody is starting one now.
             Thread.detachNewThread { codex.cleanAbandoned() }
@@ -72,6 +72,9 @@ public enum Server {
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.
     private static func windowBeside() -> CodeHash? { programBeside("Nexo").flatMap { .ofFile($0) } }
+
+    /// The `nexo-mcp` in the same folder, as it is now.
+    static func helperBeside() -> CodeHash? { programBeside("nexo-mcp").flatMap { .ofFile($0) } }
 
     static func programBeside(_ name: String) -> URL? {
         var size: UInt32 = 0
