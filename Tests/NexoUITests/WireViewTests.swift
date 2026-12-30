@@ -49,16 +49,20 @@ struct WireViewTests {
                     count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(color) }
                 }
             }
-            let whole = painted(active, tokens.blue)
+            // The shadow of the terminal is over the start of the line, and changes the blue more than the gray. So the dashes are measured
+            // by the whole line of the same color, which comes before them.
+            var whole = painted(active, tokens.blue)
             // Dashes of 6 with 6 in between, and round ends that take 3 of those.
             for (look, color, sign, isDashed) in [
-                (.draft, tokens.blue, 0x076DD7, true), (.idle, tokens.secondary, 0x65696F, true),
-                (.paused, tokens.secondary, 0x65696F, false),
+                (.draft, tokens.blue, 0x076DD7, true), (.paused, tokens.secondary, 0x65696F, false),
+                (.idle, tokens.secondary, 0x65696F, true),
             ] as [(WireDisplay.Look, ColorValue, UInt32, Bool)] {
                 try scene.showWire(from: frames[0], to: frames[1], look: look)
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
-                #expect(image.color(2 * 571, 2 * 281).isClose(ColorValue(sign)), "\(look)")
-                #expect(isDashed ? count < whole * 4 / 5 && count > whole * 11 / 20 : count > whole * 9 / 10, "\(look)")
+                let middle = image.color(2 * 571, 2 * 281), measured = "\(look) \(theme.rawValue): \(count) of \(whole), sign \(middle)"
+                #expect(middle.isClose(ColorValue(sign)), "\(measured)")
+                #expect(isDashed ? count < whole * 4 / 5 && count > whole * 11 / 20 : count > whole * 9 / 10, "\(measured)")
+                if !isDashed { whole = count }
             }
         }
     }
