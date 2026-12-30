@@ -117,7 +117,8 @@ struct AgentConnectionLogicTests {
         #expect(AgentVersionPolicy.evaluate(.antigravity, versionOutput: "agy 1.6.5") == .supported(.init(major: 1, minor: 6, patch: 5)))
         #expect(AgentVersionPolicy.evaluate(.antigravity, versionOutput: "0.9.1") == .tooOld(.init(major: 0, minor: 9, patch: 1)))
         #expect(AgentVersionPolicy.evaluate(.antigravity, versionOutput: "2.0.0") == .unrecognized("2.0.0"))
-        #expect(AgentVersionPolicy.evaluate(.codex, versionOutput: "codex-cli 0.25.0") == .supported(.init(major: 0, minor: 25, patch: 0)))
+        #expect(AgentVersionPolicy.evaluate(.codex, versionOutput: "codex-cli 0.180.0") == .supported(.init(major: 0, minor: 180, patch: 0)))
+        #expect(AgentVersionPolicy.evaluate(.codex, versionOutput: "codex-cli 0.179.3") == .tooOld(.init(major: 0, minor: 179, patch: 3)))
         #expect(AgentVersionPolicy.evaluate(.codex, versionOutput: "1.0.0") == .unrecognized("1.0.0"))
         #expect(AgentVersionPolicy.evaluate(.claudeCode, versionOutput: "unexpected") == .unrecognized("unexpected"))
     }
@@ -486,9 +487,9 @@ struct AgentConnectionLogicTests {
 
     // MARK: Channels, Codex Gate, Refusals & Version States
 
-    @Test func `staging and debug channels use isolated names and codex stays hidden until gate flips`() async throws {
+    @Test func `staging and debug channels use isolated names and codex is born ready with its own command`() async throws {
         let box = try TempSandbox()
-        try box.installScript(named: "codex", body: "if [ \"$1\" = \"--version\" ]; then printf '0.25.0\\n'; exit 0; fi; exit 0")
+        try box.installScript(named: "codex", body: "if [ \"$1\" = \"--version\" ]; then printf 'codex-cli 0.180.0\\n'; exit 0; fi; exit 0")
 
         let prodPaths = box.paths(channel: .production)
         let stagingPaths = box.paths(channel: .staging)
@@ -497,13 +498,10 @@ struct AgentConnectionLogicTests {
         #expect(stagingPaths.channel.claudePluginSpec == "nexo-staging@nexo-staging-local")
         #expect(debugPaths.channel.claudePluginSpec == "nexo-debug@nexo-debug-local")
 
-        // Default gate is false -> Codex is hidden (cliNone).
-        #expect(!AgentConnectionFeature.includesCodex)
-        let defaultService = AgentConnectionService(paths: prodPaths, runner: box.runner())
-        #expect(await defaultService.discover().isEmpty)
-
-        // With gate enabled -> Codex appears ready with `nexo codex` and screen 04/18 model works.
-        let codexService = AgentConnectionService(paths: prodPaths, runner: box.runner(), includesCodex: true)
+        // Ready with `nexo codex`, whatever is in the folder of Codex, and with nothing to turn on.
+        try FileManager.default.createDirectory(at: prodPaths.codexConfigFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("[mcp_servers.nexo]\ncommand = \"/elsewhere/nexo-mcp\"\n".utf8).write(to: prodPaths.codexConfigFile)
+        let codexService = AgentConnectionService(paths: prodPaths, runner: box.runner())
         let entries = await codexService.discover()
         #expect(entries.count == 1)
         #expect(entries[0].agent == .codex)
@@ -511,7 +509,8 @@ struct AgentConnectionLogicTests {
 
         let readyPres = AgentRowPresentation.make(from: entries[0], paths: prodPaths)
         #expect(readyPres.statusText == "Pronto")
-        #expect(readyPres.secondaryAction?.title == "Ligar também com “codex”…")
+        #expect(readyPres.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
+        #expect(readyPres.primaryAction == nil && readyPres.secondaryAction == nil)
 
         let connectedOne = AgentRowPresentation.make(
             from: AgentEntryState(agent: .codex, executablePath: nil, status: .codexConnected(openBeforeCount: 1)),

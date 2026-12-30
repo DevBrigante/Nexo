@@ -5,10 +5,10 @@ import Glibc
 #endif
 import Foundation
 
-/// Single feature gate for the Codex row and screen 04 (`cliAskCodex`).
-/// Flipped to `true` by 33c when `nexo codex` lands.
+/// Single feature gate for the Codex row. `nexo codex` needs no setup, so the row is born ready, and nothing in the panel leads to
+/// screen 04 (`cliAskCodex`) yet.
 enum AgentConnectionFeature {
-    static let includesCodex = false
+    static let includesCodex = true
 }
 
 /// The agent CLIs managed by the "Conexão entre agentes" panel.
@@ -192,7 +192,8 @@ enum AgentVersionPolicy {
             if version.major > 1 { return .unrecognized(version.text) }
             return .supported(version)
         case .codex:
-            if version < AgentCLIVersion(major: 0, minor: 1, patch: 0) { return .tooOld(version) }
+            // The same as `CodexConnection.Server.isChecked`, in the service.
+            if version < AgentCLIVersion(major: 0, minor: 180, patch: 0) { return .tooOld(version) }
             if version.major > 0 { return .unrecognized(version.text) }
             return .supported(version)
         }
@@ -467,11 +468,6 @@ struct AgentRowPresentation: Equatable, Sendable {
             statusTone = .success
             noteText = "Abra com “nexo codex”. O comando “codex” continua como é."
             noteTone = .neutral
-            secondaryAction = ActionDisplay(
-                title: "Ligar também com “codex”…",
-                accessibilityLabel: "Ligar também com “codex” no Codex",
-                action: .connectCodex
-            )
 
         case .codexConnected(let openBeforeCount):
             statusText = "Pronto"
@@ -1489,23 +1485,22 @@ struct AgentConnectionService: Sendable {
         executable: String,
         environment: [String: String]
     ) async -> AgentInstallStatus {
-        let inspection = AgentDiskInspector.inspect(agent, paths: paths)
+        // Nothing of Nexo is kept in the folder of Codex, so there is nothing to look for there.
+        let diskState = agent == .codex ? .notInstalled : AgentDiskInspector.inspect(agent, paths: paths).diskState
         let versionStatus = await checkVersion(agent, executable: executable, environment: environment)
 
         switch versionStatus {
         case .unrecognized:
-            return .versionUnrecognized(isInstalled: isInstalledState(inspection.diskState))
+            return .versionUnrecognized(isInstalled: isInstalledState(diskState))
         case .tooOld:
-            return .versionTooOld(isInstalled: isInstalledState(inspection.diskState))
+            return .versionTooOld(isInstalled: isInstalledState(diskState))
         case .supported:
             break
         }
 
-        switch (agent, inspection.diskState) {
+        switch (agent, diskState) {
         case (.codex, .notInstalled):
             return .codexDefaultReady
-        case (.codex, .ready):
-            return .codexConnected(openBeforeCount: 0)
         case (_, .notInstalled):
             return .notInstalled()
         case (_, .ready):
