@@ -582,7 +582,7 @@ final class MarkdownFlow {
                 }
             }
         }
-        if isDraft != nil { dialog.setHelp("O arquivo original fica como está.") }
+        if isDraft != nil { dialog.setHelp("A cópia não substitui nenhum arquivo.") }
         dialog.announce = { environment.announceError($0) }
         dialog.chooseFolder = {
             await environment.folderPicker.pick(message: "Escolha onde salvar a cópia.", prompt: "Escolher")
