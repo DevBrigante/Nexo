@@ -25,14 +25,16 @@ final class NoteOptionsView: ModalView {
             }
         }
 
-        fileprivate var icon: Icon {
+        fileprivate var icon: DeskIcon {
             switch self {
-            case .convert(let kind): kind.icon
-            case .addReminder, .removeReminder: .bell
-            case .delete, .takeOff: .close
-            case .saveCopy: .folder
-            case .openMarkdown, .rename: .note
-            case .review: .expand
+            case .convert(let kind): kind.mark
+            case .addReminder, .removeReminder: .ringing
+            case .delete: .close
+            case .takeOff: .trash
+            case .saveCopy: .save
+            case .openMarkdown: .note
+            case .rename: .pencil
+            case .review: .fit
             }
         }
 
@@ -68,8 +70,9 @@ final class NoteOptionsView: ModalView {
         self.anchor = anchor
         self.isFromKeyboard = isFromKeyboard
         self.onAnswer = onAnswer
-        card = DialogCard(theme: theme)
-        title = TextLabel("Opções da nota", font: Metrics.Modal.compact.titleFont, color: Tokens.of(theme).text.ns)
+        // Its rows paint themselves whole.
+        card = DialogCard(theme: theme, isPlain: true)
+        title = TextLabel("Opções da nota", font: Fonts.menuTitle, color: Tokens.of(theme).text.ns)
         closeButton = IconButton(.close, size: Metrics.Modal.close, label: "Fechar", theme: theme)
         rows = options.map { NoteOptionRow($0, theme: theme) }
         super.init(theme: theme)
@@ -101,7 +104,10 @@ final class NoteOptionsView: ModalView {
     override func layout() {
         super.layout()
         typealias O = Metrics.NoteOptions
-        let size = CGSize(width: O.width, height: O.firstMiddle + CGFloat(rows.count - 1) * O.step + O.bottom)
+        typealias M = Metrics.Menu
+        typealias C = Metrics.Modal
+        card.radius = Metrics.Radius.dialog
+        let size = CGSize(width: O.width, height: O.header + CGFloat(rows.count) * M.row + M.padding)
         let middle = anchor()
         func start(_ middle: CGFloat, _ length: CGFloat, in whole: CGFloat) -> CGFloat {
             max(0, min(max(O.margin, middle - length / 2), whole - O.margin - length)).rounded()
@@ -110,14 +116,15 @@ final class NoteOptionsView: ModalView {
             origin: CGPoint(x: start(middle.x, size.width, in: bounds.width), y: start(middle.y, size.height, in: bounds.height)),
             size: size
         )
-        closeButton.frame = closeFrame(inWidth: size.width)
-        title.place(x: O.titleX, midY: closeButton.frame.midY, width: closeButton.frame.minX - O.titleX)
+        closeButton.frame = CGRect(
+            x: size.width - C.closeInset - (C.close + C.closeHit) / 2, y: O.titleMiddle - C.closeHit / 2, width: C.closeHit,
+            height: C.closeHit
+        )
+        title.place(x: O.titleX, midY: O.titleMiddle, width: closeButton.frame.minX - O.titleX)
         for (i, row) in rows.enumerated() {
-            row.frame = CGRect(
-                x: O.rowInset, y: O.firstMiddle + CGFloat(i) * O.step - O.rowHeight / 2, width: size.width - O.rowInset * 2,
-                height: O.rowHeight
-            )
+            row.frame = CGRect(x: M.padding, y: O.header + CGFloat(i) * M.row, width: size.width - M.padding * 2, height: M.row)
         }
+        arrive(card)
     }
 
     // MARK: Keyboard and mouse
@@ -147,6 +154,7 @@ final class NoteOptionsView: ModalView {
     }
 }
 
+/// A row of a menu: the pointer and the keyboard mark it the same way, and the ring of the keyboard is inside its place.
 final class NoteOptionRow: Clickable {
     let option: NoteOptionsView.Option
     private let label: TextLabel
@@ -157,8 +165,8 @@ final class NoteOptionRow: Clickable {
     init(_ option: NoteOptionsView.Option, theme: Theme) {
         self.option = option
         tokens = .of(theme)
-        label = TextLabel(option.title, font: Fonts.noteOption, color: tokens.text.ns)
-        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.NoteOptions.rowRadius)
+        label = TextLabel(option.title, font: Fonts.control, color: tokens.text.ns)
+        focusOutline = FocusOutline(color: tokens.accent.ns)
         super.init(label: option.title)
         setAccessibilityRole(.menuItem)
         label.setAccessibilityElement(false)
@@ -168,10 +176,11 @@ final class NoteOptionRow: Clickable {
     }
 
     private var isDelete: Bool { option == .delete }
+    private var hasKeyboard: Bool { !focusOutline.isHidden }
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        focusOutline.color = tokens.blue.ns
+        focusOutline.color = tokens.accent.ns
         showColors()
     }
 
@@ -181,29 +190,33 @@ final class NoteOptionRow: Clickable {
     }
 
     override func hoverChanged() { face.needsDisplay = true }
+    override func pressChanged() { face.needsDisplay = true }
 
     override func layout() {
         super.layout()
-        typealias O = Metrics.NoteOptions
-        focusOutline.surround(bounds)
+        typealias M = Metrics.Menu
+        focusOutline.frame = bounds
         face.frame = bounds
-        let x = O.textX - O.rowInset
-        label.place(x: x, midY: bounds.midY, width: max(0, bounds.width - x - O.rowInset))
+        let x = M.rowPadding + M.icon + M.iconGap
+        label.place(x: x, midY: bounds.midY, width: max(0, bounds.width - x - M.rowPadding))
     }
 
     private func drawFace() {
-        typealias O = Metrics.NoteOptions
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        typealias M = Metrics.Menu
+        let shape = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus), radius = shape.height / 2
         // Whole, so that the ring does not show through.
-        tokens.dialogBackground.ns.setFill()
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: O.rowRadius, yRadius: O.rowRadius)
-        shape.fill()
-        if isHovered {
-            tokens.closeHighlight.ns.setFill()
-            shape.fill()
+        context.addPath(Surface.path(shape, radius: radius))
+        context.setFillColor(tokens.dialogBackground.ns.cgColor)
+        context.fillPath()
+        let isMarked = isHovered || hasKeyboard
+        if isMarked {
+            let state: Surface.State = look == .pressed ? .pressed : .normal
+            Surface.of(.subtle, tokens.theme, state: state, options: .current).draw(in: shape, radius: radius, context: context)
         }
         option.icon.draw(
-            in: CGRect(x: O.iconX - O.rowInset, y: (bounds.height - O.icon) / 2, width: O.icon, height: O.icon),
-            color: (isDelete ? tokens.error : tokens.secondary).ns
+            in: CGRect(x: M.rowPadding, y: (bounds.height - M.icon) / 2, width: M.icon, height: M.icon),
+            color: (isDelete ? tokens.error : isMarked ? tokens.blue : tokens.secondary).ns, context: context
         )
     }
 
@@ -214,11 +227,13 @@ final class NoteOptionRow: Clickable {
 
     override func becomeFirstResponder() -> Bool {
         focusOutline.isHidden = false
+        face.needsDisplay = true
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
         focusOutline.isHidden = true
+        face.needsDisplay = true
         return super.resignFirstResponder()
     }
 }

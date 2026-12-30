@@ -7,6 +7,8 @@ enum DeskIcon: String, CaseIterable, Sendable {
     case terminal, wire, worktree, find, map
     /// Of a single line.
     case plus, minus, down, back, folder, branch, fit
+    /// Of the notes: the first one and the bell of an option are in two tones, and the others are of a single line.
+    case note, tasks, bell, ringing, dots, clock, check, close, pencil, save, trash
 
     struct Part {
         let path: CGPath
@@ -69,6 +71,40 @@ enum DeskIcon: String, CaseIterable, Sendable {
             [Part(path: Self.lines(
                 [(14, 5), (19, 5), (19, 10)], [(10, 19), (5, 19), (5, 14)], [(19, 5), (13, 11)], [(5, 19), (11, 13)]
             ), thickness: 1.6)]
+        case .note: [Part(path: Self.path(Self.drawSheet), opacity: 0.6), Part(path: Self.path(Self.drawFold))]
+        case .tasks:
+            [Part(path: Self.lines(
+                [(4, 6.5), (5.5, 8), (8.5, 5)], [(4, 16), (5.5, 17.5), (8.5, 14.5)], [(12, 7), (20, 7)], [(12, 16.5), (20, 16.5)]
+            ), thickness: 1.6)]
+        case .bell:
+            [Part(path: Self.path { drawing in
+                Self.drawBell(drawing, left: 6, drop: 1.5)
+                drawing.addPath(Self.lines([(10, 20.5), (14, 20.5)]))
+            }, thickness: 1.6)]
+        case .ringing:
+            [
+                Part(path: Self.path { Self.drawBell($0, left: 5.5, drop: 2) }, opacity: 0.6),
+                Part(path: Self.lines([(10, 21), (14, 21)]), thickness: 2),
+            ]
+        case .dots: [Part(path: Self.circles(1.3, (6, 12), (12, 12), (18, 12)))]
+        case .clock:
+            [Part(path: Self.path { drawing in
+                drawing.addPath(Self.circles(8.2, (12, 12)))
+                drawing.addPath(Self.lines([(12, 7.5), (12, 12), (15, 14)]))
+            }, thickness: 1.6)]
+        case .check: [Part(path: Self.lines([(5.5, 12.5), (9.5, 16.5), (18.5, 7.5)]), thickness: 2.6)]
+        case .close: [Part(path: Self.lines([(6.5, 6.5), (17.5, 17.5)], [(17.5, 6.5), (6.5, 17.5)]), thickness: 1.6)]
+        case .pencil:
+            [Part(path: Self.path { drawing in
+                drawing.addLines(between: [(5, 19), (5.8, 15.2), (15.5, 5.5), (18.5, 8.5), (8.8, 18.2)].map { CGPoint(x: $0.0, y: $0.1) })
+                drawing.closeSubpath()
+            }, thickness: 1.6)]
+        case .save:
+            [Part(path: Self.lines([(12, 4.5), (12, 15.5)], [(7.5, 11), (12, 15.5), (16.5, 11)], [(5, 19.5), (19, 19.5)]), thickness: 1.6)]
+        case .trash:
+            [Part(path: Self.lines(
+                [(5, 7), (19, 7)], [(9.5, 7), (9.5, 4.5), (14.5, 4.5), (14.5, 7)], [(7, 7), (7.8, 19.5), (16.2, 19.5), (17, 7)]
+            ), thickness: 1.6)]
         }
     }
 
@@ -122,6 +158,40 @@ enum DeskIcon: String, CaseIterable, Sendable {
         path { drawing in
             for line in lines { drawing.addLines(between: line.map { CGPoint(x: $0.0, y: $0.1) }) }
         }
+    }
+
+    /// A sheet with a corner turned up, and that corner.
+    private static func drawSheet(_ drawing: CGMutablePath) {
+        func corner(_ x: CGFloat, _ y: CGFloat, to endX: CGFloat, _ endY: CGFloat, _ radius: CGFloat) {
+            drawing.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: endX, y: endY), radius: radius)
+        }
+        drawing.move(to: CGPoint(x: 4, y: 7))
+        corner(4, 3, to: 8, 3, 4)
+        corner(20, 3, to: 20, 7, 4)
+        drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+        corner(13.5, 13.5, to: 13.5, 16.5, 3)
+        drawing.addLine(to: CGPoint(x: 13.5, y: 21))
+        corner(4, 21, to: 4, 17, 4)
+        drawing.closeSubpath()
+    }
+
+    private static func drawFold(_ drawing: CGMutablePath) {
+        drawing.move(to: CGPoint(x: 13.5, y: 21))
+        drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 16.5, y: 13.5), radius: 3)
+        drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+        drawing.closeSubpath()
+    }
+
+    /// From `left` to the same distance from the other side, over a base that is wider and `drop` lower.
+    private static func drawBell(_ drawing: CGMutablePath, left: CGFloat, drop: CGFloat) {
+        let side: CGFloat = 1.5
+        drawing.move(to: CGPoint(x: left, y: 16.5))
+        drawing.addLine(to: CGPoint(x: left, y: 11))
+        drawing.addArc(center: CGPoint(x: 12, y: 11), radius: 12 - left, startAngle: .pi, endAngle: 0, clockwise: false)
+        drawing.addLine(to: CGPoint(x: 24 - left, y: 16.5))
+        drawing.addLine(to: CGPoint(x: 24 - left + side, y: 16.5 + drop))
+        drawing.addLine(to: CGPoint(x: left - side, y: 16.5 + drop))
+        drawing.closeSubpath()
     }
 
     private static func drawFolder(_ drawing: CGMutablePath) {

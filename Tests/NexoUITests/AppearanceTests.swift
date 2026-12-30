@@ -107,13 +107,16 @@ struct ContrastTests {
             ("on a paused wire", t.wireText, t.wirePaused),
             ("on a wire that may type", t.wireTypingText, t.wireTyping),
             ("note", t.noteText, t.notePaper),
+            ("note, where its paper starts", t.noteText, t.notePaperTop),
             ("selected text of a note", t.noteText, t.noteSelection),
-            ("kind of a note", t.noteText, t.noteHeader),
+            ("kind of a note", t.noteAccent, t.notePaper),
+            ("kind of a note, where its paper starts", t.noteAccent, t.notePaperTop),
             ("done task", t.noteFaint, t.notePaper),
-            ("reminder of a note", t.noteAccent, t.notePaper),
-            ("link in a note", t.blue, t.notePaper),
+            ("done task, where the paper starts", t.noteFaint, t.notePaperTop),
+            ("link in a note", t.noteLink, t.notePaper),
+            ("link in a note, where its paper starts", t.noteLink, t.notePaperTop),
             ("delete a note", t.error, t.dialogBackground),
-            ("place of a reminder that is due", t.secondary, t.toolbarBackground),
+            ("place of a reminder that is due", t.secondary, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -146,12 +149,12 @@ struct ContrastTests {
             ("wire", t.wire, t.canvas),
             ("paused wire", t.wirePaused, t.canvas),
             ("wire that may type", t.wireTyping, t.canvas),
-            ("note header", t.noteAccent, t.noteHeader),
-            ("done task", t.noteCheck, t.noteDoneBox),
-            ("box of a task", t.noteAccent, t.notePaper),
-            ("edge of the box of a task", t.noteAccent, t.noteBox),
+            ("mark of a note", t.noteAccent, t.notePaper),
+            ("mark of a done task", t.noteCheck, t.noteAccent),
+            ("box of a task", t.noteBox, t.notePaper),
+            ("box of a task, where the paper starts", t.noteBox, t.notePaperTop),
             ("options of a note", t.secondary, t.dialogBackground),
-            ("reminder that is due", t.noteAccent, t.toolbarBackground),
+            ("reminder that is due", t.blue, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

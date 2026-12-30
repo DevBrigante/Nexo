@@ -88,16 +88,18 @@ struct Tokens: Sendable {
     let trackBorder: ColorValue
     /// Where a list that goes on fades, at the end of a menu or of a dialog.
     let listEndFade: ColorValue
-    let notePaper, noteBorder, noteHeader, noteText, noteSelection: ColorValue
+    /// Of a note, which has the same paper in both themes: where it starts, at the top, and where it ends. Then its letters,
+    /// and what is behind the ones that are selected.
+    let notePaperTop, notePaper, noteText, noteSelection: ColorValue
     /// Of the tasks that are done, and of what shows before anything is written.
     let noteFaint: ColorValue
-    /// Of its icons and of what can be done in it.
+    /// Of its icons, of what can be done in it and of the box of a task that is done.
     let noteAccent: ColorValue
-    /// Of the box of a task, of the same one when it is done, and of the check in it.
-    let noteBox, noteDoneBox, noteCheck: ColorValue
-    let noteLine: ColorValue
-    /// Of a Markdown file in a card of its own, and beside what the disk has.
-    let editorPaper, editorBorder, draftPaper, diskPaper: ColorValue
+    /// Around the box of a task, and the check in one that is done.
+    let noteBox, noteCheck: ColorValue
+    let noteLink: ColorValue
+    /// Above what goes at its bottom.
+    let noteLine: AlphaColor
 
     /// `strong` is for who asked macOS for more contrast, and `opaque` for less transparency.
     static func of(
@@ -188,21 +190,16 @@ struct Tokens: Sendable {
             wireTypingText: color(0xFFFFFF, 0x101116),
             trackBorder: strong ? secondary : color(0x7F8698, 0x747987),
             listEndFade: color(0xF9FAFD, 0x24252B),
-            notePaper: color(0xFFF4BC, 0x40371F),
-            noteBorder: color(0xEDDE94, 0x6A5A2C),
-            noteHeader: color(0xFFEB99, 0x55451F),
-            noteText: color(0x493A0C, 0xFFEDB6),
-            noteSelection: color(0xFFDF70, 0x6A5A2C),
-            noteFaint: color(0x7B6C3E, 0xC2AE78),
-            noteAccent: color(0x806318, 0xFFDF8B),
-            noteBox: color(0xFFFAE5, 0x39311B),
-            noteDoneBox: color(0x806318, 0x9A7430),
-            noteCheck: color(0xFFFFFF, 0xFFFFFF),
-            noteLine: color(0xE6E7EB, 0x464A51),
-            editorPaper: color(0xFFFAE3, 0x39311B),
-            editorBorder: color(0xE9DFB3, 0x6A5A2C),
-            draftPaper: color(0xFFF7CE, 0x40371F),
-            diskPaper: color(0xF1F3F6, 0x1C1D20)
+            notePaperTop: ColorValue(0xFFE394),
+            notePaper: ColorValue(0xFFD55E),
+            noteText: ColorValue(0x20222B),
+            noteSelection: ColorValue(0xF2BE45),
+            noteFaint: ColorValue(0x5E4F1E),
+            noteAccent: ColorValue(0x5B4A12),
+            noteBox: ColorValue(strong ? 0x5B4A12 : 0x7A651F),
+            noteCheck: white,
+            noteLink: ColorValue(0x1C53C9),
+            noteLine: AlphaColor(0x5B4A12, strong ? 0.6 : 0.2)
         )
     }
 }

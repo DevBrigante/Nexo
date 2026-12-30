@@ -3,7 +3,7 @@ import NexoCanvas
 import NexoProtocol
 
 /// What the person has beside what the disk has. Nothing is joined, and nothing goes away until they choose.
-final class MarkdownCompareView: CardModalView {
+final class MarkdownCompareView: WorktreeCardView {
     enum Kind: Equatable {
         /// The file was changed by something else.
         case changed
@@ -38,13 +38,12 @@ final class MarkdownCompareView: CardModalView {
         }
         mine = VersionView(mineName, isDraft: true, theme: theme)
         disk = VersionView(diskName, isDraft: false, theme: theme)
-        hint = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).secondary.ns)
+        hint = TextLabel(font: Fonts.worktreeLabel(.regular), color: Tokens.of(theme).secondary.ns)
         keepButton = ActionButton(keepMine, style: .normal, theme: theme)
         super.init(
             title: Self.title(kind, self.name), back: useDisk,
             confirm: kind == .beside ? "Salvar outra como cópia…" : "Salvar como cópia…", theme: theme
         ) { onAnswer(.close) }
-        keepButton.label.font = Fonts.panelButton
         keepButton.isHidden = kind == .otherFile
         for view in [mine.name, mine, disk.name, disk, hint, keepButton] { card.addSubview(view) }
         // Unlike in the other cards, the first button is an answer, and only the X and Esc give up.
@@ -92,27 +91,31 @@ final class MarkdownCompareView: CardModalView {
         hint.color = (isWarning ? tokens.warning : tokens.secondary).ns
     }
 
+    override func showLetters() {
+        hint.font = Fonts.worktreeLabel(measures)
+        showLetters(of: keepButton)
+    }
+
     override func layout() {
         super.layout()
         typealias C = Metrics.MarkdownCompare
-        let width = min(C.size.width, max(0, bounds.width - C.margin * 2))
-        let size = CGSize(width: width, height: min(C.size.height, max(0, bounds.height - C.margin * 2)))
-        // In a narrow window the buttons take the sides.
-        let buttons = C.diskWidth + C.keepWidth + C.copyWidth + C.buttonSpacing * 2
-        let side = max(0, min(C.buttonsRight, (width - buttons) / 2))
-        placeCard(size, aboveMiddle: size.height < C.size.height ? 0 : C.aboveMiddle, titleX: C.titleX)
-        let column = (width - side * 2 - C.columnSpacing) / 2, height = max(0, size.height - C.columnsTop - C.columnsBottom)
-        for (view, x) in [(mine, side), (disk, side + column + C.columnSpacing)] {
-            view.name.place(x: x, midY: C.nameMiddle, width: column)
-            view.frame = CGRect(x: x, y: C.columnsTop, width: column, height: height)
+        measureWindow()
+        let measures = measures, room = room, x = measures.margin
+        // In a low window the two texts are what gives way.
+        let size = CGSize(width: min(C.size.width, room.width), height: min(C.size.height, room.height))
+        placeCard(size)
+        let width = size.width - x * 2, column = ((width - C.columnGap) / 2).rounded(.down)
+        let buttonsTop = size.height - measures.margin - measures.buttonHeight
+        let hintMiddle = buttonsTop - measures.bodyGap - hint.lineHeight / 2
+        hint.place(x: x, midY: hintMiddle, width: width)
+        let top = measures.header + mine.name.lineHeight + C.nameGap
+        let height = max(0, hintMiddle - hint.lineHeight / 2 - C.hintGap - top)
+        for (view, left) in [(mine, x), (disk, x + width - column)] {
+            view.name.place(x: left, midY: measures.header + view.name.lineHeight / 2, width: column)
+            view.frame = CGRect(x: left, y: top, width: column, height: height)
         }
-        hint.place(x: side, midY: size.height - C.hintMiddle, width: width - side * 2)
-        let buttonHeight = Metrics.Dialog.buttonHeight, top = size.height - C.buttonsBottom - buttonHeight
-        backButton.frame = CGRect(x: side, y: top, width: C.diskWidth, height: buttonHeight)
-        confirmButton.frame = CGRect(x: width - side - C.copyWidth, y: top, width: C.copyWidth, height: buttonHeight)
-        keepButton.frame = CGRect(
-            x: confirmButton.frame.minX - C.buttonSpacing - C.keepWidth, y: top, width: C.keepWidth, height: buttonHeight
-        )
+        backButton.frame = CGRect(x: x, y: buttonsTop, width: self.width(of: backButton), height: measures.buttonHeight)
+        placeButtons(keepButton.isHidden ? [confirmButton] : [keepButton, confirmButton], y: buttonsTop)
     }
 
     // MARK: Keyboard
@@ -177,13 +180,13 @@ final class VersionView: NSView {
             return [.font: font, .foregroundColor: color.ns, .paragraphStyle: paragraph]
         }
         let color = isDraft ? tokens.success : tokens.blue
-        let whole = NSMutableAttributedString(string: content, attributes: attributes(Fonts.fileName, tokens.text))
+        let whole = NSMutableAttributedString(string: content, attributes: attributes(Fonts.body, tokens.text))
         let lines = TextLines(content), letters = content as NSString
         for line in 0..<lines.count {
             let range = lines.range(of: line), isTitle = MarkdownLook(of: range, in: letters) == .title
             guard isTitle || changed.contains(line) else { continue }
             whole.setAttributes(attributes(
-                isTitle ? Fonts.versionTitle : Fonts.fileName, changed.contains(line) ? color : tokens.text,
+                isTitle ? Fonts.noteTitle : Fonts.body, changed.contains(line) ? color : tokens.text,
                 spacing: isTitle ? C.titleSpacing : 0
             ), range: range)
         }
@@ -207,10 +210,10 @@ final class VersionView: NSView {
         text.sizeToFit()
     }
 
+    /// Both are a place to read, as a field is, and none of them is the paper of a note.
     override func draw(_ dirtyRect: NSRect) {
-        let radius = Metrics.MarkdownCompare.radius
-        (isDraft ? tokens.draftPaper : tokens.diskPaper).ns.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        Surface.of(.field, tokens.theme, options: .current).draw(in: bounds, radius: Metrics.MarkdownCompare.radius, context: context)
     }
 }
 

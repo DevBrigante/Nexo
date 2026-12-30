@@ -33,8 +33,6 @@ final class NoteTextView: NSTextView {
         var title = Fonts.noteTitle, text = Fonts.noteText
         var linePitch = Metrics.Note.linePitch, titleSpacing = Metrics.Note.titleSpacing
         var byteLimit = Note.byteLimit
-        /// In a card, and not in the paper of a note.
-        var isInCard = false
 
         static var file: Look {
             Look(isMarkdown: true, titleSpacing: Metrics.Note.fileTitleSpacing, byteLimit: MarkdownText.byteLimit)
@@ -43,8 +41,8 @@ final class NoteTextView: NSTextView {
         static var editor: Look {
             typealias E = Metrics.MarkdownEditor
             return Look(
-                isMarkdown: true, textX: E.textX, textTop: E.textTop, title: Fonts.editorTitle, text: Fonts.editorText,
-                linePitch: E.linePitch, titleSpacing: E.titleSpacing, byteLimit: MarkdownText.byteLimit, isInCard: true
+                isMarkdown: true, textX: E.textX, textTop: E.textTop, linePitch: E.linePitch, titleSpacing: E.titleSpacing,
+                byteLimit: MarkdownText.byteLimit
             )
         }
     }
@@ -186,12 +184,11 @@ final class NoteTextView: NSTextView {
         restyle()
     }
 
-    private var letters: ColorValue { look.isInCard ? tokens.text : tokens.noteText }
 
     private func showColors() {
-        insertionPointColor = letters.ns
+        insertionPointColor = tokens.noteText.ns
         // Links and tasks that are done have colors that would be hard to read on this one.
-        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns, .foregroundColor: letters.ns]
+        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns, .foregroundColor: tokens.noteText.ns]
         // The rest of the look of a link is in the text, or it would go over the one of the selection.
         linkTextAttributes = [.cursor: NSCursor.pointingHand]
     }
@@ -214,7 +211,7 @@ final class NoteTextView: NSTextView {
                 paragraph.paragraphSpacing = N.taskPitch - N.linePitch
             }
         }
-        return [.font: font, .foregroundColor: (kind == .done ? tokens.noteFaint : letters).ns, .paragraphStyle: paragraph]
+        return [.font: font, .foregroundColor: (kind == .done ? tokens.noteFaint : tokens.noteText).ns, .paragraphStyle: paragraph]
     }
 
     private func restyle() { restyle(0...lines.count - 1) }
@@ -239,7 +236,7 @@ final class NoteTextView: NSTextView {
             var place = NSRange(link.range, in: text)
             place.location += range.location
             textStorage.addAttributes([
-                .link: link.url, .toolTip: link.url.absoluteString, .foregroundColor: tokens.blue.ns,
+                .link: link.url, .toolTip: link.url.absoluteString, .foregroundColor: tokens.noteLink.ns,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
             ], range: place)
         }

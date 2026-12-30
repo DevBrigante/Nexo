@@ -98,9 +98,11 @@ class ElementFrameView: NSView {
         return look
     }
     func lookChanged() {}
+    /// Whether the one in use has the ring too, as one whose edge has no light of its own.
+    var ringsInUse: Bool { false }
 
     /// The one in use, also while a dialog has its keyboard. Enlarged, there is nothing to tell it apart from.
-    private var isLit = false {
+    private(set) var isLit = false {
         didSet {
             guard isLit != oldValue else { return }
             castAround()
@@ -174,7 +176,8 @@ class ElementFrameView: NSView {
         let color = isDialogTarget ? tokens.text.ns : tokens.accent.ns
         if outline.color != color { outline.color = color }
         // With more contrast all the edges have the same line, and the light does not show.
-        outline.isHidden = isEnlarged || !(isDialogTarget || isSelected || (isLit && DisplayOptions.increasesContrast))
+        outline.isHidden = isEnlarged
+            || !(isDialogTarget || isSelected || (isLit && (ringsInUse || DisplayOptions.increasesContrast)))
     }
 
     // MARK: View

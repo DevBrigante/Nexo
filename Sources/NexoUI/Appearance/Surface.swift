@@ -94,6 +94,8 @@ struct Surface: Sendable, Equatable {
         case create
         case switchOn, switchOff
         case status(Status)
+        /// The paper of a note, which is the same in both themes.
+        case note
     }
 
     /// What the pointer does to a piece. One that is off is the same, with `Surface.disabledOpacity`.
@@ -150,7 +152,8 @@ struct Surface: Sendable, Equatable {
         }
         if options.increasesContrast, kind != .window {
             let tokens = Tokens.of(theme, strong: true), isInFocus = kind == .focusedFrame
-            let line = AlphaColor(color: isInFocus ? tokens.accent : tokens.secondary, alpha: 1)
+            // The paper of a note is light in both themes.
+            let line = AlphaColor(color: kind == .note ? tokens.noteAccent : isInFocus ? tokens.accent : tokens.secondary, alpha: 1)
             surface.edge = Edge(
                 gradient: SurfaceGradient(180, [(line, 0), (line, 1)]), width: isInFocus ? Metrics.focus : max(1, surface.edge?.width ?? 1)
             )
@@ -200,6 +203,7 @@ struct Surface: Sendable, Equatable {
         case .destructive: return color(0xFCD5D2, 0x5A2424)
         case .switchOff: return color(0xC9CFDD, 0x3A3C45)
         case .status(let status): return ColorValue(colors(of: status, theme).background.1)
+        case .note: return ColorValue(0xFFDC79)
         }
     }
 
@@ -219,6 +223,7 @@ struct Surface: Sendable, Equatable {
         case .destructive: tokens.destructiveButtonText
         case .status(let status): ColorValue(colors(of: status, theme).text)
         case .railButton: tokens.secondary
+        case .note: tokens.noteText
         default: tokens.text
         }
     }
@@ -352,6 +357,12 @@ struct Surface: Sendable, Equatable {
             return Surface(
                 fill: .linear(across(100, colors.background)), edge: Edge(gradient: across(100, colors.border), width: 1.5)
             )
+        case .note:
+            let tokens = Tokens.of(theme, strong: false)
+            return Surface(
+                fill: .linear(SurfaceGradient(180, tokens.notePaperTop, tokens.notePaper)),
+                inner: [Shade(color: AlphaColor(0xFFFFFF, 0.55), y: 1)]
+            )
         }
     }
 
@@ -366,6 +377,8 @@ struct Surface: Sendable, Equatable {
     static let progressFill = SurfaceGradient(90, ColorValue(0x4AA5FF), ColorValue(0x2456FA))
     /// How far the gradient of a frame goes down.
     static let frameHeader: CGFloat = 56
+    /// Around the note in use, in both themes.
+    static let noteShadow = Shade(color: AlphaColor(0x000000, 0.28), y: 18, blur: 40)
 }
 
 /// How much of a shade there is at a distance from the edge that casts it, positive on the side where it fades.

@@ -580,11 +580,11 @@ struct NoteFlowTests {
         desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)
         try desk.pick(.convert(to: .tasks), in: note)
         let count = note.paper.count
-        #expect(count.text == "0 / 12" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+        #expect(count.text == "0 / 12" && count.frame.minX == min(width - 60, width - 20 - count.naturalWidth))
         #expect(note.paper.addButton.frame.maxX <= count.frame.minX)
         note.paper.text.selectAll(nil)
         desk.write("Lista\num\ndois\ntrês", in: note)
-        #expect(count.text == "0 / 3" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+        #expect(count.text == "0 / 3" && count.frame.minX == min(width - 60, width - 20 - count.naturalWidth))
     }
 
     @Test func `the menu bar marks a task only from a line that is one`() async throws {
@@ -605,8 +605,8 @@ struct NoteFlowTests {
 
     @Test func `an empty note has its hint beside the insertion point`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), hint = note.paper.placeholder
-        // Around 64.5 from the top of the note, which puts the letters on this line.
-        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 69.9) <= 0.5)
+        // Around 61 from the top of the note, which puts the letters on this line.
+        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 66.4) <= 0.5)
     }
 
     // MARK: Out of the canvas
@@ -1011,8 +1011,8 @@ struct NoteFlowTests {
         note.dotsButton.onClick?()
         desk.scene.window.layoutIfNeeded()
         let options = try #require(desk.scene.canvas.modal as? NoteOptionsView), place = options.closeButton.frame
-        // An icon of 18 points, at 20 from the top and from the right.
-        #expect(place.midX == options.card.bounds.width - 29 && place.midY == 29)
+        // An icon of 19 points, at 24 from the right and in line with the title.
+        #expect(place.midX == options.card.bounds.width - 33.5 && place.midY == 27)
         desk.scene.click(options.closeButton)
         #expect(desk.scene.canvas.modal == nil && desk.notes.count == 1)
     }

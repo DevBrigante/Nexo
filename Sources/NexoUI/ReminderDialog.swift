@@ -2,7 +2,7 @@ import AppKit
 import NexoCanvas
 
 /// Asks when the person wants to hear of a note. It only shows and reports: `NoteFlow` keeps the reminder.
-final class ReminderDialog: CardModalView {
+final class ReminderDialog: WorktreeCardView {
     struct Answer: Equatable {
         var time: WallTime
         var repetition: NoteReminder.Repetition
@@ -45,7 +45,8 @@ final class ReminderDialog: CardModalView {
         self.clipboard = clipboard
         self.onAnswer = onAnswer
         chosen = reminder?.repetition ?? .never
-        labels = ["Quando", "Horário", "Repetir"].map { TextLabel($0, font: Fonts.fieldLabel, color: secondary) }
+        let letters = Fonts.worktreeLabel(.regular)
+        labels = ["Quando", "Horário", "Repetir"].map { TextLabel($0, font: letters, color: secondary) }
         day = FormField(
             label: "Quando", placeholder: "Ex. amanhã", button: IconButton(.down, size: F.icon, label: "Escolher o dia", theme: theme),
             theme: theme
@@ -55,12 +56,12 @@ final class ReminderDialog: CardModalView {
             theme: theme
         )
         repetition = ChoiceField(label: "Repetir", theme: theme)
-        problem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
+        problem = TextLabel(font: letters, color: tokens.error.ns)
         box = CheckBox(label: "Avisar também no Mac", theme: theme)
         boxButton = ActionButton("Avisar também no Mac", style: .selection, theme: theme)
-        boxButton.label.font = Fonts.fieldText
-        refusal = TextLabel(font: Fonts.fieldLabel, color: tokens.warning.ns)
-        help = TextLabel("Se o Nexo estiver fechado, mostrar ao voltar.", font: Fonts.reminderHelp, color: secondary)
+        boxButton.label.font = Metrics.Modal.regular.textFont
+        refusal = TextLabel(font: letters, color: tokens.warning.ns)
+        help = TextLabel("Se o Nexo estiver fechado, mostrar ao voltar.", font: letters, color: secondary)
         super.init(
             title: ReminderText.question(about: title), back: "Cancelar", confirm: "Salvar lembrete", theme: theme
         ) { onAnswer(nil) }
@@ -223,29 +224,43 @@ final class ReminderDialog: CardModalView {
 
     // MARK: Layout
 
+    override func showLetters() {
+        let letters = Fonts.worktreeLabel(measures)
+        for label in labels + [problem, refusal, help] { label.font = letters }
+        boxButton.label.font = measures.textFont
+    }
+
     override func layout() {
         super.layout()
-        typealias F = Metrics.ReminderForm
-        placeCard(F.size, aboveMiddle: F.aboveMiddle, titleX: F.titleX)
-        let fields: [NSView] = [day, time, repetition]
-        for (i, place) in [F.day, F.time, F.repetition].enumerated() {
-            fields[i].frame = place
-            labels[i].place(x: place.minX, midY: place.minY - F.labelAbove, width: place.width)
+        typealias R = Metrics.ReminderForm
+        typealias N = Metrics.NoteForm
+        measureWindow()
+        let measures = measures, x = measures.margin
+        let width = min(R.width, room.width) - x * 2, half = ((width - R.columnGap) / 2).rounded(.down)
+        func place(_ index: Int, _ field: NSView, x: CGFloat, width: CGFloat, top: CGFloat) {
+            labels[index].place(x: x, midY: top + labels[index].lineHeight / 2, width: width)
+            field.frame = CGRect(x: x, y: top + N.labelToField, width: width, height: N.field)
         }
-        let x = F.day.minX, width = F.day.width
-        problem.place(x: x, midY: F.problemMiddle, width: width)
-        let reach = F.boxReach
-        box.frame = CGRect(x: F.box.x - reach / 2, y: F.box.y - reach / 2, width: reach, height: reach)
-        boxButton.frame = CGRect(x: F.boxTextX, y: box.frame.minY, width: boxButton.label.naturalWidth, height: reach)
-        refusal.place(x: x, midY: F.refusalMiddle, width: width)
-        help.place(x: x, midY: F.helpMiddle, width: width)
-        let height = Metrics.Dialog.buttonHeight, top = F.size.height - F.buttonsBottom - height
-        confirmButton.frame = CGRect(
-            x: F.size.width - F.buttonsRight - F.saveWidth, y: top, width: F.saveWidth, height: height
+        place(0, day, x: x, width: width, top: measures.header)
+        let second = day.frame.maxY + N.gap
+        place(1, time, x: x, width: half, top: second)
+        place(2, repetition, x: x + width - half, width: half, top: second)
+        problem.place(x: x, midY: time.frame.maxY + N.gap / 2, width: width)
+        let reach = R.boxReach, boxTop = time.frame.maxY + N.gap
+        // The box itself is in line with the fields, and what takes the click goes a little past it.
+        box.frame = CGRect(x: x - (reach - Metrics.CheckBox.side) / 2, y: boxTop, width: reach, height: reach)
+        let textX = x + Metrics.CheckBox.side + R.boxGap
+        boxButton.frame = CGRect(
+            x: textX, y: boxTop, width: min(boxButton.label.naturalWidth, max(0, x + width - textX)), height: reach
         )
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - F.buttonSpacing - F.cancelWidth, y: top, width: F.cancelWidth, height: height
-        )
+        var end = boxTop + reach + measures.textGap
+        for label in [refusal, help] {
+            label.place(x: x, midY: end + label.lineHeight / 2, width: width)
+            end += label.lineHeight + measures.textGap
+        }
+        let buttonsTop = end - measures.textGap + measures.bodyGap
+        placeCard(CGSize(width: width + x * 2, height: buttonsTop + measures.buttonHeight + measures.margin))
+        placeButtons([backButton, confirmButton], y: buttonsTop)
     }
 
     // MARK: Keyboard
