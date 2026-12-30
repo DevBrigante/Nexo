@@ -106,7 +106,7 @@ final class RemovalQuestionView: WorktreeCardView {
         typealias L = Metrics.RemovalList
         measureWindow()
         let measures = measures, isLow = measures == .compact, x = measures.margin
-        let cardWidth = min(R.width, room.width), width = cardWidth - x * 2
+        let cardWidth = min(measures.scaled(R.width), room.width), width = cardWidth - x * 2
         let textTop = isLow ? R.compactTextTop : R.textTop
         let headingTop = isLow ? L.compactHeadingTop : L.headingTop, listTop = isLow ? L.compactListTop : L.listTop
         let top = measures.header + (isLow ? R.compactBranchTop : R.branchTop)

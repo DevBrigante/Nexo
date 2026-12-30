@@ -243,8 +243,8 @@ struct WorktreeScreensTests {
             model.canCreate = true
             return model
         }
-        // The title, the rows, the line, `Nova worktree` and what is below it.
-        let few = model(2), around: CGFloat = 52 + 17 + 48 + 10
+        // What is above the rows, the line, `Nova worktree` and what is below it.
+        let few = model(2), around: CGFloat = 10 + 17 + 48 + 10
         #expect(few.height(in: 1000, isCompact: true) == around + 48 * 3)
         #expect(few.height(in: 1000, isCompact: false) == few.desiredHeight(isCompact: false))
         #expect(!few.hasFixedCreate)
@@ -257,9 +257,30 @@ struct WorktreeScreensTests {
         }
         // Without one the last row goes up to the end.
         many.canCreate = false
-        #expect(many.height(in: 52 + 48 * 4, isCompact: true) == 52 + 48 * 3.5)
+        #expect(many.height(in: 10 + 48 * 4, isCompact: true) == 10 + 48 * 3.5)
         #expect(many.height(in: 300, isCompact: false) == 300)
         #expect([0, 20].map { ListMove.height(in: $0, rows: 4, of: 48) } == [0, 20])
+    }
+
+    @Test func `the X of the list comes with the keyboard, and without Git it is always there`() {
+        let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        func model(_ report: WorktreeReport?, isReading: Bool = false) -> WorktreePanelModel {
+            WorktreePanelModel(
+                theme: .light, report: report, isReading: isReading, activeFolder: nil, onCanvasFolders: [],
+                onSelect: { _ in }, onRetry: {}, onClose: {}
+            )
+        }
+        for model in [model(.repository([other], .complete)), model(.unreadable), model(nil, isReading: true)] {
+            #expect(!model.showsClose && model.focusOrder.last == .close)
+            model.moveFocus(step: -1)
+            #expect(model.focus == .close && model.showsClose && model.showsFocusRing)
+            // A click takes the ring away, and not what it may be on.
+            model.hideFocusRing()
+            #expect(model.showsClose)
+            model.moveFocus(step: 1)
+            #expect(model.showsClose == (model.focusOrder == [.close]))
+        }
+        #expect(model(.noRepository).showsClose)
     }
 
     @Test func `the arrows leave the chosen row out of what fades at the end of a list`() {
@@ -407,7 +428,7 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreeBar.label == "Sem Git")
         scene.click(scene.canvas.worktreeBar)
         #expect(scene.canvas.worktreePanel?.model.content == .noRepository)
-        #expect(scene.canvas.worktreePanel?.frame == rect(16, 546, 380, 158))
+        #expect(scene.canvas.worktreePanel?.frame == rect(16, 606, 380, 98))
         scene.esc()
 
         // (b) Zero commits

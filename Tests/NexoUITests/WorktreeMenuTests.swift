@@ -315,10 +315,10 @@ struct WorktreeMenuTests {
         scene.mouse(.rightMouseDown, row.x, row.y)
         scene.mouse(.leftMouseDown, row.x, row.y, .control)
         #expect(names == ["feat/b", "feat/b"] && model.selectedPath == "/wt/a" && choices.made.isEmpty)
-        // The main one, right below it, has none. Neither has the title of the panel.
+        // The main one, right below it, has none. Neither has what is above the first one.
         let below = row.y + Metrics.WorktreePanel.rowHeight + Metrics.WorktreePanel.rowSpacing
         let panel = try #require(scene.canvas.worktreePanel)
-        for y in [below, panel.frame.minY + 20] { scene.mouse(.rightMouseDown, row.x, y) }
+        for y in [below, panel.frame.minY + 5] { scene.mouse(.rightMouseDown, row.x, y) }
         #expect(names.count == 2)
     }
 

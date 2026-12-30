@@ -217,7 +217,7 @@ final class LocalFilesView: WorktreeCardView {
         typealias L = Metrics.LocalFiles
         measureWindow()
         let measures = measures, isCompact = measures == .compact
-        let width = min(L.width, room.width), textWidth = width - L.x * 2
+        let width = min(measures.scaled(L.width), room.width), textWidth = width - L.x * 2
         let listTop = measures.header + (isCompact ? L.compactListTop : L.listTop)
         let toLine = isCompact ? L.compactListToLine : L.listToLine
         let toTitle = isCompact ? L.compactLineToTitle : L.lineToTitle
