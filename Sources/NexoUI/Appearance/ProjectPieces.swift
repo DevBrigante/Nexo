@@ -220,30 +220,3 @@ struct FolderRow<Detail: View, Ending: View>: View {
         .onHover { isHovered = $0 }
     }
 }
-
-extension View {
-    /// The end of a list fades into `color` while there is more below.
-    func fadesWhereItGoesOn(into color: ColorValue) -> some View { modifier(ListEndFade(color: color)) }
-}
-
-private struct ListEndFade: ViewModifier {
-    let color: ColorValue
-    @State private var hasMore = false
-
-    func body(content: Content) -> some View {
-        content
-            .onScrollGeometryChange(for: Bool.self) { list in
-                list.visibleRect.maxY < list.contentSize.height - 1
-            } action: { _, hasMore in
-                self.hasMore = hasMore
-            }
-            .overlay(alignment: .bottom) {
-                if hasMore {
-                    LinearGradient(colors: [color.swiftUI.opacity(0), color.swiftUI], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Metrics.ListRow.fade)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-    }
-}

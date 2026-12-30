@@ -630,6 +630,8 @@ enum Metrics {
             var divider: CGFloat { dividerGap * 2 + border }
             /// Everything but the list.
             var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row }
+            /// Of a row about a worktree.
+            var worktree: CGFloat { self == .compact ? WorktreePanel.compactRowHeight : WorktreePanel.rowHeight }
             var messageHeight: CGFloat { messageTop + messageLine + messageGap + Button.smallHeight + messageBottom }
         }
 
@@ -647,7 +649,6 @@ enum Metrics {
         static let dot: CGFloat = 8
         /// Of the title of a part of the list.
         static let sectionTitle: CGFloat = 30
-        static let worktreeSpacing: CGFloat = 3
         static let truncatedLine: CGFloat = 24
         /// Of what shows when the filter finds nothing.
         static let messageTop: CGFloat = 18

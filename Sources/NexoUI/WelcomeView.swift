@@ -71,7 +71,8 @@ final class WelcomeModel {
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen.id != selectedID
         selectedID = chosen.id
-        scroll(to: chosen.id)
+        // As in the panel of the projects.
+        scroll(to: ListMove.target(from: index.map { items[$0].id }, to: chosen.id, in: items.map(\.id)))
         if isAnother { onAnnounce(spokenName(of: chosen)) }
     }
 
@@ -99,7 +100,7 @@ final class WelcomeModel {
     private func scroll(to id: UUID) {
         scroll.count += 1
         scroll.target = id
-        rowsOutOfView.remove(id)
+        if let selectedID { rowsOutOfView.remove(selectedID) }
     }
 
     private func syncSelection() {
@@ -219,7 +220,7 @@ private struct WelcomeContentView: View {
                 }
                 // As in the workspace panel.
                 .scrollIndicators(.never)
-                .fadesWhereItGoesOn(into: tokens.canvas)
+                .fadedEnd(tokens.canvas, height: Metrics.ListRow.fade)
                 .onChange(of: model.scroll) { _, scroll in
                     if let target = scroll.target { proxy.scrollTo(target) }
                 }

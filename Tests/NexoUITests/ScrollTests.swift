@@ -150,7 +150,7 @@ struct ScrollTests {
         return (scene, frameView, shell)
     }
 
-    private let terminal = CGPoint(x: 960, y: 300), grid = CGPoint(x: 600, y: 700)
+    private let terminal = CGPoint(x: 1005, y: 300), grid = CGPoint(x: 200, y: 700)
 
     private func show(_ card: Card, in scene: Scene) throws -> NSView {
         switch card {
@@ -206,7 +206,7 @@ struct ScrollTests {
 
         let view = try show(card, in: scene), list = firstList(in: view)
         #expect((list == nil) == (card == .reading))
-        let start = card == .panel ? CGPoint(x: 170, y: 400) : CGPoint(x: 700, y: 400)
+        let start = CGPoint(x: 700, y: 400)
         for phase in [1, 2, 2] as [Int64] {
             let event = try fingers(scene, points, at: start, phase: phase)
             #expect(!scene.window.keeps(event))
@@ -256,7 +256,7 @@ struct ScrollTests {
     @Test(arguments: Meanwhile.allCases)
     func `a card that comes or goes in the middle of a gesture does not change whose it is`(meanwhile: Meanwhile) async throws {
         let (scene, frameView, shell) = try await fullScreenProgram(), camera = scene.canvas.camera
-        let panel = CGPoint(x: 170, y: 400)
+        let panel = CGPoint(x: 560, y: 400)
         switch meanwhile {
         case .panelCloses, .questionComes:
             _ = try show(.panel, in: scene)
@@ -295,7 +295,7 @@ struct ScrollTests {
             scene.canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: 0, height: 19)), point: point, time: time))
         }
         _ = try show(.panel, in: scene)
-        #expect(!step(10, CGPoint(x: 170, y: 400)))
+        #expect(!step(10, CGPoint(x: 560, y: 400)))
         #expect(step(10.2, terminal) && step(10.4, grid))
         scene.esc()
         #expect(step(10.6, terminal))

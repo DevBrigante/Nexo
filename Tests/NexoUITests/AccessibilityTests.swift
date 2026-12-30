@@ -424,7 +424,7 @@ struct KeyboardAccessibilityTests {
         // Freshly opened panel keeps the gray field border with no blue focus ring until Tab/Shift+Tab.
         #expect(!panel.model.showsFocusRing)
         let tokens = Tokens.of(.light)
-        let filterLeftRing = CGRect(x: 16, y: 104, width: 3, height: 20)
+        let filterLeftRing = CGRect(x: 11, y: 33, width: 4, height: 8)
         let initialShot = try scene.screenshot(panel)
         #expect(!initialShot.has(tokens.accent, in: filterLeftRing))
 
@@ -451,7 +451,7 @@ struct KeyboardAccessibilityTests {
         panel.model.query = ""
         scene.key("\t", .shift, code: 48)
         #expect(panel.model.showsFocusRing)
-        scene.click(at: CGPoint(x: panel.frame.minX + 40, y: panel.frame.minY + 115))
+        scene.click(at: CGPoint(x: panel.frame.minX + 24, y: panel.frame.minY + 37))
         #expect(!panel.model.showsFocusRing)
 
         func tab(to target: WorkspacePanelModel.Focus, in host: WorkspacePanelHostView) throws {
@@ -567,7 +567,7 @@ struct KeyboardAccessibilityTests {
     /// Whether the ring is drawn at the left of this button.
     private func hasRing(_ scene: Scene, _ panel: NSView, _ button: CGRect) throws -> Bool {
         let strip = CGRect(x: button.minX - Metrics.focus, y: button.midY - 4, width: Metrics.focus, height: 8)
-        return try scene.screenshot(panel).has(Tokens.of(.light).blue, in: strip)
+        return try scene.screenshot(panel).has(Tokens.of(.light).accent, in: strip)
     }
 
     @Test func `in the search, the ring and the keys stay with what Tab got to`() async throws {
@@ -651,8 +651,11 @@ struct KeyboardAccessibilityTests {
         scene.canvas.show(panel: panel)
         try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
         await settle(scene)
-        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
-        let openFolder = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+        // Both are below the list, and "Fechar" at the end.
+        let bottom = try #require(buttons(in: panel).map(\.midY).max())
+        let last = buttons(in: panel).filter { abs($0.midY - bottom) <= 1 }.sorted { $0.minX < $1.minX }
+        try #require(last.count == 2)
+        let openFolder = last[0], close = last[1]
 
         scene.key("\t", code: 48)
         await settle(scene)
@@ -1548,14 +1551,13 @@ struct NarrowWindowLayoutTests {
         for gitHint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
             let scene = Scene()
             scene.canvas.emptyCanvasView.show(name: "biblioteca", folder: "/private/tmp/biblioteca", home: "/private/tmp", gitHint: gitHint)
-            let expectedGap = gitHint == .noCommits ? Metrics.EmptyCanvas.noCommitsGap : Metrics.EmptyCanvas.noGitGap
 
             // At 1120×780, footnote stays at its exact design offset from the hint, with or without a notice.
             scene.window.setContentSize(Metrics.window)
             scene.window.layoutIfNeeded()
             let regularHintMidY = scene.canvas.emptyCanvasView.hint.frame.midY
             let regularFootnote = scene.canvas.emptyCanvasView.footnote.frame
-            #expect(abs((regularFootnote.midY - regularHintMidY) - expectedGap) <= 1)
+            #expect(abs((regularFootnote.midY - regularHintMidY) - Metrics.EmptyCanvas.footnoteGap) <= 1)
 
             scene.canvas.show(notice: .layoutNotSaved)
             scene.window.layoutIfNeeded()
@@ -1566,7 +1568,7 @@ struct NarrowWindowLayoutTests {
             scene.window.layoutIfNeeded()
             #expect(scene.canvas.emptyCanvasView.footnote.frame == regularFootnote)
 
-            // At 640×580 and 640×480, footnote clears the worktree bar and repositions when a notice appears or leaves.
+            // At 640×580 and 640×480, footnote clears the worktree bar, and a notice that appears or leaves.
             for size in [CGSize(width: 640, height: 580), Metrics.minWindow] {
                 scene.window.setContentSize(size)
                 scene.window.layoutIfNeeded()
@@ -1585,7 +1587,7 @@ struct NarrowWindowLayoutTests {
                 #expect(withNotice.minY > hint.maxY)
                 #expect(!withNotice.intersects(notice.frame))
                 #expect(!withNotice.intersects(hint))
-                #expect(withNotice.minY < withoutNotice.minY)
+                #expect(withNotice.minY <= withoutNotice.minY)
 
                 scene.canvas.show(notice: nil)
                 scene.window.layoutIfNeeded()

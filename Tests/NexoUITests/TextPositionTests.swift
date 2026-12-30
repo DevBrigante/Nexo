@@ -86,20 +86,20 @@ struct TextPositionTests {
         let loading = LoadingView(project: "app-pedidos", progress: 0.5, theme: .light)
         loading.frame = CGRect(origin: .zero, size: Metrics.window)
         loading.layout()
-        #expect(isClose(loading.title.baseline, line(middle: 335.5, 19)))
-        #expect(isClose(loading.subtitle.baseline, line(middle: 434.5, 14)))
+        #expect(isClose(loading.title.baseline, line(middle: 354, 23)))
+        #expect(isClose(loading.subtitle.baseline, line(middle: 424, 15)))
     }
 
     @Test func `the hint of an empty canvas starts where the design has it, and fits in the smallest window`() {
-        for (hint, middle, size) in [(.noGit, 575, 13), (.noCommits, 559.5, 14)] as [(EmptyCanvasView.GitHint, CGFloat, CGFloat)] {
+        for hint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
             let view = EmptyCanvasView(theme: .light)
             view.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/tmp", gitHint: hint)
             view.frame = CGRect(origin: .zero, size: Metrics.window)
             view.layout()
-            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)), "\(view.hint.frame), \(view.hint.baseline)")
-            #expect(isClose(view.title.baseline, line(middle: 362.5, 27)))
-            #expect(isClose(view.path.baseline, line(middle: 403.5, 14, isMono: true)))
-            #expect(isClose(view.footnote.baseline, line(middle: middle, size)))
+            #expect(view.hint.frame.midX == 560 && isClose(view.hint.baseline, line(middle: 474, 16)), "\(view.hint.frame)")
+            #expect(isClose(view.title.baseline, line(middle: 390, 30)))
+            #expect(isClose(view.path.baseline, line(middle: 426, 13.5, isMono: true)))
+            #expect(isClose(view.footnote.baseline, line(middle: 503, 15)))
 
             view.frame.size = Metrics.minWindow
             view.layout()

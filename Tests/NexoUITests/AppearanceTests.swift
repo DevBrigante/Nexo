@@ -60,7 +60,7 @@ struct ContrastTests {
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
-            ("filter field placeholder", t.text, t.fieldBackground),
+            ("filter field placeholder", t.secondary, t.fieldBackground),
             ("search placeholder", t.secondary, t.fieldBackground),
             ("map active branch", t.blue, t.dialogBackground),
             ("map empty label", t.secondary, t.mapSurface),
@@ -202,7 +202,7 @@ struct FontTests {
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
-        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
+        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.heading] {
             #expect(font.familyName?.hasPrefix("Instrument Sans") == true)
         }
         #expect(Fonts.terminal.familyName == "Geist Mono" && Fonts.terminalReserve.familyName == "JetBrains Mono")

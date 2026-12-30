@@ -177,8 +177,7 @@ final class WorkspacePanelModel {
         let background = backgroundProjects.count
         if background > 0 { height += look.divider + P.sectionTitle + CGFloat(background) * look.row.height }
         if showsWorktrees {
-            let row = Metrics.WorktreePanel.rowHeight + P.worktreeSpacing
-            height += look.divider + P.sectionTitle + CGFloat(worktrees.count) * row - P.worktreeSpacing
+            height += look.divider + P.sectionTitle + CGFloat(worktrees.count) * look.worktree
             if worktreesTruncated { height += P.truncatedLine }
         }
         return height
@@ -253,7 +252,8 @@ final class WorkspacePanelModel {
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen != selection
         selection = chosen
-        scroll(to: chosen)
+        // The end of the list fades, and the one before the next row is out of that.
+        scroll(to: ListMove.target(from: index.map { items[$0] }, to: chosen, in: items))
         if isAnother || enteredList, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
 
@@ -506,6 +506,7 @@ private struct WorkspacePanelView: View {
             filterSection
             listSection
             divider
+                .padding(.horizontal, look.padding)
             footer
         }
         .padding(look.padding)
@@ -517,11 +518,12 @@ private struct WorkspacePanelView: View {
 
     private var divider: some View {
         PanelDivider(color: tokens.dialogBorder)
-            .padding(.horizontal, look.row.padding)
             .padding(.vertical, look.dividerGap)
     }
 
+    @ViewBuilder
     private func sectionTitle(_ text: String) -> some View {
+        divider
         Text(text)
             .font(Fonts.strongCaption.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
@@ -579,7 +581,6 @@ private struct WorkspacePanelView: View {
                         }
                     }
                     if !background.isEmpty {
-                        divider
                         sectionTitle("Em segundo plano")
                         ForEach(background) { workspace in
                             workspaceRow(workspace)
@@ -592,7 +593,7 @@ private struct WorkspacePanelView: View {
             }
             // A bar that always shows, as with a mouse, would take its width from the rows.
             .scrollIndicators(.never)
-            .fadesWhereItGoesOn(into: tokens.listEnd)
+            .fadedEnd(tokens.listEnd, height: Metrics.ListRow.fade)
             .onChange(of: model.scroll) { _, scroll in
                 if let target = scroll.target {
                     proxy.scrollTo(target)
@@ -606,23 +607,23 @@ private struct WorkspacePanelView: View {
 
     private var worktreesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            divider
             sectionTitle("Neste workspace")
-            VStack(alignment: .leading, spacing: P.worktreeSpacing) {
-                ForEach(model.worktrees, id: \.path) { worktree in
-                    WorktreeRowView(
-                        worktree: worktree,
-                        isSelected: model.selectedWorktreePath == worktree.path,
-                        isEnabled: model.isWorktreeEnabled(worktree),
-                        isOnly: false,
-                        selectedTitle: tokens.text,
-                        tokens: tokens
-                    ) {
-                        model.onSelectWorktree(worktree)
-                    }
-                    .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
-                    .id(WorkspacePanelModel.Selection.worktree(worktree.path))
+            ForEach(model.worktrees, id: \.path) { worktree in
+                WorktreeRowView(
+                    worktree: worktree,
+                    isSelected: model.selectedWorktreePath == worktree.path,
+                    isEnabled: model.isWorktreeEnabled(worktree),
+                    isOnly: false,
+                    selectedTitle: tokens.text,
+                    ending: .nothing,
+                    isCompact: look == .compact,
+                    margins: PanelRow.Margins(leading: look.row.padding, iconGap: look.row.iconGap),
+                    tokens: tokens
+                ) {
+                    model.onSelectWorktree(worktree)
                 }
+                .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
+                .id(WorkspacePanelModel.Selection.worktree(worktree.path))
             }
             if model.worktreesTruncated {
                 Text(WorktreePresentation.truncatedNotice(count: model.worktrees.count))

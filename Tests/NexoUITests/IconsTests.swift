@@ -721,23 +721,23 @@ struct IconsTests {
     // MARK: BrandMarkView
 
     @MainActor
-    @Test("BrandMarkView renders each channel's João-de-barro in 65x65 with 15 pt corner radius")
+    @Test("BrandMarkView renders each channel's João-de-barro in 92x92 with 21 pt corner radius")
     func brandMarkPerChannel() throws {
         let side = Metrics.Welcome.brandSize
-        #expect(side == 65 && Metrics.Welcome.brandRadius == 15)
+        #expect(side == 92 && Metrics.Welcome.brandRadius == 21)
         let size = CGSize(width: side, height: side)
         let tokens = Tokens.of(.light)
 
         var rendered: [AppChannel: Data] = [:]
         for channel in AppChannel.allCases {
             let rep = try renderHosting(BrandMarkView(tokens: tokens, channel: channel), size: size, pixelsPerPoint: 2)
-            #expect(rep.pixelsWide == 130 && rep.pixelsHigh == 130)
-            // Corner pixel at (0, 0) is clipped away by the 15 pt radius; sky pixel near top-center is painted.
+            #expect(rep.pixelsWide == 184 && rep.pixelsHigh == 184)
+            // Corner pixel at (0, 0) is clipped away by the 21 pt radius; sky pixel near top-center is painted.
             var corner = [Int](repeating: 0, count: 4)
             rep.getPixel(&corner, atX: 0, y: 0)
             #expect(corner[3] == 0)
             var sky = [Int](repeating: 0, count: 4)
-            rep.getPixel(&sky, atX: 65, y: 8)
+            rep.getPixel(&sky, atX: 92, y: 11)
             #expect(sky[3] > 240)
             rendered[channel] = captureRect(CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh), from: rep)
         }
@@ -748,9 +748,9 @@ struct IconsTests {
         let stagingRep = try renderHosting(BrandMarkView(tokens: tokens, channel: .staging), size: size)
         let debugRep = try renderHosting(BrandMarkView(tokens: tokens, channel: .debug), size: size)
         // Top sky strip distinguishes the three channels by hue.
-        let prodSky = prodRep.color(32, 4)
-        let stagingSky = stagingRep.color(32, 4)
-        let debugSky = debugRep.color(32, 4)
+        let prodSky = prodRep.color(45, 6)
+        let stagingSky = stagingRep.color(45, 6)
+        let debugSky = debugRep.color(45, 6)
         #expect(prodSky.b > prodSky.r + 60)
         #expect(stagingSky.g > stagingSky.r + 40 && stagingSky.g > stagingSky.b + 10)
         #expect(abs(Int(debugSky.r) - Int(debugSky.g)) < 20 && abs(Int(debugSky.g) - Int(debugSky.b)) < 20)
