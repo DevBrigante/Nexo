@@ -93,6 +93,8 @@ final class WorkspaceController {
     /// Projects whose folder macOS did not let Nexo read, until a complete reading proves otherwise. A quick one does not
     /// notice.
     private var deniedProjects: Set<UUID> = []
+    /// What `NoticeBoard.offers` was when the person last looked for updates.
+    private var searchAsked = 0
     /// Counts the readings of folders, in the order they were asked for.
     private var lastReading = 0
     /// Of each project, the last reading that told whether macOS lets Nexo in: any that was denied, or a complete one.
@@ -1054,7 +1056,7 @@ final class WorkspaceController {
         guard dataAccess != nil, !questions.isClosed else { return }
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
         guard dataAccess != nil, !questions.isClosed else { return }
-        let choice = startChoice(changingWorkspace: true)
+        let choice = startChoice(changingWorkspace: true), asked = notices.offers
         defer { finishWorkspaceChange(of: choice) }
         // The project of this folder may be in the list that could not be read.
         readListAgain()
@@ -1082,7 +1084,7 @@ final class WorkspaceController {
         // Without the answers of the same service, one that is in the list could pass for new.
         guard dataAccess != nil, !questions.isClosed, choice == self.choice, let client, connection.client === client
         else { return }
-        guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
+        guard let workspace = known ?? add(path) else { return notices.notify(.listFull, asked: asked) }
         // Something else may have looked at the folder of this project later, and then that is what counts.
         let current = know(report, from: reading, of: workspace.id)
         guard case .ready = current else { return refuse(current) }
@@ -1128,7 +1130,7 @@ final class WorkspaceController {
     /// changes.
     func locate(_ id: UUID) async {
         // What identifies the project may be only in the list that could not be read, and without it no folder is accepted.
-        guard readListAgain() else { return notices.notify(.listNotSaved, isAnswer: true) }
+        guard readListAgain() else { return notices.notify(.listNotSaved, asked: notices.offers) }
         guard let workspace = list.workspace(id) else { return }
         let folder = await pick(
             message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
@@ -1411,11 +1413,11 @@ final class WorkspaceController {
         if list.workspace(id)?.firstCommit != commit { saveList() }
     }
 
-    /// The shell did not open in a project. If its folder is why, says so.
-    private func openFailed(in id: UUID) async {
-        guard let workspace = list.workspace(id) else { return notices.notify(.shellFailedToOpen) }
+    /// The shell did not open in a project. If its folder is why, says so. See `NoticeBoard.notifyInTurn` for `asked`.
+    private func openFailed(in id: UUID, asked: Int) async {
+        guard let workspace = list.workspace(id) else { return notices.notify(.shellFailedToOpen, asked: asked) }
         guard let report = await inspect(workspace, .git(knownCommit: workspace.firstCommit)) else { return }
-        guard let problem = FolderProblem(report) else { return notices.notify(.shellFailedToOpen) }
+        guard let problem = FolderProblem(report) else { return notices.notify(.shellFailedToOpen, asked: asked) }
         if id == active.workspace.id { tell(report == .missing ? .gone : problem, about: workspace) }
     }
 
@@ -1458,7 +1460,7 @@ final class WorkspaceController {
             workspace: workspace, canvasView: canvasView, connection: connection, notices: notices, questions: questions,
             secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
         )
-        canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id) }
+        canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id, asked: $0) }
         canvas.onShellFailed = { [weak self] in await self?.checkFolder($0, ofTerminalIn: workspace.id) }
         canvas.onLocateProject = { [weak self] in await self?.locate(workspace.id) }
         canvas.onToolActivate = { [weak self] in
@@ -1990,13 +1992,17 @@ extension WorkspaceController: UpdateWindow {
 
     func updateChanged() {
         guard dataAccess != nil, let updates else { return }
+        // The person asked just now.
+        if case .searching(automatic: false) = updates.state { searchAsked = notices.offers }
         notices.showUpdate(updates.state.notice)
         presentUpdateIfPossible()
     }
 
     func updateResult(_ result: UpdateNotice) {
         guard dataAccess != nil else { return }
-        notices.notifyInTurn(.update(result), asked: nil)
+        // Of an update that is done, nobody asked.
+        let asked: Int? = if case .done = result { nil } else { searchAsked }
+        notices.notifyInTurn(.update(result), asked: asked)
     }
 
     private func resumeUpdates() {
