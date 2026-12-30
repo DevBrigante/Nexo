@@ -1282,7 +1282,15 @@ enum AgentDiskInspector {
         guard isOwnedAntigravityPluginDirectory(paths: paths, expectedUID: expectedUID) else {
             return false
         }
-        try? FileManager.default.removeItem(atPath: folderPath)
+        // It leaves in one step or stays whole. Deleting it in place empties it first, and what is left when the folder
+        // around it is locked could no longer be told as ours.
+        try? FileManager.default.createDirectory(at: paths.pluginsRoot, withIntermediateDirectories: true)
+        let leaving = paths.pluginsRoot.appending(path: ".leaving-\(UUID().uuidString)").path(percentEncoded: false)
+        if rename(folderPath, leaving) == 0 {
+            try? FileManager.default.removeItem(atPath: leaving)
+        } else if errno == EXDEV {
+            try? FileManager.default.removeItem(atPath: folderPath)
+        }
         return lstat(folderPath, &info) != 0 && errno == ENOENT
     }
 

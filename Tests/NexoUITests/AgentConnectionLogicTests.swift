@@ -1209,6 +1209,8 @@ struct AgentConnectionLogicTests {
             }
             #expect(folderPath == paths.antigravityInstalledPluginPath)
             #expect(detail == "import_manifest.json: invalid json")
+            // Nothing of it was lost, and so the next try still knows it as ours.
+            #expect(AgentDiskInspector.isOwnedAntigravityPluginDirectory(paths: paths))
             let pres22 = AgentRowPresentation.make(
                 from: AgentEntryState(agent: .antigravity, executablePath: nil, status: stuckOutcome),
                 paths: paths
@@ -1225,6 +1227,8 @@ struct AgentConnectionLogicTests {
             note: "Removido. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json."
         ))
         #expect(!FileManager.default.fileExists(atPath: paths.antigravityInstalledPluginPath))
+        let left = try FileManager.default.contentsOfDirectory(atPath: paths.pluginsRoot.path(percentEncoded: false))
+        #expect(!left.contains { $0.hasPrefix(".leaving-") })
     }
 
     @Test func `antigravity full lifecycle install, app moved detection, uninstall, and missing CLI`() async throws {
