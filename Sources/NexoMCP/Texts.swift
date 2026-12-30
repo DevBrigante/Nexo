@@ -53,6 +53,10 @@ enum Texts {
         case .notConnected:
             "Este terminal não está ligado a esse agente, ou a pessoa não permitiu que você pergunte. Nada foi enviado. Só a pessoa liga "
                 + "os terminais, no Nexo."
+        case .askerUnknown:
+            "O Nexo ainda não sabe em qual conversa você está, e a resposta poderia chegar a outra. Nada foi enviado. Espere alguns segundos e "
+                + "pergunte de novo, uma vez só. Se não der certo, conte isso à pessoa e termine o turno: quando ela escrever de novo, pergunte "
+                + "outra vez."
         case .severalConnected: "Há mais de um agente ligado a este terminal. Diga em to qual deles. Os números vêm de connected_agents."
         case .textEmpty: "O texto está vazio. Nada foi enviado."
         case .textTooLong: "O texto passa de 64 KB. Nada foi enviado. Mande um texto menor."

@@ -8,6 +8,9 @@ import Synchronization
 import Testing
 
 private let conversation = "0198a4c2-1111-7000-8000-0123456789ab"
+private let otherConversation = "0198a4c2-2222-7000-8000-0123456789ab"
+/// As Codex shows it.
+private func title(_ conversation: String) -> String { "\u{1B}]0;\(conversation.prefix(29))...\u{07}" }
 
 /// Processes that do nothing, each one in the place of an agent.
 private final class Sleepers: Sendable {
@@ -122,6 +125,20 @@ private final class House: Sendable {
         private let all = Mutex<[ProcessRun: ClaudeSession.Moment]>([:])
         /// Whether the terminals also hear of them.
         let areFollowed = Mutex(false)
+        /// Happens before the service hears what a Claude Code is doing, with how many times it has asked that one.
+        let onAsked = Mutex<@Sendable (ProcessRun, _ time: Int) -> Void>({ _, _ in })
+        private let times = Mutex<[ProcessRun: Int]>([:])
+        /// Where it started, which is a conversation of its own.
+        func set(_ run: ProcessRun, isIdle: Bool) { self[run] = ClaudeSession.Moment(id: "a\(run.pid).", isIdle: isIdle) }
+        func ask(_ run: ProcessRun) -> ClaudeSession.Moment? {
+            let time = times.withLock { times in
+                times[run, default: 0] += 1
+                return times[run, default: 0]
+            }
+            let happen = onAsked.withLock { $0 }
+            happen(run, time)
+            return self[run]
+        }
         subscript(run: ProcessRun) -> ClaudeSession.Moment? {
             get { all.withLock { $0[run] } }
             set { all.withLock { $0[run] = newValue } }
@@ -150,7 +167,7 @@ private final class House: Sendable {
                 guard moments.areFollowed.withLock({ $0 }), let moment = moments[seen.run] else { return .nothing }
                 return .found(id: moment.id, folder: nil, hasStarted: true)
             }, lookAtLeft: { _ in nil },
-            lookAtClaude: { moments[$0] }, codex: servers
+            lookAtClaude: { moments.ask($0) }, codex: servers
         )
     }
 
@@ -162,8 +179,10 @@ private final class House: Sendable {
         return (client, inbox)
     }
 
-    /// A terminal of the same project, with this agent in front.
-    func add(_ agent: Agent, _ window: (NexoClient, Inbox), project: UUID? = nil, isLinked: Bool = true) async throws -> Side {
+    /// A terminal of the same project, with this agent in front. Without `hasTitle`, a Codex did not show its conversation yet.
+    func add(
+        _ agent: Agent, _ window: (NexoClient, Inbox), project: UUID? = nil, isLinked: Bool = true, hasTitle: Bool = true
+    ) async throws -> Side {
         let terminal = TerminalID(), place = factory.created.count
         _ = try await NexoServiceTests.open(window.0, terminal, project: project ?? self.project)
         let shell = factory.created[place]
@@ -175,10 +194,12 @@ private final class House: Sendable {
             let name = try #require(await core.openCodex(at: interface))
             let program = try #require(ProcessRecord.program(of: server.pid).flatMap(CodexHome.Place.program))
             try #require(await core.linkCodex(name, keeper: keeper, server: server, program: program))
-            shell.emit("\u{1B}]0;\(conversation.prefix(29))...\u{07}")
-            try #require(await waitUntil { await core.codex(named: name)?.hasScreen == true })
+            if hasTitle {
+                shell.emit(title(conversation))
+                try #require(await waitUntil { await core.codex(named: name)?.hasScreen == true })
+            }
         }
-        moments[run] = ClaudeSession.Moment(id: "a", isIdle: true)
+        moments.set(run, isIdle: true)
         try await bringToFront(agent, run, in: place, terminal, window.1)
         return Side(core, terminal, agent, run, shell: shell.pid)
     }
@@ -272,7 +293,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         _ = try await house.connect(asker, claude, window.0)
         async let state = asker.ask()
         _ = try await question(window.1) { $0 == .waiting(.notListening) }
-        house.moments[claude.run] = .init(id: "a", isIdle: false)
+        house.moments.set(claude.run, isIdle: false)
         let hook = claude.listen()
         let asked = try await question(window.1) { $0 == .waiting(.busy) }
         #expect(try await window.0.cancel(question: asked.id))
@@ -280,7 +301,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(try await !window.0.cancel(question: asked.id))
         // The hook still waits, for the next one.
         #expect(await house.core.listenerCount == 1)
-        house.moments[claude.run] = .init(id: "a", isIdle: true)
+        house.moments.set(claude.run, isIdle: true)
         async let next = asker.ask("E agora?")
         #expect(try await hook.value?.contains("E agora?") == true)
         let second = try await question(window.1) { $0 == .delivered }
@@ -334,11 +355,11 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         }
         #expect(try await state == .unanswered(.conversationChanged))
         // Back in the one that got it.
-        house.moments[claude.run] = .init(id: "a", isIdle: false)
+        house.moments.set(claude.run, isIdle: false)
         #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
         house.moments[asker.run] = .init(id: "b", isIdle: false)
         #expect(try await asker.say(.readAnswer(asked.id)) == .refused(.questionUnknown))
-        house.moments[asker.run] = .init(id: "a", isIdle: false)
+        house.moments.set(asker.run, isIdle: false)
         guard case .asked(let read)? = try await asker.say(.readAnswer(asked.id)) else {
             Issue.record("no answer")
             return
@@ -369,19 +390,77 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
             isThere.signal()
             _ = mayGo.wait(timeout: .now() + 20)
         }
+        house.live.conversations[otherConversation] = .init()
         async let state = claude.ask()
         defer { mayGo.signal() }
         #expect(await comes(isThere))
-        let other = "0198a4c2-2222-7000-8000-0123456789ab", shell = house.factory.created[1]
-        shell.emit("\u{1B}]0;\(other.prefix(29))...\u{07}")
-        try #require(await waitUntil { await house.core.linkedTitle(of: codex.terminal) == String(other.prefix(29)) })
+        house.factory.created[1].emit(title(otherConversation))
+        try #require(await waitUntil { await house.core.linkedTitle(of: codex.terminal) == String(otherConversation.prefix(29)) })
         house.live.onAsked = { _ in }
         mayGo.signal()
-        // The server does not have the other one open, and so nothing goes.
-        let asked = try await question(window.1) { $0 == .waiting(.notListening) }
-        #expect(house.live.started.isEmpty && house.live.waiting.isEmpty && !house.live.methods.contains("thread/queue/add"))
-        #expect(try await window.0.cancel(question: asked.id))
-        #expect(try await state == .notDelivered(.canceled))
+        #expect(try await state == .notDelivered(.conversationChanged))
+        // Nor in the next looks, while another question goes to the one that is there now.
+        async let next = claude.ask("E agora?")
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(asked.text == "E agora?" && house.live.started.map(\.conversation) == [otherConversation])
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await next, "a"))
+    }
+
+    @Test func `a question to a Codex without a conversation waits, and is for the first one that comes`() async throws {
+        let house = try House(), window = try await house.open()
+        house.live.conversations[otherConversation] = .init()
+        house.live.isWorking = true
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window, hasTitle: false)
+        _ = try await house.connect(claude, codex, window.0)
+        async let state = claude.ask()
+        _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        house.factory.created[1].emit(title(conversation))
+        _ = try await question(window.1) { $0 == .waiting(.busy) }
+        house.factory.created[1].emit(title(otherConversation))
+        #expect(try await state == .notDelivered(.conversationChanged))
+        #expect(house.live.started.isEmpty)
+    }
+
+    /// The first look at the question starts with who asked, and that is when the other one goes away.
+    @Test func `a question does not go to a conversation that Claude Code opened after it was asked`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let hook = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        _ = try await house.connect(asker, claude, window.0)
+        let moments = house.moments, first = asker.run, second = claude.run
+        moments.onAsked.withLock {
+            $0 = { run, time in
+                if run == first, time == 2 { moments[second] = .init(id: "b", isIdle: true) }
+            }
+        }
+        #expect(try await asker.ask() == .notDelivered(.conversationChanged))
+        #expect(await house.core.listenerCount == 1)
+        house.sleepers.end(claude.run)
+        #expect(try await hook.value == nil)
+    }
+
+    @Test func `an agent only asks once its conversation is known`() async throws {
+        let house = try House(), window = try await house.open()
+        let codex = try await house.add(.codex, window, hasTitle: false), claude = try await house.add(.claudeCode, window)
+        let gemini = try await house.add(.antigravity, window), hook = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        let wire = try await house.connect(codex, claude, window.0, secondAsks: true)
+        _ = try await house.connect(gemini, claude, window.0)
+        #expect(try await codex.say(.ask(wire: nil, text: "a")) == .refused(.askerUnknown))
+        #expect(try await gemini.say(.ask(wire: nil, text: "a")) == .refused(.askerUnknown))
+        house.moments[claude.run] = nil
+        #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.askerUnknown))
+        #expect(await window.1.questions.isEmpty)
+        // As the hook of Antigravity does when a conversation starts.
+        house.moments.set(claude.run, isIdle: true)
+        #expect(try await gemini.say(.conversation(id: UUID(), hasStarted: false)) == .noted)
+        async let state = gemini.ask()
+        #expect(try await hook.value != nil)
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await state, "a"))
     }
 
     @Test func `with the conversation of a Claude Code in two terminals, the question waits for one of them to close`() async throws {
@@ -389,11 +468,87 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         house.moments.areFollowed.withLock { $0 = true }
         let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
         let twin = try await house.add(.claudeCode, window), hook = claude.listen()
+        house.moments[twin.run] = house.moments[claude.run]
         _ = try await house.connect(codex, claude, window.0)
         async let state = codex.ask()
         _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
         #expect(await house.core.listenerCount == 1)
         house.sleepers.end(twin.run)
+        #expect(try await hook.value != nil)
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await state, "a"))
+    }
+
+    /// Nothing came out of the terminal of the other one since, and what is known of it is what it was in before.
+    @Test func `another Claude Code that has just opened the conversation is found before the question goes`() async throws {
+        let house = try House(), window = try await house.open()
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        let twin = try await house.add(.claudeCode, window), hook = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        _ = try await house.connect(codex, claude, window.0)
+        house.moments[twin.run] = house.moments[claude.run]
+        async let state = codex.ask()
+        _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
+        #expect(await house.core.listenerCount == 1)
+        // It goes to another one.
+        house.moments[twin.run] = .init(id: "b", isIdle: true)
+        #expect(try await hook.value != nil)
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await state, "a"))
+    }
+
+    @Test func `a Claude Code that has just opened says where it is before the question goes, up to a point`() async throws {
+        let house = try House { $0.arrival = .seconds(600) }, window = try await house.open()
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        let twin = try await house.add(.claudeCode, window), hook = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        _ = try await house.connect(codex, claude, window.0)
+        let moments = house.moments, first = claude.run, second = twin.run
+        moments[second] = nil
+        // Each look asks three times. This is in the one after the first.
+        moments.onAsked.withLock { $0 = { run, time in if run == second, time == 5 { moments[second] = moments[first] } } }
+        async let state = codex.ask()
+        _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
+        #expect(await house.core.listenerCount == 1)
+        house.sleepers.end(claude.run)
+        #expect(try await hook.value == nil)
+        #expect(try await state == nil)
+
+        // One that never says it does not hold the questions of the others.
+        let other = try House { $0.arrival = .zero }, view = try await other.open()
+        let asker = try await other.add(.codex, view), last = try await other.add(.claudeCode, view)
+        other.moments[try await other.add(.claudeCode, view).run] = nil
+        let next = last.listen()
+        _ = try await other.connect(asker, last, view.0)
+        async let answer = asker.ask()
+        #expect(try await next.value != nil)
+        let asked = try await question(view.1) { $0 == .delivered }
+        #expect(try await last.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await answer, "a"))
+    }
+
+    /// The others were already read, and this one was not there yet.
+    @Test func `a Claude Code that comes at the last moment is also looked at`() async throws {
+        let house = try House(), window = try await house.open()
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        _ = try await house.add(.antigravity, window)
+        let hook = claude.listen(), twin = try house.sleepers.new()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        _ = try await house.connect(codex, claude, window.0)
+        let place = house.factory.created[2], moments = house.moments, run = claude.run
+        moments[twin] = moments[run]
+        // The first time is when the question is asked, and the second is right before it goes.
+        moments.onAsked.withLock {
+            $0 = { asked, time in
+                if asked == run, time == 2 { place.putInFront(SeenAgent(agent: .claudeCode, run: twin)) }
+            }
+        }
+        async let state = codex.ask()
+        _ = try await question(window.1) { $0 == .waiting(.openElsewhere) }
+        #expect(await house.core.listenerCount == 1)
+        house.sleepers.end(twin)
         #expect(try await hook.value != nil)
         let asked = try await question(window.1) { $0 == .delivered }
         #expect(try await claude.say(.answer(asked.id, text: "a")) == .noted)

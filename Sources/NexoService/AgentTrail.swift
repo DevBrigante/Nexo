@@ -219,6 +219,11 @@ struct AgentTrail: Sendable {
         entries.contains { $0.agent == agent && $0.conversation?.id == id && !$0.isDoubtful && $0.gone == nil && $0.run.isAlive }
     }
 
+    /// The processes of this agent that are still here, also the ones that are not in front.
+    func running(_ agent: Agent) -> [ProcessRun] {
+        entries.filter { $0.agent == agent && $0.gone == nil && $0.run.isAlive }.map(\.run)
+    }
+
     /// Whether an agent here had this conversation at the same time. From then on nobody can tell who said what in it.
     mutating func share(_ use: ConversationUse) -> Bool {
         var isShared = false

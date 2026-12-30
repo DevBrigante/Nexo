@@ -85,7 +85,7 @@ private struct House {
     /// As the hook at the end of a turn. Returns the question that it gets.
     func receive() async throws -> UUID {
         let message = try #require(try await core.listen(callers[1], UUID()))
-        await core.handedOver(message.id, true)
+        await core.handedOver(message.id, .taken)
         return message.id
     }
 }
