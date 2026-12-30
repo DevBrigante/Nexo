@@ -649,6 +649,98 @@ struct WireScreensTests {
         }
     }
 
+    @Test func `a conversation opens at its end, and stays there as it grows unless the person went up`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), scene = pair.scene
+        func questions(_ count: Int) -> [AgentQuestion] {
+            (1...count).map {
+                .sample(
+                    pair.claude.id, $0 == count ? .waiting(.busy) : .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false), number: $0,
+                    wire: wire, text: String(repeating: question + " ", count: $0 % 3 + 1)
+                )
+            }
+        }
+        func list() -> NSScrollView? { pair.canvas.wirePanel.flatMap { Self.list(in: $0) } }
+        var height: CGFloat { list()?.documentView?.frame.height ?? 0 }
+        // Some rows only say how tall they are after they show, and so once is not enough.
+        func stays(_ isRight: (CGRect) -> Bool) async -> Bool {
+            var times = 0
+            return await waitUntil {
+                scene.window.layoutIfNeeded()
+                times = list().map { isRight($0.documentVisibleRect) } == true ? times + 1 : 0
+                return times == 5
+            }
+        }
+        func isAtEnd(_ shown: CGRect) -> Bool { shown.maxY >= height - 1 }
+
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            for access in [.open, .paused] as [WireState.Access] {
+                // From one that fits to some that are much longer, and the ones that are just a little longer in between.
+                for count in 1...9 {
+                    pair.wires.change(wire, questions(count), access: access)
+                    scene.controller.wires.open(wire)
+                    #expect(await stays(isAtEnd), "\(count) \(size) \(access)")
+                    scene.esc()
+                }
+            }
+            pair.wires.change(wire, questions(9), access: .open)
+            scene.controller.wires.open(wire)
+            try #require(await stays(isAtEnd))
+            var before = height
+            pair.wires.change(wire, questions(10))
+            #expect(await stays { isAtEnd($0) && height > before + 1 }, "\(size)")
+
+            let panel = try #require(pair.canvas.wirePanel)
+            panel.scrollList(by: -150)
+            try #require(await stays { !isAtEnd($0) })
+            let top = try #require(list()?.documentVisibleRect.minY)
+            before = height
+            pair.wires.change(wire, questions(11))
+            #expect(await stays { abs($0.minY - top) <= 1 && height > before + 1 }, "\(size)")
+            panel.scrollList(by: 10_000)
+            try #require(await stays(isAtEnd))
+            before = height
+            pair.wires.change(wire, questions(12))
+            #expect(await stays { isAtEnd($0) && height > before + 1 }, "\(size)")
+            scene.esc()
+        }
+    }
+
+    private static func list(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = list(in: child) { return found }
+        }
+        return nil
+    }
+
+    @Test func `why a wire is paused stays in view with a long conversation`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), tokens = Tokens.of(.light)
+        let questions: [AgentQuestion] = (1...12).map {
+            .sample(
+                pair.claude.id, $0 == 12 ? .waiting(.paused) : .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false), number: $0, wire: wire
+            )
+        }
+        pair.wires.change(wire, questions, access: .paused)
+        // From the top of the panel, as in the design: the first line of the reason, and the divider that the messages go by.
+        for (size, reason, divider) in [(Metrics.window, 160, 214), (Metrics.minWindow, 78, 132)] as [(CGSize, Int, Int)] {
+            pair.scene.window.setContentSize(size)
+            pair.scene.controller.wires.open(wire)
+            let panel = try #require(pair.canvas.wirePanel).frame
+            #expect(await waitUntil {
+                guard let shot = try? pair.scene.screenshot() else { return false }
+                func has(_ color: ColorValue, _ rows: Range<Int>) -> Bool {
+                    rows.contains { y in (26..<404).contains { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(color) } }
+                }
+                let line = [30, 200, 400].allSatisfy {
+                    shot.color(Int(panel.minX) + $0, Int(panel.minY) + divider).isClose(tokens.frameBorder)
+                }
+                return line && has(tokens.warning, reason..<reason + 18)
+            }, "\(size)")
+            pair.scene.esc()
+        }
+    }
+
     /// In the smallest window the content is short of room, and what goes on below fades out.
     @Test func `the notice about the other company shows whole in the smallest window`() async throws {
         let (scene, _) = try await openScene(pair, Camera()), name = Agent.claudeCode.displayName
@@ -672,20 +764,21 @@ struct WireScreensTests {
         // As long as a branch may be there.
         let long = ("feat/filtros-da-tela-inicial", "fix/tempo-limite-do-servidor")
         try #require(long.0.count == W.branchLetters && long.1.count == W.branchLetters)
-        for (route, reason, lines) in [
-            // Two of the notice, and what is above it.
-            (Self.route(), WireText.reopened, 4...4), (Self.route(name, name, ("feat/filtros", "fix/timeout")), nil, 4...4),
-            (Self.route(name, name, long), WireText.reopened, 5...6),
-        ] as [(WireRoute, String?, ClosedRange<Int>)] {
+        let together = Self.route(name, name)
+        for (route, words, reason, lines) in [
+            // Two of the notice, and what is above it. With the same agent on both sides, `words` is what the smallest window has room for.
+            (Self.route(), Self.route(), WireText.reopened, 4), (Self.route(name, name, ("feat/filtros", "fix/timeout")), together, nil, 3),
+            (Self.route(name, name, long), together, WireText.reopened, 4),
+        ] as [(WireRoute, WireRoute, String?, Int)] {
             // With room for everything, and with nothing below the notice.
             scene.window.setContentSize(Metrics.window)
-            var panel = try show(route, reason, canGoBothWays: false)
+            var panel = try show(words, reason, canGoBothWays: false)
             var whole: [[ColorValue]] = []
             #expect(await waitUntil {
                 guard let shot = try? scene.screenshot() else { return false }
                 whole = (top..<top + 200).map { row($0, of: panel, shot) }
                 let texts = whole.map { hasText($0) }
-                return lines.contains(texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) }) && texts.last == false
+                return texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) } == lines && texts.last == false
             })
             let height = try #require(whole.lastIndex { hasText($0) }) + 1
 
@@ -702,6 +795,9 @@ struct WireScreensTests {
                     zip(row(shortTop + y, of: panel, shot), whole[y]).allSatisfy { $0.isClose($1) }
                 }
             }, "\(route.source) \(route.sourcePlace ?? "")")
+            // The other way is offered above the fade, without scrolling.
+            let shot = try scene.screenshot(), fade = 352 - 20 - Int(Metrics.Dialog.buttonHeight) - 10 - 12
+            #expect((shortTop + height + 6..<fade).contains { hasText(row($0, of: panel, shot)) }, "\(route.source) \(route.sourcePlace ?? "")")
         }
     }
 
@@ -832,6 +928,12 @@ struct WireScreensTests {
         #expect(back.targetName.alone == "Claude Code de feat/filtros-da-tela-inicial-do-app")
         #expect(together.sourceAsks == "Claude Code pode perguntar, e o outro responde.")
         #expect(together.targetAsks == "O outro também pode perguntar")
+        // In a short panel, whatever the branches are.
+        let model = WirePanelModel(theme: .light, route: long, page: .form(WireForm(isOnCanvas: true, canGoBothWays: true))) { _ in }
+        #expect(model.wording == long)
+        model.isShort = true
+        #expect(model.wording.sourceAsks == together.sourceAsks && model.wording.targetAsks == together.targetAsks)
+        #expect(model.route.place == long.place)
         #expect(apart.targetName.alone == "Claude Code de fix/timeout" && together.targetName.alone == "O outro Claude Code")
         #expect(together.ready == "Conectados. Peça ao Claude Code para falar com o outro Claude Code.")
         #expect(together.paused == "10 mensagens sem você. O cabo entre os dois Claude Code está em pausa.")

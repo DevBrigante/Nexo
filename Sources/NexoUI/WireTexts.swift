@@ -32,6 +32,13 @@ struct WireRoute: Equatable, Sendable {
         return "\(project) / \(hasOnePlace ? sourcePlace : "\(sourcePlace) → \(targetPlace)")"
     }
 
+    /// Said only by the agents.
+    var withoutPlaces: WireRoute {
+        var route = self
+        (route.sourcePlace, route.targetPlace) = (nil, nil)
+        return route
+    }
+
     var spokenName: String { goesBothWays ? both : "\(source) para \(targetName.named)" }
 
     var sourceName: WireName { WireName(source) }

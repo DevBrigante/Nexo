@@ -37,6 +37,8 @@ final class WirePanelModel: SidePanelModel {
     var route: WireRoute
     var page: WirePage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
+    /// In a short window, what is around the content takes less room.
+    var isShort = false
     /// The content goes on below what shows.
     var showsBottomFade = false
     private(set) var focus = WireAction.close
@@ -73,6 +75,9 @@ final class WirePanelModel: SidePanelModel {
         }
     }
 
+    /// What the form says of them. The whole of it has to fit in a short panel, and there the arrow already says which one asks.
+    var wording: WireRoute { isShort ? route.withoutPlaces : route }
+
     func isAvailable(_ button: WireButton) -> Bool {
         guard case .form(let form) = page else { return true }
         return button.action == .connect ? form.canConnect : button.action == .close || !form.isSending
@@ -93,7 +98,7 @@ final class WirePanelModel: SidePanelModel {
             if form.obstacle == nil, form.canGoBothWays {
                 stops.append(Stop(
                     action: .toggleAnsweringBack,
-                    spokenName: "\(route.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
+                    spokenName: "\(wording.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
                 ))
             }
         case .conversation(let conversation):
@@ -163,19 +168,22 @@ private struct WirePanelView: View {
     private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
-    /// In a short window, what is around the content takes less room.
-    @State private var isShort = false
+    @State private var follower = EndFollower()
+    /// With a gesture of the person.
+    @State private var isScrolling = false
+    private var isShort: Bool { model.isShort }
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             PanelDivider(color: tokens.frameBorder)
+            if isPaused { fixedTop }
             content
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { isShort = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { model.isShort = $0 }
         .cardChrome(
             radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens
         )
@@ -208,18 +216,30 @@ private struct WirePanelView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    route
-                    PanelDivider(color: tokens.frameBorder)
+                    if !isPaused || isShort {
+                        route
+                        PanelDivider(color: tokens.frameBorder)
+                    }
                     page
+                    Spacer(minLength: 0).frame(height: W.contentTop).id(End())
                 }
                 .padding(.leading, P.contentLeading)
                 .padding(.trailing, P.contentTrailing)
-                .padding(.bottom, W.contentTop)
             }
             .scrollIndicators(.never)
             // The newest is at the end of a conversation.
             .defaultScrollAnchor(isConversation ? .bottom : .top, for: .initialOffset)
-            .defaultScrollAnchor(isConversation ? .bottom : .top, for: .sizeChanges)
+            .onAppear {
+                follower = EndFollower()
+                if isConversation { proxy.scrollTo(End(), anchor: .bottom) }
+            }
+            .onScrollPhaseChange { _, phase in isScrolling = phase.isScrolling && phase != .animating }
+            // The rows only say how tall they are when they show, and so the end may move after it is there.
+            .onScrollGeometryChange(for: EndFollower.Place.self) { geometry in
+                .init(offset: geometry.contentOffset.y, height: geometry.visibleRect.height, content: geometry.contentSize.height)
+            } action: { old, new in
+                if follower.moved(from: old, to: new, isScrolling: isScrolling), isConversation { proxy.scrollTo(End(), anchor: .bottom) }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.visibleRect.height < geometry.contentSize.height - Metrics.border
             } action: { _, hasMore in
@@ -244,7 +264,34 @@ private struct WirePanelView: View {
         .id(model.page.title)
     }
 
+    /// Where the content ends, with the room below it.
+    private struct End: Hashable {}
+
     private var isConversation: Bool { if case .conversation = model.page { true } else { false } }
+
+    private var isPaused: Bool {
+        if case .conversation(let conversation) = model.page { conversation.access == .paused } else { false }
+    }
+
+    /// Why nothing goes by is always in view, and the messages go by below its line. With room, so are the names.
+    private var fixedTop: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !isShort {
+                route
+                PanelDivider(color: tokens.frameBorder)
+            }
+            Text(WireText.paused)
+                .text(Fonts.wireAgent, tokens.warning)
+                .advance(W.titleAdvance, Fonts.wireAgent)
+                .padding(.top, isShort ? W.routeTop : W.contentTop)
+            Text(WireText.howToGoOn)
+                .text(Fonts.wireNote, tokens.secondary)
+                .advance(W.optionNoteAdvance, Fonts.wireNote)
+            PanelDivider(color: tokens.frameBorder)
+        }
+        .padding(.leading, P.contentLeading)
+        .padding(.trailing, P.contentTrailing)
+    }
 
     private var route: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -295,7 +342,7 @@ private struct WirePanelView: View {
                 if let reason = form.reason {
                     Text(reason).text(Fonts.wireAgent, tokens.text).advance(W.reasonAdvance, Fonts.wireAgent)
                 }
-                Text(model.route.sourceAsks)
+                Text(model.wording.sourceAsks)
                     .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
                     .advance(W.introAdvance, Fonts.wireText)
                 Text(WireText.company)
@@ -303,7 +350,7 @@ private struct WirePanelView: View {
                     .advance(W.companyAdvance, Fonts.wireNote)
                 if form.canGoBothWays {
                     option(
-                        model.route.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
+                        model.wording.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
                         isEnabled: !form.isSending, action: .toggleAnsweringBack
                     )
                 }
@@ -338,16 +385,6 @@ private struct WirePanelView: View {
 
     @ViewBuilder
     private func conversationContent(_ conversation: WireConversation) -> some View {
-        if conversation.access == .paused {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(WireText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
-                Text(WireText.howToGoOn)
-                    .text(Fonts.wireNote, tokens.secondary)
-                    .advance(W.optionNoteAdvance, Fonts.wireNote)
-            }
-            .padding(.top, pageTop)
-            PanelDivider(color: tokens.frameBorder)
-        }
         if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
