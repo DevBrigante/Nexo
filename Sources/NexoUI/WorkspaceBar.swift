@@ -146,7 +146,7 @@ final class WorkspaceTab: Clickable {
         face = SurfaceView(.activeItem, radius: Metrics.WorkspaceStrip.itemRadius, theme: theme)
         super.init(label: "")
         setAccessibilityRole(.radioButton)
-        setAccessibilitySubrole(.tabButton)
+        setAccessibilitySubrole(NSAccessibility.Subrole(rawValue: "AXTabButton"))
         setAccessibilityValue(false)
         name.setAccessibilityElement(false)
         for view in [face, name, bright] { addSubview(view) }
