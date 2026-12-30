@@ -79,6 +79,15 @@ extension WireDesk {
         var heard: Set<UUID> = []
 
         var isOpen: Bool { question.receipts.contains { $0.state.isOpen } }
+        /// What the one who asked may know, without the answers that are withheld from it.
+        var forAsker: GroupQuestion {
+            var known = question
+            for place in known.receipts.indices where known.receipts[place].isWithheld == true {
+                known.receipts[place].state = .unanswered(.cut)
+                known.receipts[place].isWithheld = nil
+            }
+            return known
+        }
         var bytes: Int {
             question.receipts.reduce(question.text.utf8.count) { sum, receipt in
                 if case .answered(let text, _, _) = receipt.state { sum + text.utf8.count } else { sum }
@@ -343,24 +352,24 @@ extension WireDesk {
             entries[entry.question.id] = nil
         }
         if case .byPerson(let group) = reason {
-            changed += takeBack(from: seat.terminal, in: group, onlyTo: onlyTo).filter { !changed.contains($0) }
+            changed += withhold(from: seat.terminal, in: group, onlyTo: onlyTo).filter { !changed.contains($0) }
         }
         changed.forEach(tell)
         return gone
     }
 
-    /// The answers of this terminal that did not get to who asked, and without `onlyTo` also the ones to it. By the terminal, because who
-    /// answered may have left it before. Returns the messages.
-    private func takeBack(from terminal: TerminalID, in group: UUID, onlyTo: Bool) -> [UUID] {
+    /// Withholds the answers of this terminal that did not get to who asked, and without `onlyTo` also the ones to it. The person goes on
+    /// reading them. By the terminal, because who answered may have left it before. Returns the messages.
+    private func withhold(from terminal: TerminalID, in group: UUID, onlyTo: Bool) -> [UUID] {
         (circles.first { $0.id == group }?.messages ?? []).filter { id in
             guard let message = messages[id] else { return false }
             let isAsker = !onlyTo && message.asker.who.terminal == terminal
             let places = message.copies.indices.filter { place in
-                guard case .answered = message.question.receipts[place].state else { return false }
-                let copy = message.copies[place]
+                let copy = message.copies[place], receipt = message.question.receipts[place]
+                guard case .answered = receipt.state, receipt.isWithheld != true else { return false }
                 return (isAsker || copy.party.who.terminal == terminal) && !message.heard.contains(copy.entry)
             }
-            for place in places { messages[id]?.question.receipts[place].state = .unanswered(.cut) }
+            for place in places { messages[id]?.question.receipts[place].isWithheld = true }
             return !places.isEmpty
         }
     }
@@ -472,7 +481,7 @@ extension WireDesk {
     func askedGroup(_ id: UUID, by who: HandoffAsker, in conversation: String?) -> (question: GroupQuestion, to: [Other])? {
         guard let message = messages[id], message.asker.who == who, Self.isSame(message.conversation, conversation),
               let circle = (circles + past).first(where: { $0.id == message.question.group }), let own = circle.seat(of: who) else { return nil }
-        return (message.question, zip(message.copies, message.question.receipts).map { copy, receipt in
+        return (message.forAsker, zip(message.copies, message.question.receipts).map { copy, receipt in
             let isThere = circle.ended == nil && circle.receivers(for: who).contains { $0.id == copy.seat }
             return Other(
                 id: copy.seat, party: copy.party, mayAsk: isThere, mayBeAsked: isThere && own.live.mayBeAsked, speaker: receipt.to
@@ -484,7 +493,7 @@ extension WireDesk {
     func heard(_ id: UUID) {
         guard let message = messages[id], isSeen(message.question.group) else { return }
         for (copy, receipt) in zip(message.copies, message.question.receipts) {
-            if case .answered = receipt.state { messages[id]?.heard.insert(copy.entry) }
+            if case .answered = receipt.state, receipt.isWithheld != true { messages[id]?.heard.insert(copy.entry) }
         }
     }
 

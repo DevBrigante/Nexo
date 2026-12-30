@@ -300,7 +300,9 @@ struct GroupMessage: Equatable, Identifiable {
                         id: ID(question: question.id, answerer: receipt.to.terminal.value), sender: answerer,
                         time: WireText.time(date), text: WireText.clean(text)
                     )
-                    if isLate, !isOver {
+                    if receipt.isWithheld == true {
+                        answer.notes = [Note(text: "Não foi entregue ao \(asker).")]
+                    } else if isLate, !isOver {
                         answer.notes = [Note(text: "Chegou depois de 30 minutos. Peça ao \(asker) para ler a resposta.")]
                     }
                     answers.append((date, answer))
