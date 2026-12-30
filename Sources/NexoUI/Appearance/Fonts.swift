@@ -110,6 +110,8 @@ enum Fonts {
     static var wireNote: NSFont { inter(13, weight: 400) }
     static var wireCancel: NSFont { inter(13, weight: 600) }
     static var wireTime: NSFont { inter(12, weight: 400) }
+    /// In the node of a group.
+    static var groupName: NSFont { inter(13, weight: 600) }
 
     /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
     static func naturalLineHeight(of font: NSFont) -> CGFloat {

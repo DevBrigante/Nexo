@@ -168,7 +168,10 @@ struct WireMessage: Equatable, Identifiable {
                 asked.tone = .warning
             } else {
                 let agent = (isFromSource ? state.wire.second : state.wire.first).agent
-                (asked.note, asked.tone) = WireText.outcome(of: question, asker: asker, answerer: answerer, agent)
+                (asked.note, asked.tone) = WireText.outcome(
+                    of: question.state, sentAt: question.deliveredAt ?? question.askedAt, asker: asker, answerer: answerer, agent,
+                    paused: "O cabo"
+                )
                 if case .waiting = question.state { asked.canCancel = true }
             }
             guard case .answered(let text, let date, let isLate) = question.state else { return [asked] }
@@ -209,14 +212,15 @@ enum WireText {
 
     fileprivate static func delivery(of question: AgentQuestion) -> String { time(question.deliveredAt ?? question.askedAt) }
 
-    fileprivate static func outcome(
-        of question: AgentQuestion, asker: WireName, answerer: WireName, _ agent: Agent
+    /// `agent` is the one that would answer, and `paused` is what is in pause when the question waits for that.
+    static func outcome(
+        of state: AgentQuestion.State, sentAt: Date, asker: WireName, answerer: WireName, _ agent: Agent, paused: String
     ) -> (String?, WireMessage.Tone) {
-        let sent = "Entregue às \(delivery(of: question))."
-        return switch question.state {
+        let sent = "Entregue às \(time(sentAt))."
+        return switch state {
         case .waiting(.busy): ("Esperando. O \(answerer.named) está ocupado.", .neutral)
         case .waiting(.notListening): ("Esperando. \(whenItListens(answerer, agent))", .neutral)
-        case .waiting(.paused): ("Esperando. O cabo está em pausa.", .neutral)
+        case .waiting(.paused): ("Esperando. \(paused) está em pausa.", .neutral)
         case .waiting(.openElsewhere):
             (
                 "Esperando. A conversa do \(answerer.named) também está aberta em outro terminal. Feche uma delas para ele receber.",
@@ -238,7 +242,8 @@ enum WireText {
         // Only of a group.
         case .notDelivered(.receiverGone): ("Não entregue. O \(answerer.named) não está mais aberto.", .failure)
         case .notDelivered(.askerGone): ("Não entregue. O \(asker.named) não está mais aberto.", .failure)
-        case .notDelivered(.wouldGoAround): ("Não entregue. O \(answerer.named) já espera uma resposta do \(asker.named).", .failure)
+        case .notDelivered(.wouldGoAround):
+            ("Não entregue. O \(answerer.named) já espera uma resposta que depende do \(asker.named).", .failure)
         case .notDelivered(.queueFull): ("Não entregue. O \(answerer.named) já tem muitas perguntas na fila.", .failure)
         }
     }
