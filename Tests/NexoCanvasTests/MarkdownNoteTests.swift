@@ -155,6 +155,26 @@ import Testing
         #expect(note.conflict == nil && !note.needsDraft)
     }
 
+    @Test(arguments: [true, false])
+    func `only a file that changed is said to have changed`(isAsDraftLeftIt: Bool) {
+        var note = MarkdownNote(MarkdownText("mine"), byAccident: true)
+        note.take(read("a"), isAsDraftLeftIt: isAsDraftLeftIt)
+        // Read again, nobody compares it with what the draft had.
+        note.take(read("a"))
+        #expect(note.conflict == .restored(byAccident: true) && note.isChangedOutside == !isAsDraftLeftIt)
+        note.take(read("later"))
+        #expect(note.conflict == .again && note.isChangedOutside)
+    }
+
+    @Test func `nothing of a file that is not there now may be chosen`() {
+        var note = note("a")
+        _ = note.write("mine")
+        note.take(read("theirs"))
+        note.take(.failure(.missing))
+        let took = note.takeOther(seen: MarkdownText("theirs")), kept = note.keepText(seen: MarkdownText("theirs"))
+        #expect(!took && !kept && note.text?.text == "mine" && note.needsDraft)
+    }
+
     @Test func `the last text of a file that went away gives its place when the file is back`() {
         var note = MarkdownNote(MarkdownText("last"), byAccident: nil)
         note.take(.failure(.missing))
