@@ -416,7 +416,7 @@ private struct FileRow: View {
 
     private var background: Color {
         if isSelected { return tokens.diffActiveRow.swiftUI }
-        guard isHovered, let highlight = Surface.pointer(.hovered, tokens.theme) else { return .clear }
+        guard isHovered, let highlight = Surface.pointer(.hovered, tokens.theme) else { return .noFill }
         return highlight.swiftUI
     }
 
