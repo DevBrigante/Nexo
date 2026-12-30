@@ -1,0 +1,138 @@
+import Foundation
+
+/// Centralized internal limits for reading and preparing handoffs.
+struct HandoffLimits: Sendable {
+    static let standard = HandoffLimits()
+
+    var maxPackageBytes: Int = 256 * 1024
+    var maxSingleSpeechBytes: Int = 64 * 1024
+    var maxBytesReadPerSource: Int = 512 * 1024 * 1024
+    var maxLineBytes: Int = 16 * 1024 * 1024
+    var maxCodexPages: Int = 100
+    var maxBranchBytes: Int = 120
+    var maxFilePathBytes: Int = 200
+    var maxAgentNameBytes: Int = 48
+    var maxIgnoredKindsListed: Int = 5
+    var maxIgnoredKindBytes: Int = 40
+}
+
+public enum ConversationFailure: Error, Equatable, Sendable {
+    case missing
+    case notRegularFile
+    case tooLarge
+    case unknownFormat
+    case truncated
+    case fetchFailed
+}
+
+/// Request passed to the Codex `thread/turns/list` page fetcher closure.
+/// Callers must pass `sortDirection: "desc"` and `itemsView: "full"` to Codex.
+public struct CodexTurnsRequest: Equatable, Sendable {
+    public let cursor: String?
+
+    public init(cursor: String?) {
+        self.cursor = cursor
+    }
+}
+
+/// One conversation source in chronological order of agent switches (oldest first, most recent last).
+public struct HandoffSource: Sendable {
+    public enum Kind: Sendable {
+        case claude(file: URL)
+        case antigravity(file: URL)
+        case codex(fetchPage: @Sendable (CodexTurnsRequest) throws -> Data)
+    }
+
+    public let agentName: String
+    public let kind: Kind
+
+    public init(agentName: String, kind: Kind) {
+        self.agentName = agentName
+        self.kind = kind
+    }
+}
+
+public struct ChangedFile: Equatable, Sendable {
+    public let path: String
+    public let isCommitted: Bool
+
+    public init(path: String, isCommitted: Bool) {
+        self.path = path
+        self.isCommitted = isCommitted
+    }
+}
+
+public struct HandoffPage: Equatable, Sendable {
+    public let text: String
+    public let next: String?
+    public let wasCut: Bool
+
+    public init(text: String, next: String?, wasCut: Bool) {
+        self.text = text
+        self.next = next
+        self.wasCut = wasCut
+    }
+}
+
+public enum HandoffFailure: Error, Equatable, Sendable {
+    case invalidCursor
+    case limitTooSmall(minimum: Int)
+    case sourceFailed(agentName: String, failure: ConversationFailure)
+}
+
+// MARK: - Internal conversation model
+
+struct ConversationEntry: Equatable, Sendable {
+    enum Speaker: Equatable, Hashable, Sendable {
+        case person
+        case program
+        case agent
+    }
+
+    enum Kind: Equatable, Hashable, Sendable {
+        case speech(Speaker)
+        case interruption
+    }
+
+    let kind: Kind
+    let text: String
+    let wasMiddleCut: Bool
+
+    init(kind: Kind, text: String, wasMiddleCut: Bool = false) {
+        self.kind = kind
+        self.text = text
+        self.wasMiddleCut = wasMiddleCut
+    }
+}
+
+struct Conversation: Equatable, Sendable {
+    /// Ordered oldest to newest.
+    let entries: [ConversationEntry]
+    let ignoredKinds: Set<String>
+    let omittedUncertainCount: Int
+    let incompleteStatusCount: Int
+    let skippedOversizedLines: Int
+    let chainBrokenBySkippedLine: Bool
+    let hasOlderUnread: Bool
+    let hitReadByteLimit: Bool
+
+    init(
+        entries: [ConversationEntry],
+        ignoredKinds: Set<String> = [],
+        omittedUncertainCount: Int = 0,
+        incompleteStatusCount: Int = 0,
+        skippedOversizedLines: Int = 0,
+        chainBrokenBySkippedLine: Bool = false,
+        hasOlderUnread: Bool = false,
+        hitReadByteLimit: Bool = false
+    ) {
+        self.entries = entries
+        self.ignoredKinds = ignoredKinds
+        self.omittedUncertainCount = omittedUncertainCount
+        self.incompleteStatusCount = incompleteStatusCount
+        self.skippedOversizedLines = skippedOversizedLines
+        self.chainBrokenBySkippedLine = chainBrokenBySkippedLine
+        self.hasOlderUnread = hasOlderUnread
+        self.hitReadByteLimit = hitReadByteLimit
+    }
+}
