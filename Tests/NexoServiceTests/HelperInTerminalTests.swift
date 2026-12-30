@@ -19,8 +19,10 @@ private let hasSocket: Bool = {
 struct HelperInTerminalTests {
     private static let call =
         #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"previous_context","arguments":{}}}"#
-    /// Of the conversation that Claude Code had. The service of the tests writes it in the text, and nothing else shows it.
+    /// Of the conversation that Claude Code had.
     private static let conversation = UUID().uuidString.lowercased()
+    /// What the person said in it. Nothing else shows it.
+    private static let said = UUID().uuidString.lowercased()
 
     private let agents: FakeAgents
     /// Where Claude Code keeps its files.
@@ -70,7 +72,11 @@ struct HelperInTerminalTests {
         for folder in [settings + "/sessions", project] {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
-        try Data("{}\n".utf8).write(to: URL(filePath: "\(project)/\(Self.conversation).jsonl"))
+        let line: [String: Any] = [
+            "type": "user", "uuid": UUID().uuidString, "parentUuid": NSNull(), "isSidechain": false, "promptSource": "typed",
+            "origin": ["kind": "human"], "message": ["role": "user", "content": Self.said],
+        ]
+        try JSONSerialization.data(withJSONObject: line).write(to: URL(filePath: "\(project)/\(Self.conversation).jsonl"))
         let record: [String: Any] = [
             "pid": Int(run.pid), "sessionId": Self.conversation, "cwd": home, "procStart": String(run.seconds),
         ]
@@ -106,15 +112,15 @@ struct HelperInTerminalTests {
         }
         let question = try #require(asked)
         #expect(question.terminal == terminal && question.from == [.claudeCode] && question.to == .codex)
-        let isEarly = await window.text(terminal).contains(Self.conversation)
+        let isEarly = await window.text(terminal).contains(Self.said)
         #expect(!isEarly, "it went out before the answer")
 
         #expect(try await window.client.answer(question, allow: allows))
         if allows {
-            #expect(await window.saw(terminal, "claudeCode \(Self.conversation)"), "the text did not arrive")
+            #expect(await window.saw(terminal, Self.said), "the text did not arrive")
         } else {
             #expect(await window.saw(terminal, "permitiu o envio"), "the refusal did not arrive")
-            let isOut = await window.text(terminal).contains(Self.conversation)
+            let isOut = await window.text(terminal).contains(Self.said)
             #expect(!isOut, "it went out with a no")
         }
         window.sendInput(terminal, "\u{03}")
@@ -129,7 +135,7 @@ struct HelperInTerminalTests {
         try await runClaude(under: state.pid)
         try await runCodex(in: neighbor)
         #expect(await window.saw(neighbor, "conversa de outro agente antes desta neste terminal"), "another answer came")
-        let isOut = await window.text(neighbor).contains(Self.conversation), isAsked = await hasAsked()
+        let isOut = await window.text(neighbor).contains(Self.said), isAsked = await hasAsked()
         #expect(!isOut && !isAsked)
         window.sendInput(neighbor, "\u{03}")
         #expect(try await isInFront(nil, of: neighbor))

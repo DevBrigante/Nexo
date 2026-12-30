@@ -30,7 +30,7 @@ let package = Package(
         .target(
             name: "NexoService",
             dependencies: [
-                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoTerminal",
+                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoHandoff", "NexoTerminal",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

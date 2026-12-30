@@ -16,7 +16,7 @@ extension Server {
     /// depend on where the Mac is plugged. All of them come before `--shell`.
     ///
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones of
-    /// Claude Code in `home`, and the text only has their names. The file `known` in the folder of the service has the number of
+    /// Claude Code in `home`. The file `known` in the folder of the service has the number of
     /// the last process whose conversation the terminal already keeps.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
@@ -46,7 +46,7 @@ extension Server {
         if let finder {
             guard let address = ServiceAddress.given(), (try? address.prepareFolder()) != nil,
                   let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
-            let door = AgentDoor(core: core, writer: NamesOnly(), sources: .local(finder))
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder))
             accept(from: listener) { await door.receive($0) }
         }
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
@@ -88,17 +88,6 @@ private func telling(_ find: @escaping ConversationFinding) -> ConversationFindi
         let reading = await find(seen)
         if case .found = reading { found.withLock { _ = $0.insert(pid) } }
         return reading
-    }
-}
-
-/// Writes which conversations, branch and files came to it, and nothing that is in them.
-private struct NamesOnly: HandoffWriting {
-    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage {
-        let names = sources.map { "\($0.agent.rawValue) \($0.id)" }
-        let text = (names + [branch ?? "-"] + files.map(\.path)).joined(separator: "\n")
-        return HandoffPackage(leftOutBeginning: false) { cursor, _ in
-            cursor == nil ? HandoffPage(text: text, next: nil, wasCut: false) : nil
-        }
     }
 }
 

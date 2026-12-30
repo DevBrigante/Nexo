@@ -36,7 +36,7 @@ public enum Server {
         accept(from: listener) { await reception.receive($0) }
         // The terminals do not depend on it.
         if let listener = try? address.startListeningToAgents() {
-            let door = AgentDoor(core: core)
+            let door = AgentDoor(core: core, writer: ConversationWriter())
             accept(from: listener) { await door.receive($0) }
         }
         Task { await core.start() }
