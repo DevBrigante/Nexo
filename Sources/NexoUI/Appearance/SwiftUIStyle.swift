@@ -142,6 +142,11 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
     static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
 }
 
+/// The plain style fades what is disabled, and the design already has the colors of a button that is not available.
+private struct UnavailableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
     enum Style { case normal, primary, unavailable }
@@ -195,7 +200,7 @@ struct SwiftUIButton: View {
     var body: some View {
         if style == .unavailable {
             Button(action: {}) { label }
-                .buttonStyle(.plain)
+                .buttonStyle(UnavailableButtonStyle())
                 .disabled(true)
                 .frame(width: width)
         } else {

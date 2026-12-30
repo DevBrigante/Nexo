@@ -664,8 +664,11 @@ struct WireScreensTests {
         pair.scene.service.shells[1].inForeground = .shell
         try #require(await waitUntil { pair.codex.state.agent == nil })
         try pair.open()
-        pair.scene.window.layoutIfNeeded()
-        #expect(try pair.scene.screenshot().color(920, 658).isClose(tokens.frameHeader))
+        #expect(pair.form?.canConnect == false && pair.canvas.wirePanel?.frame.height == 636)
+        let shot = try pair.scene.screenshot()
+        #expect(shot.color(920, 658).isClose(tokens.frameHeader))
+        // "Remover cabo", beside it.
+        #expect(shot.color(787, 658).isClose(tokens.buttonBackground))
     }
 
     // MARK: Texts
