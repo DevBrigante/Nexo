@@ -70,6 +70,25 @@ struct ConversationWriterTests {
         }
     }
 
+    /// What the question shows is this same head.
+    @Test func `the text has the branch exactly as the question says it`() throws {
+        let file = try conversation(["hi"])
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let long = "feat/" + String(repeating: "ação-", count: 60)
+        for name in ["feat/one", "a\u{3164}b\u{115F}\u{1160}\u{FFA0}c\u{00A0}d", "\u{1B}[31mred\u{202E}", "👩\u{200D}💻\u{00AD}/x", long] {
+            let head = try #require(ChangedFiles.head(reference: Data("refs/heads/\(name)\n".utf8), commit: nil))
+            guard case .branch(let said) = head else {
+                Issue.record("no branch in \(name)")
+                continue
+            }
+            let text = try #require(try prepare([source(.claudeCode, .file(file))], head: head).page(nil, 24_000)).text
+            #expect(text.split(separator: "\n").contains { $0.utf8.elementsEqual("Branch: \"\(said)\"".utf8) }, "\(said)")
+            // The window takes the controls out of whatever it shows, and here there are none.
+            #expect(CleanName.withoutControls(said).utf8.elementsEqual(said.utf8))
+            #expect(said.utf8.count <= 120 && said.hasSuffix("…") == (name == long))
+        }
+    }
+
     @Test func `a conversation that cannot be read is a refusal with its agent`() throws {
         let missing = TestFolder.new().appending(path: "none.jsonl")
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .claudeCode)) {

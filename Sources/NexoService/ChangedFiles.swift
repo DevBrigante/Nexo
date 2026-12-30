@@ -1,4 +1,5 @@
 import Foundation
+import NexoHandoff
 import NexoProtocol
 
 /// Where the folder of a terminal is in its repository, and the names of the files that changed there since the work began. Only
@@ -54,9 +55,11 @@ struct ChangedFiles: GitWorker {
         }
     }
 
-    /// `nil` when there is neither.
+    /// The branch is cleaned here for good: the question and the text say the same. One with nothing to see in its name counts as
+    /// none. `nil` when there is neither.
     static func head(reference: Data?, commit: Data?) -> HandoffHead? {
-        if let reference, let name = LocalGit.branchName(ofReference: String(decoding: reference, as: UTF8.self)) { return .branch(name) }
+        let name = reference.flatMap { LocalGit.branchName(ofReference: String(decoding: $0, as: UTF8.self)) }
+        if let name = name.flatMap(HandoffText.branchName) { return .branch(name) }
         guard let commit = commit.map({ String(decoding: $0.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self) }),
               GitCommand.isCommit(commit) else { return nil }
         return .commit(String(commit.prefix(7)))

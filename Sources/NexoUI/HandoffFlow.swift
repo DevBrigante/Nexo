@@ -15,7 +15,8 @@ protocol HandoffWindow: AnyObject {
     /// Whether a notice would be seen.
     var canTellAboutHandoff: Bool { get }
     func enter(_ project: UUID) async
-    /// Brings this terminal into view and gives it the keyboard. False when it is not on the canvas.
+    /// Brings this terminal into view and gives it the keyboard, without a word to VoiceOver: the question comes right after.
+    /// False when it is not on the canvas, and then nothing changes.
     func bringToFocus(_ terminal: TerminalID) -> Bool
 }
 
@@ -112,25 +113,35 @@ final class HandoffFlow {
     private func showNext() {
         // On the welcome screen there is nothing to say that it is about. It waits for a project.
         guard shown == nil, let window, window.projectOnScreen != nil else { return }
-        if case .guide(let notice) = expected, showGuide(of: notice) { return }
-        for question in connection.handoffs {
-            guard let project = project(of: question.terminal) else { continue }
-            let isOnScreen = project == window.projectOnScreen
-            if expected == .question(question.id) {
-                if !isOnScreen {
-                    // The person went somewhere else meanwhile, and the notice is still there.
-                    expected = nil
-                } else if window.canAskAboutHandoff(isExpected: true), window.bringToFocus(question.terminal) {
-                    return show(question)
-                }
-            } else if !postponed.contains(where: { $0.question == question }) {
-                if !isOnScreen {
-                    postpone(question)
-                } else if window.canAskAboutHandoff(isExpected: false) {
-                    if window.terminalInFocus == question.terminal, !questions.isWriting { return show(question) }
-                    postpone(question)
-                }
+        // What the person asked for comes before what came by itself.
+        if showExpected(in: window) { return }
+        // Also for the notice: behind another question it would only be heard, over what the person is reading.
+        guard window.canAskAboutHandoff(isExpected: false) else { return }
+        for question in connection.handoffs where !postponed.contains(where: { $0.question == question }) {
+            guard project(of: question.terminal) != nil else { continue }
+            if isOnScreen(question.terminal), window.terminalInFocus == question.terminal, !questions.isWriting {
+                return show(question)
             }
+            postpone(question)
+        }
+    }
+
+    private func showExpected(in window: any HandoffWindow) -> Bool {
+        switch expected {
+        case .guide(let notice): return showGuide(of: notice)
+        case .question(let id):
+            guard let question = connection.handoffs.first(where: { $0.id == id }), isOnScreen(question.terminal) else {
+                // The person went somewhere else meanwhile, and the notice is still there.
+                expected = nil
+                return false
+            }
+            guard window.canAskAboutHandoff(isExpected: true) else { return false }
+            expected = nil
+            // Without its place on the canvas the notice stays, and the person may ask again. Later on it would be a surprise.
+            guard window.bringToFocus(question.terminal) else { return false }
+            show(question)
+            return true
+        case nil: return false
         }
     }
 
@@ -147,7 +158,6 @@ final class HandoffFlow {
     }
 
     private func show(_ question: HandoffQuestion) {
-        expected = nil
         shown = question
         if let index = postponed.firstIndex(where: { $0.question == question }) {
             notices.dismiss(postponed.remove(at: index).notice)

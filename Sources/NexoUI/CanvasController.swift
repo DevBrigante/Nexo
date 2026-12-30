@@ -1217,13 +1217,19 @@ final class CanvasController {
 
     // MARK: Search and map
 
-    /// Opens an element chosen from search: brings it into view and focuses it, activating its area.
+    /// Opens an element chosen from search, and says which one it is.
     func openElementFromSearch(_ id: UUID) {
         guard isActive, let frameView = canvasView.elementView(id) else { return }
+        bringIntoUse(id)
+        environment().announce(frameView.spokenName)
+    }
+
+    /// Brings an element into view and focuses it, activating its area.
+    func bringIntoUse(_ id: UUID) {
+        guard isActive, canvasView.elementView(id) != nil else { return }
         if canvasView.enlarged != nil, canvasView.enlarged?.elementID != id { leaveEnlarged() }
         focus(id)
         setCamera(model.cameraShowing(terminal: id, in: canvasView.bounds.size))
-        environment().announce(frameView.spokenName)
     }
 
     /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any element.

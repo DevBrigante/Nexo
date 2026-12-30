@@ -294,16 +294,7 @@ enum TextSanitizer {
     }
 
     static func formatQuotedMetadata(_ input: String, maxBytes: Int) -> (quoted: String, wasTruncated: Bool) {
-        let cleaned = sanitizeSingleLine(input)
-        let body: String
-        let wasTruncated: Bool
-        if cleaned.utf8.count > maxBytes {
-            body = truncateUTF8(cleaned, maxBytes: max(0, maxBytes - 3)) + "…"
-            wasTruncated = true
-        } else {
-            body = cleaned
-            wasTruncated = false
-        }
+        let (body, wasTruncated) = fit(sanitizeSingleLine(input), maxBytes: maxBytes)
         var out = "\""
         out.reserveCapacity(body.count + 2)
         for ch in body {
@@ -313,6 +304,11 @@ enum TextSanitizer {
         }
         out.append("\"")
         return (out, wasTruncated)
+    }
+
+    static func fit(_ text: String, maxBytes: Int) -> (text: String, wasTruncated: Bool) {
+        guard text.utf8.count > maxBytes else { return (text, false) }
+        return (truncateUTF8(text, maxBytes: max(0, maxBytes - 3)) + "…", true)
     }
 
     static func truncateUTF8(_ text: String, maxBytes: Int) -> String {

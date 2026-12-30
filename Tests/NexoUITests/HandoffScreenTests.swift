@@ -401,8 +401,11 @@ struct HandoffScreenTests {
         let notice = try await scene.notice(toClaude)
         #expect(scene.canvas.dialog == nil && b.isFocused && scene.canvas.camera == camera)
 
+        let told = scene.announcements.count
         scene.click(try #require(notice.button))
         let dialog = try await scene.dialog("Enviar o trabalho ao Claude Code?")
+        // VoiceOver goes to the question, and nothing is said over it.
+        #expect(!scene.announcements.dropFirst(told).contains(a.spokenName))
         #expect(scene.canvas.bounds.contains(scene.shownFrame(a)) && scene.canvas.notice == nil)
         scene.click(dialog.cancelButton)
         #expect(await waitUntil { await agents.answers == [first.id: true, second.id: false] })
@@ -580,6 +583,61 @@ struct HandoffScreenTests {
             #expect(scene.canvas.dialog == nil)
         }
         #expect(await agents.answers.isEmpty)
+    }
+
+    /// As when the person goes on without the terminals, after Nexo closed by itself.
+    @Test func `without the terminal on the canvas the notice stays, and no question comes later by surprise`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try #require(scene.controller.openSearchPanel())
+        try await ask(question, scene)
+        let notice = try await scene.notice(waiting)
+        scene.canvas.frameViews = []
+        scene.controller.notices.onAction?(notice.notice)
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice?.notice == notice.notice && scene.canvas.searchPanel != nil)
+
+        scene.canvas.frameViews = [frameView]
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog == nil && scene.canvas.searchPanel != nil)
+        // The person asks again.
+        scene.controller.notices.onAction?(notice.notice)
+        _ = try await scene.dialog(title)
+        #expect(scene.canvas.searchPanel == nil && scene.canvas.notice == nil)
+    }
+
+    @Test func `what the person asked to see comes before the others`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        try #require(b.isFocused)
+        scene.canvas.show(loading: LoadingView(project: "app", progress: 0.5, theme: .light))
+        let first = question(b.id, from: [.codex], to: .claudeCode), wanted = question(a.id)
+        try await ask(first, scene)
+        try await ask(wanted, scene)
+        await scene.controller.handoffs.review(wanted)
+        #expect(scene.canvas.dialog == nil)
+        scene.canvas.show(loading: nil)
+        scene.controller.handoffs.resume()
+        scene.click(try await scene.dialog(title).cancelButton)
+        #expect(await waitUntil { await agents.answers == [wanted.id: false] })
+        _ = try await scene.notice(toClaude)
+    }
+
+    @Test func `with a question open nobody hears of another project before it ends`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        await scene.controller.enter(other.id)
+        scene.controller.handoffs.show(.connect)
+        let guide = try await scene.dialog("Este Codex não está ligado ao Nexo")
+        let text = "O Codex pediu um trabalho em \(Workspace(id: Scene.project, folder: Scene.home).name)."
+        try await ask(question, scene)
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog === guide && scene.canvas.notice == nil && !scene.announcements.contains(text))
+        scene.esc()
+        _ = try await scene.notice(text)
+        #expect(scene.canvas.dialog == nil && scene.announcements.contains(text))
     }
 
     @Test func `the notice leaves with who asked`() async throws {

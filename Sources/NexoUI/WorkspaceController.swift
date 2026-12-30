@@ -1781,13 +1781,13 @@ extension WorkspaceController: HandoffWindow {
     }
 
     func bringToFocus(_ terminal: TerminalID) -> Bool {
-        guard canvasView.frameView(terminal) != nil else { return false }
+        guard connection.client != nil, active.isOnScreen, canvasView.frameView(terminal) != nil else { return false }
         // Under one of these no terminal gets the keyboard.
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
         closeAgentConnectionPanel()
-        active.openElementFromSearch(terminal.value)
+        active.bringIntoUse(terminal.value)
         return terminalInFocus == terminal
     }
 }
