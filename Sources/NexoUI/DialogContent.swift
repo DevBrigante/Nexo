@@ -255,7 +255,7 @@ extension DialogContent {
 
     static let markdownDenied = aboutMarkdown(
         "Acesso à nota revogado", "O arquivo está em uma pasta sem permissão de leitura.",
-        "Permita a leitura no Finder ou escolha onde ele está.", "Localizar arquivo"
+        "Permita a leitura no Finder ou escolha onde ele está.", "Localizar arquivo…"
     )
 
     static let markdownWrong = aboutMarkdown(
@@ -285,7 +285,7 @@ extension DialogContent {
         return DialogContent(
             layout: .save, title: "Remover \(files([name])) do canvas?", spokenTitle: "Remover \(CleanName.clean(name)) do canvas?",
             text: text,
-            secondary: isEdited ? "Ao remover, o rascunho delas se perde."
+            secondary: isEdited ? "Ao remover, o rascunho se perde."
                 : "Ao remover, o último conteúdo guardado aqui se perde.",
             buttons: [
                 Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),

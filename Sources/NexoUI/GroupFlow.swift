@@ -123,7 +123,7 @@ final class GroupFlow {
         for group in canvas.groups {
             guard let withTalk = undone.removeValue(forKey: group.id) else { continue }
             canvas.removeGroup(group.id)
-            notices.notifyForAMoment(.groupGone(group.name, withTalk: withTalk))
+            notices.notifyInTurn(.groupGone(group.name, withTalk: withTalk), asked: nil)
         }
     }
 
@@ -201,21 +201,25 @@ final class GroupFlow {
         // Without the conversation, the ledger has nothing of it.
         canvas.removeGroup(group.id)
         refresh()
-        if group.reason == .terminalClosed, !group.hasConversation { notices.notifyForAMoment(.groupGone(group.name, withTalk: false)) }
+        if group.reason == .terminalClosed, !group.hasConversation {
+            notices.notifyInTurn(.groupGone(group.name, withTalk: false), asked: nil)
+        }
     }
 
     /// A terminal closed, and the canvas does not have this group anymore. Of one that is active, the service tells.
     func gone(_ group: CanvasGroup) {
         guard service != nil, live(group.id) == nil, ledger.ended[group.id] == nil, !leaving.contains(group.id) else { return }
-        notices.notifyForAMoment(.groupGone(group.name, withTalk: undone.removeValue(forKey: group.id) == true))
+        notices.notifyInTurn(.groupGone(group.name, withTalk: undone.removeValue(forKey: group.id) == true), asked: nil)
     }
 
     /// Another agent came to the terminal that the person took out, or the same one was closed: to undo gives it nothing.
     private func syncLeft() {
-        guard let notice = notices.temporary, case .groupLeft(var member, let group, let name, let who, let canUndo) = notice,
-              let agent = member.agent, state(of: member.terminal.value)?.agent != agent else { return }
-        member.agent = nil
-        notices.update(notice, to: .groupLeft(member, group, name, who: who, canUndo: canUndo))
+        for notice in notices.passing {
+            guard case .groupLeft(var member, let group, let name, let who, let canUndo) = notice,
+                  let agent = member.agent, state(of: member.terminal.value)?.agent != agent else { continue }
+            member.agent = nil
+            notices.update(notice, to: .groupLeft(member, group, name, who: who, canUndo: canUndo))
+        }
     }
 
     /// The person clicked the action of this one.
@@ -227,7 +231,7 @@ final class GroupFlow {
         case .groupReady(let group, _, _, _):
             // With nothing said there is nothing to lose.
             if ledger.active[group]?.questions.isEmpty == false { askToDissolve(group) } else { dissolve(group) }
-        case .groupLeft(let member, let group, _, _, _): bringBack(member, to: group)
+        case .groupLeft(let member, let group, _, _, _): bringBack(member, to: group, asked: notices.offers)
         default: break
         }
     }
@@ -354,7 +358,7 @@ final class GroupFlow {
             let model = GroupPanelModel(theme: canvasView.theme, page: page) { [weak self] in self?.act($0) }
             model.onAnnounce = { [weak self] in self?.environment().announce($0) }
             // In a short window it takes the room of the panel.
-            notices.dismiss { $0.isPassing }
+            notices.dismissPassing()
             let panel = GroupPanelHostView(model: model)
             panel.clipboard = environment().clipboard
             canvasView.show(sidePanel: panel)
@@ -449,6 +453,9 @@ final class GroupFlow {
         if let notice = endings.removeValue(forKey: id), notices.has(notice) { notices.dismiss(notice) }
     }
 
+    /// Whether what was said in this one stays when a terminal closes and ends it. Not when the person is ending it.
+    func keepsConversation(_ id: UUID) -> Bool { !leaving.contains(id) && ledger.active[id]?.questions.isEmpty == false }
+
     /// The conversations that are still kept, for the menu.
     var keptConversations: [(id: UUID, title: String)] {
         guard let canvas = window?.canvasOnScreen else { return [] }
@@ -515,12 +522,12 @@ final class GroupFlow {
     }
 
     /// Of what the service did not do: in the panel, when it says why.
-    private func explain(_ answer: GroupAnswer, _ rows: [GroupRow], _ otherwise: CanvasNotice) -> String? {
+    private func explain(_ answer: GroupAnswer, _ rows: [GroupRow], _ otherwise: CanvasNotice, asked: Int) -> String? {
         if case .refused(let denial) = answer, let text = text(of: denial, rows) {
             environment().announceError(text)
             return text
         }
-        notices.notifyForAMoment(otherwise)
+        notices.notifyInTurn(otherwise, asked: asked)
         return nil
     }
 
@@ -535,7 +542,7 @@ final class GroupFlow {
         draft.error = nil
         model.page = .new(draft)
         forming.insert(group.id)
-        Task { [weak self, draft, time = showing] in
+        Task { [weak self, draft, time = showing, offers = notices.offers] in
             let answer = await service.form(group)
             guard let self else { return }
             forming.remove(group.id)
@@ -547,15 +554,16 @@ final class GroupFlow {
                 closePanel()
                 guard place(live, canvas) else {
                     await giveUp(group.id, service)
-                    return notices.notifyForAMoment(.groupNotMade)
+                    return notices.notifyInTurn(.groupNotMade, asked: offers)
                 }
                 refresh()
                 let only = draft.outside.count == 1 ? draft.outside.first?.name : nil
-                return pauses.tell(.groupReady(live.id, live.name, outside: draft.outside.count, only: only), about: live.id)
+                let ready = CanvasNotice.groupReady(live.id, live.name, outside: draft.outside.count, only: only)
+                return pauses.tell(ready, about: live.id, asked: offers)
             }
             var again = draft
             again.isSending = false
-            again.error = explain(answer, rows, .groupNotMade)
+            again.error = explain(answer, rows, .groupNotMade, asked: offers)
             model.page = .new(again)
             // What changed in the terminals while it waited.
             refresh()
@@ -577,7 +585,7 @@ final class GroupFlow {
         join.error = nil
         model.page = .join(join)
         let member = GroupMember(terminal: TerminalID(terminal), agent: agent, isOutside: isOutside)
-        Task { [weak self, join, time = showing] in
+        Task { [weak self, join, time = showing, offers = notices.offers] in
             let answer = await service.join(member, group: id)
             guard let self else { return }
             guard isWanted(time, canvas) else {
@@ -593,7 +601,7 @@ final class GroupFlow {
             }
             var again = join
             again.isSending = false
-            again.error = explain(answer, [join.row], .groupNotChanged)
+            again.error = explain(answer, [join.row], .groupNotChanged, asked: offers)
             model.page = .join(again)
             refresh()
         }
@@ -636,7 +644,7 @@ final class GroupFlow {
         sending.isSending = true
         sending.error = nil
         model.page = .members(sending)
-        Task { [weak self, members, time = showing] in
+        Task { [weak self, members, time = showing, offers = notices.offers] in
             let answer = await work()
             // The person allowed it, wherever they are now.
             guard let self, isWanted(time, canvas) else { return }
@@ -646,7 +654,7 @@ final class GroupFlow {
                 model.page = .members(again)
                 done()
             } else {
-                again.error = explain(answer, members.inside + members.outside, .groupNotChanged)
+                again.error = explain(answer, members.inside + members.outside, .groupNotChanged, asked: offers)
                 model.page = .members(again)
             }
             refresh()
@@ -677,7 +685,7 @@ final class GroupFlow {
             refresh()
             return notices.notifyForAMoment(left)
         }
-        Task { [weak self] in
+        Task { [weak self, offers = notices.offers] in
             let exit = await service.leave(TerminalID(terminal), group: id)
             // The service may have gone away without a word of it.
             if exit == .left, let now = canvas.groups.first(where: { $0.id == id }), now.member(terminal) != nil {
@@ -688,36 +696,39 @@ final class GroupFlow {
             case .left:
                 closePanel()
                 refresh()
-                pauses.tell(left, about: id)
+                pauses.tell(left, about: id, asked: offers)
             case .wouldEnd: askToDissolve(id, without: terminal)
-            case .failed: pauses.tell(.groupNotChanged, about: id)
+            case .failed: pauses.tell(.groupNotChanged, about: id, asked: offers)
             }
         }
     }
 
     /// Nothing that was cancelled goes again. The agent is the one that was allowed there, or `nil`. Another one comes back only
     /// by the card, as any that the person joins, and a terminal without an agent gives nothing to anybody.
-    private func bringBack(_ member: GroupMember, to id: UUID) {
+    private func bringBack(_ member: GroupMember, to id: UUID, asked offers: Int) {
         guard let service, let canvas = window?.canvasOnScreen, let group = group(id) else {
-            return notices.notifyForAMoment(.groupNotChanged)
+            return notices.notifyInTurn(.groupNotChanged, asked: offers)
         }
         guard connection.client != nil else {
             // What they took out goes first, and then this one is as any other that comes in.
             Task { [weak self, connection, limit = environment().timeout] in
                 let isBack = await connection.clientAfterCuts(of: id, within: limit) != nil
                 guard let self, window?.canvasOnScreen === canvas else { return }
-                if isBack { bringBack(member, to: id) } else { notices.notifyForAMoment(.groupNotChanged) }
+                guard isBack else { return notices.notifyInTurn(.groupNotChanged, asked: offers) }
+                bringBack(member, to: id, asked: offers)
             }
             return
         }
         guard live(id) != nil else {
             let back = CanvasGroup.Member(terminal: member.terminal.value, isOutside: member.isOutside)
-            if !canvas.setGroup(id, name: group.name, members: group.members + [back]) { notices.notifyForAMoment(.groupNotChanged) }
+            if !canvas.setGroup(id, name: group.name, members: group.members + [back]) {
+                notices.notifyInTurn(.groupNotChanged, asked: offers)
+            }
             return refresh()
         }
         let terminal = member.terminal.value, agent = state(of: terminal)?.agent
         guard agent == nil || agent == member.agent else {
-            return role(of: terminal) == .notLinked ? notices.notifyForAMoment(.wireNotLinked) : pull(terminal, to: id)
+            return role(of: terminal) == .notLinked ? notices.notifyInTurn(.wireNotLinked, asked: offers) : pull(terminal, to: id)
         }
         Task { [weak self] in
             let answer = await service.join(GroupMember(terminal: member.terminal, agent: agent, isOutside: member.isOutside), group: id)
@@ -728,7 +739,7 @@ final class GroupFlow {
                 refresh()
             // The window had not heard of it.
             case .refused(.terminal(_, .agentChanged)): pull(terminal, to: id)
-            case .refused, .failed: pauses.tell(.groupNotChanged, about: id)
+            case .refused, .failed: pauses.tell(.groupNotChanged, about: id, asked: offers)
             }
         }
     }
@@ -759,11 +770,11 @@ final class GroupFlow {
 
     private func dissolve(_ id: UUID) {
         guard let service, let canvas = window?.canvasOnScreen, group(id) != nil, leaving.insert(id).inserted else { return }
-        Task { [weak self] in
+        Task { [weak self, offers = notices.offers] in
             let isDone = await service.dissolve(id)
             guard let self else { return }
             leaving.remove(id)
-            guard isDone else { return pauses.tell(.groupNotEnded, about: id) }
+            guard isDone else { return pauses.tell(.groupNotEnded, about: id, asked: offers) }
             canvas.removeGroup(id)
             guard window?.canvasOnScreen === canvas else { return }
             environment().announce("Grupo desfeito.")
@@ -778,7 +789,7 @@ final class GroupFlow {
         let asked = ledger.active.values.flatMap(\.questions).first { $0.id == question }
         // Who already has it may still answer.
         let isWhole = asked?.receipts.allSatisfy { if case .waiting = $0.state { true } else { false } } ?? true
-        Task { [weak self] in
+        Task { [weak self, offers = notices.offers] in
             let result = await service.cancel(question)
             guard let self else { return }
             switch result {
@@ -787,15 +798,15 @@ final class GroupFlow {
                 goneAnyway.insert(question)
                 refresh()
                 environment().announce("A pergunta foi entregue antes do cancelamento.")
-            case .failed: notices.notifyForAMoment(.wireNotCancelled)
+            case .failed: notices.notifyInTurn(.wireNotCancelled, asked: offers)
             }
         }
     }
 
     private func goOn(_ id: UUID) {
         guard let service else { return }
-        Task { [weak self] in
-            if await !service.goOn(id) { self?.pauses.tell(.groupNotResumed, about: id) }
+        Task { [weak self, offers = notices.offers] in
+            if await !service.goOn(id) { self?.pauses.tell(.groupNotResumed, about: id, asked: offers) }
         }
     }
 
@@ -807,10 +818,10 @@ final class GroupFlow {
 
     private func erase(_ id: UUID) {
         guard let service else { return }
-        Task { [weak self] in
+        Task { [weak self, offers = notices.offers] in
             let isDone = await service.erase(id)
             guard let self else { return }
-            guard isDone else { return notices.notifyForAMoment(.groupNotErased) }
+            guard isDone else { return notices.notifyInTurn(.groupNotErased, asked: offers) }
             environment().announce("Conversa apagada.")
             refresh()
         }

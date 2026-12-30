@@ -156,6 +156,9 @@ public final class MarkdownDocument {
     /// From a window that did not end well. Something of it may still be in the folder of the file.
     private var leftover: Draft?
     private var temporary: String { ".nexo-\(id.uuidString.lowercased()).tmp" }
+    /// What another program wrote waits here for the person. It goes away when they refuse it, or when the file has the same,
+    /// whatever they write until then.
+    private var kept: String { ".nexo-\(id.uuidString.lowercased()).other" }
     /// There is something with that name which the person did not see, and something else to be done first.
     private var isBesideWaiting = false
     /// What was there, and the person does not want.
@@ -175,8 +178,8 @@ public final class MarkdownDocument {
     private func readAgain() async {
         isLookAsked = false
         guard !isClosed else { return }
-        let reference = reference, project = project(), leftover = leftover, temporary = temporary, refused = refused
-        let known = self.file
+        let reference = reference, project = project(), leftover = leftover, refused = refused
+        let temporary = temporary, kept = kept, known = self.file
         let tell: @Sendable () -> Void = { [weak self] in Task { @MainActor in self?.mayHaveChanged() } }
         typealias Answer = (
             file: UserFile?, watch: FileWatch?, result: Result<UserFile.Version, UserFile.Problem>, isAsLeft: Bool,
@@ -190,8 +193,15 @@ public final class MarkdownDocument {
                 // First, so that no change is left between the two.
                 watch = FileWatch(file, onChange: tell)
                 let read = try file.read(limit: MarkdownText.byteLimit)
-                let beside = file.leftover(temporary, limit: MarkdownText.byteLimit) {
-                    $0 == refused || Self.isKnown($0, read.data, leftover)
+                var beside = file.leftover(kept, limit: MarkdownText.byteLimit) { $0 == refused || $0 == read.data }
+                // With one that waits already, only the bytes tell.
+                let draft = beside == nil ? leftover : nil
+                let left = file.leftover(temporary, limit: MarkdownText.byteLimit) {
+                    $0 == refused || $0 == beside?.data || Self.isKnown($0, read.data, draft)
+                }
+                if left != nil {
+                    file.keepLeftover(temporary, as: kept)
+                    beside = beside ?? left
                 }
                 let isAsLeft = leftover.map { $0.base == Draft.Digest(read.data) } ?? false
                 return (file, watch, .success(read), isAsLeft, beside.flatMap(MarkdownNote.Version.init))

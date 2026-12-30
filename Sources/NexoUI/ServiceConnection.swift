@@ -38,6 +38,9 @@ final class ServiceConnection {
     private var generation = 0
     /// What changed between the list of terminals leaving the service and this connection being ready.
     private var earlyEvents: [Event] = []
+    /// The service that knows of every cut and is getting its list ready. With the list it lets go what waited for a window, and so what
+    /// the person cuts meanwhile does not wait for it.
+    private var listing: NexoClient?
 
     /// Every terminal the service has, of every project, in the order they were opened.
     private(set) var terminals: [TerminalState] = []
@@ -166,6 +169,7 @@ final class ServiceConnection {
     /// The terminals stay in the service.
     func close() {
         generation += 1
+        listing = nil
         cancelAutomaticReopen()
         client?.close()
         if case .ended = state {} else { state = .disconnected }
@@ -372,11 +376,16 @@ final class ServiceConnection {
 
     /// The service did not have to be there: see `PendingCuts`.
     func cut(_ cut: Cut, within limit: Duration) async -> CutAnswer {
-        await cuts.make(cut, within: limit, client.map(Self.cutting))
+        if client == nil, listing != nil {
+            // Nobody waits for the list to see it cut.
+            owe(cut)
+            return .done
+        }
+        return await cuts.make(cut, within: limit, client.map(Self.cutting))
     }
 
     /// The person was already told that they do not have this one. It counts from this very moment.
-    func owe(_ cut: Cut) { cuts.owe(cut, client.map(Self.cutting)) }
+    func owe(_ cut: Cut) { cuts.owe(cut, (client ?? listing).map(Self.cutting)) }
 
     /// For what the person allows of this wire or group. It goes behind all that they cut, also when they did it with no service
     /// there and the next one is on its way. `nil` when that takes too long.
@@ -440,11 +449,16 @@ final class ServiceConnection {
     private func tryConnecting(mayReplace: Bool = true) async -> NexoClient? {
         generation += 1
         earlyEvents = []
+        listing = nil
         let generation = generation
         let openChannel = environment().connect
         let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
         let theme = theme(), list = openings.list
-        let cut: @MainActor @Sendable (NexoClient) async -> Bool = { [cuts] in await cuts.confirm(Self.cutting(on: $0)) }
+        let cut: @MainActor @Sendable (NexoClient) async -> Bool = { [weak self, cuts] client in
+            guard await cuts.confirm(Self.cutting(on: client)) else { return false }
+            if let self, self.generation == generation { self.listing = client }
+            return true
+        }
 
         let found = await Self.withTimeout(environment().timeout) { [weak self] in
             while true {
@@ -469,6 +483,7 @@ final class ServiceConnection {
             found?.0.close()
             return nil
         }
+        listing = nil
         notices.dismiss(.reconnecting)
         guard let (client, greeting) = found else {
             onWaiting?(false)
@@ -490,12 +505,14 @@ final class ServiceConnection {
     }
 
     private func forgetEarlyEvents(of sourceGeneration: Int) {
-        if sourceGeneration == generation { earlyEvents = [] }
+        guard sourceGeneration == generation else { return }
+        earlyEvents = []
+        listing = nil
     }
 
     private func begin(_ session: Session, _ client: NexoClient) {
         state = .connected(client)
-        // Of what the person cut while the list was on its way.
+        // Of what the person cut while the list was on its way, and has no answer yet.
         cuts.askAgain(Self.cutting(on: client))
         terminals = session.terminals
         for event in earlyEvents {

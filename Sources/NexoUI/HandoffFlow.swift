@@ -250,7 +250,7 @@ final class HandoffFlow {
         guard !codexNotices.contains(where: { $0.notice == notice }), project(of: terminal) != nil
         else { return }
         guard notice.action != nil else {
-            if isOnScreen(terminal) { notices.notifyForAMoment(notice) }
+            if isOnScreen(terminal) { notices.notifyInTurn(notice, asked: nil) }
             return
         }
         codexNotices.append((notice, terminal, asker, false))

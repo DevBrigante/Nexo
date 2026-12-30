@@ -342,27 +342,28 @@ private final class Desk {
         #expect(read.text.utf8.count { $0 == 0x0A } == written.utf8.count { $0 == 0x0A || $0 == 0x0D })
     }
 
-    /// The file has what this window saved, and beside it is what another program had written just before.
-    private func interrupted(_ desk: Desk, file: String = "mine", beside: String) throws -> (draft: Draft, temporary: String) {
+    /// The file has what this window saved, and beside it is what another program had written just before. `kept` is where that
+    /// waits for the person.
+    private func interrupted(_ desk: Desk, file: String = "mine", beside: String) throws -> (draft: Draft, kept: String) {
         let temporary = "docs/.nexo-\(desk.id.uuidString.lowercased()).tmp"
         try desk.put(file)
         try desk.put(beside, in: temporary)
         let reference = try #require(FileReference("docs/filters.md"))
         let draft = Draft(id: desk.id, file: reference, data: Data("mine".utf8), base: .init(Data("old".utf8)))
         try desk.drafts.write(draft)
-        return (draft, temporary)
+        return (draft, "docs/.nexo-\(desk.id.uuidString.lowercased()).other")
     }
 
     @Test(arguments: ["theirs", "mi", ""])
     func `what another program wrote as a window ended waits for the person, also in the next ones`(theirs: String) async throws {
         let desk = try Desk()
         defer { desk.cleanUp() }
-        let (draft, temporary) = try interrupted(desk, beside: theirs)
+        let (draft, kept) = try interrupted(desk, beside: theirs)
         for draft in [draft, nil] {
             let document = try await desk.opened(draft)
             #expect(document.note.conflict == .beside && document.note.other?.text.text == theirs)
             #expect(document.note.isChangedOutside && !document.note.isEdited && desk.draft == nil)
-            #expect(desk.text(temporary) == theirs && desk.text() == "mine")
+            #expect(desk.text(kept) == theirs && desk.text() == "mine" && desk.names.count == 2)
             document.close()
         }
         let taking = try await desk.opened()
@@ -383,7 +384,7 @@ private final class Desk {
     @Test func `the person may leave what another program wrote, and then it is nowhere`() async throws {
         let desk = try Desk()
         defer { desk.cleanUp() }
-        let (draft, temporary) = try interrupted(desk, beside: "theirs"), document = try await desk.opened(draft)
+        let (draft, _) = try interrupted(desk, beside: "theirs"), document = try await desk.opened(draft)
         // They go on writing, and something else happens in the folder.
         #expect(document.write("mine too"))
         try desk.put("other", in: "docs/other.md")
@@ -392,17 +393,79 @@ private final class Desk {
         #expect(document.note.conflict == .beside && desk.text() == "mine" && desk.draft != nil)
         #expect(document.keepText(seen: MarkdownText("theirs")))
         await document.save().value
-        #expect(await desk.until { desk.text(temporary) == nil } && desk.text() == "mine too" && document.note.conflict == nil)
+        #expect(await desk.until { desk.names == ["filters.md", "other.md"] } && desk.text() == "mine too")
+        #expect(document.note.conflict == nil)
+    }
+
+    @Test func `with the person writing and leaving before they choose, what another program wrote is still there`() async throws {
+        let desk = try Desk()
+        defer { desk.cleanUp() }
+        let (first, kept) = try interrupted(desk, beside: "theirs")
+        var draft: Draft? = first
+        for text in ["mine too", "mine again"] {
+            let document = try await desk.opened(draft)
+            if document.note.conflict != .beside {
+                // The draft comes first, and then the other one.
+                #expect(document.keepText(seen: try #require(document.note.other?.text)))
+                #expect(await desk.until { document.note.conflict == .beside })
+            }
+            #expect(document.note.other?.text.text == "theirs" && document.write(text))
+            document.isHeld = true
+            await document.save().value
+            document.close()
+            draft = try #require(desk.draft)
+            #expect(draft?.data == Data(text.utf8) && desk.text(kept) == "theirs")
+        }
+        let last = try await desk.opened(draft)
+        #expect(desk.text(kept) == "theirs")
+        #expect(last.keepText(seen: try #require(last.note.other?.text)))
+        #expect(await desk.until { last.note.conflict == .beside } && last.takeOther(seen: MarkdownText("theirs")))
+        #expect(await desk.until { desk.names == ["filters.md"] } && desk.text() == "theirs")
+    }
+
+    @Test func `with a draft that could not be saved, what another program wrote is still there`() async throws {
+        let desk = try Desk()
+        defer { desk.cleanUp() }
+        let (draft, kept) = try interrupted(desk, file: "later", beside: "theirs")
+        desk.writer = { file in
+            var file = file
+            file.disk.write = { _, _ in throw POSIXError(.ENOSPC) }
+            return file
+        }
+        let document = try await desk.opened(draft)
+        #expect(document.keepText(seen: MarkdownText("later")))
+        #expect(await desk.until { document.note.failure == .noSpace } && desk.text() == "later")
+        document.isHeld = true
+        await document.save().value
+        document.close()
+        desk.writer = { $0 }
+        let again = try #require(desk.draft), next = try await desk.opened(again)
+        #expect(again.base == .init(Data("later".utf8)) && desk.text(kept) == "theirs")
+        #expect(next.keepText(seen: MarkdownText("later")))
+        #expect(await desk.until { next.note.conflict == .beside } && desk.text() == "mine")
+        #expect(next.note.other?.text.text == "theirs")
+    }
+
+    @Test func `a second one waits for the first`() async throws {
+        let desk = try Desk()
+        defer { desk.cleanUp() }
+        let (draft, kept) = try interrupted(desk, beside: "second")
+        try desk.put("first", in: kept)
+        let document = try await desk.opened(draft)
+        #expect(document.note.other?.text.text == "first" && document.keepText(seen: MarkdownText("first")))
+        #expect(await desk.until { document.note.other?.text.text == "second" } && desk.text(kept) == "second")
+        #expect(document.keepText(seen: MarkdownText("second")))
+        #expect(await desk.until { desk.names == ["filters.md"] } && desk.text() == "mine")
     }
 
     @Test func `with the file changed too, the person decides one thing at a time`() async throws {
         let desk = try Desk()
         defer { desk.cleanUp() }
-        let (draft, temporary) = try interrupted(desk, file: "later", beside: "theirs"), document = try await desk.opened(draft)
+        let (draft, kept) = try interrupted(desk, file: "later", beside: "theirs"), document = try await desk.opened(draft)
         #expect(document.note.conflict == .restored(byAccident: true) && document.note.isChangedOutside)
         #expect(document.keepText(seen: MarkdownText("later")))
         #expect(await desk.until { document.note.conflict == .beside } && desk.text() == "mine")
-        #expect(document.note.other?.text.text == "theirs" && desk.text(temporary) == "theirs")
+        #expect(document.note.other?.text.text == "theirs" && desk.text(kept) == "theirs")
         #expect(document.keepText(seen: MarkdownText("theirs")))
         #expect(await desk.until { desk.names == ["filters.md"] } && desk.text() == "mine")
     }

@@ -300,7 +300,9 @@ struct GroupMessage: Equatable, Identifiable {
                         id: ID(question: question.id, answerer: receipt.to.terminal.value), sender: answerer,
                         time: WireText.time(date), text: WireText.clean(text)
                     )
-                    if isLate, !isOver {
+                    if receipt.isWithheld == true {
+                        answer.notes = [Note(text: "Não foi entregue ao \(asker).")]
+                    } else if isLate, !isOver {
                         answer.notes = [Note(text: "Chegou depois de 30 minutos. Peça ao \(asker) para ler a resposta.")]
                     }
                     answers.append((date, answer))
@@ -424,9 +426,11 @@ enum GroupText {
         others.contains { $0.id != row.id && $0.name == row.name } ? "\(row.name) de \(row.place)" : row.name
     }
 
-    /// In the question about a terminal that is about to close.
-    static func ends(_ group: String) -> String {
-        "O grupo \(truncateMiddle(CleanName.withoutControls(group), to: Metrics.GroupPanel.titleLetters)) será desfeito."
+    /// In the question about a terminal that is about to close. `sayingItKeeps` is for right below what is lost with a wire, which could
+    /// seem to be about the conversation of the group too.
+    static func ends(_ group: String, sayingItKeeps: Bool = false) -> String {
+        let ends = "O grupo \(truncateMiddle(CleanName.withoutControls(group), to: Metrics.GroupPanel.titleLetters)) será desfeito."
+        return sayingItKeeps ? "\(ends) A conversa dele fica guardada." : ends
     }
 
     fileprivate static func outsideLeaves(_ outside: [GroupRow]) -> String? {

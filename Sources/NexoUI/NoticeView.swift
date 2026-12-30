@@ -382,6 +382,10 @@ final class NoticeBoard {
     private var temporaryEnd: Task<Void, Never>?
     /// The result that was on the canvas when the person did something with a notice of its own. See `showInterrupted`.
     private(set) var interrupted: CanvasNotice?
+    /// How many times the person could take a note back. What they ask for keeps the number, and its answer comes with it.
+    private(set) var offers = 0
+    /// What came while they could. One at a time, after that.
+    private(set) var waiting: [CanvasNotice] = []
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
     private var messageElements: Set<UUID> = []
@@ -393,6 +397,8 @@ final class NoticeBoard {
     }
 
     func has(_ notice: CanvasNotice) -> Bool { notices.contains(notice) }
+    /// Those that leave by themselves, also the ones that did not show yet.
+    var passing: [CanvasNotice] { (temporary.map { [$0] } ?? []) + waiting }
 
     /// Holds screen updates and deferred announcements until a project switch finishes updating its notices.
     func batch(_ work: () -> Void) {
@@ -427,7 +433,9 @@ final class NoticeBoard {
 
     /// The same notice, about what changed around it, in its place in the stack. Nobody hears of it again.
     func update(_ notice: CanvasNotice, to next: CanvasNotice) {
-        guard notice != next, let index = notices.firstIndex(of: notice) else { return }
+        guard notice != next else { return }
+        if let index = waiting.firstIndex(of: notice) { waiting[index] = next }
+        guard let index = notices.firstIndex(of: notice) else { return }
         notices[index] = next
         if temporary == notice { temporary = next }
         if let waiting = waitingToAnnounce.firstIndex(of: notice) { waitingToAnnounce[waiting] = next }
@@ -456,8 +464,12 @@ final class NoticeBoard {
         notices.contains { if case .update(let item) = $0 { item.isProgress } else { false } }
     }
 
-    /// The most recent notice shows. The others come back when it leaves.
-    func notify(_ notice: CanvasNotice) {
+    /// The one with which the person can take a note back now. For a note without a file there is no other way.
+    private var offer: CanvasNotice? { temporary.flatMap { $0.isOffer && has($0) ? $0 : nil } }
+
+    /// The most recent notice shows. The others come back when it leaves. While the person can take a note back, only what says
+    /// why something they do now cannot be done, with `isAnswer`, shows before that ends.
+    func notify(_ notice: CanvasNotice, isAnswer: Bool = false) {
         let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice || $0.givesWay }
@@ -468,6 +480,11 @@ final class NoticeBoard {
             default: false
             }
         }) {
+            notices.insert(notice, at: index)
+            if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
+            return show()
+        }
+        if !isAnswer, let offer, offer != notice, let index = notices.firstIndex(of: offer) {
             notices.insert(notice, at: index)
             if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
             return show()
@@ -484,7 +501,9 @@ final class NoticeBoard {
 
     /// Comes back when `other` leaves, unless something else took its place by then. The person had already heard of it.
     func put(_ notice: CanvasNotice, under other: CanvasNotice) {
-        guard !has(notice), let index = notices.firstIndex(of: other) else { return }
+        // One that waits has its place over the offer.
+        guard !has(notice), let over = waiting.contains(other) ? offer : other,
+              let index = notices.firstIndex(of: over) else { return }
         notices.insert(notice, at: index)
         show()
     }
@@ -503,8 +522,28 @@ final class NoticeBoard {
         let result = temporary.flatMap { $0.isResult && !notice.isResult ? $0 : nil } ?? interrupted
         dismissTemporary()
         interrupted = result == notice ? nil : result
+        waiting.removeAll { $0 == notice }
+        if notice.isOffer { offers += 1 }
         temporary = notice
         notify(notice)
+    }
+
+    /// The same, for what came by itself, or is the answer to what the person did when `offers` was `asked`. If they removed a
+    /// note after that, it waits until they can no longer take it back.
+    func notifyInTurn(_ notice: CanvasNotice, asked: Int?) {
+        guard offer != nil, asked != offers else { return notifyForAMoment(notice) }
+        if !waiting.contains(notice) { waiting.append(notice) }
+    }
+
+    /// In its own turn: what took the other away may have something to say first.
+    private func showWaiting() {
+        guard !waiting.isEmpty else { return }
+        Task { [weak self] in
+            guard let self, temporary == nil, !waiting.isEmpty else { return }
+            let next = waiting.removeFirst(), paused = notices.filter(\.givesWay)
+            notifyForAMoment(next)
+            for notice in paused { put(notice, under: next) }
+        }
     }
 
     private func startTimer() {
@@ -521,6 +560,7 @@ final class NoticeBoard {
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
         waitingToAnnounce.removeAll(where: isIncluded)
+        waiting.removeAll(where: isIncluded)
         if let interrupted, isIncluded(interrupted) { self.interrupted = nil }
         show()
         guard let temporary, !has(temporary) else { return }
@@ -528,10 +568,24 @@ final class NoticeBoard {
         temporaryEnd?.cancel()
         temporaryEnd = nil
         onTemporaryGone?(temporary)
+        showWaiting()
     }
 
     func dismissTemporary() {
         if let temporary { dismiss(temporary) }
+    }
+
+    /// Another project comes to the screen, and these are about what was there.
+    func leaveProject() {
+        waiting = []
+        dismissTemporary()
+    }
+
+    /// What was said of a wire or a group has nothing to add to what the person does now. What went wrong, and they have not
+    /// seen, still waits.
+    func dismissPassing() {
+        let unseen = waiting.filter { $0.tone == .error || $0.tone == .warning }
+        dismiss { $0.isPassing && !unseen.contains($0) }
     }
 
     /// With its action, and all of its time. The canvas knows when. False when there is none.

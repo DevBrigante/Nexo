@@ -150,6 +150,23 @@ private let home = "/tmp/sample-user"
         #expect(messages(late, isOver: true).last?.notes.isEmpty == true)
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func `an answer that did not go stays, and says who did not get it`(isLate: Bool, isOver: Bool) {
+        let other = GroupSpeaker(TerminalID(UUID()), .claudeCode, "fix/timeout")
+        var question = GroupQuestion.sample(
+            claude, [(codex, .answered("Sim.", at: AgentQuestion.at(15, 30), isLate: isLate)), (agy, .delivered)], isToAll: true
+        )
+        question.receipts[0].isWithheld = true
+        let shown = messages(question, isOver: isOver)
+        #expect(shown.map(\.text) == [question.text, "Sim."] && shown.last?.sender == "Codex")
+        #expect(shown.last?.notes == [.init(text: "Não foi entregue ao Claude Code.")])
+        // Nothing is said of it below the question.
+        #expect(shown.first?.notes.count == 1 && shown.first?.notes.first?.text.contains("Codex") == false)
+        // With two that have the same name, it says which one.
+        question.receipts[1].to = other
+        #expect(messages(question, isOver: isOver).last?.notes == [.init(text: "Não foi entregue ao Claude Code de feat/filtros.")])
+    }
+
     @Test func `from outside, only what that one asked shows`() {
         let mine = GroupQuestion.sample(agy, [(claude, .answered("Não.", at: AgentQuestion.at(14, 41), isLate: false))])
         let all = GroupMessage.all(
@@ -248,6 +265,10 @@ private let home = "/tmp/sample-user"
         #expect(buttons(conversation(.active(isPaused: false))) == ["Ver terminais 148"])
         #expect(buttons(conversation(.active(isPaused: true))) == ["Ver terminais 148", "Continuar 161*"])
         #expect(buttons(conversation(.outside(name: "Antigravity"))) == ["Desconectar 148"])
+        for canConfirm in [true, false] {
+            let page = conversation(.cutOff(name: "Antigravity", canConfirm: canConfirm))
+            #expect(buttons(page) == ["Remover cabo 148", "Ver terminais 161*"])
+        }
         #expect(buttons(conversation(.ended(at: "14:52"))) == ["Apagar conversa 148"])
     }
 
