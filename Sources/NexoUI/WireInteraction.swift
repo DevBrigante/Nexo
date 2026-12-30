@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// Has the gesture that pulls a wire from one terminal to another, and what the canvas shows of it. `CanvasView` hands it the
 /// events. The keyboard and VoiceOver get to the same end by another way.
