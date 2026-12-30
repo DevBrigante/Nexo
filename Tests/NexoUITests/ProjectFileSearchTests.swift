@@ -171,6 +171,11 @@ struct ProjectFileSearchTests {
         #expect(await search.search("example", in: scope(root)).files.count == 1)
         let nested = await search.search("example", in: scope(child))
         #expect(nested.files.isEmpty && nested.unreadable)
+        // The folder of the repository can be somewhere else.
+        try manager.moveItem(atPath: root + "/.git", toPath: home + "/store")
+        try manager.createSymbolicLink(atPath: root + "/.git", withDestinationPath: "../store")
+        let linked = await search.search("example", in: scope(root))
+        #expect(linked.files.count == 1 && !linked.unreadable)
 
         try manager.createSymbolicLink(atPath: home + "/system-git", withDestinationPath: git)
         try write(home + "/git", """

@@ -247,9 +247,9 @@ struct ProjectFileSearch: Sendable {
 
         private func readGit(_ git: String, root: String, title: String) {
             // Let Git discover the repository so its ownership and bare-repository checks apply.
-            // A linked worktree has a file here. Never let discovery continue into a parent repository.
+            // A linked worktree has a file here, and either may be a link. Never let discovery continue into a parent repository.
             var info = stat()
-            guard lstat(root + "/.git", &info) == 0,
+            guard stat(root + "/.git", &info) == 0,
                   info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFREG
             else { result.unreadable = true; return }
             let parent = URL(filePath: root, directoryHint: .isDirectory).resolvingSymlinksInPath().deletingLastPathComponent()
