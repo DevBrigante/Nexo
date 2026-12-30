@@ -117,6 +117,8 @@ final class DialogView: ModalView {
         addSubview(card)
         for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
         closeButton.onClick = { onAnswer(0) }
+        for button in buttons { button.needsOwnClick = content.sends }
+        closeButton.needsOwnClick = content.sends
         text.setAccessibilityElement(content.blocks.isEmpty)
         secondary.setAccessibilityElement(content.blocks.isEmpty && !content.secondary.isEmpty)
         title.accessibleText = content.spokenTitle

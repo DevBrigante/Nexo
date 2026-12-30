@@ -85,7 +85,7 @@ struct ConversationWriterTests {
 
     @Test func `no part is asked for past the deadline, or once nobody waits`() throws {
         let asked = Mutex(0), stop = GitCommand.Stop(), deadline = GitCommand.Deadline(awakeFor: .seconds(60))
-        #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
+        #expect(throws: AgentFailure(.notGathered)) {
             _ = try prepare([source(.codex, .parts { cursor, given, givenStop in
                 #expect(givenStop === stop && given.remaining() > 0 && cursor == nil)
                 asked.withLock { $0 += 1 }
@@ -94,12 +94,26 @@ struct ConversationWriterTests {
             })], until: deadline, stop: stop)
         }
         #expect(asked.withLock { $0 } == 1)
-        #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
+        #expect(throws: AgentFailure(.notGathered)) {
             _ = try prepare([source(.codex, .parts { _, _, _ in
                 asked.withLock { $0 += 1 }
                 return Self.part
             })], until: .init(awakeFor: .zero))
         }
         #expect(asked.withLock { $0 } == 1)
+    }
+
+    /// The agent may be the first to notice that the time is over, by a clock of its own, or fail because of it.
+    @Test func `a part that ran out of time is not a conversation that cannot be read`() {
+        let clock = ManualClock()
+        #expect(throws: AgentFailure(.notGathered)) {
+            _ = try prepare([source(.codex, .parts { _, _, _ in throw CancellationError() })])
+        }
+        #expect(throws: AgentFailure(.notGathered)) {
+            _ = try prepare([source(.codex, .parts { _, _, _ in
+                clock.advance(by: .seconds(15))
+                throw CocoaError(.fileReadUnknown)
+            })], until: .init(.seconds(15), on: clock))
+        }
     }
 }

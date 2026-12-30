@@ -194,6 +194,7 @@ class CanvasWindow: NSWindow {
 
     /// Whether the event ends here, before any view sees it.
     func keeps(_ event: NSEvent) -> Bool {
+        if [.leftMouseDown, .rightMouseDown, .keyDown].contains(event.type) { canvasView.onInput?() }
         if event.type == .leftMouseDown, zone(at: event.locationInWindow) != .canvas {
             // The release goes with it, even if the last move of the window never told of its own.
             titleBarPress = .none

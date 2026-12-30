@@ -64,6 +64,8 @@ final class AgentDoor: Sendable {
     private let writer: (any HandoffWriting)?
     private let limits: Limits
     private let sources: Sources
+    /// For what is read. It stops while the Mac sleeps.
+    private let clock: any Clock<Duration>
     /// One look at a time: a flood of requests takes one thread.
     private let looking = DispatchQueue(label: "nexo.agent-caller")
     private let disk = DispatchQueue(label: "nexo.handoff", attributes: .concurrent)
@@ -72,11 +74,15 @@ final class AgentDoor: Sendable {
     private let readings = Mutex(0)
 
     /// Without a `writer`, nobody is asked, nothing is read, and every request that is recognized gets `unavailable`.
-    init(core: ServiceCore, writer: (any HandoffWriting)? = nil, limits: Limits = Limits(), sources: Sources = .local()) {
+    init(
+        core: ServiceCore, writer: (any HandoffWriting)? = nil, limits: Limits = Limits(), sources: Sources = .local(),
+        clock: any Clock<Duration> = SuspendingClock()
+    ) {
         self.core = core
         self.writer = writer
         self.limits = limits
         self.sources = sources
+        self.clock = clock
     }
 
     /// Takes ownership of the descriptor. Returns when the connection is over.
@@ -201,11 +207,11 @@ final class AgentDoor: Sendable {
         earlier = conversations.map(\.agent)
         guard let began = conversations.map(\.began).min() else { return nil }
 
-        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(awakeFor: limits.writing)
+        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(limits.writing, on: clock)
         defer { stop.ask() }
-        let written = await onDisk(within: limits.writing) { [sources, limits] () -> Result<HandoffPackage, AgentFailure> in
+        let written = await onDisk(within: limits.writing) { [sources, limits, clock] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
-                let changes = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
+                let changes = try sources.files(work.folder, began, deadline.within(limits.git, on: clock), stop).get()
                 var package = try writer.prepare(
                     sources: conversations, head: changes.head, files: changes.files, until: deadline, stop: stop
                 )
@@ -254,8 +260,8 @@ final class AgentDoor: Sendable {
             value.finish()
             self.readings.withLock { $0 -= 1 }
         }
-        let timer = Task {
-            try? await Task.sleep(for: limit, clock: .suspending)
+        let timer = Task { [clock] in
+            try? await clock.sleep(for: limit)
             value.finish()
         }
         defer { timer.cancel() }

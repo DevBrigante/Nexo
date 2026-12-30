@@ -57,6 +57,8 @@ final class CanvasView: NSView {
     var onIdle: (() -> Void)?
     /// A press started to draw, move, resize or select.
     var onGesture: (() -> Void)?
+    /// The person pressed something in the window, or used a command of the menu.
+    var onInput: (() -> Void)?
     /// A key while the canvas has the keyboard.
     var onKey: ((CanvasKey) -> Void)?
     /// Esc gave an element back the size it had.
@@ -1495,7 +1497,10 @@ final class CanvasView: NSView {
     }
 
     /// A shortcut did its job. The key may still be down when ⌘ is not, and what it repeats is not for a program.
-    func shortcutUsed() { tookKey = true }
+    func shortcutUsed() {
+        tookKey = true
+        onInput?()
+    }
 
     private func takes(_ event: NSEvent) -> Bool {
         let isEsc = event.charactersIgnoringModifiers == "\u{1B}"
