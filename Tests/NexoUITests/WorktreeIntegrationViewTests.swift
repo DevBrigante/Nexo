@@ -891,7 +891,7 @@ struct WorktreeIntegrationViewTests {
             let dialog = DialogView(content, theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: size)
             dialog.layout()
-            #expect(dialog.bounds.contains(dialog.card.frame) && dialog.card.frame.width == 490)
+            #expect(dialog.bounds.contains(dialog.card.frame) && dialog.card.frame.width == (size == Metrics.window ? 539 : 490))
             #expect(dialog.title.naturalWidth <= dialog.title.frame.width, "\(content.title)")
             for label in [dialog.text, dialog.secondary] {
                 let whole = (label.text as NSString).boundingRect(

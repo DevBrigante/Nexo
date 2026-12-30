@@ -1606,20 +1606,19 @@ struct NarrowWindowLayoutTests {
 
         let list = try #require(dialog.programList)
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
-        #expect(dialog.title.frame.maxY <= Metrics.Dialog.header)
+        #expect(dialog.title.frame.maxY <= dialog.text.frame.minY)
         #expect(dialog.text.text == "Em execução  ·  20 programas")
         #expect(dialog.text.frame.maxY <= list.frame.minY)
         #expect(list.frame.maxY < dialog.secondary.frame.minY)
         #expect((dialog.note?.frame.maxY ?? dialog.secondary.frame.maxY) < dialog.buttons[0].frame.minY)
         #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
-        // The list shrinks below its 170 pt cap so title, explanations and buttons stay visible at 640×480.
-        #expect(list.frame.height < list.naturalHeight && list.canScroll)
+        // The rows are lower at 640×480, and the list has room for as many as in a larger window.
+        #expect(list.frame.height == 170 && list.canScroll)
 
-        // At 1120×780, the list expands to its full 170 pt scrollable height.
         scene.window.setContentSize(Metrics.window)
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
-        #expect(list.frame.height == Metrics.Dialog.programListHeight && list.canScroll)
+        #expect(list.frame.height == 190 && list.canScroll)
     }
 
     @Test func `occupied dialog respects secondary width and pitch while clamping tall text at 640x480`() throws {
@@ -1628,16 +1627,15 @@ struct NarrowWindowLayoutTests {
         content.text = (1...24).map { "caminho-muito-longo-\($0)/pasta" }.joined(separator: " ")
         content.textLines = 12
         let dialog = DialogView(content, theme: .light) { _ in }
-        let expectedWidth = try #require(Metrics.Dialog.Shape.occupied.secondaryWidth)
-        let expectedPitch = try #require(Metrics.Dialog.Shape.occupied.secondaryPitch)
+        let measures = Metrics.Modal.compact, expectedWidth = measures.line(Metrics.Modal.occupiedLine)
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.secondary.linePitch == expectedPitch)
+        #expect(dialog.secondary.linePitch == measures.textLine)
         #expect(dialog.secondary.frame.width == expectedWidth)
-        #expect(dialog.secondary.frame.height == dialog.secondary.height(forWidth: expectedWidth))
+        #expect(dialog.secondary.frame.height == 2 * measures.textLine)
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
         #expect(dialog.text.frame.maxY < dialog.secondary.frame.minY)
         #expect(dialog.secondary.frame.maxY < dialog.buttons[0].frame.minY)

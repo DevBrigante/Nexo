@@ -129,9 +129,9 @@ struct AgentConnectionScreensTests {
         #expect(abs(threeLineNoteAdvance - 58) < 0.01)
     }
 
-    // MARK: Confirmation Dialogs Geometry, Copy, Height 460, No Trailing Slash (03, 09, 17, Reinstall)
+    // MARK: Confirmation Dialogs Geometry, Copy, Height, No Trailing Slash (03, 09, 17, Reinstall)
 
-    @Test func `confirmation dialogs match board widths, height 460 for 03, no trailing slash, and exact copy`() async throws {
+    @Test func `confirmation dialogs match board widths, height of 03, no trailing slash, and exact copy`() async throws {
         let scene = Scene()
         let paths = samplePaths()
         let claudePlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
@@ -141,14 +141,14 @@ struct AgentConnectionScreensTests {
         let agyPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
             .buildInstallPlan(for: .antigravity, executable: "/fake/agy", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
 
-        // 03 (`cliAsk`) height = 460 and command path has no trailing slash.
+        // 03 (`cliAsk`): as tall as its text, and command path has no trailing slash.
         let ask03Content = DialogContent.cliAskClaude(plan: claudePlan)
         #expect(!claudePlan.displayCommands.joined(separator: "\n").contains("/plugins/claude/"))
         let dialog03 = DialogView(ask03Content, theme: .light) { _ in }
         scene.canvas.show(dialog: dialog03)
         scene.window.layoutIfNeeded()
-        #expect(dialog03.card.frame.width == 490)
-        #expect(dialog03.card.frame.height == 460)
+        #expect(dialog03.card.frame.width == 539)
+        #expect(dialog03.card.frame.height == 479)
         scene.canvas.show(dialog: nil)
 
         // Reinstall confirmation matches Design copy.
@@ -187,7 +187,7 @@ struct AgentConnectionScreensTests {
             scene.canvas.show(dialog: dialog)
             scene.window.layoutIfNeeded()
 
-            #expect(dialog.card.frame.width == 490)
+            #expect(dialog.card.frame.width == 539)
             #expect(dialog.buttons.count == 2)
             #expect(dialog.buttons[0].label.text == firstButton)
             #expect(dialog.buttons[1].label.text == secondButton)
@@ -195,8 +195,9 @@ struct AgentConnectionScreensTests {
 
             scene.window.setContentSize(Metrics.minWindow)
             scene.window.layoutIfNeeded()
-            #expect(dialog.card.frame.minY >= Metrics.AgentDialog.minMargin)
-            #expect(dialog.card.frame.maxY <= Metrics.minWindow.height - Metrics.AgentDialog.minMargin + 1)
+            // All of it, with nothing to scroll.
+            #expect(dialog.card.frame.width == 490 && dialog.scrollArea?.canScroll == false)
+            #expect(dialog.card.frame.minY >= 12 && dialog.card.frame.maxY <= Metrics.minWindow.height - 12)
 
             dialog.apply(.dark)
             scene.esc()
