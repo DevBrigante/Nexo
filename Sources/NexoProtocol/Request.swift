@@ -82,7 +82,7 @@ public enum Request: Equatable, Sendable {
     case disconnectWire(UUID)
     /// Only of a question that still waits. Answers `Done`, or `tooLate` when it already went.
     case cancelQuestion(UUID)
-    /// The person wants the two agents to go on. Answers `Done`, or `tooLate` when the wire is gone.
+    /// The person wants the two agents to go on, and what waited goes, in its order. Answers `Done`, or `tooLate` when the wire is gone.
     case continueWire(UUID)
 }
 

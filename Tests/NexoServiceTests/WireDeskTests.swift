@@ -21,10 +21,11 @@ import Testing
 
     @discardableResult
     private func connect(
-        _ first: WireParty, _ second: WireParty, id: UUID = UUID(), firstAsks: Bool = true, secondAsks: Bool = true, on desk: WireDesk? = nil
+        _ first: WireParty, _ second: WireParty, id: UUID = UUID(), firstAsks: Bool = true, secondAsks: Bool = true, on desk: WireDesk? = nil,
+        isPaused: Bool = false
     ) throws -> UUID {
         let wire = Wire(id: id, first: first.end, second: second.end, firstAsks: firstAsks, secondAsks: secondAsks)
-        #expect((desk ?? self.desk).connect(wire, first, second) == .connected(LiveWire(wire: wire)))
+        #expect((desk ?? self.desk).connect(wire, first, second) == .connected(LiveWire(wire: wire, isPaused: isPaused)))
         return id
     }
 
@@ -337,13 +338,25 @@ import Testing
         _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.wire)
     }
 
-    @Test func `after ten messages the wire waits for the person`() throws {
-        let wire = try connect(claude, codex), other = try connect(parties[2], parties[3])
-        func exchange() throws {
-            let id = try ask(claude)
-            deliver(id)
-            try answer(id, by: codex)
-        }
+    // MARK: The pause
+
+    /// A desk where the wires pause after this many messages.
+    private func desk(row: Int, time: Duration = .seconds(1800)) -> WireDesk {
+        var limits = WireDesk.Limits()
+        limits.row = row
+        limits.time = time
+        return WireDesk(limits: limits)
+    }
+
+    private func exchange(on desk: WireDesk? = nil) throws {
+        let id = try ask(claude, on: desk)
+        deliver(id, on: desk)
+        try answer(id, by: codex, on: desk)
+    }
+
+    @Test func `after ten messages what is asked waits for the person`() throws {
+        try connect(claude, codex)
+        try connect(parties[2], parties[3])
         for _ in 0..<4 { try exchange() }
         let last = try ask(claude)
         deliver(last)
@@ -352,58 +365,113 @@ import Testing
         try answer(last, by: codex)
         let paused = try #require(desk.wires.first)
         #expect(paused.isPaused && desk.takeNews().contains(.wire(paused)))
-        refusal(.wirePaused) { _ = try ask(claude) }
-        refusal(.wirePaused) { _ = try ask(codex) }
-        // In another terminal, it says nothing of this one.
+        let held = try ask(claude, "e agora?")
+        #expect(state(held) == .waiting(.paused) && desk.next(for: codex.who) == nil && !desk.begin(held))
+        // Whatever the agent does, it is the person that it waits for.
+        desk.hold(for: codex.who, .notListening)
+        #expect(state(held) == .waiting(.paused))
+        // In another terminal, they say nothing of this one.
         desk.personActed(in: parties[2].who.terminal)
-        refusal(.wirePaused) { _ = try ask(claude) }
+        #expect(state(held) == .waiting(.paused))
         desk.personActed(in: codex.who.terminal)
-        #expect(desk.wires.map(\.isPaused) == [false, false])
-        for _ in 0..<5 { try exchange() }
-        refusal(.wirePaused) { _ = try ask(claude) }
-        #expect(desk.goOn(wire) && !desk.goOn(UUID()))
-        try exchange()
-        #expect(desk.others(than: parties[2].who).first?.wire == other)
+        #expect(desk.wires.map(\.isPaused) == [false, false] && state(held) == .waiting(.busy))
+        #expect(desk.next(for: codex.who)?.question.id == held)
     }
 
-    @Test func `the person sees one of the questions that the pause stopped, and nothing takes the place of the others`() throws {
-        var limits = WireDesk.Limits()
-        limits.row = 2
-        let desk = WireDesk(limits: limits)
-        let wire = try connect(claude, codex, on: desk)
-        try connect(parties[2], parties[3], on: desk)
-        let first = try ask(claude, on: desk)
-        _ = try ask(parties[2], on: desk)
-        deliver(first, on: desk)
-        try answer(first, by: codex, on: desk)
+    /// An answer is not another subject, and a question that did not go yet is.
+    @Test func `in a pause an answer still goes by, and what was asked before it waits`() throws {
+        let desk = desk(row: 1)
+        try connect(claude, codex, on: desk)
+        let first = try ask(claude, on: desk), second = try ask(claude, on: desk)
+        #expect(!desk.wires[0].isPaused)
         _ = desk.takeNews()
-        for _ in 0..<3 { refusal(.wirePaused) { _ = try ask(claude, "e agora?", on: desk) } }
-        let news = desk.takeNews()
-        guard news.count == 1, case .question(let stopped) = news[0] else {
-            Issue.record("\(news.count)")
-            return
-        }
-        #expect(stopped.state == .notDelivered(.tooMany) && stopped.text == "e agora?" && stopped.deliveredAt == nil)
-        // It waits for nothing, and never goes.
-        #expect(desk.next(for: codex.who) == nil && !desk.expected.contains(codex) && !desk.cancel(stopped.id))
-        #expect(desk.goOn(wire))
-        _ = try ask(claude, on: desk)
-        // In each wire they count by themselves.
-        #expect(desk.questions.filter { $0.wire == wire }.map(\.number) == [1, 2, 3])
-        #expect(desk.questions.filter { $0.wire != wire }.map(\.number) == [1])
+        deliver(first, on: desk)
+        #expect(desk.wires[0].isPaused && state(second, on: desk) == .waiting(.paused))
+        let told = desk.takeNews().compactMap { if case .question(let question) = $0 { question } else { nil } }
+        #expect(told.map(\.id) == [first, second] && told.map(\.state) == [.delivered, .waiting(.paused)])
+        try answer(first, by: codex, on: desk)
+        #expect(state(first, on: desk) == .answered("!", at: date, isLate: false) && desk.next(for: codex.who) == nil)
     }
 
-    /// It was asked before the pause, and its answer is not another subject.
-    @Test func `what was asked before the pause is still delivered and answered`() throws {
-        var limits = WireDesk.Limits()
-        limits.row = 1
-        let desk = WireDesk(limits: limits)
+    @Test func `what waited goes in its order, and only up to the next pause`() throws {
+        let desk = desk(row: 2)
+        let wire = try connect(claude, codex, on: desk)
+        try exchange(on: desk)
+        let held = try (0..<5).map { _ in try ask(claude, on: desk) }
+        // The end of the line is the same.
+        refusal(.queueFull, .codex) { _ = try ask(claude, on: desk) }
+        for (index, id) in held.enumerated() {
+            #expect(desk.next(for: codex.who) == nil && held[index...].allSatisfy { state($0, on: desk) == .waiting(.paused) })
+            #expect(desk.goOn(wire) && desk.next(for: codex.who)?.question.id == id)
+            deliver(id, on: desk)
+            try answer(id, by: codex, on: desk)
+            #expect(desk.wires[0].isPaused)
+        }
+        #expect(!desk.goOn(UUID()))
+        #expect(desk.questions.map(\.number) == Array(1...6))
+    }
+
+    @Test func `a pause in one wire does not hold the others that go to the same agent`() throws {
+        let desk = desk(row: 2)
+        try connect(claude, codex, on: desk)
+        try connect(parties[2], codex, on: desk)
+        try exchange(on: desk)
+        for _ in 0..<5 { _ = try ask(claude, on: desk) }
+        let other = try ask(parties[2], on: desk)
+        #expect(state(other, on: desk) == .waiting(.busy) && desk.next(for: codex.who)?.question.id == other)
+        deliver(other, on: desk)
+        #expect(desk.questions.filter { $0.id == other }.map(\.number) == [1])
+    }
+
+    @Test func `what waits for the person can be cancelled, and has the same half hour`() throws {
+        let desk = desk(row: 2)
+        try connect(claude, codex, on: desk)
+        try exchange(on: desk)
+        let canceled = try ask(claude, on: desk), late = try ask(claude, on: desk)
+        #expect(desk.cancel(canceled) && state(canceled, on: desk) == .notDelivered(.canceled))
+        desk.expire(at: now + .seconds(1799))
+        #expect(state(late, on: desk) == .waiting(.paused))
+        desk.expire(at: now + .seconds(1800))
+        #expect(state(late, on: desk) == .notDelivered(.timedOut))
+        desk.personActed(in: claude.who.terminal)
+        #expect(desk.next(for: codex.who) == nil)
+    }
+
+    @Test func `the end of a pause gives nothing back to who has no permission anymore`() throws {
+        let desk = desk(row: 2)
+        let wire = try connect(claude, codex, on: desk)
+        try exchange(on: desk)
+        let first = try ask(claude, on: desk)
+        try connect(claude, codex, id: wire, firstAsks: false, on: desk, isPaused: true)
+        #expect(state(first, on: desk) == .notDelivered(.notAllowed))
+        desk.end(as: .agentChanged) { $0 == codex }
+        #expect(!desk.goOn(wire) && desk.questions.isEmpty && desk.next(for: codex.who) == nil)
+        refusal(.notConnected) { _ = try ask(claude, on: desk) }
+    }
+
+    /// A late answer can bring the pause while the next question is on its way.
+    @Test func `one that comes back during a pause waits for the person too`() throws {
+        let desk = desk(row: 2)
+        try connect(claude, codex, on: desk)
+        let first = try ask(claude, on: desk), second = try ask(claude, on: desk)
+        deliver(first, on: desk)
+        desk.endedTurn(codex.who)
+        #expect(desk.begin(second))
+        try answer(first, by: codex, on: desk)
+        #expect(desk.wires[0].isPaused && state(second, on: desk) == .waiting(.busy))
+        desk.returned(second)
+        #expect(state(second, on: desk) == .waiting(.paused) && desk.next(for: codex.who) == nil)
+    }
+
+    @Test func `a question that nobody knows whether it arrived counts, and one that did not go does not`() throws {
+        let desk = desk(row: 1)
         try connect(claude, codex, on: desk)
         let id = try ask(claude, on: desk)
+        #expect(desk.begin(id))
+        desk.returned(id)
+        #expect(!desk.wires[0].isPaused && desk.begin(id))
+        desk.lost(id, on: date)
         #expect(desk.wires[0].isPaused)
-        deliver(id, on: desk)
-        try answer(id, by: codex, on: desk)
-        #expect(state(id, on: desk) == .answered("!", at: date, isLate: false))
     }
 
     @Test func `there is an end to how many wait for the same agent`() throws {

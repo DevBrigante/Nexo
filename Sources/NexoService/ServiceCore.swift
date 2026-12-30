@@ -277,6 +277,7 @@ public actor ServiceCore {
                     process.send(bytes)
                     // Whoever presses Return there sees what goes on.
                     if bytes.contains(0x0D) {
+                        lookAtPaused { [$0.first.terminal, $0.second.terminal].contains(id) }
                         wires.personActed(in: id)
                         tellWires()
                     }
@@ -514,6 +515,7 @@ public actor ServiceCore {
             tellWires()
             send(isCanceled ? .success(Done()) : Result<Done, NexoError>.failure(.tooLate), call.n, window)
         case .continueWire(let id):
+            lookAtPaused { $0.id == id }
             let isThere = wires.goOn(id)
             tellWires()
             send(isThere ? .success(Done()) : Result<Done, NexoError>.failure(.tooLate), call.n, window)
@@ -1854,6 +1856,12 @@ public actor ServiceCore {
         }
     }
 
+    /// Before a pause ends: with another agent in one of the terminals there is nothing to go on with.
+    private func lookAtPaused(_ isWanted: (Wire) -> Bool) {
+        let paused = wires.wires.filter { $0.isPaused && isWanted($0.wire) }
+        if !paused.isEmpty { check(Set(paused.flatMap { [$0.wire.first.terminal, $0.wire.second.terminal] })) }
+    }
+
     private func endWires(as reason: WireEnding, where isOver: (HandoffAsker) -> Bool) {
         wires.end(as: reason) { isOver($0.who) }
         tellWires()
@@ -1916,10 +1924,12 @@ public actor ServiceCore {
     /// given up before it went does not go.
     func ask(_ caller: AgentCaller, wire: UUID?, _ text: String) async throws(AgentFailure) -> AskedQuestion {
         let who = try wired(caller)
-        // The window also hears of one that the pause stopped.
         defer { tellWires() }
         let id = try wires.ask(who, wire: wire, text: HandoffText.speech(text), on: now(), at: .now)
         tellWires()
+        // The person may take long, and hears of it from the agent.
+        let asked = try question(id, of: who)
+        guard asked.state != .waiting(.paused) else { return asked }
         await waitForAnswer(to: id)
         if Task.isCancelled { _ = wires.cancel(id) }
         return try question(id, of: who)

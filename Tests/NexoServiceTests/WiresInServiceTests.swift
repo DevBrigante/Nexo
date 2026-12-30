@@ -415,30 +415,56 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(await window.1.questions.isEmpty && house.live.started.isEmpty)
     }
 
-    @Test func `after too many messages the wire waits for the person`() async throws {
+    @Test func `after too many messages a question waits for the person, and then goes by itself`() async throws {
         let house = try House { $0.wires.row = 2 }, window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let wire = try await house.connect(claude, codex, window.0)
-        func exchange() async throws {
-            async let state = claude.ask()
+        func answer() async throws -> UUID {
             let asked = try await question(window.1) { $0 == .delivered }
             #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
-            #expect(isAnswered(try await state, "a"))
             house.live.isWorking = false
+            return asked.id
         }
-        try await exchange()
-        #expect(try await claude.say(.ask(wire: nil, text: "a")) == .refused(.wirePaused))
-        #expect(try await question(window.1) { $0 == .notDelivered(.tooMany) }.number == 2)
+        async let first = claude.ask()
+        _ = try await answer()
+        #expect(isAnswered(try await first, "a"))
+        // Who asks hears of the pause at once.
+        #expect(try await claude.ask("b") == .waiting(.paused))
         let paused = await window.1.wires.last
-        #expect(paused?.wire.id == wire && paused?.isPaused == true)
+        #expect(paused?.wire.id == wire && paused?.isPaused == true && house.live.started.count == 1)
+        #expect(try await question(window.1) { $0 == .waiting(.paused) }.number == 2)
         #expect(try await window.0.goOn(wire: wire))
-        try await exchange()
-        // Writing is not enough, and sending is.
+        let second = try await answer()
+        guard case .asked(let read)? = try await claude.say(.readAnswer(second)) else {
+            Issue.record("no answer")
+            return
+        }
+        #expect(isAnswered(read.state, "a") && house.live.started.count == 2)
+        // It counted, and so this one waits again. Writing is not enough, and sending is.
+        #expect(try await claude.ask("a terceira") == .waiting(.paused))
         window.0.sendInput(codex.terminal, Data("olá".utf8))
-        #expect(try await claude.say(.ask(wire: nil, text: "a")) == .refused(.wirePaused))
+        #expect(try await claude.ask("d") == .waiting(.paused))
         window.0.sendInput(codex.terminal, Data("\r".utf8))
-        try #require(await waitUntil { await window.1.wires.last?.isPaused == false })
-        try await exchange()
+        #expect(await waitUntil { house.live.started.count == 3 })
+        #expect(house.live.started.last?.text.contains("a terceira") == true)
+    }
+
+    @Test func `with another agent there, the end of a pause lets nothing go`() async throws {
+        let house = try House { $0.wires.row = 1 }, window = try await house.open()
+        let codex = try await house.add(.codex, window), claude = try await house.add(.claudeCode, window)
+        let wire = try await house.connect(claude, codex, window.0)
+        async let first = claude.ask()
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await first, "a"))
+        house.live.isWorking = false
+        #expect(try await claude.ask("b") == .waiting(.paused))
+        // Nothing came out of the terminal since.
+        house.factory.created[1].putInFront(SeenAgent(agent: .claudeCode, run: try house.sleepers.new()))
+        #expect(try await !window.0.goOn(wire: wire))
+        #expect(await waitUntil { await window.1.endings[wire] == .agentChanged })
+        #expect(house.live.started.count == 1)
+        #expect(try await claude.say(.connectedAgents) == .agents([], questions: []))
     }
 
     // MARK: The end of a wire

@@ -43,7 +43,8 @@ public struct Wire: Codable, Equatable, Sendable {
 /// A wire as it is now.
 public struct LiveWire: Codable, Equatable, Sendable {
     public var wire: Wire
-    /// Too many messages went by without the person. Nothing else is asked until they write in one of the two terminals, or say so.
+    /// Too many messages went by without the person. What is asked waits until they send something in one of the two terminals, or say
+    /// so. An answer still goes by.
     public var isPaused: Bool
 
     public init(wire: Wire, isPaused: Bool = false) {
@@ -104,12 +105,12 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case busy
         /// It cannot be told that something waits: it did not end any turn yet since it opened, or has no helper of Nexo.
         case notListening
+        /// The wire is paused.
+        case paused
     }
 
     public enum Undelivered: String, Codable, CaseIterable, Sendable {
         case canceled
-        /// The wire was paused. Of all that were asked during the same pause, only the first one is told of.
-        case tooMany
         /// The half hour went by.
         case timedOut
         /// The person went to another conversation there.
