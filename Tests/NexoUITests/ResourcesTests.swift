@@ -83,6 +83,11 @@ struct ResourcesTests {
         #expect(rect.contains(box))
     }
 
+    @Test func `a file is an upright sheet, unlike a folder`() {
+        let box = Icon.file.path(in: CGRect(x: 0, y: 0, width: 20, height: 20)).boundingBoxOfPath
+        #expect(box == CGRect(x: 4, y: 2, width: 12, height: 16))
+    }
+
     @Test func `the X of a frame goes from 3 to 11 of its 14 points, as in the design`() {
         let size = Metrics.TerminalFrame.close
         let box = Icon.frameClose.path(in: CGRect(x: 0, y: 0, width: size, height: size)).boundingBoxOfPath

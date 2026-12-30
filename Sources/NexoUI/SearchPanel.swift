@@ -274,7 +274,7 @@ final class SearchPanelModel {
         scanNotice = FileNotice(answer)
         let incoming = answer.files.map { file in
             SearchItem(
-                target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.folder), title: file.name,
+                target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.file), title: file.name,
                 subtitleLeading: file.worktree, subtitleTrailing: file.relative, searchableContext: file.relative,
                 action: .file(file.path)
             )
