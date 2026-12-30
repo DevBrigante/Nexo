@@ -145,8 +145,9 @@ final class NoteButton: Clickable {
     override func draw(_ dirtyRect: NSRect) {
         if let highlight = Surface.pointer(look, .light) {
             let side = min(bounds.width, bounds.height)
+            let oval = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
             highlight.ns.setFill()
-            NSBezierPath(ovalIn: bounds.centered(CGSize(width: side, height: side))).fill()
+            NSBezierPath(ovalIn: oval).fill()
         }
         let margin = (bounds.width - size) / 2
         icon.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.noteAccent.ns)

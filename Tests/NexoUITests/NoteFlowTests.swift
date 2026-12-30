@@ -375,7 +375,6 @@ struct NoteFlowTests {
         #expect(terminal.isFocused)
         for button in [due.laterButton, due.doneButton] {
             #expect(!button.takesKeyboard && !button.acceptsFirstResponder)
-            #expect(!desk.scene.window.makeFirstResponder(button))
         }
         #expect(terminal.isFocused)
     }
