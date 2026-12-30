@@ -710,6 +710,21 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(await waitUntil { (try? await house.ask()) == .refused(.unrecognized) })
     }
 
+    /// `nexo-mcp` and `nexo codex` each read only their own answers.
+    @Test func `with no place left, each one is refused in its own words`() async throws {
+        var limits = AgentDoor.Limits()
+        limits.connections = 2
+        limits.firstFrame = .seconds(60)
+        let house = House(limits: limits)
+        let silent = [try house.connect(), try house.connect()]
+        defer { silent.forEach { $0.close() } }
+        #expect(try await waitUntil { try await house.ask() == .refused(.tooMany) })
+        let asking = try house.connect()
+        defer { asking.close() }
+        asking.send(try AgentMessage.encode(CodexRequest.open))
+        #expect(try await asking.next().flatMap(AgentMessage.readCodexAnswer) == .refused(.tooMany))
+    }
+
     @Test func `an agent that never takes the answer does not keep its place`() async throws {
         var limits = AgentDoor.Limits()
         limits.connections = 1

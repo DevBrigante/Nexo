@@ -116,14 +116,19 @@ final class AgentDoor: Sendable {
         }
         guard hasRoom else { return channel.close() }
         let first = Task { try? await channel.next() }
-        if await Self.wait(for: first, limits.refusal, closing: channel) != nil,
-           let frame = try? AgentMessage.encode(.refused(.tooMany)) {
-            channel.send(frame)
+        if let asked = await Self.wait(for: first, limits.refusal, closing: channel), let answer = Self.tooMany(for: asked) {
+            channel.send(answer)
             let end = Task { _ = try? await channel.next() }
             await Self.wait(for: end, limits.refusal, closing: channel)
         }
         channel.close()
         refusals.withLock { $0 -= 1 }
+    }
+
+    /// In the words of whoever asked: the two answers have a refusal, and each side only reads its own.
+    private static func tooMany(for asked: Frame) -> Frame? {
+        if AgentMessage.isOfCodex(asked) { return try? AgentMessage.encode(CodexAnswer.refused(.tooMany)) }
+        return try? AgentMessage.encode(AgentAnswer.refused(.tooMany))
     }
 
     private func serve(_ channel: Channel) async {
