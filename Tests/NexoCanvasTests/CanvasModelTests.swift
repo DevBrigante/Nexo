@@ -37,6 +37,40 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(area(-50, 5000) == CGRect(x: 0, y: 400, width: 500, height: 380))
     }
 
+    @Test func `an element comes back where it was, between the same ones`() throws {
+        let model = model([terminalRect(0, 0), terminalRect(600, 0), terminalRect(0, 400)])
+        let before = model.document.nodes
+        for node in before {
+            let place = try #require(model.place(of: node.id))
+            model.remove(node.id)
+            #expect(model.place(of: node.id) == nil)
+            model.restore(place.node, above: place.below)
+            #expect(model.document.nodes == before)
+            // Twice is the same as once.
+            model.restore(place.node, above: nil)
+            #expect(model.document.nodes == before)
+        }
+        // The one it was in front of is gone too, and it goes behind.
+        let last = try #require(model.place(of: before[2].id))
+        model.remove(before[2].id)
+        model.remove(before[1].id)
+        model.restore(last.node, above: last.below)
+        #expect(model.document.nodes == [before[2], before[0]])
+    }
+
+    @Test func `elements without a place get one each, over nothing`() {
+        let model = model([terminalRect(0, 0), terminalRect(600, 300)])
+        let places = model.placesForLost(
+            7, size: CGSize(width: 200, height: 150), gap: 20, inRow: 3, visibleArea: screen
+        )
+        #expect(places.count == 7 && places.allSatisfy { $0.size == CGSize(width: 200, height: 150) })
+        for (i, place) in places.enumerated() {
+            #expect(!places[(i + 1)...].contains { $0.intersects(place) })
+            #expect(!model.document.nodes.contains { $0.frame.intersects(place) })
+        }
+        #expect(model.placesForLost(0, size: defaultSize, gap: 20, inRow: 3, visibleArea: screen).isEmpty)
+    }
+
     @Test func finalAreaAppliesMinimumOnlyOnReleaseAndStaysInView() {
         let min = CanvasElement.terminal.minimumSize
         #expect(min == CGSize(width: 140, height: 130))

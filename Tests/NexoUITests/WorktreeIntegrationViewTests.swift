@@ -248,7 +248,6 @@ struct WorktreeIntegrationViewTests {
             #expect(modal.integrateButton.isHidden == !isShown && modal.integrateButton.isEnabled == isEnabled, "\(content)")
             let shown = [modal.integrateButton, modal.revealButton, modal.confirmButton].filter { !$0.isHidden }
             #expect(shown.count == 1, "\(content)")
-            #expect(modal.integrateButton.label.font == (isEnabled ? Fonts.panelButton : Fonts.unavailableButton))
             for theme in Theme.allCases {
                 modal.apply(theme)
                 let tokens = Tokens.of(theme)
@@ -260,9 +259,12 @@ struct WorktreeIntegrationViewTests {
                 modal.layout()
                 let button = modal.integrateButton.frame, back = modal.backButton.frame
                 #expect(modal.card.bounds.contains(button) && modal.card.bounds.contains(back))
-                #expect(button.size == CGSize(width: 183, height: 32) && back.maxX + 13 == button.minX)
-                guard size == Metrics.window else { continue }
-                #expect(button.offsetBy(dx: modal.card.frame.minX, dy: modal.card.frame.minY).origin == CGPoint(x: 792, y: 607))
+                let measures = modal.measures, label = modal.integrateButton.label
+                #expect(label.font == measures.buttonFont(.primary) && button.height == (size == Metrics.window ? 42 : 34))
+                #expect(button.maxX == modal.card.bounds.width - measures.margin && button.maxY == modal.card.bounds.height - measures.margin)
+                // Of the button that is in its place when it is not there.
+                guard isShown else { continue }
+                #expect(back.maxX + 10 == button.minX && button.width == label.naturalWidth + measures.buttonPadding * 2)
             }
         }
     }
@@ -273,9 +275,11 @@ struct WorktreeIntegrationViewTests {
             state: WorktreeCompareState(sourceBranch: "feat/filtros", targetBranch: target, content: .diff(diff, selectedIndex: 0)),
             theme: .light
         ) { _ in }
+        modal.frame = CGRect(origin: .zero, size: Metrics.window)
+        modal.layout()
         let label = modal.integrateButton.label
         expectShortened(target, in: label.text, after: "Integrar em ", before: "")
-        #expect(label.naturalWidth <= Metrics.Diff.actionWidth - Metrics.Dialog.buttonPadding * 2)
+        #expect(label.naturalWidth <= Metrics.Diff.actionWidth - modal.measures.buttonPadding * 2)
         #expect(modal.integrateButton.accessibilityLabel() == "Integrar em " + target)
     }
 
@@ -830,8 +834,9 @@ struct WorktreeIntegrationViewTests {
         func labels(_ view: NSView) -> [TextLabel] {
             view.subviews.flatMap { child in (child as? TextLabel).map { [$0] } ?? labels(child) }
         }
-        var firstLine: CGFloat?
-        for size in [Metrics.window, Metrics.minWindow] {
+        // In the last one it is beside the buttons, with the least room.
+        let narrow = CGSize(width: 820, height: 700)
+        for size in [Metrics.window, Metrics.minWindow, narrow] {
             scene.window.setContentSize(size)
             for target in ["main", long] {
                 let modal = WorktreeCompareView(
@@ -852,8 +857,7 @@ struct WorktreeIntegrationViewTests {
                 })
                 let first = try #require(labels(modal.card).first { $0.accessibilityValue() as? String == whole })
                 let lines = labels(try #require(first.superview)).filter { !$0.isHidden }
-                // The words of the longest note do not fit in the smallest window.
-                #expect(lines.count == (status == .dirty && size == Metrics.minWindow ? 2 : 1), "\(target), \(size)")
+                #expect(lines.count == (status == .dirty && size == narrow && target == long ? 2 : 1), "\(target), \(size)")
                 for line in lines { #expect(line.naturalWidth <= line.frame.width + Metrics.Text.slack, "\(line.text)") }
                 let shown = lines.map(\.text).joined(separator: " ")
                 if target == long, !end.isEmpty {
@@ -861,15 +865,18 @@ struct WorktreeIntegrationViewTests {
                 } else {
                     #expect(shown == whole)
                 }
-                // The first line is always as far from the bottom, and the second one ends above the footer.
-                func fromBottom(_ y: CGFloat, _ view: NSView?) -> CGFloat {
-                    modal.card.bounds.height - modal.card.convert(CGPoint(x: 0, y: y), from: view).y
+                // What keeps it from being integrated is a warning, with its icon.
+                let tokens = Tokens.of(.light), note = modal.note
+                #expect(lines.allSatisfy { $0.color == (status == .dirty ? tokens.warning : tokens.secondary).ns })
+                #expect((first.frame.minX > 0) == (status == .dirty))
+                // In the middle of the buttons, or above them where there is no room beside them.
+                let back = modal.backButton.frame, code = modal.card.convert(modal.code.bounds, from: modal.code)
+                #expect(note.frame.minX == modal.measures.margin && note.frame.minY > code.maxY)
+                if size == Metrics.minWindow {
+                    #expect(note.frame.maxY < back.minY)
+                } else {
+                    #expect(note.frame.maxX < back.minX && abs(note.frame.midY - back.midY) <= 0.5)
                 }
-                let place = fromBottom(first.baseline, first.superview)
-                #expect(abs(place - (firstLine ?? place)) <= 0.5, "\(place) of \(firstLine ?? place)")
-                firstLine = firstLine ?? place
-                let last = try #require(lines.last)
-                #expect(fromBottom(last.frame.maxY, last.superview) > Metrics.Diff.bottomDividerFromBottom)
             }
         }
     }
@@ -891,7 +898,7 @@ struct WorktreeIntegrationViewTests {
             let dialog = DialogView(content, theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: size)
             dialog.layout()
-            #expect(dialog.bounds.contains(dialog.card.frame) && dialog.card.frame.width == 490)
+            #expect(dialog.bounds.contains(dialog.card.frame) && dialog.card.frame.width == (size == Metrics.window ? 539 : 490))
             #expect(dialog.title.naturalWidth <= dialog.title.frame.width, "\(content.title)")
             for label in [dialog.text, dialog.secondary] {
                 let whole = (label.text as NSString).boundingRect(

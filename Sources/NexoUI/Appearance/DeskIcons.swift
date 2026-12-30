@@ -4,7 +4,7 @@ import AppKit
 /// let the background through. All of it scales with the icon, the thickness too.
 enum DeskIcon: String, CaseIterable, Sendable {
     /// In two tones.
-    case terminal, wire, worktree, find, map
+    case terminal, note, wire, worktree, find, map
     /// Of a single line.
     case plus, minus, down, back, folder, branch, fit
 
@@ -23,6 +23,17 @@ enum DeskIcon: String, CaseIterable, Sendable {
             [
                 Part(path: Self.card(2.5, 4, 19, 16, radius: 4), opacity: 0.6),
                 Part(path: Self.lines([(7, 9), (10, 12), (7, 15)], [(12.5, 15), (16, 15)]), thickness: 2),
+            ]
+        case .note:
+            [
+                Part(path: Self.path(Self.drawSheet), opacity: 0.6),
+                Part(path: Self.path { drawing in
+                    drawing.move(to: CGPoint(x: 13.5, y: 21))
+                    drawing.addLine(to: CGPoint(x: 13.5, y: 16.5))
+                    drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 20, y: 13.5), radius: 3)
+                    drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+                    drawing.closeSubpath()
+                }),
             ]
         case .wire:
             [
@@ -122,6 +133,18 @@ enum DeskIcon: String, CaseIterable, Sendable {
         path { drawing in
             for line in lines { drawing.addLines(between: line.map { CGPoint(x: $0.0, y: $0.1) }) }
         }
+    }
+
+    /// With one corner less, where it folds.
+    private static func drawSheet(_ drawing: CGMutablePath) {
+        drawing.move(to: CGPoint(x: 4, y: 12))
+        drawing.addArc(tangent1End: CGPoint(x: 4, y: 3), tangent2End: CGPoint(x: 12, y: 3), radius: 4)
+        drawing.addArc(tangent1End: CGPoint(x: 20, y: 3), tangent2End: CGPoint(x: 20, y: 13.5), radius: 4)
+        drawing.addLine(to: CGPoint(x: 20, y: 13.5))
+        drawing.addArc(tangent1End: CGPoint(x: 13.5, y: 13.5), tangent2End: CGPoint(x: 13.5, y: 21), radius: 3)
+        drawing.addLine(to: CGPoint(x: 13.5, y: 21))
+        drawing.addArc(tangent1End: CGPoint(x: 4, y: 21), tangent2End: CGPoint(x: 4, y: 12), radius: 4)
+        drawing.closeSubpath()
     }
 
     private static func drawFolder(_ drawing: CGMutablePath) {

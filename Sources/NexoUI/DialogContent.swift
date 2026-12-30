@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 import NexoStorage
 
@@ -14,31 +15,32 @@ struct DialogContent {
         /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
         case worktree, occupied
 
-        var shape: Metrics.Dialog.Shape {
+        /// Of the card, at the least, in the compact measures. Like the ones of the buttons.
+        var width: CGFloat {
             switch self {
-            case .closing: .closing
-            case .alert: .alert
-            case .quit: .quit
-            case .save: .save
-            case .folder, .worktree: .folder
-            case .locate: .locate
-            case .occupied: .occupied
+            case .closing: Metrics.Modal.closingWidth
+            case .alert, .quit, .save, .folder, .worktree: Metrics.Modal.questionWidth
+            case .locate, .occupied: Metrics.Modal.locateWidth
             }
         }
 
-        /// Those of a worktree are lighter.
-        private var isLight: Bool { [.worktree, .occupied].contains(self) }
-        var titleFont: NSFont { isLight ? Fonts.formTitle : Fonts.dialogTitle }
-        var buttonFont: NSFont { isLight ? Fonts.panelButton : Fonts.button }
+        /// Where the lines below the first one end, when they end sooner than the card does, for letters of 14.
+        var secondaryWidth: CGFloat? {
+            switch self {
+            case .quit: Metrics.Modal.leaveLine
+            case .occupied: Metrics.Modal.occupiedLine
+            default: nil
+            }
+        }
+        var noteWidth: CGFloat? { self == .quit ? Metrics.Modal.endLine : nil }
 
         /// Of the first line, which stands out.
-        var textFont: NSFont {
+        var textWeight: CGFloat {
             switch self {
-            case .closing: Fonts.dialogText
-            case .alert, .quit, .save: Fonts.alertText
-            case .folder, .worktree: Fonts.folderText
-            case .locate: Fonts.locateText
-            case .occupied: Fonts.secondaryText
+            case .closing, .alert, .quit, .save: 600
+            case .folder, .worktree: 500
+            case .locate: 550
+            case .occupied: 400
             }
         }
     }
@@ -177,6 +179,40 @@ extension DialogContent {
                 note: lost,
                 buttons: saveButtons
             )
+        case .notesNotSaved:
+            return DialogContent(
+                layout: .save,
+                title: "Não foi possível salvar as notas",
+                text: "O que você escreveu continua na tela.",
+                secondary: "Libere espaço e tente de novo.",
+                note: lost,
+                buttons: saveButtons
+            )
+        case .filesLate(let names):
+            let isOne = names.count == 1
+            return DialogContent(
+                layout: .closing,
+                title: "Salvar \(files(names)) antes de sair?",
+                text: isOne ? "Esta nota tem alterações ainda não gravadas." : "Estas notas têm alterações ainda não gravadas.",
+                secondary: "",
+                buttons: [
+                    Button(title: "Cancelar", width: D.cancelWidth),
+                    Button(title: "Salvar e sair", style: .primary, width: D.closeWidth),
+                ]
+            )
+        case .filesUndecided(let names):
+            let isOne = names.count == 1
+            return DialogContent(
+                title: "Sair sem salvar \(files(names))?",
+                text: isOne ? "O arquivo não recebeu suas últimas alterações."
+                    : "Os arquivos não receberam suas últimas alterações.",
+                secondary: isOne ? "O rascunho fica neste Mac, para você revisar quando voltar."
+                    : "Os rascunhos ficam neste Mac, para você revisar quando voltar.",
+                buttons: [
+                    Button(title: "Cancelar", width: D.alertBackWidth),
+                    Button(title: "Sair e manter rascunho", style: .primary, width: D.alertPrimaryWidth),
+                ]
+            )
         case .silentService:
             return DialogContent(
                 title: "O serviço do Nexo não respondeu",
@@ -188,6 +224,75 @@ extension DialogContent {
                 ]
             )
         }
+    }
+
+    private static func files(_ names: [String]) -> String {
+        names.count == 1 ? ProgramList.short(CleanName.clean(names[0])) : "\(names.count) notas"
+    }
+
+    /// The file of a note is not where it was. `hasText` when Nexo still has what it said.
+    static func markdownLost(_ name: String, hasText: Bool) -> DialogContent {
+        let locate = Button(title: "Localizar arquivo…", style: .primary, width: Metrics.Dialog.locateWidth)
+        let back = Button(title: "Voltar", width: Metrics.Dialog.locateBackWidth)
+        return DialogContent(
+            layout: .locate, title: "Onde está \(files([name]))?", spokenTitle: "Onde está \(CleanName.clean(name))?",
+            text: "O arquivo foi movido ou excluído.",
+            secondary: hasText ? "O último conteúdo está preservado aqui." : "Nada foi apagado pelo Nexo.",
+            note: hasText ? "Selecione o arquivo ou salve uma cópia." : "Selecione o arquivo para continuar.",
+            buttons: hasText ? [back, Button(title: "Salvar uma cópia…"), locate] : [back, locate]
+        )
+    }
+
+    private static func aboutMarkdown(_ title: String, _ text: String, _ secondary: String, _ action: String) -> DialogContent {
+        DialogContent(
+            title: title, text: text, secondary: secondary,
+            buttons: [
+                Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+                Button(title: action, style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+            ]
+        )
+    }
+
+    static let markdownDenied = aboutMarkdown(
+        "Acesso à nota revogado", "O arquivo está em uma pasta sem permissão de leitura.",
+        "Permita a leitura no Finder ou escolha onde ele está.", "Localizar arquivo"
+    )
+
+    static let markdownWrong = aboutMarkdown(
+        "O arquivo selecionado é diferente", "O conteúdo não corresponde ao último arquivo lido.",
+        "As duas versões ficam disponíveis para comparação.", "Comparar versões"
+    )
+
+    /// What the person had written in the file when the window ended.
+    static func markdownDraft(_ name: String) -> DialogContent {
+        aboutMarkdown(
+            "O Nexo fechou inesperadamente", "Foi encontrado um rascunho local de \(files([name])).",
+            "Compare com o arquivo em disco antes de salvar.", "Revisar rascunho"
+        )
+    }
+
+    /// The person takes the note off the canvas, and only Nexo has some of what is in it.
+    static func markdownRemoval(_ name: String, isEdited: Bool, _ trouble: MarkdownNote.Trouble?) -> DialogContent {
+        let text = if isEdited { "O arquivo não recebeu suas últimas alterações." } else {
+            switch trouble {
+            case .missing: "O arquivo não foi encontrado."
+            case .denied: "Sem permissão para ler o arquivo."
+            case .tooLarge: "O arquivo passou de 1 MB, o limite de uma nota."
+            case .notText: "O arquivo não é mais um texto em UTF-8."
+            case .unreadable, nil: "O Mac não conseguiu ler o arquivo."
+            }
+        }
+        return DialogContent(
+            layout: .save, title: "Remover \(files([name])) do canvas?", spokenTitle: "Remover \(CleanName.clean(name)) do canvas?",
+            text: text,
+            secondary: isEdited ? "Ao remover, o rascunho delas se perde."
+                : "Ao remover, o último conteúdo guardado aqui se perde.",
+            buttons: [
+                Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+                Button(title: "Remover", style: .destructive, width: Metrics.Dialog.saveRetryWidth),
+                Button(title: "Salvar uma cópia…", style: .primary, width: Metrics.Dialog.saveRetryWidth),
+            ]
+        )
     }
 
     static let damagedLayout = DialogContent(

@@ -13,6 +13,7 @@ protocol GroupService: AnyObject {
     func form(_ group: AgentGroup) async -> GroupAnswer
     /// Also for the agent that is now in a terminal that was already there.
     func join(_ member: GroupMember, group: UUID) async -> GroupAnswer
+    /// With no service there, the next one hears of this and of what follows before anything else.
     func leave(_ terminal: TerminalID, group: UUID) async -> GroupExit
     /// What waited there and what was said are gone, and the terminals go on. False when it could not be done.
     func dissolve(_ group: UUID) async -> Bool
@@ -118,69 +119,46 @@ final class ConnectedGroups: GroupService {
     var ledger: GroupLedger { connection.groups }
 
     func form(_ group: AgentGroup) async -> GroupAnswer {
-        await answer { try await $0.form(group) } orUndo: { .dissolveGroup(group.id) }
+        await answer(of: group.id) { try await $0.form(group) } orUndo: { .group(group.id) }
     }
 
     func join(_ member: GroupMember, group: UUID) async -> GroupAnswer {
         let isThere = ledger.active[group]?.live.members.contains { $0.terminal == member.terminal } == true
         // One that was there stays, without the permission of who is in it now.
-        return await answer { try await $0.join(member, group: group) }
-            orUndo: { isThere ? nil : .leaveGroup(group, member.terminal) }
+        return await answer(of: group) { try await $0.join(member, group: group) }
+            orUndo: { isThere ? nil : .member(member.terminal, group: group) }
     }
 
     /// Without an answer, it may still be done after the person was told that it was not.
     private func answer(
-        _ ask: @escaping @Sendable (NexoClient) async throws -> GroupOutcome, orUndo undo: () -> Request?
+        of group: UUID, _ ask: @escaping @Sendable (NexoClient) async throws -> GroupOutcome, orUndo undo: () -> Cut?
     ) async -> GroupAnswer {
-        guard let client = connection.client else { return .failed }
+        guard let client = await connection.clientAfterCuts(of: group, within: limit) else { return .failed }
         let outcome = await ServiceConnection.race(limit) { try? await ask(client) } ?? nil
         switch outcome {
         // The events tell the ledger of it, in the order of the service.
         case .done(let live): return .done(live)
         case .refused(let denial): return .refused(denial)
         case nil:
-            if let undo = undo() { client.post(undo) }
+            if let undo = undo() { connection.owe(undo) }
             return .failed
         }
     }
 
     func leave(_ terminal: TerminalID, group: UUID) async -> GroupExit {
-        guard let client = connection.client else { return .failed }
-        let leaving = await ServiceConnection.race(limit) { try? await client.leave(terminal, group: group) } ?? nil
-        return switch leaving {
-        case .left: .left
+        switch await connection.cut(.member(terminal, group: group), within: limit) {
+        case .done: .left
         case .wouldEnd: .wouldEnd
-        case nil: .failed
+        case .refused: .failed
         }
     }
 
     func dissolve(_ group: UUID) async -> Bool {
-        // No group outlives the connection of the window.
-        guard let client = connection.client else { return true }
-        let isDone = await ends { _ = try await client.dissolve(group: group) }
-        // The service does not tell of one that it had already ended.
-        if isDone { connection.forget(group: group) }
-        return isDone
+        await connection.cut(.group(group), within: limit) == .done
     }
 
-    func erase(_ group: UUID) async -> Bool {
-        guard let client = connection.client else { return true }
-        let isDone = await ends { try await client.erase(group: group) }
-        if isDone { connection.forget(group: group) }
-        return isDone
-    }
-
-    /// With the service gone, so is what it had.
-    private func ends(_ work: @escaping @Sendable () async throws -> Void) async -> Bool {
-        await ServiceConnection.race(limit) {
-            do {
-                try await work()
-                return true
-            } catch {
-                return error as? NexoError == .channelClosed
-            }
-        } ?? false
-    }
+    /// A group that ended has nothing else to take away.
+    func erase(_ group: UUID) async -> Bool { await dissolve(group) }
 
     func cancel(_ question: UUID) async -> WireCancellation {
         guard let client = connection.client else { return .failed }

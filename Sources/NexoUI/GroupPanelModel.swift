@@ -77,6 +77,8 @@ final class GroupPanelModel: SidePanelModel {
             case .active(false): return [alone("Ver terminais", .showTerminals)]
             case .active(true): return [alone("Ver terminais", .showTerminals), primary("Continuar", .goOn)]
             case .outside: return [alone("Desconectar", .disconnect)]
+            // The group is confirmed in its own panel, all of it at once.
+            case .cutOff: return [alone("Remover cabo", .disconnect), primary("Ver terminais", .showTerminals)]
             case .ended: return [alone("Apagar conversa", .erase)]
             }
         }

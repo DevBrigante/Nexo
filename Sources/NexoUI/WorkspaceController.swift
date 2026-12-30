@@ -40,6 +40,16 @@ final class WorkspaceController {
         canvasView: canvasView, connection: connection, questions: questions, notices: notices, pauses: pauses,
         environment: settings
     )
+    /// What is written in the notes, and the reminders of every project.
+    private(set) lazy var notes = NoteFlow(
+        canvasView: canvasView, questions: questions, notices: notices, environment: settings
+    )
+    /// The Markdown files on the canvas of every project.
+    private(set) lazy var files = MarkdownFlow(
+        canvasView: canvasView, questions: questions, notices: notices, environment: settings
+    )
+    /// Of all the files at once, before the person is asked about them.
+    private static let fileLimit = Duration.seconds(2)
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
     /// Until the version is known, quitting cannot assume that the service is stopped.
@@ -107,6 +117,7 @@ final class WorkspaceController {
         self.canvasView = canvasView
         shared = Shared(environment)
         file = WorkspaceFile(base: environment.base)
+        canvasView.show(tools: environment.elementTypes)
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
@@ -170,6 +181,9 @@ final class WorkspaceController {
         handoffs.window = self
         wires.window = self
         groups.window = self
+        notes.window = self
+        notes.files = files
+        files.window = self
         handoffs.onRefused = { [weak self] in self?.agentConnection.record($0) }
         connection.onCodexNotice = { [weak self] notice in
             switch notice {
@@ -318,8 +332,7 @@ final class WorkspaceController {
             list = previous ?? list
             changesBeforeReading = []
         case .newerVersion:
-            keepsListFile = true
-            notices.notify(.newerList)
+            keepNewerList()
         case .missing:
             break
         }
@@ -327,6 +340,8 @@ final class WorkspaceController {
         if case .missing = readResult, hasLegacyHomeLayout() {
             list.adopt(firstProject, folder: environment.home)
         }
+        notes.open()
+        files.open()
         active.deactivate()
         // The list may have another folder for the one in the home folder.
         canvases = [:]
@@ -438,6 +453,12 @@ final class WorkspaceController {
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
         saveList()
         canvases.values.forEach { $0.stopSaving() }
+        // The service has nothing to do with them.
+        notes.save()
+        notes.close()
+        files.hold()
+        files.save()
+        files.close()
         active.finishLoading()
         active.worktrees.leave()
         connection.close()
@@ -774,6 +795,7 @@ final class WorkspaceController {
         )
         model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.fileScope = fileSearchScope
         let panel = SearchPanelHostView(model: model)
         panel.clipboard = environment.clipboard
         canvasView.show(searchPanel: panel)
@@ -797,7 +819,19 @@ final class WorkspaceController {
             active.openElementFromSearch(id)
         case .project(let id):
             Task.immediate { await self.enter(id) }
+        case .file(let path):
+            // Route Markdown here when the canvas can open a file as a note.
+            environment.revealFile(path)
         }
+    }
+
+    private var fileSearchScope: ProjectFileSearch.Scope {
+        let report = active.worktrees.report
+        return ProjectFileSearch.Scope(
+            folder: active.workspace.folder, name: active.workspace.name,
+            report: report == nil && active.worktrees.isReading ? nil : report ?? .unreadable,
+            readFailed: active.lastWorktreeReadFailed && report != .unreadable
+        )
     }
 
     private func buildSearchItems() -> (all: [SearchItem], recent: [SearchItem]) {
@@ -916,6 +950,7 @@ final class WorkspaceController {
         if panel.model.projectName != active.workspace.name { panel.model.projectName = active.workspace.name }
         if panel.model.items != items { panel.model.items = items }
         if panel.model.recentItems != recent { panel.model.recentItems = recent }
+        panel.model.fileScope = fileSearchScope
     }
 
     private func syncMapPanel() {
@@ -1145,6 +1180,7 @@ final class WorkspaceController {
         }
         change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path, takingAreas: true)
+        files.projectMoved(id)
         saidDenied.remove(id)
         if path != workspace.folder {
             // What was known is of the other folder.
@@ -1445,8 +1481,27 @@ final class WorkspaceController {
             wires.refresh()
             groups.refresh()
         }
+        canvas.onShowElement = { [weak self] in
+            self?.notes.show($0, of: workspace.id)
+            self?.files.show($0, of: workspace.id)
+        }
+        canvas.lostElements = { [weak self] in
+            guard let self else { return [] }
+            return notes.lost(of: workspace.id, placed: $0) + files.lost(of: workspace.id, placed: $0)
+        }
+        canvas.onEnter = { [weak self] in
+            self?.notes.projectCame(workspace.id)
+            self?.files.projectCame(workspace.id)
+        }
+        canvas.onLeave = { [weak self] in
+            self?.notes.projectLeaves()
+            self?.files.projectLeaves(workspace.id)
+        }
         canvas.onGroup = { [weak self] in self?.groups.propose($0) }
-        canvas.onGesture = { [weak self] in self?.wires.personMovedOn() }
+        canvas.onGroupGone = { [weak self, weak canvas] in
+            if let self, active === canvas { groups.gone($0) }
+        }
+        canvas.lostInWires = { [weak self] in self?.wires.lost(closing: $0) }
         canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
@@ -1517,6 +1572,13 @@ final class WorkspaceController {
         connection.openings.leave()
         updates?.leave()
         if let save = updates?.pendingSave {
+            // It may have begun before the last thing that the person wrote, and may not end in time.
+            if dataAccess != nil {
+                notes.hold()
+                notes.save()
+                files.hold()
+                files.save()
+            }
             let remaining = clock.now.duration(to: deadline)
             let completed: Void? = remaining > .zero
                 ? await ServiceConnection.race(remaining, clock) { await save.value }
@@ -1533,12 +1595,23 @@ final class WorkspaceController {
         if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             updates?.leave()
             questions.isClosed = true
+            // The files of the notes are not of the service, and nothing covers what was just written in them.
+            notes.hold()
+            notes.save()
+            files.hold()
             questions.answer(nil)
+            let remaining = clock.now.duration(to: deadline)
+            if remaining > .zero { _ = await files.save(within: remaining, clock) }
             return true
         }
         questions.isClosed = true
         questions.answer(nil)
         _ = saveEverything()
+        notes.hold()
+        notes.save()
+        // All of it is in drafts from here on, and the files get it while the service ends.
+        files.hold()
+        files.save()
         // Nobody can give up on this one, so it may also arrive late.
         let remaining = clock.now.duration(to: deadline)
         if remaining > .zero {
@@ -1546,6 +1619,8 @@ final class WorkspaceController {
                 try await client.request(.systemExit, as: QuitResult.self)
             }
         }
+        let rest = clock.now.duration(to: deadline)
+        if rest > .zero { _ = await files.save(within: rest, clock) }
         return true
     }
 
@@ -1584,6 +1659,11 @@ final class WorkspaceController {
         if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             updates?.leave()
             questions.isClosed = true
+            // The files of the notes are not of the service, and nothing covers what was just written in them.
+            notes.hold()
+            notes.save()
+            files.hold()
+            _ = await files.save(within: Self.fileLimit)
             return true
         }
         guard !questions.isLeaving else { return false }
@@ -1608,10 +1688,21 @@ final class WorkspaceController {
                 self.bringForward()
                 let answer = await self.questions.askAboutLeaving(.question(question, home: self.environment.home))
                 return answer.map { question.answers[$0] } ?? .cancel
+            },
+            saveNotes: {
+                self.notes.hold()
+                return self.dataAccess == nil || self.notes.save()
+            },
+            saveFiles: { isInsisting in
+                self.files.hold()
+                guard self.dataAccess != nil else { return .none }
+                return await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
             }
         )
         guard await flow.run() else {
             questions.isLeaving = false
+            notes.release()
+            files.release()
             // What went wrong meanwhile was waiting for this.
             active.tellFailure()
             return false
@@ -1629,6 +1720,10 @@ final class WorkspaceController {
         dataCheck.finish()
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
+        // `hold` came before the last answer about them. With something still to save, the person gave up on it.
+        notes.save()
+        notes.close()
+        files.close()
         keepsListFile = true
     }
 
@@ -1705,9 +1800,7 @@ final class WorkspaceController {
         case .recovered(previous: let previous?):
             list = changes.reduce(into: previous) { $1(&$0) }
         case .newerVersion:
-            keepsListFile = true
-            notices.dismiss(.listNotSaved)
-            notices.notify(.newerList)
+            keepNewerList()
         case .missing, .recovered(previous: nil), .unreadable:
             break
         }
@@ -1720,6 +1813,14 @@ final class WorkspaceController {
         }
         syncWorkspaceUI()
         return true
+    }
+
+    private func keepNewerList() {
+        keepsListFile = true
+        notices.dismiss(.listNotSaved)
+        notices.notify(.newerList)
+        notes.projectsMayNotLast()
+        files.projectsMayNotLast()
     }
 
     /// False when it could not be saved.
@@ -1741,9 +1842,7 @@ final class WorkspaceController {
             savedList = list
             notices.dismiss(.listNotSaved)
         } catch .newerVersion {
-            keepsListFile = true
-            notices.dismiss(.listNotSaved)
-            notices.notify(.newerList)
+            keepNewerList()
         } catch {
             notices.notify(.listNotSaved)
             return false
@@ -1775,7 +1874,7 @@ final class WorkspaceController {
         case .listNotSaved: saveList()
         case .folderMissing(let folder): Task { await active.locate(folder) }
         case .shellFailedToReopen: Task { await active.reopenFailedShells() }
-        case .layout(.done), .layout(.groupMoved), .layout(.redone): active.undoLayout()
+        case .layout(.done), .layout(.redone): active.undoLayout()
         case .layout(.undone): active.redoLayout()
         case .layout(.resizeCancelled): break
         case .alreadyOpen:
@@ -1797,6 +1896,8 @@ final class WorkspaceController {
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         case _ where notice.isAboutWire: wires.act(on: notice)
         case _ where notice.isAboutGroup: groups.act(on: notice)
+        case .notes(let notice): notes.act(on: notice)
+        case .markdown(let notice): files.act(on: notice)
         default: notices.dismiss(notice)
         }
     }
@@ -1806,6 +1907,28 @@ extension WorkspaceController: WireWindow {
     var canvasOnScreen: CanvasController? { isShowingProject && active.isOnScreen ? active : nil }
 
     func explainCodexConnection() { handoffs.show(.connect) }
+}
+
+extension WorkspaceController: NoteWindow {
+    var projectsWithNotes: [UUID] { list.workspaces.map(\.id) }
+
+    /// The ones opened while the list is of a newer version get another id each time.
+    func isLasting(_ project: UUID) -> Bool { !keepsListFile || savedList?.workspace(project) != nil }
+
+    func placeName(ofNote id: UUID, in project: UUID) -> String? { canvases[project]?.placeName(ofElement: id) }
+}
+
+extension WorkspaceController: MarkdownWindow {
+    func canvas(ofProject id: UUID) -> CanvasController? { canvases[id] }
+    func folder(ofProject id: UUID) -> String? { list.workspace(id)?.folder }
+
+    var folderInUse: String? {
+        guard let project = activeWorkspaceID, let folder = folder(ofProject: project) else { return nil }
+        // Empty for an area whose worktree is not there.
+        return active.activeAreaFolder.flatMap { $0.isEmpty ? nil : $0 } ?? folder
+    }
+
+    var canAskByItself: Bool { canAskAboutHandoff(isExpected: false) && !questions.isWriting }
 }
 
 extension TerminalState {
@@ -1950,11 +2073,18 @@ extension WorkspaceController: UpdateWindow {
         defer {
             if !questions.isClosed {
                 questions.isLeaving = false
+                notes.release()
+                files.release()
                 if canvasView.loading === saving { canvasView.show(loading: nil) }
                 active.tellFailureLater()
             }
         }
-        guard saveEverything() else { return .failed }
+        notes.hold()
+        let areNotesSaved = notes.save()
+        files.hold()
+        _ = await files.save(within: Self.fileLimit)
+        // One that the person has to decide about waits in its draft, and shows again after the update.
+        guard saveEverything(), areNotesSaved, files.areDraftsSafe else { return .failed }
         // The opening record is best effort, just as on a normal exit.
         connection.openings.stable()
         let result = await connection.endForUpdate(

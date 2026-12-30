@@ -172,6 +172,12 @@ extension Scene {
 struct QuitFlowTests {
     @MainActor private final class Script {
         var layout: [Bool] = []
+        var notes: [Bool] = []
+        var files: [QuitFlow.FilesLeft] = []
+        /// Each time the files were asked for, whether the person had said to wait for them.
+        var insisted: [Bool] = []
+        /// How many of `ends` had come when the notes were last saved.
+        var endsBeforeNotes: Int?
         var ends: [QuitFlow.EndResult] = []
         var answers: [QuitFlow.Answer] = []
         var asked: [QuitFlow.Question] = []
@@ -181,7 +187,15 @@ struct QuitFlowTests {
             await QuitFlow(
                 saveLayout: { self.layout.isEmpty ? true : self.layout.removeFirst() },
                 end: { self.requests.append(($0, $1)); return self.ends.removeFirst() },
-                ask: { self.asked.append($0); return self.answers.removeFirst() }
+                ask: { self.asked.append($0); return self.answers.removeFirst() },
+                saveNotes: {
+                    self.endsBeforeNotes = self.requests.count
+                    return self.notes.isEmpty ? true : self.notes.removeFirst()
+                },
+                saveFiles: {
+                    self.insisted.append($0)
+                    return self.files.isEmpty ? .none : self.files.removeFirst()
+                }
             ).run()
         }
     }
@@ -215,6 +229,49 @@ struct QuitFlowTests {
         #expect(script.requests.count == 1)
     }
 
+    @Test func `a file that is late is waited for once more, and then only the person says that it may stay in a draft`() async {
+        let script = Script()
+        script.files = [.late(["a.md"]), .none]
+        script.answers = [.saveAndLeave]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.filesLate(["a.md"])] && script.insisted == [false, true])
+
+        let stuck = Script()
+        stuck.files = [.late(["a.md"]), .late(["a.md"])]
+        stuck.answers = [.saveAndLeave, .leaveWithoutSaving]
+        stuck.ends = [.ended]
+        #expect(await stuck.run())
+        #expect(stuck.asked == [.filesLate(["a.md"]), .filesUndecided(["a.md"])] && stuck.requests.count == 1)
+    }
+
+    @Test(arguments: [.late(["a.md"]), .undecided(["a.md", "b.md"]), .lost] as [QuitFlow.FilesLeft])
+    func `a file without what the person wrote holds the exit, and giving up ends nothing`(left: QuitFlow.FilesLeft) async {
+        let script = Script()
+        script.files = [left]
+        script.answers = [.cancel]
+        #expect(await !script.run())
+        #expect(script.asked.count == 1 && script.requests.isEmpty)
+    }
+
+    @Test func `with a file that waits for the person, leaving keeps the draft`() async {
+        let script = Script()
+        script.files = [.undecided(["a.md"])]
+        script.answers = [.leaveWithoutSaving]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.filesUndecided(["a.md"])] && script.insisted == [false])
+        // What the buttons say is what they do.
+        #expect(QuitFlow.Question.filesLate([]).answers == [.cancel, .saveAndLeave])
+        #expect(DialogContent.question(.filesLate(["a.md"]), home: "/").buttons.map(\.title) == ["Cancelar", "Salvar e sair"])
+        // Nobody knows yet whether the terminals go on.
+        #expect(DialogContent.question(.filesLate(["a.md"]), home: "/").secondary.isEmpty)
+        #expect(QuitFlow.Question.filesUndecided([]).answers == [.cancel, .leaveWithoutSaving])
+        let content = DialogContent.question(.filesUndecided(["a.md", "b.md"]), home: "/")
+        #expect(content.title == "Sair sem salvar 2 notas?")
+        #expect(content.buttons.map(\.title) == ["Cancelar", "Sair e manter rascunho"])
+    }
+
     @Test func `a layout that is not saved holds the exit until it is`() async {
         let script = Script()
         script.layout = [false, false, true]
@@ -229,6 +286,22 @@ struct QuitFlowTests {
         stays.answers = [.cancel]
         #expect(await stays.run() == false)
         #expect(stays.requests.isEmpty)
+    }
+
+    @Test func `notes that are not saved hold the exit before anything ends`() async {
+        let script = Script()
+        script.notes = [false, false, true]
+        script.answers = [.retry, .retry]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.notesNotSaved, .notesNotSaved] && script.endsBeforeNotes == 0)
+        // The service saves its own all the same.
+        #expect(script.requests.map(\.saving) == [true])
+
+        let stays = Script()
+        stays.notes = [false]
+        stays.answers = [.cancel]
+        #expect(await stays.run() == false && stays.requests.isEmpty)
     }
 
     @Test func `leaving without saving still asks about the programs`() async {
@@ -319,7 +392,8 @@ struct QuitFlowTests {
         let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
         for content in [
             DialogContent.closing(TerminalID(), program: "npm", folder: "/tmp", home: "/"), .question(.running(many), home: "/"),
-            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.silentService, home: "/"),
+            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.notesNotSaved, home: "/"),
+            .question(.silentService, home: "/"),
             .damagedLayout, .otherVersion(version, home: "/"), .otherVersionNotSaved,
         ] {
             let dialog = DialogView(content, theme: theme) { _ in }
@@ -334,7 +408,7 @@ struct QuitFlowTests {
                 let unlimited = TextLabel(label.text, font: label.font, color: label.color, lines: 100)
                 unlimited.linePitch = label.linePitch
                 unlimited.leadIn = label.leadIn
-                if dialog.programList != nil, let pitch = label.linePitch {
+                if let pitch = label.linePitch {
                     #expect(label.frame.height == CGFloat(unlimited.lineCount(forWidth: label.frame.width)) * pitch, "\(label.text)")
                 } else {
                     #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")

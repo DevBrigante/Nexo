@@ -169,9 +169,19 @@ public final class CanvasModel {
     // MARK: Elements
 
     /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
-    public func add(_ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil) {
+    public func add(
+        _ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil, file: FileReference? = nil
+    ) {
         guard !document.nodes.contains(where: { $0.id == id }) else { return }
-        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id))
+        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id, file: file))
+    }
+
+    /// The file has another name or is somewhere else, and its place here is the same. `true` if that changed something.
+    @discardableResult
+    public func setFile(_ file: FileReference, of id: UUID) -> Bool {
+        guard let i = document.nodes.firstIndex(where: { $0.id == id }), document.nodes[i].file != file else { return false }
+        document.nodes[i].file = file
+        return true
     }
 
     /// `true` if the order changed.
@@ -208,6 +218,21 @@ public final class CanvasModel {
         selection.remove(id)
         history.forget(id)
         return true
+    }
+
+    /// What `restore` needs. `nil` when it is not on the canvas.
+    public func place(of id: UUID) -> (node: CanvasNode, below: UUID?)? {
+        guard let i = document.nodes.firstIndex(where: { $0.id == id }) else { return nil }
+        return (document.nodes[i], i > 0 ? document.nodes[i - 1].id : nil)
+    }
+
+    /// Back where it was, in front of the same one. Without that one, it goes behind them all.
+    public func restore(_ node: CanvasNode, above below: UUID?) {
+        guard !document.nodes.contains(where: { $0.id == node.id }) else { return }
+        var node = node
+        node.area = area(node.area)?.id
+        let place = document.nodes.firstIndex { $0.id == below }.map { $0 + 1 } ?? 0
+        document.nodes.insert(node, at: place)
     }
 
     // MARK: Wires
@@ -355,6 +380,15 @@ public final class CanvasModel {
         if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
         origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
         return CGRect(origin: origin, size: size)
+    }
+
+    /// For elements that are not terminals and came without a place, in rows beside everything else.
+    public func placesForLost(_ count: Int, size: CGSize, gap: CGFloat, inRow: Int, visibleArea: CGRect) -> [CGRect] {
+        let start = placeForArea(visibleArea: visibleArea).origin, limit = CanvasMetrics.positionLimit
+        return (0..<count).map { i in
+            let x = start.x + CGFloat(i % inRow) * (size.width + gap), y = start.y + CGFloat(i / inRow) * (size.height + gap)
+            return CGRect(origin: CGPoint(x: min(x, limit), y: min(y, limit)), size: size)
+        }
     }
 
     /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: `place`, or the one of

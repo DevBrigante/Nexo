@@ -937,12 +937,11 @@ struct DrawingTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
         scene.window.layoutIfNeeded()
         let dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.card.frame == CGRect(x: 330, y: 279, width: 460, height: 222))
-        // At 609 and 486 in the design, where the card starts at 330.
-        #expect(dialog.confirmButton.frame == CGRect(x: 279, y: 167, width: 157, height: 32))
-        #expect(dialog.cancelButton.frame == CGRect(x: 156, y: 167, width: 111, height: 32))
+        #expect(dialog.card.frame == CGRect(x: 307, y: 289, width: 506, height: 203))
+        #expect(dialog.confirmButton.frame == CGRect(x: 305, y: 133, width: 173, height: 42))
+        #expect(dialog.cancelButton.frame == CGRect(x: 173, y: 133, width: 122, height: 42))
         let withDialog = try scene.screenshot()
-        #expect(Surface.of(.destructive, theme).paints(withDialog.color(620, 455)))
+        #expect(Surface.of(.destructive, theme).paints(withDialog.color(630, 443)))
         #expect(Surface.of(.menu, theme).paints(withDialog.color(400, 480)))
     }
 

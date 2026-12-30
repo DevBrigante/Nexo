@@ -40,41 +40,44 @@ struct UpdateScreenTests {
         let offer = UpdateFlow.Offer(release: package.release)
         let retry = ["Agora não", "Tentar de novo"], later = ["Depois", "Atualizar"]
         let stop = ["Depois", "Encerrar tudo e atualizar"]
-        let cases: [(UpdateFlow.State, Bool, String, String, [String], CGFloat)] = [
+        // The last two are how tall the card is, in a window of the usual height and in a low one.
+        let cases: [(UpdateFlow.State, Bool, String, String, [String], CGFloat, CGFloat)] = [
             (.ask, false, "Buscar atualizações automaticamente?", "Para isso, o Nexo acessa a internet.",
-             ["Só pelo menu", "Buscar automaticamente"], 258),
-            (found(notes), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 366),
-            (found(long), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 418),
-            (found(""), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 270),
-            (found(notes), true, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 392),
-            (loss(3, []), false, "Encerrar tudo e atualizar?", "Em execução  ·  3 programas", stop, 366),
+             ["Só pelo menu", "Buscar automaticamente"], 232, 201),
+            (found(notes), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 363, 316),
+            (found(long), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 420, 369),
+            (found(""), false, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 252, 219),
+            (found(notes), true, "Nexo 1.2 disponível", "Você usa a versão 1.1.", later, 392, 341),
+            (loss(3, []), false, "Encerrar tudo e atualizar?", "Em execução  ·  3 programas", stop, 368, 338),
             (loss(0, ["filtros"]), false, "Descartar e atualizar?", "Há conflitos sem salvar em filtros.",
-             ["Depois", "Descartar e atualizar"], 274),
-            (loss(3, ["filtros"]), false, "Encerrar tudo e atualizar?", "Em execução  ·  3 programas", stop, 396),
-            (.details(offer, .interrupted), false, "O download foi interrompido", "O Nexo continua na versão 1.1.", retry, 258),
+             ["Depois", "Descartar e atualizar"], 252, 237),
+            (loss(3, ["filtros"]), false, "Encerrar tudo e atualizar?", "Em execução  ·  3 programas", stop, 397, 363),
+            (.details(offer, .interrupted), false, "O download foi interrompido", "O Nexo continua na versão 1.1.", retry, 203, 176),
             (.details(offer, .badPackage), false, "O pacote não passou na conferência",
-             "Nada foi instalado. O Nexo continua na versão 1.1.", retry, 258),
-            (.details(offer, .noSpace), false, "Falta espaço para atualizar", "O Nexo continua na versão 1.1.", retry, 258),
-            (.details(offer, .noAccess), false, "Sem permissão para atualizar o Nexo", "O Nexo continua na versão 1.1.", retry, 258),
-            (.details(offer, .installation), false, "O Nexo 1.2 não foi instalado", "O Nexo continua na versão 1.1.", retry, 258),
+             "Nada foi instalado. O Nexo continua na versão 1.1.", retry, 203, 176),
+            (.details(offer, .noSpace), false, "Falta espaço para atualizar", "O Nexo continua na versão 1.1.", retry, 203, 176),
+            (.details(offer, .noAccess), false, "Sem permissão para atualizar o Nexo", "O Nexo continua na versão 1.1.", retry, 223, 194),
+            (.details(offer, .installation), false, "O Nexo 1.2 não foi instalado", "O Nexo continua na versão 1.1.", retry, 203, 176),
             (.notSaved(package, noSpace: true), false, "Não foi possível salvar os terminais",
-             "A atualização parou, e nada foi encerrado.", ["Voltar", "Tentar de novo"], 258),
+             "A atualização parou, e nada foi encerrado.", ["Voltar", "Tentar de novo"], 203, 176),
         ]
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
-            for (state, busy, title, text, buttons, height) in cases {
+            let isLow = size == Metrics.minWindow, margin: CGFloat = isLow ? 24 : 28, width: CGFloat = isLow ? 490 : 539
+            for (state, busy, title, text, buttons, regular, low) in cases {
+                let height = isLow ? low : regular
                 var answer: Int?
                 let view = DialogView(try content(state, busy: busy), theme: theme) { answer = $0 }
                 scene.canvas.show(dialog: view)
                 scene.window.layoutIfNeeded()
                 #expect(view.title.text == title && view.text.text == text && view.titles == buttons)
-                #expect(view.title.color == Tokens.of(theme).text.ns && view.title.font.pointSize == 18)
-                #expect(view.card.frame.width == 490 && abs(view.card.frame.height - height) <= 1, "\(title) \(view.card.frame)")
+                #expect(view.title.color == Tokens.of(theme).text.ns && view.title.font.pointSize == (isLow ? 19 : 23))
+                #expect(view.card.frame.width == width && abs(view.card.frame.height - height) <= 1, "\(title) \(view.card.frame)")
                 #expect(view.bounds.contains(view.card.frame))
-                #expect(view.text.frame.minX == 23 && view.title.frame.minX == 22)
-                #expect(view.confirmButton.frame.maxX == 465 && view.confirmButton.frame.height == 32)
-                #expect(view.confirmButton.frame.maxY == view.card.bounds.height - 33)
-                #expect(view.cancelButton.frame.maxX + 12 == view.confirmButton.frame.minX)
+                #expect(view.text.frame.minX == margin && view.title.frame.minX == margin)
+                #expect(view.confirmButton.frame.maxX == width - margin && view.confirmButton.frame.height == (isLow ? 34 : 42))
+                #expect(view.confirmButton.frame.maxY == view.card.bounds.height - margin)
+                #expect(view.cancelButton.frame.maxX + 10 == view.confirmButton.frame.minX)
                 let parts: [NSView?] = [view.text, view.scrollArea, view.warning, view.secondary, view.note, view.busyHint, view.cancelButton]
                 let visible = parts.compactMap { $0 }
                 for (first, next) in zip(visible, visible.dropFirst()) { #expect(first.frame.maxY <= next.frame.minY) }
@@ -85,9 +88,9 @@ struct UpdateScreenTests {
                     #expect(view.busyHint?.text == (busy ? "Há programas rodando. O Nexo pergunta antes de encerrar." : nil))
                 }
                 if let list = view.programList {
-                    #expect(list.frame.minY == 102 && list.frame.height == 75)
+                    #expect(list.frame.minY == (isLow ? 80 : 93) && list.frame.height == (isLow ? 75 : 84))
                     #expect(list.items.map(\.folder) == ["filtros", "filtros", "timeout"])
-                    #expect(list.rows.first?.folderArea.frame.minX == 150)
+                    #expect(list.rows.first?.folderArea.frame.minX == (isLow ? 150 : 165))
                 }
                 #expect(scene.window.firstResponder === view.cancelButton)
                 scene.key("\t", code: 48)

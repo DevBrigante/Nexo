@@ -14,8 +14,9 @@ struct WireParty: Hashable, Sendable {
 
 /// The wires and what goes by in them. It only decides: who waits, and how a question gets to an agent, is up to `ServiceCore`.
 ///
-/// Everything in a wire is of two processes that the person connected, and is gone with either of them. The groups are in
-/// `GroupDesk.swift`, and share the queue of each agent. Nothing is ever sent again by itself, and nothing is written anywhere.
+/// Everything in a wire is of two processes that the person connected, and is gone with either of them. Without a window it stays, and
+/// nothing goes by in it. The groups are in `GroupDesk.swift`, and share the queue of each agent. Nothing is ever sent again by itself,
+/// and nothing is written anywhere.
 final class WireDesk {
     struct Limits: Sendable {
         var wires = 32
@@ -115,8 +116,8 @@ final class WireDesk {
     var past: [Circle] = []
     /// The questions of the groups, also of those.
     var messages: [UUID: Message] = [:]
-    /// The groups that no window shows.
-    var hidden: Set<UUID> = []
+    /// The wires and the groups that no window shows.
+    private(set) var hidden: Set<UUID> = []
 
     init(limits: Limits = Limits()) { self.limits = limits }
 
@@ -124,6 +125,18 @@ final class WireDesk {
     func takeNews() -> [News] {
         defer { news = [] }
         return news
+    }
+
+    // MARK: Who sees it
+
+    func isSeen(_ place: UUID) -> Bool { !hidden.contains(place) }
+    /// These, and no others. In them nothing goes by, and the time goes on.
+    func hide(_ places: Set<UUID>) { hidden = places }
+
+    /// There is nothing else to wait for, and it may go to the one who asked.
+    func isReady(_ question: UUID) -> Bool {
+        if let message = messages[question] { return !message.isOpen && isSeen(message.question.group) }
+        return entries[question].map { $0.route == nil && !$0.isOpen && isSeen($0.question.wire) } == true
     }
 
     // MARK: Wires
@@ -300,6 +313,7 @@ final class WireDesk {
         at now: ContinuousClock.Instant
     ) throws(AgentFailure) -> UUID {
         let line = try line(from: who, wire), other = line.other(than: who)
+        guard isSeen(line.wire.id) else { throw AgentFailure(.noWindow) }
         guard let conversation, !conversation.isEmpty else { throw AgentFailure(.askerUnknown) }
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
@@ -360,11 +374,11 @@ final class WireDesk {
         count(entry, isAnswer: true)
     }
 
-    /// Only while it waits. False when it went, or is on its way.
-    func cancel(_ id: UUID) -> Bool {
-        if isOfGroup(id) { return cancel(message: id) }
+    /// Only while it waits. False when it went, or is on its way. `reason` says who did it, and without it that is the person.
+    func cancel(_ id: UUID, as reason: AgentQuestion.Undelivered = .canceled) -> Bool {
+        if isOfGroup(id) { return cancel(message: id, as: reason) }
         guard let entry = entries[id], entry.route == nil, entry.isWaiting, !entry.isLeaving else { return false }
-        settle(id, .notDelivered(.canceled))
+        settle(id, .notDelivered(reason))
         return true
     }
 

@@ -32,6 +32,21 @@ struct WireRoute: Equatable, Sendable {
         return "\(project) / \(hasOnePlace ? sourcePlace : "\(sourcePlace) → \(targetPlace)")"
     }
 
+    /// Said only by the agents.
+    var withoutPlaces: WireRoute {
+        var route = self
+        (route.sourcePlace, route.targetPlace) = (nil, nil)
+        return route
+    }
+
+    /// From the other side.
+    var reversed: WireRoute {
+        WireRoute(
+            source: target, target: source, project: project, sourcePlace: targetPlace, targetPlace: sourcePlace,
+            goesBothWays: goesBothWays
+        )
+    }
+
     var spokenName: String { goesBothWays ? both : "\(source) para \(targetName.named)" }
 
     var sourceName: WireName { WireName(source) }
@@ -72,6 +87,8 @@ struct WireRoute: Equatable, Sendable {
         goesBothWays ? "Peça a um dos agentes, no terminal dele, para falar com o outro."
             : "Peça ao \(source), no terminal dele, para falar com o \(targetName.named)."
     }
+
+    var apart: String { isSameAgent ? "Os dois \(source) foram desconectados." : "\(both) foram desconectados." }
 
     var paused: String { "\(WireText.maxRow) mensagens sem você. O cabo entre \(both) está em pausa." }
 }
@@ -235,13 +252,15 @@ enum WireText {
             ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
         case .unanswered(.cut): ("\(sent) Sem resposta.", .neutral)
         case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
+        case .notDelivered(.askerGaveUp): ("Não entregue. O \(asker.named) desistiu da pergunta.", .neutral)
         case .notDelivered(.timedOut): ("Não entregue. A pergunta esperou 30 minutos na fila.", .failure)
         case .notDelivered(.conversationChanged): ("Não entregue. Um dos agentes mudou de conversa.", .failure)
         case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não tem mais permissão para perguntar.", .failure)
         case .notDelivered(.refused): ("Não entregue. O \(answerer.named) recusou a pergunta. Confira se ele está atualizado.", .failure)
         // Only of a group.
-        case .notDelivered(.receiverGone): ("Não entregue. O \(answerer.named) não está mais aberto.", .failure)
-        case .notDelivered(.askerGone): ("Não entregue. O \(asker.named) não está mais aberto.", .failure)
+        case .notDelivered(.receiverGone): ("Não entregue. O \(answerer.named) foi fechado antes da entrega.", .failure)
+        case .notDelivered(.askerGone): ("Não entregue. O \(asker.named) foi fechado antes da entrega.", .failure)
+        case .notDelivered(.groupOver): ("Não entregue. O grupo foi desfeito antes da entrega.", .failure)
         case .notDelivered(.wouldGoAround):
             ("Não entregue. O \(answerer.named) já espera uma resposta que depende do \(asker.named).", .failure)
         case .notDelivered(.queueFull): ("Não entregue. O \(answerer.named) já tem muitas perguntas na fila.", .failure)
@@ -258,9 +277,26 @@ enum WireText {
     /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
     fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
         let isDelivered = if case .waiting = question.state { false } else { true }
-        let reason = left.map { "O \($0.named) não está mais aberto." }
+        let reason = left.map { "O \($0.named) foi fechado antes da \(isDelivered ? "resposta" : "entrega")." }
             ?? "Um dos agentes mudou ou foi fechado\(isDelivered ? " antes da resposta" : "")."
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
+    }
+
+    /// In the question about a terminal that is about to close, with who is at the other end of each of its wires. `nil` when
+    /// nothing was said in them.
+    static func closing(_ wires: [(other: WireName, state: WireState?)]) -> String? {
+        let conversations = wires.compactMap(\.state).filter { !$0.questions.isEmpty }
+        guard let wire = wires.first, let state = conversations.first else { return nil }
+        guard wires.count == 1 else {
+            let lost = conversations.count == 1 ? "a conversa é apagada" : "as conversas são apagadas"
+            return "Os \(wires.count) cabos deste terminal saem, e \(lost)."
+        }
+        return switch state.waiting {
+        case 0: "O cabo com o \(wire.other.named) sai, e a conversa entre eles é apagada."
+        case 1: "O cabo com o \(wire.other.named) sai. A pergunta que está esperando é cancelada, e a conversa é apagada."
+        case let waiting:
+            "O cabo com o \(wire.other.named) sai. As \(waiting) perguntas que estão esperando são canceladas, e a conversa é apagada."
+        }
     }
 
     // MARK: Pieces
@@ -284,12 +320,16 @@ enum WireText {
     }
 }
 
+private extension WireState {
+    /// How many questions go no further when the wire leaves.
+    var waiting: Int { isAllowed ? questions.count { if case .waiting = $0.state { true } else { false } } : 0 }
+}
+
 extension DialogContent {
     /// Everything that was said goes with the wire.
     static func disconnecting(_ route: WireRoute, _ state: WireState) -> DialogContent {
-        let isOver = !state.isAllowed
-        let waiting = isOver ? 0 : state.questions.count { if case .waiting = $0.state { true } else { false } }
-        let askers = isOver ? [] : Set(state.questions.filter { $0.state == .delivered }.map(\.from))
+        let waiting = state.waiting
+        let askers = state.isAllowed ? Set(state.questions.filter { $0.state == .delivered }.map(\.from)) : []
         let conversation = "a conversa entre \(route.both) é apagada."
         let lost: String = switch waiting {
         case 0: "A" + conversation.dropFirst()

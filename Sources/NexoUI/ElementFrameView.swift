@@ -15,10 +15,16 @@ class ElementFrameView: NSView {
     let headerHeight: CGFloat
     /// A click asks for the keyboard. What is inside has to say so too: its clicks do not come through here.
     var onClick: (() -> Void)?
+    /// What is inside has the keyboard now, whoever gave it. Only for what may get it by itself, as a text does.
+    var onTakeKeyboard: (() -> Void)?
+    /// The person wrote something inside.
+    var onTyping: (() -> Void)?
     /// What the canvas lets VoiceOver do with it.
     var moreActions: (() -> [NSAccessibilityCustomAction])?
     /// On one of the bars.
     var onDoubleClick: (() -> Void)?
+    /// The person is done with what is inside, and goes back to the canvas with this one selected.
+    var onLeave: (() -> Void)?
     /// The person took it off the canvas.
     var onRemove: (() -> Void)?
     private let outline: FocusOutline
@@ -53,6 +59,9 @@ class ElementFrameView: NSView {
     var takesEsc: Bool { false }
     /// Over what is inside, at a point of this view. With `nil` what is inside sets its own, as a text with links does.
     func contentCursor(at point: CGPoint) -> NSCursor? { .arrow }
+
+    /// What shows under it, at its real size, while the keyboard is inside. It does not take the keyboard.
+    var toolsBelow: NSView? { nil }
 
     func takeKeyboard() { window?.makeFirstResponder(content) }
 
@@ -194,7 +203,24 @@ class ElementFrameView: NSView {
 /// the layout file.
 struct ElementType {
     let element: CanvasElement
+    /// What creates it, in the menu of the canvas. Without one, only the app puts it there.
+    var tool: ElementTool?
     let makeView: @MainActor (_ node: CanvasNode, _ theme: Theme) -> ElementFrameView
+}
+
+/// Something that the person has and that no layout has a place for.
+struct LostElement {
+    let id: UUID
+    let element: CanvasElement
+    /// The one it shows.
+    var file: FileReference?
+}
+
+struct ElementTool {
+    let icon: DeskIcon
+    let label: String
+    /// For VoiceOver.
+    let help: String
 }
 
 /// How many there are, as the canvas says it.

@@ -122,10 +122,12 @@ final class FakeGroups: GroupService {
         }
     }
 
-    func end(_ group: UUID, hasConversation: Bool, at date: Date = AgentQuestion.at(14, 52)) {
+    func end(
+        _ group: UUID, as reason: GroupEnding = .terminalClosed, hasConversation: Bool, at date: Date = AgentQuestion.at(14, 52)
+    ) {
         guard let live = ledger.active[group]?.live else { return }
         let ended = EndedGroup(
-            id: group, project: live.project, name: live.name, reason: .terminalClosed, endedAt: date, hasConversation: hasConversation
+            id: group, project: live.project, name: live.name, reason: reason, endedAt: date, hasConversation: hasConversation
         )
         ledger.end(ended)
         onEnd?(ended)

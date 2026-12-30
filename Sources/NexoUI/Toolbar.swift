@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 
 /// The buttons beside the desk that do not belong to anything else. The window draws what they are on.
 /// `CanvasView` hands it the clicks, and puts the search and the button that creates over it.

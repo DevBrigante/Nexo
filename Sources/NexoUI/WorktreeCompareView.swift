@@ -91,7 +91,7 @@ struct WorktreeCompareState: Equatable {
 }
 
 /// Modal card for the comparison of a worktree: loading, diff, identical, binary, and error states. A diff can be integrated.
-final class WorktreeCompareView: CardModalView {
+final class WorktreeCompareView: ComparisonCardView {
     enum Action: Equatable {
         case close
         case retry
@@ -109,6 +109,8 @@ final class WorktreeCompareView: CardModalView {
         fileprivate(set) var isFilesFocused = false
         fileprivate(set) var isInlineRevealFocused = false
         fileprivate(set) var scrollCount = 0
+        fileprivate(set) var shape = Metrics.Diff.Shape.regular
+        fileprivate(set) var margin = Metrics.Modal.regular.margin
         var onAction: (Action) -> Void
 
         init(state: WorktreeCompareState, theme: Theme, onAction: @escaping (Action) -> Void) {
@@ -126,7 +128,6 @@ final class WorktreeCompareView: CardModalView {
     let code: CodeLinesView
     let revealButton: ActionButton
     let integrateButton: ActionButton
-    private let bottomLine = LineView()
     private let hosting: NSHostingView<WorktreeCompareBodyView>
     private let onAction: (Action) -> Void
     /// To VoiceOver.
@@ -141,12 +142,7 @@ final class WorktreeCompareView: CardModalView {
         code = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
         hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box, code: code))
         revealButton = ActionButton("Ver arquivo", style: .normal, theme: theme)
-        revealButton.label.font = Fonts.panelButton
-        // With the wider of its two fonts, so that the name stays the same when the button becomes available.
-        integrateButton = ActionButton(WorktreePresentation.fittingBranch(
-            state.targetBranch, between: "Integrar em ", and: "",
-            width: Metrics.Diff.actionWidth - Metrics.Dialog.buttonPadding * 2, font: Fonts.unavailableButton
-        ), style: .primary, theme: theme)
+        integrateButton = ActionButton("Integrar em \(state.targetBranch)", style: .primary, theme: theme)
         integrateButton.setAccessibilityLabel("Integrar em \(state.targetBranch)")
         super.init(title: "Comparar alterações", back: "Fechar", confirm: "Tentar de novo", theme: theme) {
             onAction(.close)
@@ -155,7 +151,7 @@ final class WorktreeCompareView: CardModalView {
             self?.clearButtonFocus()
             onAction(action)
         }
-        for view in [hosting, bottomLine, revealButton, integrateButton] { card.addSubview(view) }
+        for view in [hosting, revealButton, integrateButton] { card.addSubview(view) }
         confirmButton.onClick = { onAction(.retry) }
         integrateButton.onClick = { onAction(.integrate) }
         revealButton.onClick = { [weak self] in
@@ -179,9 +175,7 @@ final class WorktreeCompareView: CardModalView {
         integrateButton.isEnabled = state.canIntegrate
         backButton.isEnabled = !state.isIntegrating
         closeButton.isEnabled = !state.isIntegrating
-        for button in [revealButton, integrateButton, backButton] {
-            button.label.font = button.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
-        }
+        show(state.showsFileList ? state.diff.map { DestinationNote(status: $0.header.sourceStatus, target: state.targetBranch) } : nil)
         if hadFiles && !state.showsFileList {
             model.isFilesFocused = false
         }
@@ -204,8 +198,15 @@ final class WorktreeCompareView: CardModalView {
         showColors()
     }
 
-    private func showColors() {
-        bottomLine.color = tokens.frameBorder.ns
+    private func showColors() { showNoteColor() }
+
+    override func showLetters() {
+        for button in [revealButton, integrateButton] { showLetters(of: button) }
+    }
+
+    /// Without changes to show, and with nothing on the way.
+    private var problem: WorktreeCompareProblem? {
+        if case .problem(let problem) = state.content { problem } else { nil }
     }
 
     // MARK: Layout
@@ -213,27 +214,31 @@ final class WorktreeCompareView: CardModalView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Diff
-        typealias M = Metrics.Dialog
-        let width = min(D.size.width, max(0, bounds.width - D.margin * 2))
-        let height = min(D.size.height, max(0, bounds.height - D.margin * 2))
-        placeCard(CGSize(width: width, height: height), aboveMiddle: D.aboveMiddle, titleX: D.titleX)
-
-        let bodyTop = M.header + Metrics.border
-        let lineY = max(bodyTop, height - D.bottomDividerFromBottom)
-        hosting.frame = CGRect(x: 0, y: bodyTop, width: width, height: max(0, lineY - bodyTop))
-        bottomLine.frame = CGRect(
-            x: D.sectionLineX, y: lineY, width: max(0, width - D.sectionLineX - D.sectionLineRight), height: Metrics.border
+        measureWindow()
+        if model.shape != shape { model.shape = shape }
+        if model.margin != measures.margin { model.margin = measures.margin }
+        let name = WorktreePresentation.fittingBranch(
+            state.targetBranch, between: "Integrar em ", and: "", width: D.actionWidth - measures.buttonPadding * 2,
+            font: integrateButton.label.font
         )
-
-        let buttonY = height - D.buttonsBottom - M.buttonHeight
-        let rightX = width - D.buttonsRight - D.actionWidth
+        if integrateButton.label.text != name { integrateButton.label.text = name }
         // Only one of them is there at a time.
-        for rightButton in [revealButton, integrateButton, confirmButton] {
-            rightButton.frame = CGRect(x: rightX, y: buttonY, width: D.actionWidth, height: M.buttonHeight)
-        }
-        backButton.frame = CGRect(
-            x: rightX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
-        )
+        let action = [revealButton, confirmButton].first { !$0.isHidden } ?? integrateButton
+        let columns = problem.map { placeProblem($0, buttons: [backButton, action]) } ?? placeComparison([backButton, action])
+        hosting.frame = body(of: columns)
+    }
+
+    /// A card for what went wrong, as tall as what it says.
+    private func placeProblem(_ problem: WorktreeCompareProblem, buttons: [ActionButton]) -> CGRect {
+        typealias D = Metrics.Diff
+        let width = min(D.problemWidth, room.width), textWidth = width - measures.margin * 2
+        let text = CenteredText.label(Self.problemCopy(for: problem).subtitle, color: .noFill)
+        let lines = D.problemTop + D.smallStateIcon + D.smallStateIconToTitle + D.smallStateTitleHeight
+            + D.smallStateTitleToSubtitle + CenteredText.height(of: text, width: textWidth)
+        let buttonsTop = shape.columnsTop + lines + D.problemToButtons
+        placeCard(CGSize(width: width, height: buttonsTop + measures.buttonHeight + measures.margin))
+        placeButtons(buttons, y: buttonsTop)
+        return CGRect(x: measures.margin, y: shape.columnsTop, width: textWidth, height: lines)
     }
 
     // MARK: Keyboard
@@ -421,17 +426,23 @@ private struct WorktreeCompareBodyView: View {
     var body: some View {
         ComparisonBody(
             source: state.sourceBranch, target: state.targetBranch,
-            summary: state.showsFileList ? state.diff.map { summary(of: $0) } : nil, tokens: tokens
+            summary: state.showsFileList ? state.diff.map { summary(of: $0) } : nil, shape: model.shape,
+            margin: model.margin, tokens: tokens
         ) { contentArea }
     }
 
     private func summary(of diff: WorktreeDiff) -> ComparisonSummary {
         ComparisonSummary(
-            text: WorktreePresentation.modalSummary(added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles),
+            pieces: [
+                .init(text: "+\(diff.addedLines)", font: Fonts.worktreeCounts, color: tokens.success),
+                .init(
+                    text: "\(WorktreePresentation.minusSign)\(diff.removedLines)", font: Fonts.worktreeCounts, color: tokens.error
+                ),
+                .init(text: WorktreePresentation.modalFiles(diff.totalFiles), font: Fonts.body, color: tokens.secondary),
+            ],
             spoken: WorktreePresentation.spokenModalSummary(
                 added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
-            ),
-            color: tokens.success
+            )
         )
     }
 
@@ -440,41 +451,48 @@ private struct WorktreeCompareBodyView: View {
         switch state.content {
         case .loading:
             CenteredState(
-                icon: .clock,
+                mark: .icon(.clock),
                 title: "Comparando com \(state.targetBranch)…",
-                subtitle: "Lendo as alterações da worktree.", tokens: tokens
+                subtitle: "Lendo as alterações da worktree.", room: .card(model.shape), tokens: tokens
             ) {
                 IndeterminateBar(tokens: tokens, maxWidth: D.progressWidth)
-                    .offset(x: D.progressOffset)
                     .padding(.top, D.stateSubtitleToBar)
             }
         case .identical(let header):
             CenteredState(
-                icon: .check,
+                mark: .icon(.check),
                 title: "A mesma versão nas duas branches",
-                subtitle: "Não há alterações para integrar.", tokens: tokens
+                subtitle: "Não há alterações para integrar.", room: .card(model.shape), tokens: tokens
             ) {
                 sourceStatusNote(header.sourceStatus)
             }
         case .diff(let diff, let selectedIndex):
             if state.isSingleBinary, let file = diff.files.first {
-                CenteredState(
-                    icon: .folder,
-                    title: WorktreePresentation.binaryTitle(
-                        path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
-                    ),
-                    subtitle: "A comparação em texto não está disponível.", tokens: tokens
-                ) {
-                    sourceStatusNote(diff.header.sourceStatus)
+                if model.shape == .compact {
+                    binaryState(file, of: diff, isInWell: true)
+                        .padding(.horizontal, D.codeTextInset)
+                        .surface(.field, radius: D.codeRadius, theme: tokens.theme)
+                } else {
+                    binaryState(file, of: diff, isInWell: false)
                 }
             } else {
                 splitDiff(diff, selectedIndex: selectedIndex)
             }
         case .problem(let problem):
             let copy = WorktreeCompareView.problemCopy(for: problem)
-            CenteredState(icon: .folder, title: copy.title, subtitle: copy.subtitle, tokens: tokens) {
+            CenteredState(mark: .warning, title: copy.title, subtitle: copy.subtitle, room: .smallCard, tokens: tokens) {
                 EmptyView()
             }
+        }
+    }
+
+    private func binaryState(_ file: DiffFile, of diff: WorktreeDiff, isInWell: Bool) -> some View {
+        CenteredState(
+            mark: .file,
+            title: WorktreePresentation.binaryTitle(path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes),
+            subtitle: "A comparação em texto não está disponível.", room: isInWell ? .pane : .card(model.shape), tokens: tokens
+        ) {
+            sourceStatusNote(diff.header.sourceStatus)
         }
     }
 
@@ -492,18 +510,19 @@ private struct WorktreeCompareBodyView: View {
 
     private func statusNote(_ text: String) -> some View {
         Text(text)
-            .font(Fonts.secondaryText.swiftUI)
+            .font(Fonts.worktreeLabel(.regular).swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .multilineTextAlignment(.center)
             .padding(.top, D.stateSubtitleToNote)
     }
 
     private func splitDiff(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
-        ComparisonColumns(tokens: tokens) {
+        ComparisonColumns(shape: model.shape, tokens: tokens) {
             FileColumn(
                 rows: diff.files.map { FileColumn.Row(path: $0.path, spoken: WorktreePresentation.spokenFile($0)) },
                 total: diff.totalFiles, selectedIndex: selectedIndex,
-                showsFocus: model.showsFocusRing && model.isFilesFocused, scrollCount: model.scrollCount, tokens: tokens
+                showsFocus: model.showsFocusRing && model.isFilesFocused, scrollCount: model.scrollCount,
+                shape: model.shape, tokens: tokens
             ) { index in
                 model.hideFocusRing()
                 model.onAction(.selectFile(index))
@@ -511,7 +530,6 @@ private struct WorktreeCompareBodyView: View {
         } detail: {
             DiffPane(
                 file: diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil, code: code,
-                note: DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch),
                 reveal: DiffPane.Reveal(
                     isAvailable: state.canRevealFile(at: selectedIndex),
                     showsFocus: model.showsFocusRing && model.isInlineRevealFocused
@@ -519,7 +537,7 @@ private struct WorktreeCompareBodyView: View {
                     model.hideFocusRing()
                     model.onAction(.revealFile(selectedIndex))
                 },
-                tokens: tokens
+                shape: model.shape, tokens: tokens
             )
         }
     }

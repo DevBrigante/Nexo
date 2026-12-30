@@ -3,7 +3,7 @@ import NexoProtocol
 import SwiftUI
 
 /// The card of the panel of a wire, or of a group: its title, what it shows, which scrolls, and the buttons, which stay.
-struct SidePanelCard<Target: Hashable, Content: View, Buttons: View>: View {
+struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View>: View {
     private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     /// Another title is another page, which starts from its own top or end.
@@ -17,13 +17,21 @@ struct SidePanelCard<Target: Hashable, Content: View, Buttons: View>: View {
     @Binding var isShort: Bool
     let tokens: Tokens
     let onClose: () -> Void
+    /// Always in view, and the content goes by below it.
+    @ViewBuilder let fixed: () -> Fixed
     @ViewBuilder let content: () -> Content
     @ViewBuilder let buttons: () -> Buttons
+    @State private var follower = EndFollower()
+    /// With a gesture of the person.
+    @State private var isScrolling = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             PanelDivider(color: tokens.frameBorder)
+            VStack(alignment: .leading, spacing: 0) { fixed() }
+                .padding(.leading, P.contentLeading)
+                .padding(.trailing, P.contentTrailing)
             list
             footer
         }
@@ -60,14 +68,31 @@ struct SidePanelCard<Target: Hashable, Content: View, Buttons: View>: View {
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) { content() }
-                    .padding(.leading, P.contentLeading)
-                    .padding(.trailing, P.contentTrailing)
-                    .padding(.bottom, W.contentTop)
+                // At most 50 questions that are over, and the few that wait. A lazy stack only guesses where the end is.
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                    Spacer(minLength: 0).frame(height: W.contentTop).id(ContentEnd())
+                }
+                // Also when no text in it is that wide.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, P.contentLeading)
+                .padding(.trailing, P.contentTrailing)
             }
             .scrollIndicators(.never)
             .defaultScrollAnchor(startsAtEnd ? .bottom : .top, for: .initialOffset)
-            .defaultScrollAnchor(startsAtEnd ? .bottom : .top, for: .sizeChanges)
+            .onAppear {
+                follower = EndFollower()
+                if startsAtEnd { proxy.scrollTo(ContentEnd(), anchor: .bottom) }
+            }
+            .onScrollPhaseChange { _, phase in isScrolling = phase.isScrolling && phase != .animating }
+            // The end moves as the conversation grows, and as the panel changes its size.
+            .onScrollGeometryChange(for: EndFollower.Place.self) { geometry in
+                .init(offset: geometry.contentOffset.y, height: geometry.visibleRect.height, content: geometry.contentSize.height)
+            } action: { old, new in
+                if follower.moved(from: old, to: new, isScrolling: isScrolling), startsAtEnd {
+                    proxy.scrollTo(ContentEnd(), anchor: .bottom)
+                }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.visibleRect.height < geometry.contentSize.height - Metrics.border
             } action: { _, hasMore in
@@ -102,6 +127,9 @@ struct SidePanelCard<Target: Hashable, Content: View, Buttons: View>: View {
         .padding(.bottom, isShort ? W.shortFooterBottom : W.footerBottom)
     }
 }
+
+/// Where the content ends, with the room below it.
+private struct ContentEnd: Hashable {}
 
 extension View {
     /// From the top of this text to the top of what comes next.

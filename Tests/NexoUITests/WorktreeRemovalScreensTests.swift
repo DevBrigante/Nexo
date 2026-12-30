@@ -636,7 +636,10 @@ struct WorktreeRemovalScreensTests {
             for label in [view.branch, view.folder] {
                 #expect(label.frame.height > label.lineHeight && label.frame.height >= label.height(forWidth: label.frame.width))
             }
-            #expect(view.bounds.contains(view.card.frame) && view.card.frame.height > Metrics.Dialog.Shape.removal.size.height)
+            let short = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: theme) { _ in }
+            short.frame = view.frame
+            short.layoutSubtreeIfNeeded()
+            #expect(view.bounds.contains(view.card.frame) && view.card.frame.height > short.card.frame.height)
             let rows: [NSView] = [view.title, view.branch, view.folder, view.secondary]
                 + (files.isEmpty ? [] : [view.headingLabel, view.list]) + [view.confirmButton]
             for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }

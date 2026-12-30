@@ -94,13 +94,15 @@ private struct DataFixture {
     @Test(arguments: [
         "workspaces.json", "workspaces.json.previous", "projects/a.json", "projects/a.json.previous",
         "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
+        "notes/00000000-0000-4000-8000-000000000001/a.json", "notes/00000000-0000-4000-8000-000000000001/a.json.previous",
+        "drafts/00000000-0000-4000-8000-000000000001/a.json",
     ], [true, false])
     func inspectHeaders(_ path: String, damagedMarker: Bool) throws {
         let f = DataFixture()
         try f.seed()
         if damagedMarker { try f.folder.write(DataStore.marker, Data([0xff])) }
         let file = f.base.appending(path: path)
-        let version = path.hasPrefix("projects/") ? 4 : 2
+        let version = path.hasPrefix("projects/") ? 6 : 2
         let newer = Data("{\"version\":\(version)}".utf8)
         try PrivateFolder(file.deletingLastPathComponent()).write(file.lastPathComponent, newer)
         let names = f.folder.names()

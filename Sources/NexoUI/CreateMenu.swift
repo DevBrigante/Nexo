@@ -1,33 +1,31 @@
 import AppKit
+import NexoCanvas
 
 /// What can be put on the canvas, one below the other. It opens from the round button, which `CanvasView` keeps above it.
 /// `CanvasView` hands it the clicks and the keys.
 final class CreateMenuView: NSView {
-    enum Choice: CaseIterable {
-        case terminal, wire, worktree
+    enum Choice: Equatable {
+        /// Turns on the tool that draws it.
+        case element(CanvasElement)
+        case wire, worktree
 
-        var title: String {
-            switch self {
-            case .terminal: "Terminal"
-            case .wire: "Cabo"
-            case .worktree: "Worktree"
-            }
+        static var terminal: Choice { .element(.terminal) }
+    }
+
+    struct Entry {
+        let choice: Choice
+        let tool: ElementTool
+
+        static var terminal: Entry {
+            Entry(choice: .terminal, tool: ElementTool(
+                icon: .terminal, label: "Terminal", help: "Clique e arraste no canvas para desenhar a área de um terminal"
+            ))
         }
-
-        var help: String {
-            switch self {
-            case .terminal: "Clique e arraste no canvas para desenhar a área de um terminal"
-            case .wire: "Conectar o terminal em uso a outro"
-            case .worktree: "Criar uma worktree"
-            }
+        static var wire: Entry {
+            Entry(choice: .wire, tool: ElementTool(icon: .wire, label: "Cabo", help: "Conectar o terminal em uso a outro"))
         }
-
-        var icon: DeskIcon {
-            switch self {
-            case .terminal: .terminal
-            case .wire: .wire
-            case .worktree: .worktree
-            }
+        static var worktree: Entry {
+            Entry(choice: .worktree, tool: ElementTool(icon: .worktree, label: "Worktree", help: "Criar uma worktree"))
         }
     }
 
@@ -35,12 +33,14 @@ final class CreateMenuView: NSView {
     private var theme: Theme
 
     /// `isEnabled` is asked once: with the menu open, no terminal has the keyboard.
-    init(theme: Theme, isEnabled: (Choice) -> Bool, onChoose: @escaping (Choice) -> Void) {
+    init(
+        _ entries: [Entry], theme: Theme, isEnabled: (Choice) -> Bool, onChoose: @escaping (Choice) -> Void
+    ) {
         self.theme = theme
-        items = Choice.allCases.map { choice in
-            let item = CreateMenuItem(choice, theme: theme)
-            item.isEnabled = isEnabled(choice)
-            item.onClick = { onChoose(choice) }
+        items = entries.map { entry in
+            let item = CreateMenuItem(entry, theme: theme)
+            item.isEnabled = isEnabled(entry.choice)
+            item.onClick = { onChoose(entry.choice) }
             return item
         }
         super.init(frame: .zero)
@@ -145,15 +145,17 @@ final class CreateMenuItem: Clickable {
     let text: TextLabel
     /// With the arrows.
     fileprivate(set) var isSelected = false { didSet { showLook() } }
+    private let icon: DeskIcon
     private var theme: Theme
 
-    init(_ choice: CreateMenuView.Choice, theme: Theme) {
-        self.choice = choice
+    init(_ entry: CreateMenuView.Entry, theme: Theme) {
+        choice = entry.choice
+        icon = entry.tool.icon
         self.theme = theme
-        text = TextLabel(choice.title, font: Fonts.menuCreate, color: Tokens.of(theme).text.ns)
-        super.init(label: choice.title)
+        text = TextLabel(entry.tool.label, font: Fonts.menuCreate, color: Tokens.of(theme).text.ns)
+        super.init(label: entry.tool.label)
         setAccessibilityRole(.menuItem)
-        setAccessibilityHelp(choice.help)
+        setAccessibilityHelp(entry.tool.help)
         // The button already says it.
         text.setAccessibilityElement(false)
         addSubview(text)
@@ -189,7 +191,7 @@ final class CreateMenuItem: Clickable {
             let state: Surface.State = look == .pressed ? .pressed : .normal
             Surface.of(.subtle, theme, state: state, options: .current).draw(in: bounds, radius: bounds.height / 2, context: context)
         }
-        choice.icon.draw(
+        icon.draw(
             in: CGRect(x: M.padding, y: bounds.midY - M.icon / 2, width: M.icon, height: M.icon),
             color: (isLit ? tokens.blue : tokens.secondary).ns
         )

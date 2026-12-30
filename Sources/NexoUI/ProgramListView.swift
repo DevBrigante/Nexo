@@ -6,11 +6,11 @@ import AppKit
 final class ProgramListView: DialogListView {
     let rows: [ProgramRowView]
     var items: [ProgramList.Item] { rows.map(\.item) }
-    override var documentHeight: CGFloat { CGFloat(rows.count) * Metrics.Dialog.programRowHeight }
-    var naturalHeight: CGFloat {
-        typealias D = Metrics.Dialog
-        return rows.count <= D.programMaxUnscrolledRows ? documentHeight : D.programListHeight
+    override var documentHeight: CGFloat { CGFloat(rows.count) * measures.row }
+    override var naturalHeight: CGFloat {
+        rows.count <= Metrics.Dialog.programMaxUnscrolledRows ? documentHeight : (measures.row * Metrics.Modal.shownRows).rounded()
     }
+    override var step: CGFloat { measures.row }
 
     init(items: [ProgramList.Item], theme: Theme) {
         rows = items.map { ProgramRowView($0, theme: theme) }
@@ -23,10 +23,11 @@ final class ProgramListView: DialogListView {
         rows.forEach { $0.apply(theme) }
     }
 
+    override func measuresChanged() { rows.forEach { $0.measures = measures } }
+
     override func layoutRows(width: CGFloat) {
-        typealias D = Metrics.Dialog
         for (index, row) in rows.enumerated() {
-            row.frame = CGRect(x: 0, y: CGFloat(index) * D.programRowHeight, width: width, height: D.programRowHeight)
+            row.frame = CGRect(x: 0, y: CGFloat(index) * measures.row, width: width, height: measures.row)
             row.layoutSubtreeIfNeeded()
         }
     }
@@ -41,7 +42,19 @@ class DialogListView: NSView {
     private let focus: FocusOutline
     var documentHeight: CGFloat { 0 }
     var fadeHeight: CGFloat { Metrics.Dialog.programListFade }
-    var step: CGFloat { Metrics.Dialog.programRowHeight }
+    /// With nothing left to scroll, or up to where the design has it scroll. Call `measure` first.
+    var naturalHeight: CGFloat { documentHeight }
+    var step: CGFloat { measures.textLine }
+    /// Of the card it is in.
+    var measures = Metrics.Modal.regular {
+        didSet {
+            guard measures != oldValue else { return }
+            measuresChanged()
+            needsLayout = true
+        }
+    }
+    func measuresChanged() {}
+    func measure(width: CGFloat) {}
     func layoutRows(width: CGFloat) {}
 
     init(theme: Theme) {
@@ -158,13 +171,21 @@ final class ProgramRowView: NSView {
     /// `TextLabel` returns `nil` in `hitTest`, so these containers carry the hover tooltips for each column.
     let nameArea: NSView = FlippedContainerView(frame: .zero)
     let folderArea: NSView = FlippedContainerView(frame: .zero)
+    var measures = Metrics.Modal.regular {
+        didSet {
+            guard measures != oldValue else { return }
+            for label in [nameLabel, folderLabel] { label.font = measures.textFont }
+            needsLayout = true
+        }
+    }
 
     init(_ item: ProgramList.Item, theme: Theme) {
         self.item = item
         let tokens = Tokens.of(theme)
-        nameLabel = TextLabel(item.name, font: Fonts.secondaryText, color: tokens.text.ns, truncation: .byTruncatingMiddle)
+        let font = Metrics.Modal.regular.textFont
+        nameLabel = TextLabel(item.name, font: font, color: tokens.text.ns, truncation: .byTruncatingMiddle)
         folderLabel = TextLabel(
-            item.folder, font: Fonts.secondaryText, color: tokens.secondary.ns, truncation: .byTruncatingMiddle
+            item.folder, font: font, color: tokens.secondary.ns, truncation: .byTruncatingMiddle
         )
         super.init(frame: .zero)
         nameLabel.setAccessibilityElement(false)
@@ -197,14 +218,14 @@ final class ProgramRowView: NSView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Dialog
-        let folderX = min(D.programFolderX, (bounds.width / 2).rounded())
+        let folderX = min(measures.scaled(Metrics.Modal.folderX), (bounds.width / 2).rounded())
         let nameWidth = max(0, folderX - D.programColumnGap)
         let folderWidth = max(0, bounds.width - folderX)
         nameArea.frame = CGRect(x: 0, y: 0, width: nameWidth, height: bounds.height)
         folderArea.frame = CGRect(x: folderX, y: 0, width: folderWidth, height: bounds.height)
         nameLabel.text = fitMiddle(item.name, width: nameWidth, font: nameLabel.font)
         folderLabel.text = fitMiddle(item.folder, width: folderWidth, font: folderLabel.font)
-        let textMidY = (Fonts.secondaryText.pointSize * Metrics.Text.lineHeight) / 2
+        let textMidY = measures.textLine / 2
         nameLabel.place(x: 0, midY: textMidY, width: nameWidth)
         folderLabel.place(x: 0, midY: textMidY, width: folderWidth)
     }
@@ -242,8 +263,8 @@ private final class FadeEdgeView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let opaque = tokens.dialogBackground.ns
-        let clear = tokens.dialogBackground.ns(0)
+        let opaque = tokens.listEnd.ns
+        let clear = tokens.listEnd.ns(0)
         let start = edge == .top ? CGPoint(x: 0, y: 0) : CGPoint(x: 0, y: bounds.height)
         let end = edge == .top ? CGPoint(x: 0, y: bounds.height) : CGPoint(x: 0, y: 0)
         NSGradient(starting: opaque, ending: clear)?.draw(from: start, to: end, options: [])

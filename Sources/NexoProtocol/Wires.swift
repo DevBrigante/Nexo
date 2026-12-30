@@ -93,8 +93,6 @@ public enum WireEnding: String, Codable, CaseIterable, Sendable {
     case terminalClosed
     /// Another agent, or the same one opened again, or none.
     case agentChanged
-    /// Nobody would see what goes by.
-    case noWindow
     case serviceEnding
 }
 
@@ -112,7 +110,10 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
     }
 
     public enum Undelivered: String, Codable, CaseIterable, Sendable {
+        /// By the person.
         case canceled
+        /// The agent that asked did not wait for it to go.
+        case askerGaveUp
         /// The half hour went by.
         case timedOut
         /// The person went to another conversation, where it was asked or where it would go.
@@ -126,6 +127,8 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case receiverGone
         /// The same, of who asked.
         case askerGone
+        /// One of the other terminals closed, and with only one left there is no group.
+        case groupOver
         /// In a message to all: this one already waits for who asked, maybe through others.
         case wouldGoAround
         /// In a message to all: too many questions wait for this one.

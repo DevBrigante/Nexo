@@ -198,6 +198,14 @@ private final class House: Sendable {
         return (client, inbox)
     }
 
+    /// The last window. Comes back when the service knows of it.
+    func leave(_ client: NexoClient) async throws {
+        client.close()
+        try #require(await waitUntil { await self.core.windowCount == 0 })
+    }
+
+    func list(without side: Side) -> Request { .listKeeping(projects: [], terminals: [project: [side.terminal]]) }
+
     /// A terminal of the same project, with this agent in front. Without `hasTitle`, a Codex did not show its conversation yet.
     func add(
         _ agent: Agent, _ window: (NexoClient, Inbox), project: UUID? = nil, isLinked: Bool = true, hasTitle: Bool = true
@@ -676,6 +684,36 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(house.live.started.isEmpty)
     }
 
+    @Test func `a Codex whose last turn failed gets the question, and one that fails with it ends the wait`() async throws {
+        let house = try House(), window = try await house.open()
+        house.live.rest = "systemError"
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        async let first = claude.ask()
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await first, "a"))
+        house.live.isWorking = false
+        async let second = claude.ask("E agora?")
+        _ = try await question(window.1) { $0 == .delivered }
+        // The person had already left something for later.
+        house.live.isWorking = false
+        house.live.leave("depois", in: conversation)
+        #expect(try await second == .unanswered(.turnEnded))
+        #expect(house.live.started.count == 2)
+    }
+
+    @Test func `an agent that gives up its question is not taken for the person`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        _ = try await house.connect(asker, claude, window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(to: nil, text: "Qual filtro?")))
+        _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        channel.close()
+        _ = try await question(window.1) { $0 == .notDelivered(.askerGaveUp) }
+    }
+
     @Test func `a Codex that does not take questions says so at once`() async throws {
         let house = try House(), window = try await house.open()
         house.live.unknownMethods = ["thread/queue/add"]
@@ -882,11 +920,13 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(try await second.value == nil)
     }
 
-    @Test func `without a window there is no wire, and another one hears of what is there`() async throws {
+    // MARK: Nobody to see it
+
+    @Test func `without a window a wire stays, and the next one hears of it and of what was answered meanwhile`() async throws {
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let wire = try await house.connect(claude, codex, window.0)
-        async let answer = claude.say(.ask(to: nil, text: "a"))
+        async let answer = claude.ask("Qual filtro?")
         let asked = try await question(window.1) { $0 == .delivered }
         let (client, inbox) = try await house.open()
         #expect(await waitUntil { await inbox.questions.map(\.id) == [asked.id] })
@@ -894,9 +934,107 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         window.0.close()
         // The second one is still there.
         #expect(try await claude.say(.connectedAgents) != .agents([], questions: []))
-        client.close()
+        try await house.leave(client)
+        #expect(try await claude.say(.connectedAgents) != .agents([], questions: []))
+        #expect(try await claude.say(.ask(to: nil, text: "sem janela")) == .refused(.noWindow))
+        #expect(try await codex.answer("o de data") == .noted)
+
+        let (_, last) = try await house.open()
+        // Who asked waited all this time.
+        #expect(isAnswered(try await answer, "o de data"))
+        #expect(await waitUntil { await last.questions.count == 1 })
+        #expect(await last.wires.map(\.wire) == inbox.wires.map(\.wire))
+        #expect(await last.endings.isEmpty)
+        let told = await last.questions.first
+        #expect(told?.id == asked.id && isAnswered(told?.state, "o de data"))
+        #expect(house.live.started.count == 1)
+    }
+
+    @Test func `an answer that nobody could see waits for a window`() async throws {
+        let house = try House { $0.answerLimit = .milliseconds(300) }, window = try await house.open()
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        #expect(try await claude.ask() == .delivered)
+        let asked = try await question(window.1) { $0 == .delivered }
+        try await house.leave(window.0)
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        guard case .asked(let held)? = try await claude.say(.readAnswer(asked.id)) else {
+            Issue.record("no question")
+            return
+        }
+        #expect(held.state == .delivered)
+        _ = try await house.open()
+        guard case .asked(let read)? = try await claude.say(.readAnswer(asked.id)) else {
+            Issue.record("no question")
+            return
+        }
+        #expect(isAnswered(read.state, "a"))
+    }
+
+    @Test func `a question that waits when the window leaves goes when there is one again`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let wire = try await house.connect(asker, claude, window.0)
+        async let answer = asker.ask("Qual filtro?")
+        let asked = try await question(window.1) { $0 == .waiting(.notListening) }
+        try await house.leave(window.0)
+        let hook = claude.listen()
+        try #require(await waitUntil { await house.core.listenerCount == 1 })
+        // The service goes on looking at the one that has to get it, which is now free.
+        let looks = Mutex(0)
+        house.moments.onAsked.withLock { $0 = { [run = claude.run] seen, _ in if seen == run { looks.withLock { $0 += 1 } } } }
+        try #require(await waitUntil { looks.withLock { $0 } > 5 })
+        #expect(await house.core.listenerCount == 1)
+        let (_, inbox) = try await house.open()
+        #expect(try await hook.value?.contains("Qual filtro?") == true)
+        _ = try await question(inbox) { $0 == .delivered }
+        // The first that this window heard of it is that it still waited.
+        let first = await inbox.events.compactMap { if case .wireQuestion(let question) = $0 { question } else { nil } }.first
+        #expect(first?.id == asked.id && first?.deliveredAt == nil && first?.wire == wire)
+        #expect(try await claude.answer("a") == .noted)
+        #expect(isAnswered(try await answer, "a"))
+    }
+
+    @Test(arguments: [0, 1]) func `with another agent in one of the terminals meanwhile, the wire does not come back`(place: Int) async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        _ = try await house.connect(asker, claude, window.0)
+        async let answer = asker.say(.ask(to: nil, text: "a"))
+        _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        try await house.leave(window.0)
+        // The one before still runs, and nothing came out of the terminal.
+        let run = try house.sleepers.new(), shell = house.factory.created[place]
+        house.moments.set(run, isIdle: true)
+        shell.putInFront(SeenAgent(agent: .claudeCode, run: run))
+        let (client, inbox) = try await house.open()
         #expect(try await answer == .refused(.questionUnknown))
-        #expect(try await claude.say(.connectedAgents) == .agents([], questions: []))
+        // What comes with the list is here by now.
+        _ = try await client.request(.clock, as: Int.self)
+        #expect(await inbox.wires.isEmpty)
+        #expect(await inbox.questions.isEmpty)
+        let next = Side(house.core, [asker, claude][place].terminal, .claudeCode, run, shell: shell.pid)
+        for side in [asker, claude, next] {
+            #expect(try await side.say(.connectedAgents) == .agents([], questions: []))
+            #expect(try await side.say(.ask(to: nil, text: "a")) == .refused(.notConnected))
+        }
+    }
+
+    /// As with a project that the person left closed.
+    @Test func `with one of its terminals set aside a wire stays, and nothing goes by in it`() async throws {
+        let house = try House(), window = try await house.open()
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        let wire = try await house.connect(claude, codex, window.0)
+        try await house.leave(window.0)
+        let (client, inbox) = try NexoServiceTests.window(house.core)
+        _ = try await client.request(house.list(without: codex), as: Session.self)
+        #expect(try await claude.say(.ask(to: nil, text: "a")) == .refused(.noWindow))
+        _ = try await client.request(.list, as: Session.self)
+        async let answer = claude.ask("b")
+        _ = try await question(inbox) { $0 == .delivered }
+        #expect(try await codex.answer("c") == .noted)
+        #expect(isAnswered(try await answer, "c"))
+        #expect(await inbox.wires.last?.wire.id == wire)
+        #expect(await inbox.endings.isEmpty)
     }
 }
 
@@ -972,6 +1110,44 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(isAnswered(try await answer?.first, "a"))
     }
 
+    @Test func `an agent that gives up a question to all is not taken for the person, and what went goes on`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let codex = try await house.add(.codex, window)
+        let group = try await house.form([asker, claude, codex], window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(to: AgentTag(of: group), text: "Alguém mexeu?")))
+        _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening), .delivered] }
+        channel.close()
+        _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGaveUp), .delivered] }
+        #expect(try await codex.answer("a") == .noted)
+    }
+
+    /// The other side of the same look, right before it goes: what was asked is of an agent that is not there anymore.
+    @Test(arguments: [true, false])
+    func `another agent in the terminal of who asked is found before the question goes`(isInGroup: Bool) async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        if isInGroup { _ = try await house.form([asker, claude], window.0) } else { _ = try await house.connect(asker, claude, window.0) }
+        async let answer = asker.say(.ask(to: nil, text: "do anterior"))
+        if isInGroup {
+            _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening)] }
+        } else {
+            _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        }
+        // The one that asked still runs, and says that it is in the same conversation. It is only not the one in front.
+        let run = try house.sleepers.new()
+        house.moments.set(run, isIdle: true)
+        house.factory.created[0].putInFront(SeenAgent(agent: .claudeCode, run: run))
+        let hook = claude.listen()
+        #expect(try await answer == .refused(.questionUnknown))
+        if isInGroup { _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGone)] } }
+        #expect(asker.run.isAlive)
+        #expect(try await claude.received().isEmpty)
+        house.sleepers.end(claude.run)
+        #expect(try await hook.value == nil)
+    }
+
     @Test func `taking one out ends its part at once, and the others go on`() async throws {
         let house = try House(), window = try await house.open()
         let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
@@ -992,6 +1168,39 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(states.count == 2 && isAnswered(states[0], "a") && states[1] == .unanswered(.cut))
         // The agents and their terminals go on.
         #expect(claude.run.isAlive && codex.run.isAlive)
+    }
+
+    @Test func `an answer that waited for a window does not go when the person takes out who gave it`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), out = try await house.add(.claudeCode, window)
+        let stays = try await house.add(.claudeCode, window), group = try await house.form([asker, out, stays], window.0)
+        async let first = asker.askAll(group, "antes")
+        for side in [out, stays] { #expect(try await side.listen().value != nil) }
+        let before = try await groupQuestion(window.1) { $0 == [.delivered, .delivered] }
+        #expect(try await out.answer("a") == .noted)
+        #expect(try await stays.answer("b") == .noted)
+        #expect(try await first?.count == 2)
+
+        async let second = asker.askAll(group, "depois")
+        for side in [out, stays] { #expect(try await side.listen().value != nil) }
+        _ = try await groupQuestion(window.1) { $0 == [.delivered, .delivered] }
+        try await house.leave(window.0)
+        #expect(try await out.answer("sai") == .noted)
+        #expect(try await stays.answer("fica") == .noted)
+        // As the window does: the cut comes before the list.
+        let (client, inbox) = try NexoServiceTests.window(house.core)
+        #expect(try await client.leave(out.terminal, group: group) == .left(WireCut()))
+        _ = try await client.request(.list, as: Session.self)
+        let states = try #require(try await second)
+        #expect(states.count == 2 && states[0] == .unanswered(.cut) && isAnswered(states[1], "fica"))
+        // Nor in the window.
+        #expect(await waitUntil { await inbox.groupQuestions.last?.receipts.first?.state == .unanswered(.cut) })
+        // What had gone before is not taken back.
+        guard case .askedAll(let old)? = try await asker.say(.readAnswer(before.id)) else {
+            Issue.record("no question")
+            return
+        }
+        #expect(old.count == 2 && isAnswered(old[0].state, "a") && isAnswered(old[1].state, "b"))
     }
 
     /// The connection with Codex is already open, and only the last step is missing.
@@ -1028,11 +1237,11 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let group = try await house.form([claude, codex], window.0), wire = try await house.connect(claude, codex, window.0)
-        #expect(try await claude.say(.ask(to: nil, text: "a")) == .refused(.severalConnected))
         async let all = claude.askAll(group, "pelo grupo")
         _ = try await groupQuestion(window.1) { $0 == [.delivered] }
-        async let single = claude.ask("pelo cabo", wire: wire)
-        _ = try await question(window.1) { $0 == .waiting(.busy) }
+        // Without saying whom: there is only one agent, and the wire is what the person made for these two.
+        async let single = claude.ask("pelo cabo")
+        #expect(try await question(window.1) { $0 == .waiting(.busy) }.wire == wire)
         let first = try await codex.received()
         #expect(first.map(\.text) == ["pelo grupo"])
         #expect(try await codex.answer("a") == .noted)
@@ -1074,7 +1283,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
             return reason
         }
         #expect(try await refusal([claude.member(), far.member()]) == .terminal(far.terminal, .otherProject))
-        #expect(try await refusal([claude.member(), other.member(), gemini.member()]) == .terminal(gemini.terminal, .cannotReceive))
+        #expect(try await refusal([claude.member(), gemini.member()]) == .tooFew)
         #expect(try await refusal([claude.member(), gemini.member(isOutside: true)]) == .tooFew)
         let nowhere = TerminalID()
         #expect(try await refusal([claude.member(), GroupMember(terminal: nowhere, agent: .codex)]) == .terminal(nowhere, .unknownTerminal))

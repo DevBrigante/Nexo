@@ -42,10 +42,10 @@ final class WireFlow {
     private var subject: Subject?
     /// The person wanted to cancel these, and they had already gone.
     private var goneAnyway: Set<UUID> = []
-    /// The last one that was disconnected, while the person does nothing else on the canvas.
-    private var left: CanvasWire?
-    /// Those that are on their way out.
-    private var leaving: Set<UUID> = []
+    /// Those that wait for the service, to come or to leave.
+    private var joining: Set<UUID> = [], leaving: Set<UUID> = []
+    /// The person did not get to have these. What the service still tells of one does not put it on the canvas.
+    private var dropped: Set<UUID> = []
 
     init(
         canvasView: CanvasView, connection: ServiceConnection, questions: QuestionBoard, notices: NoticeBoard,
@@ -59,7 +59,6 @@ final class WireFlow {
         self.environment = environment
         canvasView.wiring.onDrop = { [weak self] in self?.join($0, $1) }
         canvasView.onWireClick = { [weak self] in self?.open($0) }
-        canvasView.onReconnect = { [weak self] in self?.reconnect() }
     }
 
     /// Another one took the place of the panel, or something took it away.
@@ -101,9 +100,9 @@ final class WireFlow {
             parties[state.id.value] = WireParty(terminal: state.id.value, project: state.project, role: service.role(of: state))
         }
         canvasView.wiring.parties = parties
+        syncDocument(service, canvas)
         canvasView.wiring.wires = canvas.wires
         syncPanel(service, canvas)
-        if let wire = left, canvasView.wiring.refusal(from: wire.source, to: wire.target) != nil { left = nil }
         let draft = subject.flatMap { $0.isDraft ? $0.wire : nil }
         canvasView.show(wires: (canvas.wires + [draft].compactMap(\.self)).map { wire in
             let route = route(of: wire, canvas)
@@ -112,8 +111,45 @@ final class WireFlow {
                 look: wire.id == draft?.id ? .draft : look(of: service.state(of: wire.id))
             )
         })
-        canvasView.show(reconnect: left != nil && canvasView.wirePanel == nil)
+        syncApart()
         tellPauses(service, canvas)
+    }
+
+    /// Nothing goes by without the person seeing where: the document has every wire that the service lets something through, as
+    /// it is there. One that only the document has stays, without permission.
+    private func syncDocument(_ service: any WireService, _ canvas: CanvasController) {
+        let here = service.live.filter { wire in
+            ![joining, leaving, dropped].contains { $0.contains(wire.id) }
+                && [wire.first, wire.second].allSatisfy { canvasView.frameView($0.terminal) != nil }
+        }
+        for live in here.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+            let (asker, other) = live.firstAsks ? (live.first, live.second) : (live.second, live.first)
+            let source = asker.terminal.value, target = other.terminal.value, goesBothWays = live.firstAsks && live.secondAsks
+            if canvas.wires.contains(where: { $0.id == live.id && $0.source == source && $0.target == target }) {
+                _ = canvas.setGoesBothWays(goesBothWays, on: live.id)
+                continue
+            }
+            // There is one for each two, and this is the one that the person allowed.
+            for wire in canvas.wires where wire.id == live.id || wire.touches(source) && wire.touches(target) {
+                canvas.disconnect(wire.id)
+            }
+            if let wire = wire(live.id, from: source, to: target) { _ = canvas.connect(wire, goesBothWays: goesBothWays) }
+        }
+    }
+
+    private func wire(_ id: UUID = UUID(), from source: UUID, to target: UUID) -> CanvasWire? {
+        guard let start = canvasView.elementView(source)?.frame, let end = canvasView.elementView(target)?.frame else { return nil }
+        return CanvasWire(id: id, source: source, target: target, curve: WireCurve(from: start, to: end))
+    }
+
+    /// The way back shows only while the two may be connected.
+    private func syncApart() {
+        guard let notice = notices.temporary, case .wireApart(let wire, let route, _) = notice else { return }
+        notices.update(notice, to: .wireApart(wire, route, canReconnect: canReconnect(wire)))
+    }
+
+    private func canReconnect(_ wire: CanvasWire) -> Bool {
+        canvasView.wiring.refusal(from: wire.source, to: wire.target) == nil
     }
 
     private func look(of state: WireState?) -> WireDisplay.Look {
@@ -132,21 +168,12 @@ final class WireFlow {
     }
 
     private func clear() {
-        left = nil
         goneAnyway = []
         pauses.clear(.wire)
         closePanel()
         canvasView.wiring.parties = [:]
         canvasView.wiring.wires = []
         canvasView.show(wires: [])
-        canvasView.show(reconnect: false)
-    }
-
-    /// They went on with something else.
-    func personMovedOn() {
-        guard left != nil else { return }
-        left = nil
-        refresh()
     }
 
     // MARK: Panel
@@ -217,7 +244,8 @@ final class WireFlow {
         guard isThere, isSame || !subject.isDraft else { return closePanel() }
         // `connect` waits for the service, and goes on from here.
         if case .form(let form) = model.page, form.isSending { return }
-        guard case .form(let form) = model.page, service.state(of: subject.wire.id)?.isAllowed != true else {
+        // One that was made late, after the person was told that it was not, is on its way out.
+        guard case .form(let form) = model.page, subject.isDraft || service.state(of: subject.wire.id)?.isAllowed != true else {
             return show(page(of: subject.wire), about: onCanvas(subject.wire))
         }
         let route = currentRoute(of: subject.wire, canvas)
@@ -291,15 +319,8 @@ final class WireFlow {
         }
     }
 
-    private func reconnect() {
-        guard let left, canvasView.wiring.refusal(from: left.source, to: left.target) == nil else { return }
-        draft(left.source, left.target, isReconnecting: true)
-    }
-
     private func draft(_ source: UUID, _ target: UUID, isReconnecting: Bool = false) {
-        guard let start = canvasView.elementView(source)?.frame, let end = canvasView.elementView(target)?.frame else { return }
-        if !isReconnecting { left = nil }
-        let wire = CanvasWire(source: source, target: target, curve: WireCurve(from: start, to: end))
+        guard let wire = wire(from: source, to: target) else { return }
         let subject = Subject(wire: wire, isDraft: true, isReconnecting: isReconnecting, agents: agents(of: wire))
         show(.form(form(for: subject)), about: subject)
     }
@@ -335,14 +356,18 @@ final class WireFlow {
             second: WireEnd(terminal: TerminalID(wire.target), agent: target),
             firstAsks: true, secondAsks: form.goesBothWays && form.canGoBothWays
         )
+        joining.insert(wire.id)
         Task { [weak self, form] in
             let answer = await service.allow(allowed)
             guard let self else { return }
+            joining.remove(wire.id)
+            // Without an answer it may still be made, for a moment.
+            if answer == .allowed { dropped.remove(wire.id) } else if subject.isDraft { dropped.insert(wire.id) }
             // They left the panel, or went to another project.
             let isWanted = self.subject?.wire.id == wire.id && canvasView.wirePanel?.model === model
                 && window?.canvasOnScreen === canvas
             guard isWanted else {
-                if answer == .allowed { _ = await service.disconnect(wire.id) }
+                if answer == .allowed { await giveUp(wire.id, service) }
                 return
             }
             var again = form
@@ -352,13 +377,10 @@ final class WireFlow {
                 let isPlaced = subject.isDraft
                     ? canvas.connect(wire, goesBothWays: allowed.secondAsks)
                     : canvas.setGoesBothWays(allowed.secondAsks, on: wire.id)
-                left = nil
+                if !isPlaced { dropped.insert(wire.id) }
                 closePanel()
+                guard isPlaced else { return await giveUp(wire.id, service) }
                 refresh()
-                guard isPlaced else {
-                    _ = await service.disconnect(wire.id)
-                    return
-                }
                 if let placed = self.wire(wire.id) { pauses.tell(.wireReady(route(of: placed, canvas)), about: wire.id) }
                 return
             case .agentChanged: again.reason = WireText.agentChanged
@@ -373,6 +395,13 @@ final class WireFlow {
             // What changed in the terminals while it waited.
             refresh()
         }
+    }
+
+    /// It does not show on its way out. If the service keeps it, it does.
+    private func giveUp(_ wire: UUID, _ service: any WireService) async {
+        dropped.insert(wire)
+        if await !service.disconnect(wire) { dropped.remove(wire) }
+        refresh()
     }
 
     /// Without a question when there is nothing to lose.
@@ -391,6 +420,7 @@ final class WireFlow {
 
     private func disconnect(_ wire: CanvasWire) {
         guard let service, let canvas = window?.canvasOnScreen, leaving.insert(wire.id).inserted else { return }
+        let route = route(of: wire, canvas)
         Task { [weak self] in
             let isDone = await service.disconnect(wire.id)
             guard let self else { return }
@@ -399,9 +429,8 @@ final class WireFlow {
             if subject?.wire.id == wire.id { closePanel() }
             canvas.disconnect(wire.id)
             guard window?.canvasOnScreen === canvas else { return }
-            left = wire
-            environment().announce("Terminais desconectados.")
             refresh()
+            pauses.tell(.wireApart(wire, route, canReconnect: canReconnect(wire)), about: wire.id)
         }
     }
 
@@ -435,7 +464,20 @@ final class WireFlow {
         case .wireExists(let wire, _, _): open(wire)
         case .wirePaused(let wire, _): goOn(wire)
         case .wireNotLinked: window?.explainCodexConnection()
+        case .wireApart(let wire, _, _):
+            if canReconnect(wire) { draft(wire.source, wire.target, isReconnecting: true) }
         default: break
         }
+    }
+
+    // MARK: Closing a terminal
+
+    /// What the person loses in the wires of this terminal when it closes. `nil` when nothing was said in them.
+    func lost(closing terminal: TerminalID) -> String? {
+        guard let service, let canvas = window?.canvasOnScreen else { return nil }
+        return WireText.closing(canvas.wires.filter { $0.touches(terminal.value) }.map { wire in
+            let route = route(of: wire, canvas)
+            return (wire.source == terminal.value ? route.targetName : route.reversed.targetName, service.state(of: wire.id))
+        })
     }
 }

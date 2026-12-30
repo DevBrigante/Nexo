@@ -349,6 +349,10 @@ final class FakeFolderPicker: FolderPicker {
         while isOpen { try? await Task.sleep(for: .milliseconds(10)) }
         return answers.isEmpty ? nil : answers.removeFirst()
     }
+
+    func pickMarkdown(message: String, prompt: String, folders: Bool) async -> String? {
+        await pick(message: message, prompt: prompt)
+    }
 }
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
@@ -405,6 +409,7 @@ final class Scene {
     let secureInput = FakeSecureInput()
     let picker = FakeFolderPicker()
     private(set) var revealedFolders: [String] = []
+    private(set) var revealedFiles: [String] = []
     let service: TestService
     /// What the canvas shows besides the terminals, which in the app is nothing.
     private let elementTypes: [ElementType]
@@ -450,6 +455,7 @@ final class Scene {
             connect: connect ?? { try service.connect() },
             base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
             elementTypes: elementTypes, revealFolder: { person.scene?.revealedFolders.append($0) },
+            revealFile: { person.scene?.revealedFiles.append($0) },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
             versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
@@ -656,9 +662,9 @@ final class Scene {
     nonisolated static let empty = CGPoint(x: 110, y: 750)
 
     /// Turns the tool on, in the menu of the button that creates, or off, with the button alone.
-    func pickTool() {
+    func pickTool(_ element: CanvasElement = .terminal) {
         click(at: Self.icon)
-        if let terminal = canvas.createMenu?.item(.terminal) { click(terminal) }
+        if let item = canvas.createMenu?.item(.element(element)) { click(item) }
     }
 
     /// The card of the map, which has the zoom.

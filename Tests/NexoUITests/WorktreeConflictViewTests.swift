@@ -750,7 +750,7 @@ struct WorktreeConflictViewTests {
                     for other in parts[(index + 1)...] { #expect(!part.frame.intersects(other.frame), "\(part) and \(other)") }
                 }
                 for button in buttons {
-                    #expect(button.label.naturalWidth <= button.frame.width - Metrics.Dialog.buttonPadding * 2, "\(button.label.text)")
+                    #expect(button.label.naturalWidth <= button.frame.width - view.measures.buttonPadding * 2, "\(button.label.text)")
                 }
                 guard !isResolved else { continue }
                 for (button, name) in [(view.targetButton, target), (view.sourceButton, source)] {
@@ -780,16 +780,16 @@ struct WorktreeConflictViewTests {
             WorktreeConflictView(state: makeState([list]), theme: .light) { _ in },
         ]
         for (size, isBeside) in [
-            (Metrics.window, false), (Metrics.minWindow, true), (CGSize(width: 800, height: 600), true),
-            // The card is below them, or after them.
-            (CGSize(width: 640, height: 900), false), (CGSize(width: 1120, height: 480), false),
+            (Metrics.window, false), (Metrics.minWindow, true), (CGSize(width: 1120, height: 480), true),
+            // The card is below them.
+            (CGSize(width: 640, height: 900), false), (CGSize(width: 800, height: 600), false),
         ] {
             scene.window.setContentSize(size)
             for card in cards {
                 scene.canvas.show(dialog: card)
                 scene.window.layoutIfNeeded()
                 let x = card.convert(card.title.bounds, from: card.title).minX
-                #expect(isBeside ? x == Metrics.WorkspaceBar.x : card.title.frame.minX == Metrics.Diff.titleX, "\(size)")
+                #expect(isBeside ? x == Metrics.Modal.windowButtons.width : card.title.frame.minX == card.measures.margin, "\(size)")
                 #expect(card.title.naturalWidth <= card.title.frame.width && card.title.frame.maxX <= card.closeButton.frame.minX)
                 for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                     let button = try #require(scene.window.standardWindowButton(kind))
@@ -807,8 +807,8 @@ struct WorktreeConflictViewTests {
         try #require(await waitUntil { scene.canvas.theme == .dark })
         scene.click(dialog.cancelButton)
         let tokens = Tokens.of(.dark)
-        #expect(view.model.theme == .dark && view.path.color == tokens.text.ns && view.instruction.color == tokens.secondary.ns)
+        #expect(view.model.theme == .dark && view.path.color == tokens.secondary.ns && view.instruction.color == tokens.secondary.ns)
         let line = try #require(view.lines.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CodeLine)
-        #expect(line.label.color == tokens.error.ns)
+        #expect(line.label.color == tokens.text.ns && line.sign.color == tokens.error.ns)
     }
 }

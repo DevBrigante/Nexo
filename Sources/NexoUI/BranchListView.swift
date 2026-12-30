@@ -41,7 +41,7 @@ struct BranchListState: Equatable {
 }
 
 /// Shows the branches of the repository, and where each one is. It only shows and reports, as the form.
-final class BranchListView: CardModalView {
+final class BranchListView: WorktreeCardView {
     enum Action: Equatable {
         case back, confirm, retry
         case select(String)
@@ -52,6 +52,10 @@ final class BranchListView: CardModalView {
     final class Model {
         fileprivate(set) var state = BranchListState()
         fileprivate(set) var theme: Theme
+        /// The window has little height.
+        fileprivate(set) var isCompact = false
+        /// The arrows chose the selected row.
+        @ObservationIgnored fileprivate(set) var isChosen = false
         let onAction: (Action) -> Void
 
         init(theme: Theme, onAction: @escaping (Action) -> Void) {
@@ -73,7 +77,7 @@ final class BranchListView: CardModalView {
         self.onAction = onAction
         model = Model(theme: theme, onAction: onAction)
         hosting = NSHostingView(rootView: BranchRowsView(model: model))
-        footer = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).secondary.ns, truncation: .byTruncatingMiddle)
+        footer = TextLabel(font: Fonts.worktreeLabel(.regular), color: Tokens.of(theme).secondary.ns, truncation: .byTruncatingMiddle)
         super.init(title: "Usar branch existente", back: "Voltar", confirm: "Abrir branch", theme: theme) { onAction(.back) }
         for view in [hosting, footer] { card.addSubview(view) }
         confirmButton.onClick = { onAction(.confirm) }
@@ -83,7 +87,7 @@ final class BranchListView: CardModalView {
         model.state = state
         footer.text = state.footer?.text ?? ""
         footer.isHidden = state.footer == nil
-        if case .folder? = state.footer { footer.font = Fonts.branchPath } else { footer.font = Fonts.fieldLabel }
+        showFooterFont()
         showColors()
         confirmButton.label.text = state.confirm
         confirmButton.setAccessibilityLabel(state.confirm)
@@ -97,6 +101,17 @@ final class BranchListView: CardModalView {
         showColors()
     }
 
+    override func showLetters() {
+        model.isCompact = measures == .compact
+        showFooterFont()
+    }
+
+    private func showFooterFont() {
+        let isPath = if case .folder? = state.footer { true } else { false }
+        let font = isPath ? measures.commandFont : Fonts.worktreeLabel(measures)
+        if footer.font != font { footer.font = font }
+    }
+
     private func showColors() {
         footer.color = switch model.state.footer {
         case .warning: tokens.warning.ns
@@ -108,17 +123,37 @@ final class BranchListView: CardModalView {
     override func layout() {
         super.layout()
         typealias L = Metrics.BranchList
-        typealias D = Metrics.Dialog
-        placeCard(L.size, aboveMiddle: L.aboveMiddle, titleX: L.titleX)
-        hosting.frame = CGRect(x: 0, y: D.header + Metrics.border, width: L.size.width, height: L.listHeight)
-        footer.place(x: L.footerX, midY: L.footerMiddle, width: L.size.width - L.footerX * 2)
-        let y = L.size.height - L.buttonsBottom - D.buttonHeight
-        confirmButton.frame = CGRect(
-            x: L.size.width - L.buttonsRight - L.confirmWidth, y: y, width: L.confirmWidth, height: D.buttonHeight
-        )
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - L.buttonSpacing - L.backWidth, y: y, width: L.backWidth, height: D.buttonHeight
-        )
+        measureWindow()
+        let measures = measures, isLow = measures == .compact, width = min(measures.scaled(L.width), room.width)
+        // Without a branch to tell about, there is no line for it.
+        let hasFooter = state.footer != nil || !state.rows.isEmpty
+        let toFooter = hasFooter ? (isLow ? L.compactToFooter : L.toFooter) : 0
+        let toButtons = isLow ? L.compactFooterToButtons : L.footerToButtons
+        let below = toFooter + toButtons + measures.buttonHeight + measures.margin
+        let left = max(0, room.height - measures.header - below)
+        let list = listHeight > left && !state.rows.isEmpty
+            ? ListMove.height(in: left, rows: state.rows.count, of: rowHeight) : min(listHeight, left)
+        placeCard(CGSize(width: width, height: measures.header + list + below))
+        hosting.frame = CGRect(x: 0, y: measures.header, width: width, height: list)
+        footer.place(x: L.footerX, midY: hosting.frame.maxY + toFooter, width: width - L.footerX * 2)
+        placeButtons([backButton, confirmButton], y: hosting.frame.maxY + toFooter + toButtons)
+    }
+
+    private var rowHeight: CGFloat {
+        measures == .compact ? Metrics.WorktreePanel.compactRowHeight : Metrics.WorktreePanel.rowHeight
+    }
+
+    /// Of what there is to show, up to what fits in the card of the design.
+    private var listHeight: CGFloat {
+        typealias L = Metrics.BranchList
+        typealias P = Metrics.WorktreePanel
+        switch state.content {
+        case .loading: return L.messageHeight
+        case .unreadable: return L.retryHeight
+        case .rows(let rows, let isTruncated):
+            let notice = isTruncated ? P.truncatedTop + P.truncatedHeight : 0
+            return min(CGFloat(rows.count) * rowHeight + notice + L.listMargin, L.maxRows * rowHeight)
+        }
     }
 
     // MARK: Keyboard
@@ -144,6 +179,7 @@ final class BranchListView: CardModalView {
         let index = rows.firstIndex { $0.branch == state.selected }
         let row = rows[index.map { min(max($0 + step, 0), rows.count - 1) } ?? 0]
         guard row.branch != state.selected else { return }
+        model.isChosen = true
         onAction(.select(row.branch))
         onAnnounce(BranchRowsView.spokenName(of: row))
     }
@@ -164,31 +200,35 @@ private struct BranchRowsView: View {
         switch model.state.content {
         case .loading:
             message {
-                Text("Localizando as branches…")
-                    .font(Fonts.secondaryText.swiftUI)
-                    .foregroundStyle(tokens.secondary.swiftUI)
+                HStack(spacing: Metrics.WorktreeCard.workingGap) {
+                    WorkingMark(size: Metrics.WorktreeCard.working, tokens: tokens)
+                    Text("Localizando as branches…")
+                        .font(Fonts.body.swiftUI)
+                        .foregroundStyle(tokens.secondary.swiftUI)
+                }
             }
         case .unreadable:
             message {
                 Text("Não foi possível ler as branches.")
-                    .font(Fonts.emptyPanel.swiftUI)
+                    .font(Fonts.control.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
-                SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
-                    model.onAction(.retry)
-                }
-                .padding(.top, P.retryTop - P.messageGap)
+                SmallWorktreeButton(title: "Tentar de novo", tokens: tokens) { model.onAction(.retry) }
             }
         case .rows(let rows, let isTruncated):
             ScrollViewReader { proxy in
                 ScrollView {
                     // There may be thousands.
-                    LazyVStack(alignment: .leading, spacing: L.rowSpacing) {
+                    LazyVStack(alignment: .leading, spacing: P.rowSpacing) {
                         ForEach(rows, id: \.branch) { row in
-                            Button { model.onAction(.select(row.branch)) } label: {
+                            Button {
+                                model.isChosen = false
+                                model.onAction(.select(row.branch))
+                            } label: {
                                 PanelRow(
-                                    icon: .branch, title: WorktreePresentation.cleanBranch(row.branch),
+                                    icon: nil, title: WorktreePresentation.cleanBranch(row.branch),
                                     detail: WorktreePresentation.subtitle(of: row.place),
-                                    isSelected: row.branch == model.state.selected, selectedTitle: tokens.blue, tokens: tokens
+                                    isSelected: row.branch == model.state.selected, selectedTitle: tokens.blue,
+                                    isCompact: model.isCompact, tokens: tokens
                                 )
                             }
                             .buttonStyle(.clickable)
@@ -198,20 +238,24 @@ private struct BranchRowsView: View {
                         }
                         if isTruncated {
                             Text(WorktreePresentation.truncatedBranchesNotice(count: rows.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
+                                .font(Fonts.caption.swiftUI)
                                 .foregroundStyle(tokens.secondary.swiftUI)
                                 .lineLimit(1)
+                                .frame(height: P.truncatedHeight)
                                 .padding(.leading, P.rowLeading)
+                                .padding(.top, P.truncatedTop)
                         }
                     }
-                    .padding(.horizontal, L.listSide)
-                    .padding(.top, L.listTop)
-                    .padding(.bottom, L.listBottom)
+                    .padding(.horizontal, L.listMargin)
+                    .padding(.bottom, L.listMargin)
                 }
                 .scrollIndicators(.never)
+                .fadedEnd(tokens.dialogBackground, height: Metrics.WorktreeCard.fade)
                 .onAppear { if let selected = model.state.selected { proxy.scrollTo(selected) } }
-                .onChange(of: model.state.selected) { _, selected in
-                    if let selected { proxy.scrollTo(selected) }
+                .onChange(of: model.state.selected) { before, selected in
+                    guard let selected else { return }
+                    let branches = rows.map(\.branch)
+                    proxy.scrollTo(model.isChosen ? ListMove.target(from: before, to: selected, in: branches) : selected)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -219,9 +263,9 @@ private struct BranchRowsView: View {
     }
 
     private func message<Message: View>(@ViewBuilder _ content: () -> Message) -> some View {
-        VStack(alignment: .leading, spacing: P.messageGap) { content() }
+        VStack(alignment: .leading, spacing: P.retryGap) { content() }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, P.messageHorizontal)
-            .padding(.vertical, P.messageVertical)
+            .padding(.top, P.messageTop)
     }
 }

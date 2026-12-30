@@ -17,10 +17,12 @@ private func camera(_ scale: CGFloat, showing point: CGPoint = place.origin) -> 
 /// Terminals already open in these places, in this drawing order, with the keyboard in the last one.
 @MainActor
 func openScene(
-    _ frames: [CGRect] = [place], _ camera: Camera = camera(1), service: TestService = TestService(),
-    connect: (@Sendable () async throws -> Channel)? = nil
+    _ frames: [CGRect] = [place], _ camera: Camera = camera(1), notes: [CanvasNode] = [], home: String = Scene.home,
+    service: TestService = TestService(), connect: (@Sendable () async throws -> Channel)? = nil
 ) async throws -> (Scene, [TerminalFrameView]) {
-    let first = Scene(service: service)
+    let first = Scene(
+        service: service, home: home, elementTypes: notes.isEmpty ? [] : [NoteFrameView.type, MarkdownFrameView.type]
+    )
     await first.controller.start()
     for count in 1...frames.count {
         first.drawArea()
@@ -29,7 +31,7 @@ func openScene(
     let ids = first.canvas.frameViews.map(\.id)
     first.controller.shutDown()
     try first.layoutFile.write(CanvasDocument(
-        id: Scene.project, nodes: zip(ids, frames).map { CanvasNode(terminal: $0.value, frame: $1) },
+        id: Scene.project, nodes: zip(ids, frames).map { CanvasNode(terminal: $0.value, frame: $1) } + notes,
         camera: SavedCamera(camera: camera, viewport: Metrics.window)
     ))
     let scene = await first.reopen(connect: connect)

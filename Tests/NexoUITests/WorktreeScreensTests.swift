@@ -232,6 +232,64 @@ struct WorktreeScreensTests {
         #expect(model.selectedPath == homePath)
     }
 
+    @Test func `in a low window the rows are smaller, the list ends in half of one, and "Nova worktree" stays below it`() {
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        func model(_ count: Int) -> WorktreePanelModel {
+            let others = (0..<count).map { Worktree(path: "/wt/\($0)", branch: "b\($0)", commit: detachedCommit) }
+            let model = WorktreePanelModel(
+                theme: .light, report: .repository(others + [main], .complete), isReading: false, activeFolder: nil,
+                onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
+            )
+            model.canCreate = true
+            return model
+        }
+        // What is above the rows, the line, `Nova worktree` and what is below it.
+        let few = model(2), around: CGFloat = 10 + 17 + 48 + 10
+        #expect(few.height(in: 1000, isCompact: true) == around + 48 * 3)
+        #expect(few.height(in: 1000, isCompact: false) == few.desiredHeight(isCompact: false))
+        #expect(!few.hasFixedCreate)
+        few.isCompact = true
+        #expect(few.hasFixedCreate && few.desiredHeight == around + 48 * 3)
+        let many = model(20)
+        for room in stride(from: around + 80, through: around + 48 * 21 - 1, by: 7) {
+            let height = many.height(in: room, isCompact: true), rows = (height - around) / 48
+            #expect(height <= room && room - height < 48 && rows - rows.rounded(.down) == 0.5, "\(room)")
+        }
+        // Without one the last row goes up to the end.
+        many.canCreate = false
+        #expect(many.height(in: 10 + 48 * 4, isCompact: true) == 10 + 48 * 3.5)
+        #expect(many.height(in: 300, isCompact: false) == 300)
+        #expect([0, 20].map { ListMove.height(in: $0, rows: 4, of: 48) } == [0, 20])
+    }
+
+    @Test func `the X of the list comes with the keyboard, and without Git it is always there`() {
+        let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        func model(_ report: WorktreeReport?, isReading: Bool = false) -> WorktreePanelModel {
+            WorktreePanelModel(
+                theme: .light, report: report, isReading: isReading, activeFolder: nil, onCanvasFolders: [],
+                onSelect: { _ in }, onRetry: {}, onClose: {}
+            )
+        }
+        for model in [model(.repository([other], .complete)), model(.unreadable), model(nil, isReading: true)] {
+            #expect(!model.showsClose && model.focusOrder.last == .close)
+            model.moveFocus(step: -1)
+            #expect(model.focus == .close && model.showsClose && model.showsFocusRing)
+            // A click takes the ring away, and not what it may be on.
+            model.hideFocusRing()
+            #expect(model.showsClose)
+            model.moveFocus(step: 1)
+            #expect(model.showsClose == (model.focusOrder == [.close]))
+        }
+        #expect(model(.noRepository).showsClose)
+    }
+
+    @Test func `the arrows leave the chosen row out of what fades at the end of a list`() {
+        let rows = ["a", "b", "c", "d"]
+        #expect(ListMove.target(from: "a", to: "b", in: rows) == "c" && ListMove.target(from: "c", to: "d", in: rows) == "d")
+        #expect(ListMove.target(from: "d", to: "c", in: rows) == "c" && ListMove.target(from: "a", to: "a", in: rows) == "a")
+        #expect(ListMove.target(from: nil, to: "b", in: rows) == "b" && ListMove.target(from: "a", to: "z", in: rows) == "z")
+    }
+
     @Test func `the last row makes another worktree, and the panel has room for it`() {
         let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
         let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
@@ -244,7 +302,7 @@ struct WorktreeScreensTests {
             model.onCreate = { created += 1 }
             return model
         }
-        for (worktrees, height) in [([main], 64), ([main, other], 91)] as [([Worktree], CGFloat)] {
+        for (worktrees, height) in [([main], 60), ([main, other], 77)] as [([Worktree], CGFloat)] {
             let model = model(worktrees), before = model.desiredHeight
             model.canCreate = true
             #expect(model.desiredHeight == before + height)
@@ -370,7 +428,7 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreeBar.label == "Sem Git")
         scene.click(scene.canvas.worktreeBar)
         #expect(scene.canvas.worktreePanel?.model.content == .noRepository)
-        #expect(scene.canvas.worktreePanel?.frame == rect(16, 545, 344, 159))
+        #expect(scene.canvas.worktreePanel?.frame == rect(724, 62, 380, 98))
         scene.esc()
 
         // (b) Zero commits
