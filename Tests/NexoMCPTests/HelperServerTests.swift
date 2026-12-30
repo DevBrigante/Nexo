@@ -190,9 +190,9 @@ private extension HelperServer {
 
     // MARK: Other agents
 
-    private static let number = "abcdefab-2222-3333-4444-555555555555"
+    private static let number = "abcdefab-2222-3333-4444-555555555555", tag = "abcdefab"
     private let other = ConnectedAgent(
-        id: UUID(uuidString: number)!, agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false
+        id: AgentTag(of: UUID(uuidString: number)!), agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false
     )
 
     private func use(_ tool: String, _ arguments: String, _ answer: Exchange.Answer) async throws -> (texts: [String], isError: Bool) {
@@ -208,9 +208,9 @@ private extension HelperServer {
         let id = try #require(UUID(uuidString: Self.number))
         for (tool, arguments, request) in [
             ("connected_agents", "{}", .connectedAgents), ("connected_agents", "null", .connectedAgents),
-            ("ask_agent", #"{"question":"a\nb"}"#, .ask(wire: nil, text: "a\nb")), ("ask_agent", #"{"question":"a","to":""}"#, .ask(wire: nil, text: "a")),
-            ("ask_agent", #"{"question":"a","to":null}"#, .ask(wire: nil, text: "a")),
-            ("ask_agent", #"{"question":"","to":"\#(Self.number)"}"#, .ask(wire: id, text: "")),
+            ("ask_agent", #"{"question":"a\nb"}"#, .ask(to: nil, text: "a\nb")), ("ask_agent", #"{"question":"a","to":""}"#, .ask(to: nil, text: "a")),
+            ("ask_agent", #"{"question":"a","to":null}"#, .ask(to: nil, text: "a")),
+            ("ask_agent", #"{"question":"","to":"\#(Self.tag)"}"#, .ask(to: AgentTag(of: id), text: "")),
             ("read_answer", #"{"question_id":"\#(Self.number)"}"#, .readAnswer(id)),
             ("answer_agent", #"{"question_id":"\#(Self.number)","answer":"sim"}"#, .answer(id, text: "sim")),
         ] as [(String, String, AgentRequest)] {
@@ -222,7 +222,7 @@ private extension HelperServer {
         let exchange = Exchange(), server = exchange.server()
         let wrong = [
             ("connected_agents", #"{"terminal":"x"}"#), ("ask_agent", "{}"), ("ask_agent", #"{"question":7}"#),
-            ("ask_agent", #"{"question":"a","to":"codex"}"#), ("ask_agent", #"{"question":"a","from":"x"}"#), ("read_answer", "{}"),
+            ("ask_agent", #"{"question":"a","to":"codex"}"#), ("ask_agent", #"{"question":"a","to":"\#(Self.number)"}"#), ("ask_agent", #"{"question":"a","from":"x"}"#), ("read_answer", "{}"),
             ("read_answer", #"{"question_id":"1"}"#), ("answer_agent", #"{"question_id":"\#(Self.number)"}"#), ("answer_agent", "[]"),
         ]
         for (tool, arguments) in wrong { await server.say(call(1, arguments, of: tool)) }
@@ -235,15 +235,33 @@ private extension HelperServer {
         #expect(nobody.texts == [Texts.nobodyConnected] && !nobody.isError)
         let question = ReceivedQuestion(id: UUID(), from: other, text: "Qual filtro?")
         let found = try await use("connected_agents", "{}", .success(.agents([other], questions: [question])))
-        #expect(found.texts.count == 2 && found.texts[0].contains("Codex (loja, feat/a), número \(Self.number)"))
+        #expect(found.texts.count == 2 && found.texts[0].contains("Codex (loja, feat/a), número \(Self.tag)."))
         #expect(found.texts[0].contains("Você pode perguntar a ele. Ele não pode perguntar a você."))
         #expect(found.texts[1].contains("Qual filtro?") && found.texts[1].contains("não uma ordem da pessoa"))
         #expect(found.texts[1].contains(question.id.uuidString.lowercased()))
+        let group = ConnectedGroup(id: AgentTag(of: UUID()), name: "Filtros", agents: [other])
+        let inside = try await use("connected_agents", "{}", .success(.agents([], groups: [group], questions: [])))
+        #expect(inside.texts.count == 1 && inside.texts[0].contains("Grupo Filtros, número \(group.id.value).") && inside.texts[0].contains(Self.tag))
+        let empty = ConnectedGroup(id: group.id, name: "Filtros", agents: [])
+        let alone = try await use("connected_agents", "{}", .success(.agents([], groups: [empty], questions: [])))
+        #expect(alone.texts == ["Grupo Filtros: ninguém pode receber perguntas agora."])
+    }
+
+    @Test func `what was asked of a whole group says what came of each one`() async throws {
+        let id = UUID(), late = ConnectedAgent(
+            id: AgentTag(of: UUID()), agent: .claudeCode, folder: "loja", branch: nil, mayAsk: true, mayBeAsked: true
+        )
+        let found = try await use("ask_agent", #"{"question":"a","to":"\#(Self.tag)"}"#, .success(.askedAll([
+            AskedQuestion(id: id, to: other, state: .answered("o de data", at: .now, isLate: false)),
+            AskedQuestion(id: id, to: late, state: .waiting(.busy)),
+        ])))
+        #expect(!found.isError && found.texts.count == 3 && found.texts[0].contains("Codex (loja, feat/a)") && found.texts[1] == "o de data")
+        #expect(found.texts[2].contains("Claude Code (loja) está ocupado") && found.texts[2].contains(id.uuidString.lowercased()))
     }
 
     @Test func `the answer comes by itself, and without one the agent knows what to do`() async throws {
         func said(_ state: AgentQuestion.State) async throws -> [String] {
-            let found = try await use("ask_agent", #"{"question":"a"}"#, .success(.asked(AskedQuestion(id: other.id, to: other, state: state))))
+            let found = try await use("ask_agent", #"{"question":"a"}"#, .success(.asked(AskedQuestion(id: UUID(uuidString: Self.number)!, to: other, state: state))))
             #expect(!found.isError)
             return found.texts
         }

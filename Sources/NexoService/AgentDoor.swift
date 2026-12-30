@@ -257,7 +257,7 @@ final class AgentDoor: Sendable {
             case .connectedAgents:
                 let found = try await core.connectedAgents(to: caller)
                 return .agents(found.agents, questions: found.questions)
-            case .ask(let wire, let text): return .asked(try await core.ask(caller, wire: wire, text))
+            case .ask(let to, let text): return .asked(try await core.ask(caller, to: to, text))
             case .readAnswer(let id): return .asked(try await core.readAnswer(caller, to: id))
             case .answer(let id, let text):
                 try await core.answer(caller, id, text)

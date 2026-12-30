@@ -104,7 +104,7 @@ private final class Side: Sendable {
 
     /// The state of its question, when the answer has one.
     func ask(_ text: String = "Qual filtro?", wire: UUID? = nil) async throws -> AgentQuestion.State? {
-        guard case .asked(let question)? = try await say(.ask(wire: wire, text: text)) else { return nil }
+        guard case .asked(let question)? = try await say(.ask(to: wire.map(AgentTag.init(of:)), text: text)) else { return nil }
         return question.state
     }
 }
@@ -259,7 +259,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(asked.text == "Qual filtro?" && asked.from == claude.terminal && asked.deliveredAt != nil)
         let text = try #require(house.live.started.first?.text)
         #expect(house.live.started.count == 1 && text.contains("Qual filtro?") && text.hasPrefix("Pergunta do Claude Code pelo Nexo"))
-        guard case .agents(let agents, let questions)? = try await codex.say(.connectedAgents) else {
+        guard case .agents(let agents, _, let questions)? = try await codex.say(.connectedAgents) else {
             Issue.record("no list")
             return
         }
@@ -349,7 +349,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let asked = try await question(window.1) { $0 == .delivered }
         house.moments[claude.run] = .init(id: "b", isIdle: false)
         #expect(try await claude.say(.answer(asked.id, text: "de outra")) == .refused(.questionUnknown))
-        guard case .agents(_, questions: [])? = try await claude.say(.connectedAgents) else {
+        guard case .agents(_, groups: [], questions: [])? = try await claude.say(.connectedAgents) else {
             Issue.record("another conversation saw the question")
             return
         }
@@ -448,10 +448,10 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         try #require(await waitUntil { await house.core.listenerCount == 1 })
         let wire = try await house.connect(codex, claude, window.0, secondAsks: true)
         _ = try await house.connect(gemini, claude, window.0)
-        #expect(try await codex.say(.ask(wire: nil, text: "a")) == .refused(.askerUnknown))
-        #expect(try await gemini.say(.ask(wire: nil, text: "a")) == .refused(.askerUnknown))
+        #expect(try await codex.say(.ask(to: nil, text: "a")) == .refused(.askerUnknown))
+        #expect(try await gemini.say(.ask(to: nil, text: "a")) == .refused(.askerUnknown))
         house.moments[claude.run] = nil
-        #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.askerUnknown))
+        #expect(try await claude.say(.ask(to: AgentTag(of: wire), text: "a")) == .refused(.askerUnknown))
         #expect(await window.1.questions.isEmpty)
         // As the hook of Antigravity does when a conversation starts.
         house.moments.set(claude.run, isIdle: true)
@@ -687,19 +687,19 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let other = try await house.add(.claudeCode, window)
         let wire = try await house.connect(claude, codex, window.0)
-        #expect(try await codex.say(.ask(wire: nil, text: "a")) == .refused(.notConnected))
-        #expect(try await other.say(.ask(wire: wire, text: "a")) == .refused(.notConnected))
+        #expect(try await codex.say(.ask(to: nil, text: "a")) == .refused(.notConnected))
+        #expect(try await other.say(.ask(to: AgentTag(of: wire), text: "a")) == .refused(.notConnected))
         #expect(try await other.say(.connectedAgents) == .agents([], questions: []))
         // One that another agent started.
         claude.recognize { AgentCaller(terminal: $0.terminal, shell: $0.shell, agent: $0.agent, run: $0.run, chain: $0.chain, isDirect: false) }
-        #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.unrecognized))
+        #expect(try await claude.say(.ask(to: AgentTag(of: wire), text: "a")) == .refused(.unrecognized))
         #expect(try await claude.listen().value == nil)
         // The one of the wire again. Something else that it started may not wait in the place of the helper.
         claude.recognize { AgentCaller(terminal: $0.terminal, shell: $0.shell, agent: $0.agent, run: $0.run, chain: $0.chain) }
         claude.waitWithAnotherProgram()
         #expect(try await claude.listen().value == nil)
         claude.recognize { _ in nil }
-        #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.unrecognized))
+        #expect(try await claude.say(.ask(to: AgentTag(of: wire), text: "a")) == .refused(.unrecognized))
         #expect(try await claude.listen().value == nil)
         #expect(await window.1.questions.isEmpty && house.live.started.isEmpty)
     }
@@ -762,12 +762,12 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let wire = try await house.connect(claude, codex, window.0)
-        async let answer = claude.say(.ask(wire: nil, text: "a"))
+        async let answer = claude.say(.ask(to: nil, text: "a"))
         let asked = try await question(window.1) { $0 == .delivered }
         #expect(try await window.0.disconnect(wire: wire) == WireCut(alreadyGone: [asked.id]))
         #expect(try await answer == .refused(.questionUnknown))
         #expect(try await codex.say(.answer(asked.id, text: "b")) == .refused(.questionUnknown))
-        #expect(try await claude.say(.ask(wire: wire, text: "a")) == .refused(.notConnected))
+        #expect(try await claude.say(.ask(to: AgentTag(of: wire), text: "a")) == .refused(.notConnected))
         #expect(await waitUntil { await window.1.endings == [wire: .disconnected] })
         // The agents and their terminals go on.
         #expect(claude.run.isAlive && codex.run.isAlive)
@@ -785,7 +785,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
             isThere.signal()
             _ = mayGo.wait(timeout: .now() + 20)
         }
-        async let answer = claude.say(.ask(wire: nil, text: "a"))
+        async let answer = claude.say(.ask(to: nil, text: "a"))
         // Also when something here fails first. This runs before the answer is waited for.
         defer { mayGo.signal() }
         #expect(await comes(isThere))
@@ -841,7 +841,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let wire = try await house.connect(claude, codex, window.0)
-        async let answer = claude.say(.ask(wire: nil, text: "a"))
+        async let answer = claude.say(.ask(to: nil, text: "a"))
         let asked = try await question(window.1) { $0 == .delivered }
         let (client, inbox) = try await house.open()
         #expect(await waitUntil { await inbox.questions.map(\.id) == [asked.id] })

@@ -74,8 +74,8 @@ enum WireTool: String, CaseIterable {
             guard let question = text("question") else { return nil }
             // Some send an empty one, or nothing, when there is none.
             switch given["to"] {
-            case nil, .null, "": return .ask(wire: nil, text: question)
-            default: return id("to").map { .ask(wire: $0, text: question) }
+            case nil, .null, "": return .ask(to: nil, text: question)
+            default: return text("to").flatMap(AgentTag.init).map { .ask(to: $0, text: question) }
             }
         case .readAnswer: return id("question_id").map(AgentRequest.readAnswer)
         case .answerAgent:
@@ -86,9 +86,14 @@ enum WireTool: String, CaseIterable {
 
     func texts(_ found: Result<AgentAnswer, AgentDoorClient.Failure>) -> (texts: [String], isError: Bool) {
         switch found {
-        case .success(.agents(let agents, let questions)):
-            (agents.isEmpty ? [Texts.nobodyConnected] : [agents.map(Texts.connected).joined(separator: "\n")] + questions.map(Texts.received), false)
+        case .success(.agents(let agents, let groups, let questions)):
+            (
+                agents.isEmpty && groups.isEmpty ? [Texts.nobodyConnected]
+                    : [(agents.map(Texts.connected) + groups.map(Texts.connected)).joined(separator: "\n")] + questions.map(Texts.received),
+                false
+            )
         case .success(.asked(let question)): (Texts.asked(question), false)
+        case .success(.askedAll(let questions)): (questions.flatMap(Texts.asked), false)
         case .success(.noted): ([Texts.answered], false)
         case .success(.refused(let reason, let agent)): ([Texts.refusal(reason, agent)], true)
         // Of other requests, that these never make.

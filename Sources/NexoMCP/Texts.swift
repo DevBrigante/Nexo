@@ -69,6 +69,8 @@ enum Texts {
         case .queueFull:
             "Há perguntas demais esperando o \(agent?.displayName ?? "outro agente"). Nada foi enviado. Espere as respostas antes de perguntar "
                 + "de novo."
+        case .nobodyInGroup:
+            "Ninguém nesse grupo pode receber perguntas agora. Nada foi enviado. Os agentes que podem aparecem em connected_agents."
         case .questionUnknown:
             "O Nexo não tem essa pergunta para você nesta conversa. Ela é de outra conversa, ou saiu quando a pessoa desligou os terminais."
         case .alreadyAnswered: "Essa pergunta já foi respondida. A primeira resposta é a que vale."
@@ -121,9 +123,15 @@ enum Texts {
     private static func shown(_ id: UUID) -> String { id.uuidString.lowercased() }
 
     static func connected(_ agent: ConnectedAgent) -> String {
-        "\(place(agent)), número \(shown(agent.id)). "
+        "\(place(agent)), número \(agent.id.value). "
             + (agent.mayAsk ? "Você pode perguntar a ele. " : "Você não pode perguntar a ele. ")
             + (agent.mayBeAsked ? "Ele pode perguntar a você." : "Ele não pode perguntar a você.")
+    }
+
+    static func connected(_ group: ConnectedGroup) -> String {
+        guard !group.agents.isEmpty else { return "Grupo \(group.name): ninguém pode receber perguntas agora." }
+        return (["Grupo \(group.name), número \(group.id.value). Com este número, a pergunta vai a todos estes de uma vez:"]
+            + group.agents.map(connected)).joined(separator: "\n")
     }
 
     static func received(_ question: ReceivedQuestion) -> String {

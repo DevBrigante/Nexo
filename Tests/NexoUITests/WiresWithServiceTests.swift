@@ -79,7 +79,7 @@ private struct House {
     var core: ServiceCore { service.core }
 
     func ask(_ text: String) -> Task<AskedQuestion, any Error> {
-        Task { [core, callers] in try await core.ask(callers[0], wire: nil, text) }
+        Task { [core, callers] in try await core.ask(callers[0], to: nil, text) }
     }
 
     /// As the hook at the end of a turn. Returns the question that it gets.
@@ -187,7 +187,7 @@ struct WiresWithServiceTests {
         #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
         try scene.act(.connect)
         #expect(await waitUntil { scene.looks == [.active] })
-        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [wire.id])
+        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: wire.id)])
         #expect(scene.savedWires.map(\.id) == [wire.id])
     }
 

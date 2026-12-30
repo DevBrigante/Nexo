@@ -1941,7 +1941,7 @@ public actor ServiceCore {
     private func describe(_ other: WireDesk.Other) -> ConnectedAgent {
         let sender = sender(other.party)
         return ConnectedAgent(
-            id: other.wire, agent: sender.agent, folder: sender.folder, branch: sender.branch, mayAsk: other.mayAsk,
+            id: AgentTag(of: other.wire), agent: sender.agent, folder: sender.folder, branch: sender.branch, mayAsk: other.mayAsk,
             mayBeAsked: other.mayBeAsked
         )
     }
@@ -1953,8 +1953,8 @@ public actor ServiceCore {
 
     /// Returns with the answer, or when there will be none for now, or when there is no time to wait for more. A question that is
     /// given up before it went does not go.
-    func ask(_ caller: AgentCaller, wire: UUID?, _ text: String) async throws(AgentFailure) -> AskedQuestion {
-        let (who, conversation) = try await place(of: caller)
+    func ask(_ caller: AgentCaller, to tag: AgentTag?, _ text: String) async throws(AgentFailure) -> AskedQuestion {
+        let (who, conversation) = try await place(of: caller), wire = try self.wire(tag, of: who)
         // The person may go to another one before anyone looks at the question.
         let receiver = try wires.receiver(from: who, wire), destination = await self.conversation(of: receiver.who, receiver.agent)
         guard phase != .ending else { throw AgentFailure(.serviceEnding) }
@@ -1970,6 +1970,15 @@ public actor ServiceCore {
         await waitForAnswer(to: id)
         if Task.isCancelled { _ = wires.cancel(id) }
         return try question(id, of: who, in: conversation)
+    }
+
+    /// The one that this agent calls by `tag`. When two look the same, it never goes to the wrong one.
+    private func wire(_ tag: AgentTag?, of who: HandoffAsker) throws(AgentFailure) -> UUID? {
+        guard let tag else { return nil }
+        let found = wires.others(than: who).filter { AgentTag(of: $0.wire) == tag }
+        guard let one = found.first else { throw AgentFailure(.notConnected) }
+        guard found.count == 1 else { throw AgentFailure(.severalConnected) }
+        return one.wire
     }
 
     func readAnswer(_ caller: AgentCaller, to id: UUID) async throws(AgentFailure) -> AskedQuestion {
