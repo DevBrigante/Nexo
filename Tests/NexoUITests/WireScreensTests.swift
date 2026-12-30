@@ -394,6 +394,65 @@ struct WireScreensTests {
         #expect(pair.model == nil && !tellsPause)
     }
 
+    /// It takes the room of the panel in the smallest window, and what the person reads there is cut.
+    @Test func `with the panel of a wire open no pause is told, and what is still in pause comes back after it`() async throws {
+        let places = pair + [CGRect(x: 637, y: 520, width: 428, height: 240)]
+        let agents: [Agent] = [.claudeCode, .codex, .claudeCode], wires = FakeWires()
+        let (scene, frames) = try await openScene(places, Camera())
+        for (shell, agent) in zip(scene.service.shells, agents) {
+            shell.inForeground = .program(name: agent.displayName, agent: agent)
+        }
+        try #require(await waitUntil { frames.compactMap(\.state.agent) == agents })
+        scene.controller.environment.wires = { _ in wires }
+        scene.controller.wires.start()
+        scene.window.setContentSize(Metrics.minWindow)
+        let canvas = scene.canvas, paused = "10 mensagens sem você. O cabo entre Claude Code e Codex está em pausa."
+        var height: CGFloat? { canvas.wirePanel?.frame.height }
+        // There the other two are out of the window.
+        let join = try #require(canvas.wiring.onDrop)
+        func pull(_ target: Int) { join(frames[0].elementID, frames[target].elementID) }
+        func act(_ action: WireAction) throws { try #require(canvas.wirePanel).model.onAction(action) }
+        pull(1)
+        try act(.connect)
+        try #require(await waitUntil { canvas.wirePanel == nil && wires.allowed.count == 1 })
+        let first = wires.allowed[0].id
+        wires.change(first, access: .paused)
+        #expect(scene.notice == paused)
+
+        // The form of another wire, and what comes of it goes before the pause.
+        pull(2)
+        #expect(scene.notice == nil && height == 352)
+        try act(.connect)
+        try #require(await waitUntil { canvas.wirePanel == nil && wires.allowed.count == 2 })
+        let second = wires.allowed[1].id
+        #expect(scene.notice?.hasPrefix("Conectados.") == true)
+        scene.controller.notices.dismissTemporary()
+        #expect(scene.notice == paused)
+
+        // Its conversation, with a pause that comes, goes and comes again meanwhile.
+        scene.controller.wires.open(second)
+        #expect(scene.notice == nil && height == 352)
+        for access in [WireState.Access.open, .paused] {
+            wires.change(first, access: access)
+            #expect(scene.notice == nil && height == 352)
+        }
+        scene.esc()
+        #expect(canvas.wirePanel == nil && scene.notice == paused)
+
+        // Nor over what the person is asked about the other one.
+        wires.change(second, [.sample(frames[0].id, .waiting(.busy))])
+        scene.controller.wires.open(second)
+        try act(.disconnect)
+        #expect(canvas.dialog != nil && scene.notice == nil)
+        scene.click(try #require(canvas.dialog).buttons[0])
+        #expect(canvas.wirePanel != nil && scene.notice == nil && height == 352)
+
+        // One that is over by then does not come back.
+        wires.change(first, access: .open)
+        scene.esc()
+        #expect(canvas.wirePanel == nil && scene.notice == nil)
+    }
+
     @Test func `the notice of a pause leaves with the pause, and with its permission`() async throws {
         let pair = try await Pair(), wire = try await pair.connect()
         pair.wires.change(wire, access: .paused)

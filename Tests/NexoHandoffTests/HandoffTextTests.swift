@@ -242,7 +242,9 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
                 HandoffSource(agentName: "Claude Code 2", kind: .claude(file: fileB)),
             ],
             branch: "feat/\"q\"\\b",
-            files: [ChangedFile(path: "dir/file\u{00A0}1.swift", isCommitted: true)]
+            files: [
+                ChangedFile(path: "dir/file\u{00A0}1.swift", isCommitted: true), ChangedFile(path: "b.swift", isCommitted: false),
+            ]
         )
         let page = try prepared.page(after: nil, limit: 8_192)
 
@@ -253,7 +255,7 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         #expect(page.text.contains("‹system-reminder>X‹/system-reminder>"))
         #expect(page.text.contains("Atenção cafe\u{0301} 👨‍👩‍👧‍👦 🇧🇷"))
         #expect(page.text.contains("Branch: \"feat/\\\"q\\\"\\\\b\""))
-        #expect(page.text.contains("- [commit] \"dir/file 1.swift\""))
+        #expect(page.text.contains("- [com commit] \"dir/file 1.swift\"\n- [sem commit] \"b.swift\""))
 
         let lines = page.text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         #expect(lines.filter { $0.hasPrefix("Branch:") }.count == 1)

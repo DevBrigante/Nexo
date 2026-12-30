@@ -427,6 +427,85 @@ struct AgentConnectionScreensTests {
         })
     }
 
+    @Test func `installing again that fails leaves the questions for after it, until the hook is there`() async throws {
+        let tempHome = TestFolder.new("home"), tempBase = TestFolder.new("base")
+        // What the panel finds of the other CLI tells that it looked again.
+        let codexAnswers = Mutex(false), claudeAnswers = Mutex(true)
+        let runner = ScriptedRunner(executables: ["claude": "/fake/claude", "codex": "/fake/codex"]) { executable, arguments in
+            let answers = executable == "/fake/claude" ? claudeAnswers.withLock { $0 } : codexAnswers.withLock { $0 }
+            return AgentCLIRunResult(exitCode: answers && arguments == ["--version"] ? 0 : 1, stdout: "2.1.358\n", stderr: "")
+        }
+        let paths = AgentChannelPaths(
+            channel: .production, dataBase: tempBase, home: tempHome.path(percentEncoded: false),
+            mcpHelperPath: "/tmp/sample-user/nexo-mcp", appVersion: "1.0.0"
+        )
+        // It comes before the plugin: with the folder already there it would not write the list of projects.
+        let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
+        let plugin = paths.claudePluginPath
+        let settings = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(plugin)\"}}},"
+            + "\"enabledPlugins\":{\"nexo@nexo-local\":true}}"
+        let settingsFile = tempHome.appending(path: ".claude/settings.json", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(settings.utf8).write(to: settingsFile)
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        // Something else is in the place of the folder of the hook.
+        let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks", directoryHint: .notDirectory)
+        try Data("x".utf8).write(to: hooks)
+
+        scene.controller.environment.agentCLIRunner = runner
+        scene.controller.environment.channel = .production
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+        func installStatus(of agent: AgentCLIKind) -> AgentInstallStatus? {
+            scene.canvas.agentConnectionPanel?.model.entries.first { $0.agent == agent }?.status
+        }
+        var status: AgentInstallStatus? { installStatus(of: .claudeCode) }
+        var receives: String? {
+            scene.canvas.agentConnectionPanel?.model.presentations.first { $0.agent == .claudeCode }?.capabilities.last?.value
+        }
+        var hasFailed: Bool { if case .installFailed = status { true } else { false } }
+        func installAgain() async throws {
+            scene.canvas.agentConnectionPanel?.model.onAction(.reinstall(.claudeCode))
+            try #require(await waitUntil(.seconds(10)) { scene.canvas.dialog != nil })
+            scene.canvas.dialog?.buttons[1].onClick?()
+        }
+        #expect(scene.controller.openAgentConnectionPanel())
+        try #require(await waitUntil(.seconds(10)) { status == .claudeOutdated })
+        #expect(receives == "Depois de reinstalar")
+
+        try await installAgain()
+        try #require(await waitUntil(.seconds(10)) { hasFailed })
+        #expect(receives == "Depois de reinstalar")
+        // What a new look at the disk finds is the same.
+        #expect(installStatus(of: .codex) == .versionCheckFailed)
+        codexAnswers.withLock { $0 = true }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        try #require(await waitUntil(.seconds(10)) { installStatus(of: .codex).map { $0 != .versionCheckFailed } == true })
+        #expect(hasFailed && receives == "Depois de reinstalar")
+
+        // Nor does a Claude Code that does not say its version change it, when the panel opens or the person asks again.
+        func askVersion() { scene.canvas.agentConnectionPanel?.model.onAction(.retryVersionCheck(.claudeCode)) }
+        claudeAnswers.withLock { $0 = false }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        try #require(await waitUntil(.seconds(10)) { status == .versionCheckFailed })
+        #expect(receives == "Depois de reinstalar")
+        askVersion()
+        #expect(status == .preparing && receives == "Depois de reinstalar")
+        try #require(await waitUntil(.seconds(10)) { status == .versionCheckFailed })
+        #expect(receives == "Depois de reinstalar")
+        claudeAnswers.withLock { $0 = true }
+        askVersion()
+        try #require(await waitUntil(.seconds(10)) { status == .claudeOutdated })
+        #expect(receives == "Depois de reinstalar")
+
+        try FileManager.default.removeItem(at: hooks)
+        try await installAgain()
+        #expect(await waitUntil(.seconds(10)) { status == .ready(justInstalled: true) })
+        #expect(receives == "Disponível")
+    }
+
     // MARK: Agent Artwork Icons in Panel (AgentIconView)
 
     @Test func `panel draws each agent's own untinted artwork in the active light and dark theme`() throws {
@@ -708,5 +787,10 @@ struct AgentConnectionScreensTests {
         let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .notGathered)
         scene.controller.connection.onHandoffRefused?(toAntigravity)
         #expect(note(.antigravity)?.hasSuffix(", nada foi enviado: não deu para reunir o trabalho.") == true)
+
+        // The last one takes the place of the one before.
+        let shared = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .shared)
+        scene.controller.agentConnection.record(shared, at: date)
+        #expect(note(.antigravity) == "Às 14:42, nada foi enviado: a conversa ficou aberta em dois terminais.")
     }
 }

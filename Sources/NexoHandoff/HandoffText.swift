@@ -346,7 +346,7 @@ public enum HandoffText {
         for file in files {
             let fmt = TextSanitizer.formatQuotedMetadata(file.path, maxBytes: limits.maxFilePathBytes)
             if fmt.wasTruncated { anyFileCut = true }
-            fileLines.append("- [\(file.isCommitted ? "commit" : "pendente")] \(fmt.quoted)")
+            fileLines.append("- [\(file.isCommitted ? "com commit" : "sem commit")] \(fmt.quoted)")
         }
         var fileBytes = 0
         let keptFiles = fileLines.prefix { fileBytes += 1 + $0.utf8.count; return fileBytes <= limits.maxPackageBytes / 4 }.count

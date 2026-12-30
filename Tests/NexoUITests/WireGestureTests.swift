@@ -193,6 +193,12 @@ struct WireGestureTests {
             #expect(isClose(scene.wiring.overlay.line?.end, point) && scene.wiring.overlay.target == nil, "\(cover.name)")
             scene.release(point)
             #expect(drops.pairs.isEmpty && scene.showsNothing && !scene.canvas.isBusy, "\(cover.name)")
+            // Also when the last movement was over a terminal that would take it.
+            scene.canvas.place([b.id: trio[1]])
+            scene.pull(a, to: scene.middle(b))
+            try #require(scene.wiring.overlay.target != nil, "\(cover.name)")
+            scene.release(point)
+            #expect(drops.pairs.isEmpty && scene.showsNothing && !scene.canvas.isBusy, "\(cover.name)")
         }
         // The same terminal takes it where nothing is over it.
         scene.canvas.place([b.id: trio[1]])
@@ -200,6 +206,11 @@ struct WireGestureTests {
         #expect(scene.wiring.overlay.target != nil)
         scene.release(scene.middle(b))
         #expect(drops.pairs == [[a.id.value, b.id.value]])
+        // And when the last movement was out of it.
+        scene.pull(a, to: scene.shown(310, 360))
+        #expect(scene.wiring.overlay.target == nil)
+        scene.release(scene.middle(b))
+        #expect(drops.pairs == [[a.id.value, b.id.value], [a.id.value, b.id.value]])
     }
 
     /// Whoever listens says why.

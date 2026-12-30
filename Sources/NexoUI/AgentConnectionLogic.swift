@@ -410,6 +410,9 @@ struct AgentEntryState: Equatable, Identifiable, Sendable {
     var lastRefusal: AgentRefusalRecord?
     /// False for a version that nothing can wake. The rest works in it.
     var takesQuestions = true
+    /// The plugin is there without what wakes the agent, and has to be installed again for that. The disk says so, whatever the
+    /// CLI answered.
+    var lacksQuestionHook = false
 }
 
 /// Exact presentation derived from an `AgentEntryState` for rendering, tooltips, and VoiceOver.
@@ -638,7 +641,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             "Não disponível nesta CLI"
         } else if !entry.takesQuestions {
             "Não disponível nesta versão"
-        } else if entry.status == .claudeOutdated {
+        } else if !isTooOld, !isPaused, entry.lacksQuestionHook {
             "Depois de reinstalar"
         } else {
             available
@@ -896,6 +899,7 @@ enum AgentDiskInspector {
         let diskState: AgentDiskState
         let fingerprint: String
         /// Only of Claude Code. Without it the plugin is whole for a version that nothing can wake, and for the others it is from before.
+        /// True as well while there is no plugin to have it.
         var hasQuestionHook = true
     }
 
@@ -956,13 +960,19 @@ enum AgentDiskInspector {
             paths.normalizedPath(paths.cleanMCPHelperPath),
         ].joined(separator: "|")
 
+        let localHook = localHooksData.flatMap(extractClaudeHookCommand)
+        // Nobody can tell whether the plugin is on. What is in its folder can.
+        let mayLackHook = localPluginData != nil && localHook == nil
         if case .unreadable = settingsRead {
-            return Inspection(diskState: .configUnreadable(file: "~/.claude/settings.json"), fingerprint: fingerprint)
+            return Inspection(
+                diskState: .configUnreadable(file: "~/.claude/settings.json"),
+                fingerprint: fingerprint, hasQuestionHook: !mayLackHook
+            )
         }
         if case .unreadable = knownRead {
             return Inspection(
                 diskState: .configUnreadable(file: "~/.claude/plugins/known_marketplaces.json"),
-                fingerprint: fingerprint
+                fingerprint: fingerprint, hasQuestionHook: !mayLackHook
             )
         }
 
@@ -991,20 +1001,19 @@ enum AgentDiskInspector {
             return Inspection(diskState: .notInstalled, fingerprint: fingerprint)
         case .ours:
             if enabledValue == false {
-                return Inspection(diskState: .disabledByUser, fingerprint: fingerprint)
+                return Inspection(diskState: .disabledByUser, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
             }
             guard enabledValue == true else {
                 return Inspection(diskState: .claudeMarketplaceOnly, fingerprint: fingerprint)
             }
             // Claude Code 2.1.358 reads the plugin directly from our folder (`readFromFolder`).
-            let localHook = localHooksData.flatMap(extractClaudeHookCommand)
             guard localMarketplaceData != nil,
                   localPluginData != nil,
                   let localMCPData,
                   let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName),
                   localHooksData == nil || localHook != nil
             else {
-                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
+                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
             }
             let expectedHelper = paths.normalizedPath(paths.cleanMCPHelperPath)
             let isHere = paths.normalizedPath(localCommand) == expectedHelper && (localHook ?? paths.claudeHookCommand) == paths.claudeHookCommand
@@ -1447,6 +1456,8 @@ enum AgentDiskInspector {
 
 /// Plans install/uninstall commands and executes them with re-read checks, disk truth after every step, rollback, and error translation.
 struct AgentConnectionService: Sendable {
+    private static let antigravityManifestLeftover =
+        "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json."
     static let commandTimeout = Duration.seconds(30)
     static let versionTimeout = Duration.seconds(5)
     static let commandOutputLimit = 64 << 10
@@ -1512,7 +1523,9 @@ struct AgentConnectionService: Sendable {
     func recheckAgent(_ agent: AgentCLIKind) async -> AgentEntryState {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
         guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
-            return AgentEntryState(agent: agent, executablePath: nil, status: .cliMissing)
+            return AgentEntryState(
+                agent: agent, executablePath: nil, status: .cliMissing, lacksQuestionHook: lacksQuestionHook(agent)
+            )
         }
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
         return await inspectEntry(agent, executable: executable, environment: environment)
@@ -1609,7 +1622,7 @@ struct AgentConnectionService: Sendable {
                 try AgentPluginWriter.writeAntigravityPlugin(paths: paths)
             }
         } catch {
-            return .finished(writePluginFailureStatus(for: plan.host))
+            return .finished(writePluginFailureStatus(for: plan))
         }
 
         switch plan.host {
@@ -1984,7 +1997,7 @@ struct AgentConnectionService: Sendable {
                 }
                 if AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
                     return .installFailed(
-                        message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
+                        message: Self.antigravityManifestLeftover,
                         detail: detail
                     )
                 }
@@ -2009,7 +2022,14 @@ struct AgentConnectionService: Sendable {
     private func inspectEntry(_ agent: AgentCLIKind, executable: String, environment: [String: String]) async -> AgentEntryState {
         var takesQuestions = true
         let status = await inspectEntryStatus(agent, executable: executable, environment: environment, takesQuestions: &takesQuestions)
-        return AgentEntryState(agent: agent, executablePath: executable, status: status, takesQuestions: takesQuestions)
+        return AgentEntryState(
+            agent: agent, executablePath: executable, status: status, takesQuestions: takesQuestions,
+            lacksQuestionHook: lacksQuestionHook(agent)
+        )
+    }
+
+    private func lacksQuestionHook(_ agent: AgentCLIKind) -> Bool {
+        AgentPluginHost(agent).map { !AgentDiskInspector.inspect($0, paths: paths).hasQuestionHook } ?? false
     }
 
     private func inspectEntryStatus(
@@ -2112,17 +2132,28 @@ struct AgentConnectionService: Sendable {
         }
     }
 
-    private func writePluginFailureStatus(for host: AgentPluginHost) -> AgentInstallStatus {
-        switch host {
+    private func writePluginFailureStatus(for plan: AgentInstallPlan) -> AgentInstallStatus {
+        if plan.isReinstall {
+            // Nothing ran, and the one from before is where it was.
+            return .installFailed(
+                message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. "
+                    + "O que já estava no \(plan.host.cli.displayName) continua lá.",
+                detail: nil
+            )
+        }
+        switch plan.host {
         case .claudeCode:
             return .installFailed(
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. O plugin do Nexo não está ligado.",
                 detail: nil
             )
+        case .antigravity where AgentDiskInspector.hasAntigravityManifestEntry(paths: paths):
+            // Of an earlier installation, whose folder is gone.
+            return .installFailed(message: Self.antigravityManifestLeftover, detail: nil)
         case .antigravity:
             return .installFailed(
-                message: "Não foi instalado. Nada do Nexo ficou no Antigravity.",
-                detail: "não foi possível preparar a pasta do plugin"
+                message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.",
+                detail: nil
             )
         }
     }

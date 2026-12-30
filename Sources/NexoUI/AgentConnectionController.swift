@@ -27,6 +27,7 @@ extension AgentRefusalRecord {
         reason = switch refusal.reason {
         case .unknown, .toResume: "a conversa não foi identificada"
         case .unreadable: "não deu para ler a conversa"
+        case .shared: "a conversa ficou aberta em dois terminais"
         case .notGathered: "não deu para reunir o trabalho"
         }
     }
@@ -274,6 +275,7 @@ final class AgentConnectionController {
             }
             switch prepared {
             case .blocked(let status):
+                self.lookForQuestionHook(of: host)
                 self.updateStatus(status, for: agent)
                 self.announceOutcome(status, for: agent)
             case .confirm(let request):
@@ -297,7 +299,10 @@ final class AgentConnectionController {
             guard let self else { return }
             self.preparing.removeValue(forKey: agent)
             self.discoverGeneration += 1
-            if let index = self.entries.firstIndex(where: { $0.agent == agent }) { self.entries[index].takesQuestions = fresh.takesQuestions }
+            if let index = self.entries.firstIndex(where: { $0.agent == agent }) {
+                self.entries[index].takesQuestions = fresh.takesQuestions
+                self.entries[index].lacksQuestionHook = fresh.lacksQuestionHook
+            }
             self.updateStatus(fresh.status, for: agent)
             self.announceOutcome(fresh.status, for: agent)
         }
@@ -369,6 +374,7 @@ final class AgentConnectionController {
                     self.recentlyInstalled.remove(agent)
                 }
                 self.recordStickyOutcome(finalStatus, for: plan.host)
+                self.lookForQuestionHook(of: plan.host)
                 self.updateStatus(finalStatus, for: agent)
                 self.announceOutcome(finalStatus, for: agent)
             }
@@ -391,6 +397,7 @@ final class AgentConnectionController {
             self.inFlight.removeValue(forKey: agent)
             self.discoverGeneration += 1
             self.recordStickyOutcome(finalStatus, for: host)
+            self.lookForQuestionHook(of: host)
             self.updateStatus(finalStatus, for: agent)
             self.announceOutcome(finalStatus, for: agent)
         }
@@ -403,6 +410,12 @@ final class AgentConnectionController {
         }
         let diskState = AgentDiskInspector.inspect(host, paths: channelPaths).diskState
         lastOutcome[host.cli] = StickyOutcome(status: status, diskState: diskState)
+    }
+
+    /// A command that failed may have left the plugin as it was.
+    private func lookForQuestionHook(of host: AgentPluginHost) {
+        guard let index = entries.firstIndex(where: { $0.agent == host.cli }) else { return }
+        entries[index].lacksQuestionHook = !AgentDiskInspector.inspect(host, paths: channelPaths).hasQuestionHook
     }
 
     private func restorePreparingStatuses() {

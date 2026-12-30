@@ -28,6 +28,7 @@ extension HandoffRefusal {
         case .unknown: "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
         case .toResume: "Nada foi enviado. Reabra \(Agent.list(from, "o")) aqui, retome a conversa e peça de novo."
         case .unreadable: "Não deu para ler a conversa\(owners). Nada foi enviado."
+        case .shared: "A conversa\(owners) ficou aberta em dois terminais. Nada foi enviado."
         case .notGathered: "Não deu para reunir o trabalho\(owners). Nada foi enviado."
         }
     }
@@ -133,7 +134,7 @@ extension DialogContent {
                     "Assim ele pode continuar o trabalho do \(agent.displayName). "
                         + "Nada é instalado, e o comando “codex” continua como é."
                 ),
-                .support("Na primeira vez, ele pede sua permissão no terminal."),
+                .support("Na primeira vez, ele pode pedir sua permissão no terminal."),
                 .support("Aceita as opções do “codex”. \(limits)"),
             ]
         case .recognize(let agent):

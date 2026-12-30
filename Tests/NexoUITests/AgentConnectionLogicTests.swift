@@ -874,6 +874,91 @@ struct AgentConnectionLogicTests {
         #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .appMoved)
     }
 
+    @Test func `while the hook is missing, the panel says that questions come after installing again`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        var entry = try #require(await service.discover().first)
+        #expect(entry.status == .claudeOutdated && entry.lacksQuestionHook)
+        func receives() -> String? { AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value }
+        // What the panel shows of it while it is tried, and when that fails.
+        for status in [AgentInstallStatus.claudeOutdated, .preparing, .installing, .installFailed(message: "x", detail: nil)] {
+            entry.status = status
+            #expect(receives() == "Depois de reinstalar")
+        }
+        entry.status = .versionTooOld(isInstalled: true)
+        #expect(receives() == "Não disponível nesta versão")
+        entry.status = .disabledByUser
+        #expect(receives() == "Em pausa")
+        // One that failed with the hook in place promises what it did before.
+        entry.status = .installFailed(message: "x", detail: nil)
+        entry.lacksQuestionHook = false
+        #expect(receives() == "Disponível")
+
+        // The rest of the plugin may be damaged too.
+        let folder = paths.claudePluginDirectory.appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
+        try FileManager.default.removeItem(at: folder.appending(path: ".mcp.json"))
+        let damaged = AgentDiskInspector.inspect(.claudeCode, paths: paths)
+        #expect(damaged.diskState == .pluginFolderMissing && !damaged.hasQuestionHook)
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).hasQuestionHook)
+        #expect(try #require(await service.discover().first).lacksQuestionHook == false)
+    }
+
+    @Test func `the disk says whether the hook is missing, whatever the CLI answers`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        let script = box.binDir.appending(path: "claude")
+        func answer(_ body: String) throws { try box.installScript(named: "claude", body: body) }
+        func row(_ entry: AgentEntryState) -> String? {
+            AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value
+        }
+        /// When the panel opens, and when the person asks for the version again.
+        func looks() async throws -> [AgentEntryState] {
+            [try #require(await service.discover().first), await service.recheckAgent(.claudeCode)]
+        }
+        let silent = "exit 1", known = "printf '2.1.358\\n'", unknown = "printf '3.0.0\\n'"
+
+        // Not installed, there is nothing to install again.
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && !$0.lacksQuestionHook })
+
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Depois de reinstalar" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy {
+            $0.status == .versionUnrecognized(isInstalled: true) && $0.lacksQuestionHook && row($0) == "Em pausa"
+        })
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .claudeOutdated && row($0) == "Depois de reinstalar" })
+        try FileManager.default.removeItem(at: script)
+        let missing = await service.recheckAgent(.claudeCode)
+        #expect(missing.status == .cliMissing && row(missing) == "Depois de reinstalar")
+
+        // Turned off by the person, or with a file of the Claude Code that nobody can read.
+        try answer(known)
+        try box.writeClaudeInstalledFiles(paths: paths, enabled: false)
+        #expect(try await looks().allSatisfy { $0.lacksQuestionHook && row($0) == "Em pausa" })
+        try box.writeFile(paths.claudeSettingsFile, text: "{")
+        #expect(try await looks().allSatisfy { row($0) == "Depois de reinstalar" })
+        try box.writeClaudeInstalledFiles(paths: paths)
+
+        // Nexo only puts the hook there for a version that it wakes, and takes it away from one that it does not.
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Disponível" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy { !$0.lacksQuestionHook && row($0) == "Em pausa" })
+
+        // Without its folder the plugin has no hook either.
+        try FileManager.default.removeItem(at: paths.claudePluginDirectory)
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .pluginFolderMissing && row($0) == "Depois de reinstalar" })
+    }
+
     @Test func `only a Claude Code that a hook wakes takes questions`() {
         func takes(_ agent: AgentCLIKind, _ patch: Int) -> Bool {
             AgentVersionPolicy.takesQuestions(agent, AgentCLIVersion(major: 2, minor: 1, patch: patch))
@@ -1294,6 +1379,73 @@ struct AgentConnectionLogicTests {
         )
         #expect(presentation.cliErrorSuffix == "Erro do agy: import_manifest.json: permission denied")
         #expect(presentation.capabilities[2].value == "Não disponível nesta CLI")
+    }
+
+    @Test func `without its own folder for the plugin nexo does not run agy, and does not blame it`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        // Something else is in the place of the folder.
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        guard case .finished(let status) = await service.executeInstall(confirmed: plan) else {
+            Issue.record("expected an end"); return
+        }
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        let presentation = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: status), paths: paths
+        )
+        #expect(presentation.noteText
+            == "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.")
+        #expect(presentation.cliErrorSuffix == nil && presentation.fullDetail?.contains("agy") != true)
+        #expect(presentation.primaryAction?.title == "Tentar de novo")
+    }
+
+    /// The folder of the plugin was deleted by hand, and its line in the file of the Antigravity was not.
+    @Test func `without its own folder for the plugin nexo does not say that nothing is left where a line of it is`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let manifest = "{\"imports\":[{\"name\":\"\(paths.channel.pluginName)\"}]}"
+        try box.writeFile(paths.antigravityImportManifestFile, text: manifest)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        #expect(!plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.", detail: nil
+        )))
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        #expect(try String(contentsOf: paths.antigravityImportManifestFile, encoding: .utf8) == manifest)
+    }
+
+    @Test func `without its own folder for the plugin, installing again says that the one from before stays`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+            Issue.record("expected installClaude"); return
+        }
+        #expect(plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.claudePluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. O que já estava no Claude Code continua lá.",
+            detail: nil
+        )))
     }
 
     @Test func `antigravity undeletable folder yields 22 for remove and deleted folder on failed uninstall yields 02 note`() async throws {

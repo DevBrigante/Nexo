@@ -45,6 +45,9 @@ enum Texts {
             "Não deu para saber qual conversa \(earlier) é deste terminal. Nada foi enviado. Reabra o "
                 + "\(agent?.displayName ?? "agente") aqui, retome a conversa e peça de novo."
         case .conversationUnreadable: "O Nexo não conseguiu ler a conversa \(earlier) por inteiro. Nada foi enviado."
+        case .conversationShared:
+            "A conversa \(earlier) ficou aberta em dois terminais ao mesmo tempo, e o Nexo não consegue separar o que é de cada um. Nada foi "
+                + "enviado. Fechar um dos terminais não muda isso."
         case .filesUnreadable: "O Nexo não conseguiu listar os arquivos alterados. Nada foi enviado."
         case .notGathered: "O Nexo não conseguiu reunir a tempo o trabalho anterior. Nada foi enviado."
         case .cursorExpired: "Este cursor não vale mais. Peça de novo sem cursor. O Nexo pode pedir a confirmação da pessoa outra vez."
