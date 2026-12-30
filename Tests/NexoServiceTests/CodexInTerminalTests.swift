@@ -110,7 +110,8 @@ final class CodexInTerminalTests {
     private func codex(_ order: String, in terminal: TerminalID) async throws {
         let mark = "=DONE= \(order.split(separator: " ")[0])", before = await count(mark, in: terminal)
         window.sendInput(terminal, order + "\n")
-        try #require(await waitUntil { await count(mark, in: terminal) == before + 1 }, "\(order)")
+        let isDone = await waitUntil(.seconds(20)) { await count(mark, in: terminal) == before + 1 }
+        try await need(isDone, in: terminal)
     }
 
     /// Says something in a conversation, and waits until the service knows that it is there.
@@ -118,7 +119,40 @@ final class CodexInTerminalTests {
         try await codex("new \(id)", in: terminal)
         try await codex("say \(text)", in: terminal)
         let known = service.base.appending(path: "service/codex-known")
-        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(id) true\n" })
+        let isKnown = await waitUntil(.seconds(20)) { (try? String(contentsOf: known, encoding: .utf8)) == "\(id) true\n" }
+        try await need(isKnown, in: terminal)
+    }
+
+    /// What there is to know when something did not come: what the fake Codex wrote, what the service keeps, and the end of the screen.
+    private func evidence(_ terminal: TerminalID) async -> String {
+        let known = (try? String(contentsOf: service.base.appending(path: "service/codex-known"), encoding: .utf8)) ?? "none\n"
+        let sockets = CodexSocket.all(in: address.codexFolder).map { "\($0.name) \($0.find() == nil ? "lost" : "there")" }
+        let log = lines.suffix(30).map { $0.joined(separator: " ") }.joined(separator: "\n")
+        return "known: \(known)sockets: \(sockets)\n\(log)\nscreen: \(await window.text(terminal).suffix(600))"
+    }
+
+    private struct Missing: Error {}
+
+    private func need(_ isThere: Bool, in terminal: TerminalID) async throws {
+        if isThere { return }
+        let evidence = await evidence(terminal)
+        Issue.record("\(evidence)")
+        throw Missing()
+    }
+
+    /// What the tool of Nexo gave to Codex. It fails as soon as there is an answer that is not it.
+    private func gets(_ text: String, in terminal: TerminalID) async throws {
+        let isOver = await waitUntil(.seconds(20)) { log("asked").count == log("answered").count }
+        try await need(isOver && lines.last { $0.first == "answered" }?.last == "page", in: terminal)
+        try await need(await waitUntil(.seconds(5)) { await window.text(terminal).contains(text) }, in: terminal)
+    }
+
+    /// The code of the last command, asked by itself: the shell leaves the rest of a line when a signal ends what it was running.
+    private func endedWith(_ code: Int, in terminal: TerminalID) async throws -> Bool {
+        try #require(try await isInFront(nil, of: terminal))
+        let before = await count("code-\(code)", in: terminal)
+        window.sendInput(terminal, "echo code-$?\n")
+        return await waitUntil(.seconds(20)) { await count("code-\(code)", in: terminal) == before + 1 }
     }
 
     private func leaveCodex(_ terminal: TerminalID) async throws {
@@ -214,12 +248,19 @@ final class CodexInTerminalTests {
         #expect(await window.saw(terminal, "code-7"))
         #expect(await hasNothingLeft([keeper]))
 
-        try await startCodex(in: terminal, "nexo codex --profile \(typed); echo code-$?", isLinked: false)
+        try await startCodex(in: terminal, "nexo codex --profile \(typed)", isLinked: false)
         #expect(await window.text(terminal).contains("Esta opção abre o Codex comum, que não fica ligado ao Nexo."))
         #expect(lines.last { $0.first == "interface" }?[2] == "plain [\(Array("--profile".utf8).map { String(format: "%02x", $0) }.joined()),\(hex)]")
+        // The signal gets to it, and the shell sees the same as with Codex by itself. It leaves the rest of the line undone.
         window.sendInput(terminal, "\u{03}")
-        #expect(await window.saw(terminal, "code-130"))
-        #expect(log("server").count == 1)
+        #expect(try await endedWith(130, in: terminal))
+        for (command, isLinked) in [("codex", false), ("nexo codex", true)] {
+            try await startCodex(in: terminal, command, isLinked: isLinked)
+            window.sendInput(terminal, "\u{03}")
+            #expect(try await endedWith(130, in: terminal), "\(command)")
+        }
+        #expect(log("server").count == 2)
+        #expect(await hasNothingLeft([]))
     }
 
     @Test func `the plain codex is not touched`() async throws {
@@ -291,7 +332,8 @@ final class CodexInTerminalTests {
         // From the terminal next to it, with the name of this one.
         let neighbor = try await open()
         _ = try await window.run(neighbor, "nexo keep-codex \(name) '\(bin)/codex' app-server --listen unix://\(home)/none.sock 3>/dev/null; echo done")
-        // The first one still is.
+        // The first one still is, with its socket.
+        #expect(CodexSocket(folder: address.codexFolder, name: name)?.find() != nil)
         try await talk(said, in: first, of: terminal)
         try await leaveCodex(terminal)
         try await askAsClaude(in: terminal)
@@ -314,7 +356,7 @@ final class CodexInTerminalTests {
         let isEarly = await window.text(terminal).contains(said)
         #expect(!isEarly)
         #expect(try await window.client.answer(question, allow: true))
-        #expect(await window.saw(terminal, said))
+        try await gets(said, in: terminal)
         try await leaveCodex(terminal)
         #expect(await notices().isEmpty)
     }
@@ -436,7 +478,7 @@ final class CodexInTerminalTests {
         })
         let question = try await question(in: terminal)
         #expect(try await window.client.answer(question, allow: true))
-        #expect(await window.saw(terminal, said))
+        try await gets(said, in: terminal)
         // Also in the new one the screen came first.
         let other = try #require(log("server").last)
         #expect(hellos(to: other) == ["codex-tui"])

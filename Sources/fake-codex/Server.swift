@@ -170,7 +170,10 @@ final class Server: @unchecked Sendable {
         wire.give(bytes([
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "previous_context", "arguments": [:] as [String: Any]],
         ]) + [0x0A])
+        Home.log("asked \(pid)")
         let answer = wire.line().flatMap(object)?["result"] as? [String: Any]
+        let isRefusal = answer?["isError"] as? Bool
+        Home.log("answered \(pid) \(isRefusal.map { $0 ? "refused" : "page" } ?? "nothing")")
         kill(pid, SIGTERM)
         waitpid(pid, nil, 0)
         return ((answer?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "no answer"
