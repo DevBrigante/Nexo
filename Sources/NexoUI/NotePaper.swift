@@ -283,7 +283,7 @@ final class NoteTools: NSView {
                 x: x, y: T.inset, width: isLast ? T.size.width - T.inset - x : T.step, height: T.size.height - T.inset * 2
             )
             button.isActive = button.kind == kind
-            button.onClick = { [weak self] in self?.onPick?(button.kind) }
+            button.onClick = { [weak self, kind = button.kind] in self?.onPick?(kind) }
             addSubview(button)
         }
     }

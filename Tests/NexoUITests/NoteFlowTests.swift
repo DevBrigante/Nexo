@@ -666,6 +666,32 @@ struct NoteFlowTests {
         #expect(desk.notes.count == 1)
     }
 
+    @Test func `nothing of a note stays in memory after it leaves`() {
+        /// The ones that are still there when nobody has the view anymore.
+        func left(_ make: () -> (view: NSView, parts: [NSView])) -> Int {
+            var seen: [() -> NSView?] = []
+            autoreleasepool {
+                let (view, parts) = make()
+                seen = ([view] + parts).map { view in { [weak view] in view } }
+            }
+            return seen.count { $0() != nil }
+        }
+        #expect(left {
+            let options = NoteOptionsView([.addReminder, .delete], isFromKeyboard: false, theme: .light, anchor: { .zero }) { _ in }
+            return (options, options.rows + [options.closeButton])
+        } == 0)
+        #expect(left {
+            let tools = NoteTools(theme: .light)
+            return (tools, tools.buttons)
+        } == 0)
+        #expect(left {
+            let node = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: NoteDesk.area)
+            let note = NoteFrameView(node, .light)
+            note.show(Note(id: node.id, kind: .tasks, text: "Lista\num"), now: WallTime(year: 2027, month: 1, day: 4))
+            return (note, [note.paper, note.text, note.tools] + note.tools.buttons + note.paper.buttons)
+        } == 0)
+    }
+
     // MARK: Around it
 
     @Test func `the options have only what works in this version`() {

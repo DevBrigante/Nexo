@@ -61,7 +61,7 @@ final class NoteOptionsView: ModalView {
         card.addSubview(closeButton)
         closeButton.onClick = { onAnswer(nil) }
         for row in rows {
-            row.onClick = { onAnswer(row.option) }
+            row.onClick = { [option = row.option] in onAnswer(option) }
             card.addSubview(row)
         }
         addSubview(card)
