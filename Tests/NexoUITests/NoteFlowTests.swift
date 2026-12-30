@@ -196,6 +196,20 @@ struct NoteFlowTests {
         #expect(again.notes.map(\.text.string) == ["Antes de publicar\nRevisar"])
     }
 
+    @Test func `who never stops writing has it on the disk every five seconds`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        for letter in 0...5 {
+            desk.write("\(letter)", in: note)
+            // The pause starts again with each one, and the limit does not.
+            let left = Duration.milliseconds(5000 - letter * 900)
+            try #require(await waitUntil { desk.saving.waits == [.seconds(1), left].sorted() })
+            #expect(desk.onDisk(note.elementID) == nil)
+            if letter < 5 { desk.saving.advance(by: .milliseconds(900)) }
+        }
+        desk.saving.advance(by: .milliseconds(500))
+        #expect(await waitUntil { desk.onDisk(note.elementID)?.text == "012345" })
+    }
+
     // MARK: Reading
 
     @Test func `a slow disk holds only its notes, which are not empty nor may be written`() async throws {
@@ -226,6 +240,46 @@ struct NoteFlowTests {
         #expect(await again.scene.controller.quit())
         await disk.answer()
         #expect(again.onDisk(id)?.text == "um")
+    }
+
+    @Test func `each project has its notes, and tells of its reminders from the other one`() async throws {
+        let other = Workspace(id: UUID(), folder: "/private/var"), start = Date(timeIntervalSince1970: 1_799_067_600)
+        let reminder = NoteReminder(at: WallTime(start, in: NoteDesk.zone).adding(minutes: 10), alsoOnMac: true)
+        let far = Note(id: UUID(), kind: .reminder, text: "Longe", reminder: reminder)
+        let desk = await NoteDesk(
+            projects: [Workspace(id: Scene.project, folder: Scene.home), other], written: [(other.id, far)]
+        )
+        let near = try desk.draw(), notes = desk.scene.controller.notes
+        desk.write("Perto", in: near)
+        desk.pass(minutes: 10)
+        #expect(desk.mac.titles == ["Longe"] && desk.due?.content.note == far.id && desk.notes.count == 1)
+        #expect(desk.due?.content.place.hasPrefix("var") == true)
+
+        await desk.scene.controller.enter(other.id)
+        try #require(await waitUntil { desk.notes.map(\.elementID) == [far.id] })
+        let shown = try #require(desk.notes.first)
+        #expect(shown.text.string == "Longe" && shown.note.reminder?.wasTold == true)
+        shown.onAction?(.write("Longe daqui"))
+        #expect(notes.save())
+        let folder = NotesFolder(base: desk.scene.base, project: other.id)
+        #expect(folder.ids() == [far.id] && desk.folder.ids() == [near.elementID])
+        if case .current(let note) = folder.read(far.id) { #expect(note.text == "Longe daqui") } else { Issue.record("not there") }
+        #expect(desk.onDisk(near.elementID)?.text == "Perto")
+    }
+
+    @Test func `two reminders of the same minute are both told, and answered one after the other`() async throws {
+        let start = Date(timeIntervalSince1970: 1_799_067_600), time = WallTime(start, in: NoteDesk.zone).adding(minutes: 10)
+        let both = ["Um", "Dois"].map {
+            Note(id: UUID(), kind: .reminder, text: $0, reminder: NoteReminder(at: time, alsoOnMac: true))
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        let desk = await NoteDesk(written: both.map { (Scene.project, $0) })
+        desk.pass(minutes: 10)
+        #expect(desk.mac.titles == both.map(\.text) && desk.due?.content.note == both[0].id)
+        try #require(desk.due).doneButton.onClick?()
+        #expect(desk.due?.content.note == both[1].id)
+        try #require(desk.due).doneButton.onClick?()
+        #expect(desk.due == nil && desk.mac.titles.count == 2)
+        #expect(both.allSatisfy { desk.onDisk($0.id)?.text == $0.text && desk.onDisk($0.id)?.reminder == nil })
     }
 
     @Test func `what is pasted is only letters, and one that does not fit changes nothing`() async throws {
