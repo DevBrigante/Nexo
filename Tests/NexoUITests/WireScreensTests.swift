@@ -79,12 +79,13 @@ struct WireScreensTests {
         again.canvas.pointerMoved(again.pointer(.mouseMoved, again.shown(534, 244)))
         #expect(again.canvas.wiring.overlay.ports.isEmpty)
         #expect(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.item(withTitle: "Conectar a outro terminal…") == nil)
-        let frame = try #require(again.canvas.frameViews.first)
+        // It also goes to the front, which is the end of the file.
+        let frame = try #require(again.canvas.frameView(frames[0].id))
         again.dragAndDrop(again.header(frame), by: 0, 40, .command)
-        #expect(await waitUntil {
-            guard case .current(let saved) = again.layoutFile.read() else { return false }
-            return saved.nodes.first?.frame.minY == 142 && saved.wires.map(\.id) == [wire.id]
-        })
+        #expect(frame.frame == pair[0].offsetBy(dx: 0, dy: 40))
+        func saved() -> CanvasDocument? { if case .current(let document) = again.layoutFile.read() { document } else { nil } }
+        #expect(await waitUntil { saved()?.nodes.first { $0.id == wire.source }?.frame.minY == 142 })
+        #expect(saved()?.wires.map(\.id) == [wire.id])
     }
 
     @Test func `nothing passes nor stays before the person confirms`() async throws {
