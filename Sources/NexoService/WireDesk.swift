@@ -312,10 +312,10 @@ final class WireDesk {
         countMessage(in: entry.question.wire)
     }
 
-    /// Only while it waits. False when it went, or is on its way.
-    func cancel(_ id: UUID) -> Bool {
+    /// Only while it waits. False when it went, or is on its way. `reason` says who did it, and without it that is the person.
+    func cancel(_ id: UUID, as reason: AgentQuestion.Undelivered = .canceled) -> Bool {
         guard let entry = entries[id], entry.isWaiting, !entry.isLeaving else { return false }
-        settle(id, .notDelivered(.canceled))
+        settle(id, .notDelivered(reason))
         return true
     }
 

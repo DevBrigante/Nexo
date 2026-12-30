@@ -230,6 +230,7 @@ enum WireText {
         case .unanswered(.notConfirmed):
             ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
         case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
+        case .notDelivered(.askerGaveUp): ("Não entregue. O \(asker.named) desistiu da pergunta.", .neutral)
         case .notDelivered(.timedOut): ("Não entregue. A pergunta esperou 30 minutos na fila.", .failure)
         case .notDelivered(.conversationChanged): ("Não entregue. Um dos agentes mudou de conversa.", .failure)
         case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não tem mais permissão para perguntar.", .failure)

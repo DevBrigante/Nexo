@@ -112,7 +112,10 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
     }
 
     public enum Undelivered: String, Codable, CaseIterable, Sendable {
+        /// By the person.
         case canceled
+        /// The agent that asked did not wait for it to go.
+        case askerGaveUp
         /// The half hour went by.
         case timedOut
         /// The person went to another conversation, where it was asked or where it would go.

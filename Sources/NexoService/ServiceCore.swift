@@ -1965,7 +1965,7 @@ public actor ServiceCore {
         let asked = try question(id, of: who, in: conversation)
         guard asked.state != .waiting(.paused) else { return asked }
         await waitForAnswer(to: id)
-        if Task.isCancelled { _ = wires.cancel(id) }
+        if Task.isCancelled { _ = wires.cancel(id, as: .askerGaveUp) }
         return try question(id, of: who, in: conversation)
     }
 

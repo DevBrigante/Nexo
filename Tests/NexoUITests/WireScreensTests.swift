@@ -774,6 +774,7 @@ struct WireScreensTests {
             (.unanswered(.conversationChanged), "Entregue às 14:36. O Codex mudou de conversa sem responder.", .neutral),
             (.unanswered(.notConfirmed), "Não deu para confirmar a entrega. Confira no terminal do Codex.", .failure),
             (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral),
+            (.notDelivered(.askerGaveUp), "Não entregue. O Claude Code desistiu da pergunta.", .neutral),
             (.notDelivered(.timedOut), "Não entregue. A pergunta esperou 30 minutos na fila.", .failure),
             (.notDelivered(.conversationChanged), "Não entregue. Um dos agentes mudou de conversa.", .failure),
             (.notDelivered(.notAllowed), "Não entregue. O Claude Code não tem mais permissão para perguntar.", .failure),

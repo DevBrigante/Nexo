@@ -631,6 +631,17 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(house.live.started.isEmpty)
     }
 
+    @Test func `an agent that gives up its question is not taken for the person`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        _ = try await house.connect(asker, claude, window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(wire: nil, text: "Qual filtro?")))
+        _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        channel.close()
+        _ = try await question(window.1) { $0 == .notDelivered(.askerGaveUp) }
+    }
+
     @Test func `a Codex that does not take questions says so at once`() async throws {
         let house = try House(), window = try await house.open()
         house.live.unknownMethods = ["thread/queue/add"]
