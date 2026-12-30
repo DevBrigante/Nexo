@@ -146,6 +146,9 @@ public enum NexoApp {
         if hasNotes {
             menuBar.addItem(submenu("Nota", [
                 NSMenuItem(title: "Opções da nota…", action: #selector(CanvasWindow.showNoteOptions), keyEquivalent: ""),
+                NSMenuItem(
+                    title: "Marcar ou desmarcar tarefa", action: #selector(CanvasWindow.toggleNoteTask), keyEquivalent: "\r"
+                ),
             ]))
         }
         menuBar.addItem(submenu("Editar", [

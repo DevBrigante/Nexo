@@ -141,7 +141,7 @@ final class NoteFlow {
         case .setDone(let isDone, let line): setDone(isDone, line: line, in: id, of: project)
         case .show(.reminder): askReminder(of: id, in: project, asKind: true)
         case .show(let kind): change(id, of: project) { $0.kind = kind }
-        case .showOptions: showOptions(of: view, in: project)
+        case .showOptions(let fromKeyboard): showOptions(of: view, in: project, fromKeyboard: fromKeyboard)
         case .changeReminder: askReminder(of: id, in: project)
         case .open(let url): if !environment().openLink(url) { tell(.linkNotOpened) }
         }
@@ -165,11 +165,12 @@ final class NoteFlow {
         }
     }
 
-    private func showOptions(of view: NoteFrameView, in project: UUID) {
+    private func showOptions(of view: NoteFrameView, in project: UUID, fromKeyboard: Bool) {
         let id = view.elementID
         weak var shown: NoteOptionsView?
         let options = NoteOptionsView(
-            NoteOptionsView.Option.all(for: book(of: project).note(id)), theme: canvasView.theme,
+            NoteOptionsView.Option.all(for: book(of: project).note(id)), isFromKeyboard: fromKeyboard,
+            theme: canvasView.theme,
             anchor: { [weak view, weak canvasView] in
                 guard let view, let canvasView else { return .zero }
                 return canvasView.convert(CGPoint(x: view.dotsButton.bounds.midX, y: view.dotsButton.bounds.midY), from: view.dotsButton)

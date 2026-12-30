@@ -227,7 +227,7 @@ class CanvasWindow: NSWindow {
     @objc func undoLayout(_ sender: Any?) { if let history = noteHistory { history.undo() } else { run { $0.undoLayout() } } }
     @objc func redoLayout(_ sender: Any?) { if let history = noteHistory { history.redo() } else { run { $0.redoLayout() } } }
     /// While the person writes in a note, these are about its text.
-    private var noteHistory: UndoManager? { (firstResponder as? NoteTextView)?.undoManager }
+    private var noteHistory: UndoManager? { noteText?.undoManager }
 
     @objc func focusTerminalToTheLeft(_ sender: Any?) { run { $0.focusNeighbor(.left) } }
     @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
@@ -236,7 +236,17 @@ class CanvasWindow: NSWindow {
     @objc func toggleEnlargedTerminal(_ sender: Any?) { run { $0.toggleEnlargedFocused() } }
     @objc func returnFocusToCanvas(_ sender: Any?) { run { $0.returnFocusToCanvas() } }
     @objc func connectTerminal(_ sender: Any?) { run { $0.connectTerminal() } }
-    @objc func showNoteOptions(_ sender: Any?) { run { $0.noteInUse?.onAction?(.showOptions) } }
+    @objc func showNoteOptions(_ sender: Any?) {
+        // The menu bar works with the pointer and with the keys.
+        let isFromKeyboard = NSApplication.shared.currentEvent?.type == .keyDown
+        run { $0.noteInUse?.onAction?(.showOptions(fromKeyboard: isFromKeyboard)) }
+    }
+    @objc func toggleNoteTask(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        noteText?.toggleTask()
+    }
+    /// While the person writes in a note.
+    private var noteText: NoteTextView? { firstResponder as? NoteTextView }
 
     @objc func toggleWorktreePanel(_ sender: Any?) {
         canvasView.shortcutUsed()
@@ -273,6 +283,8 @@ class CanvasWindow: NSWindow {
             return controller?.canReturnFocusToCanvas == true
         case #selector(showNoteOptions):
             return controller?.noteInUse?.hasOptions == true
+        case #selector(toggleNoteTask):
+            return noteText?.isInTask == true
         case #selector(connectTerminal):
             return controller?.canConnectTerminal == true
         case #selector(undoLayout):

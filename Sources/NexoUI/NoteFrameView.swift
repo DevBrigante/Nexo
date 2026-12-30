@@ -16,7 +16,7 @@ final class NoteFrameView: ElementFrameView {
         /// The marks as they were, when what was written is taken back.
         case restoreDone(Set<Int>)
         case show(Note.Kind)
-        case showOptions
+        case showOptions(fromKeyboard: Bool)
         /// The person clicked the time of the reminder.
         case changeReminder
         case open(URL)
@@ -49,7 +49,7 @@ final class NoteFrameView: ElementFrameView {
         )
         for view in [face, paper, name, dotsButton] { addSubview(view) }
         applyShadow(tokens, Metrics.Note.shadow)
-        dotsButton.onClick = { [weak self] in self?.onAction?(.showOptions) }
+        dotsButton.onClick = { [weak self] in self?.onAction?(.showOptions(fromKeyboard: false)) }
         tools.onPick = { [weak self] in self?.onAction?(.show($0)) }
         paper.onSetDone = { [weak self] in self?.setDone($0, line: $1) }
         paper.onReminder = { [weak self] in self?.onAction?(.changeReminder) }

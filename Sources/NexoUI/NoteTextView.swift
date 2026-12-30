@@ -189,6 +189,11 @@ final class NoteTextView: NSTextView {
 
     func isBlank(_ line: Int) -> Bool { text(of: line).isEmpty }
 
+    /// Whether the line with the insertion point is a task. The empty one is not yet.
+    var isInTask: Bool { isList && isEditable && currentLine > 0 && !isBlank(currentLine) }
+
+    func toggleTask() { if isInTask { onToggleTask?(currentLine) } }
+
     /// Goes on in a new line at the end of the text, or in the last one if it is still empty.
     func addLine() {
         window?.makeFirstResponder(self)
@@ -344,7 +349,7 @@ final class NoteTextView: NSTextView {
         guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if modifiers == .command, ["\r", "\u{03}"].contains(event.charactersIgnoringModifiers) {
-            if isList, !event.isARepeat { onToggleTask?(currentLine) }
+            if !event.isARepeat { toggleTask() }
             return true
         }
         if !isEditable, event.charactersIgnoringModifiers?.lowercased() != "a" { return super.performKeyEquivalent(with: event) }

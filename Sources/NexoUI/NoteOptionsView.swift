@@ -36,20 +36,30 @@ final class NoteOptionsView: ModalView {
 
     let card: DialogCard
     let title: TextLabel
+    let closeButton: IconButton
     let rows: [NoteOptionRow]
     /// Where the dots are, in points of this view.
     private let anchor: () -> CGPoint
+    /// The first row gets the keyboard at once, and its ring. Without this, only after Tab or an arrow.
+    private let isFromKeyboard: Bool
     private let onAnswer: (Option?) -> Void
 
-    init(_ options: [Option], theme: Theme, anchor: @escaping () -> CGPoint, onAnswer: @escaping (Option?) -> Void) {
+    init(
+        _ options: [Option], isFromKeyboard: Bool, theme: Theme, anchor: @escaping () -> CGPoint,
+        onAnswer: @escaping (Option?) -> Void
+    ) {
         self.anchor = anchor
+        self.isFromKeyboard = isFromKeyboard
         self.onAnswer = onAnswer
         card = DialogCard(theme: theme)
         title = TextLabel("Opções da nota", font: Fonts.formTitle, color: Tokens.of(theme).text.ns)
+        closeButton = IconButton(.close, size: Metrics.Dialog.close, label: "Fechar", theme: theme)
         rows = options.map { NoteOptionRow($0, theme: theme) }
         super.init(theme: theme)
         setAccessibilityLabel(title.text)
         card.addSubview(title)
+        card.addSubview(closeButton)
+        closeButton.onClick = { onAnswer(nil) }
         for row in rows {
             row.onClick = { onAnswer(row.option) }
             card.addSubview(row)
@@ -67,6 +77,7 @@ final class NoteOptionsView: ModalView {
         super.apply(theme)
         card.apply(theme)
         title.color = tokens.text.ns
+        closeButton.apply(theme)
         rows.forEach { $0.apply(theme) }
     }
 
@@ -82,8 +93,14 @@ final class NoteOptionsView: ModalView {
             origin: CGPoint(x: start(middle.x, size.width, in: bounds.width), y: start(middle.y, size.height, in: bounds.height)),
             size: size
         )
+        typealias D = Metrics.Dialog
+        let highlight = Metrics.TerminalFrame.highlight
+        closeButton.frame = CGRect(
+            x: size.width - D.closeInset + (D.close - highlight.width) / 2, y: D.closeY + (D.close - highlight.height) / 2,
+            width: highlight.width, height: highlight.height
+        )
         title.frame = CGRect(
-            x: O.titleX, y: Metrics.Dialog.titleY, width: size.width - O.titleX * 2, height: title.lineHeight
+            x: O.titleX, y: D.titleY, width: closeButton.frame.minX - O.titleX, height: title.lineHeight
         )
         for (i, row) in rows.enumerated() {
             row.frame = CGRect(
@@ -95,7 +112,8 @@ final class NoteOptionsView: ModalView {
 
     // MARK: Keyboard and mouse
 
-    override func takeKeyboard() { window?.makeFirstResponder(rows.first) }
+    override var acceptsFirstResponder: Bool { true }
+    override func takeKeyboard() { window?.makeFirstResponder(isFromKeyboard ? rows.first : self) }
 
     override func mouseDown(with event: NSEvent) {
         if !card.frame.contains(convert(event.locationInWindow, from: nil)) { onAnswer(nil) }
@@ -175,7 +193,7 @@ final class NoteOptionRow: Clickable {
         }
         option.icon.draw(
             in: CGRect(x: O.iconX - O.rowInset, y: (bounds.height - O.icon) / 2, width: O.icon, height: O.icon),
-            color: (isDelete ? tokens.error : tokens.frameIcons).ns
+            color: (isDelete ? tokens.error : tokens.secondary).ns
         )
     }
 
