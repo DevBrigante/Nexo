@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 import SwiftUI
 
 /// The card of the panel of a wire, or of a group: its title, what it shows, which scrolls, and the buttons, which stay.

@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 import SwiftUI
 
 extension Surface {
