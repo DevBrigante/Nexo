@@ -300,6 +300,36 @@ struct NoteFlowTests {
         #expect(desk.onDisk(near.elementID)?.text == "Perto")
     }
 
+    /// As when somebody copies the files of one to the other. The folders have the same name too.
+    @Test func `a note with the same id in two projects is two notes`() async throws {
+        let start = Date(timeIntervalSince1970: 1_799_067_600), time = WallTime(start, in: NoteDesk.zone).adding(minutes: 10)
+        let projects = ["/private/var", "/var"].map { Workspace(id: UUID(), folder: $0) }, id = UUID()
+        let note = Note(id: id, kind: .reminder, text: "Ligar", reminder: NoteReminder(at: time, alsoOnMac: true))
+        let desk = await NoteDesk(projects: projects, written: projects.map { ($0.id, note) })
+        try #require(await waitUntil { desk.notes.count == 1 })
+        let shown = try #require(desk.notes.first), here = try #require(shown.project)
+        let there = projects.map(\.id).first { $0 != here }
+        func onDisk(_ project: UUID?) -> Note? {
+            let folder = project.map { NotesFolder(base: desk.scene.base, project: $0) }
+            return if case .current(let note)? = folder?.read(id) { note } else { nil }
+        }
+        desk.write(" para a gráfica", in: shown)
+        desk.pass(minutes: 10)
+        #expect(shown.note.text != "Ligar" && desk.mac.titles.count == 2)
+        // One card after the other, each one of its own project.
+        var answered: [UUID] = []
+        for _ in projects {
+            let card = try #require(desk.due), before = shown.note
+            answered.append(card.content.project)
+            card.doneButton.onClick?()
+            #expect(shown.note.text == before.text && shown.text.string == before.text)
+            #expect((shown.note.reminder == nil) == answered.contains(here))
+        }
+        #expect(desk.due == nil && Set(answered) == Set(projects.map(\.id)))
+        #expect(desk.scene.controller.notes.save())
+        #expect(onDisk(here)?.text == shown.note.text && onDisk(there)?.text == "Ligar" && onDisk(there)?.reminder == nil)
+    }
+
     @Test func `two reminders of the same minute are both told, and answered one after the other`() async throws {
         let start = Date(timeIntervalSince1970: 1_799_067_600), time = WallTime(start, in: NoteDesk.zone).adding(minutes: 10)
         let both = ["Um", "Dois"].map {

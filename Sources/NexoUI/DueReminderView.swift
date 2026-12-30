@@ -4,7 +4,7 @@ import NexoCanvas
 /// A reminder whose time came. It waits at the corner, over the canvas, until the person answers.
 final class DueReminderView: NSView {
     struct Content: Equatable {
-        let note: UUID
+        let project, note: UUID
         var title: String
         /// When it was for.
         var time: String

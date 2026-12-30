@@ -126,7 +126,9 @@ final class NoteFlow {
         // One that came back from the previous write.
         if book.hasUnsaved { saveSoon() }
         if project == window?.projectOnScreen {
-            for case let view as NoteFrameView in canvasView.elementViews { refresh(view, of: project) }
+            for case let view as NoteFrameView in canvasView.elementViews where view.project == project {
+                refresh(view, of: project)
+            }
             if !book.isUnreadable { notices.dismiss(.notes(.unreadable)) }
             window?.canvasOnScreen?.showLostElements()
             // What an open search says of each note was of before the reading.
@@ -145,6 +147,7 @@ final class NoteFlow {
         guard isOpen, let view = view as? NoteFrameView else { return }
         view.text.clipboard = environment().clipboard
         view.isHeld = isHeld
+        view.project = project
         view.onAction = { [weak self, weak view] in
             if let self, let view { act($0, on: view, of: project) }
         }
@@ -156,7 +159,10 @@ final class NoteFlow {
         view.show(book.note(id) ?? Note(id: id), problem: book.problem(of: id), now: now)
     }
 
-    private func view(of id: UUID) -> NoteFrameView? { canvasView.elementView(id) as? NoteFrameView }
+    private func view(of id: UUID, in project: UUID) -> NoteFrameView? {
+        guard let view = canvasView.elementView(id) as? NoteFrameView, view.project == project else { return nil }
+        return view
+    }
 
     /// Notes that no layout has a place for.
     func lost(of project: UUID, placed: Set<UUID>) -> [(id: UUID, element: CanvasElement)] {
@@ -216,7 +222,7 @@ final class NoteFlow {
     private func change(_ id: UUID, of project: UUID, _ change: (inout Note) -> Void) {
         guard !isHeld, book(of: project).change(id, change) else { return }
         questions.edited()
-        if let view = view(of: id) { refresh(view, of: project) }
+        if let view = view(of: id, in: project) { refresh(view, of: project) }
         saveSoon()
     }
 
@@ -395,7 +401,10 @@ final class NoteFlow {
         for (project, book) in books {
             for note in book.due(at: now) { if let reminder = note.reminder { due.append((project, note, reminder)) } }
         }
-        due.sort { ($0.reminder.next, $0.note.id.uuidString) < ($1.reminder.next, $1.note.id.uuidString) }
+        due.sort {
+            ($0.reminder.next, $0.note.id.uuidString, $0.project.uuidString)
+                < ($1.reminder.next, $1.note.id.uuidString, $1.project.uuidString)
+        }
         let new = due.filter { !$0.reminder.wasTold }
         for (project, note, _) in new { books[project]?.change(note.id) { $0.reminder?.told() } }
         // Before anything is told: whatever ends the app from here on, another window does not tell of it again. Without a disk
@@ -408,10 +417,8 @@ final class NoteFlow {
         }
         showCard(due.first, now: now)
         // Today is not today for long.
-        if let project = window?.projectOnScreen {
-            for case let view as NoteFrameView in canvasView.elementViews where view.note.reminder != nil {
-                refresh(view, of: project)
-            }
+        for case let view as NoteFrameView in canvasView.elementViews where view.note.reminder != nil {
+            if let project = view.project { refresh(view, of: project) }
         }
         waitForNext(after: now)
     }
@@ -428,7 +435,7 @@ final class NoteFlow {
         let id = note.id, isToday = now.days(to: reminder.next) == 0
         let place = [window?.name(ofProject: project), window?.placeName(ofNote: id, in: project)]
         let content = DueReminderView.Content(
-            note: id, title: Self.title(of: note),
+            project: project, note: id, title: Self.title(of: note),
             time: isToday ? ReminderText.time(reminder.next) : ReminderText.moment(reminder.next, now: now),
             place: place.compactMap(\.self).map(CleanName.clean).joined(separator: "  ·  ")
         )

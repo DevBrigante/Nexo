@@ -32,6 +32,8 @@ final class NoteFrameView: ElementFrameView {
     private var tokens: Tokens
     private(set) var note: Note
     private(set) var problem: NoteBook.Problem?
+    /// The one this note is of. Another project may have a note with the same id.
+    var project: UUID?
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     var text: NoteTextView { paper.text }
