@@ -360,11 +360,11 @@ final class WireDesk {
         count(entry, isAnswer: true)
     }
 
-    /// Only while it waits. False when it went, or is on its way.
-    func cancel(_ id: UUID) -> Bool {
-        if isOfGroup(id) { return cancel(message: id) }
+    /// Only while it waits. False when it went, or is on its way. `reason` says who did it, and without it that is the person.
+    func cancel(_ id: UUID, as reason: AgentQuestion.Undelivered = .canceled) -> Bool {
+        if isOfGroup(id) { return cancel(message: id, as: reason) }
         guard let entry = entries[id], entry.route == nil, entry.isWaiting, !entry.isLeaving else { return false }
-        settle(id, .notDelivered(.canceled))
+        settle(id, .notDelivered(reason))
         return true
     }
 

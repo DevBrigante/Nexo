@@ -213,6 +213,10 @@ import Testing
         try answer(first, by: codex, "eu")
         #expect(desk.cancel(message) && !desk.cancel(message))
         #expect(states(message) == [answered("eu"), .delivered, .notDelivered(.canceled)] && desk.next(for: parties[3].who) == nil)
+        // Who asked may give up too, and what went stays.
+        let left = try ask(gemini, in: try form([parties[4], parties[5]], outside: [gemini]))
+        try deliver(to: parties[4])
+        #expect(desk.cancel(left, as: .askerGaveUp) && states(left) == [.delivered, .notDelivered(.askerGaveUp)])
         // One of them is not the question, for who cancels.
         let other = try ask(claude, in: id)
         #expect(!desk.cancel(try #require(desk.next(for: codex.who)).question.id) && states(other)[0] == .waiting(.busy))

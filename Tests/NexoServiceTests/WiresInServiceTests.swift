@@ -676,6 +676,36 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(house.live.started.isEmpty)
     }
 
+    @Test func `a Codex whose last turn failed gets the question, and one that fails with it ends the wait`() async throws {
+        let house = try House(), window = try await house.open()
+        house.live.rest = "systemError"
+        let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
+        _ = try await house.connect(claude, codex, window.0)
+        async let first = claude.ask()
+        let asked = try await question(window.1) { $0 == .delivered }
+        #expect(try await codex.say(.answer(asked.id, text: "a")) == .noted)
+        #expect(isAnswered(try await first, "a"))
+        house.live.isWorking = false
+        async let second = claude.ask("E agora?")
+        _ = try await question(window.1) { $0 == .delivered }
+        // The person had already left something for later.
+        house.live.isWorking = false
+        house.live.leave("depois", in: conversation)
+        #expect(try await second == .unanswered(.turnEnded))
+        #expect(house.live.started.count == 2)
+    }
+
+    @Test func `an agent that gives up its question is not taken for the person`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        _ = try await house.connect(asker, claude, window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(to: nil, text: "Qual filtro?")))
+        _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        channel.close()
+        _ = try await question(window.1) { $0 == .notDelivered(.askerGaveUp) }
+    }
+
     @Test func `a Codex that does not take questions says so at once`() async throws {
         let house = try House(), window = try await house.open()
         house.live.unknownMethods = ["thread/queue/add"]
@@ -970,6 +1000,19 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         _ = try await groupQuestion(window.1) { $0 == [.delivered] }
         #expect(try await next.answer("a") == .noted)
         #expect(isAnswered(try await answer?.first, "a"))
+    }
+
+    @Test func `an agent that gives up a question to all is not taken for the person, and what went goes on`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let codex = try await house.add(.codex, window)
+        let group = try await house.form([asker, claude, codex], window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(to: AgentTag(of: group), text: "Alguém mexeu?")))
+        _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening), .delivered] }
+        channel.close()
+        _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGaveUp), .delivered] }
+        #expect(try await codex.answer("a") == .noted)
     }
 
     @Test func `taking one out ends its part at once, and the others go on`() async throws {

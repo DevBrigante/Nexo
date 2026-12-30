@@ -252,6 +252,9 @@ import Testing
         #expect(desk.begin(first, in: "a") && !desk.cancel(first))
         desk.arrived(first, on: date)
         #expect(!desk.cancel(first) && !desk.cancel(UUID()) && state(first) == .delivered)
+        #expect(!desk.cancel(first, as: .askerGaveUp) && state(first) == .delivered)
+        let last = try ask(claude)
+        #expect(desk.cancel(last, as: .askerGaveUp) && state(last) == .notDelivered(.askerGaveUp))
     }
 
     @Test func `one that comes back waits again, and one that was lost does not`() throws {
