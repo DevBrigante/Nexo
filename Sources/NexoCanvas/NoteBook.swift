@@ -90,6 +90,8 @@ public final class NoteBook {
         var after = before
         change(&after)
         guard after != before else { return false }
+        // The next write takes the place of what the disk did not let go.
+        leaving.remove(id)
         notes[id] = after
         unsaved.insert(id)
         return true
@@ -120,7 +122,8 @@ public final class NoteBook {
 
     // MARK: Disk
 
-    public var hasUnsaved: Bool { !unsaved.isEmpty }
+    /// Something of a note is not on the disk yet, or is still there after the person took the note away.
+    public var hasUnsaved: Bool { !unsaved.isEmpty || !leaving.isEmpty }
 
     /// What does not go to the disk stays here, for the next time. False when that happened to any of them.
     @discardableResult
@@ -131,7 +134,7 @@ public final class NoteBook {
             guard let note = notes[id] else { continue }
             if (try? folder.write(note)) != nil { unsaved.remove(id) }
         }
-        return unsaved.isEmpty
+        return !hasUnsaved
     }
 
     /// Everything was saved, or left as it was because the person said so.

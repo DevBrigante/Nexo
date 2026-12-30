@@ -196,12 +196,14 @@ final class NoteFlow {
     /// The place goes first: a window that ends in the middle leaves a note without one, which gets another.
     private func delete(_ id: UUID, of project: UUID) {
         guard let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
-        let note = book(of: project).remove(id)
+        let book = book(of: project), note = book.remove(id)
+        // Its file is still there, and would bring it back.
+        if book.hasUnsaved { saveSoon() }
         checkReminders()
         guard let note else { return tell(.damagedRemoved) }
         tell(.removed) { [weak self, weak canvas] in
             guard let self, let canvas, window?.canvasOnScreen === canvas else { return }
-            book(of: project).restore(note)
+            book.restore(note)
             canvas.putBack(place)
             saveSoon()
             checkReminders()

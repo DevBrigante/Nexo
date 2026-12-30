@@ -343,6 +343,21 @@ struct NoteFlowTests {
         #expect(desk.onDisk(note.elementID)?.text == "um")
     }
 
+    @Test(.enabled(if: getuid() != 0)) func `a note that the disk does not let go of holds the exit as text does`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID
+        desk.write("um", in: note)
+        try #require(desk.scene.controller.notes.save())
+        let files = desk.scene.base.appending(path: "notes/\(Scene.project.uuidString.lowercased())").path
+        chmod(files, 0o500)
+        defer { chmod(files, 0o700) }
+        try desk.pick(.delete, in: note)
+        #expect(desk.notes.isEmpty && !desk.scene.controller.notes.save() && desk.folder.ids() == [id])
+        let quitting = desk.scene.startQuitting(), dialog = try await desk.scene.dialog("Não foi possível salvar as notas")
+        chmod(files, 0o700)
+        desk.scene.click(dialog.buttons[2])
+        #expect(await quitting.value && desk.folder.ids() == [])
+    }
+
     @Test func `a note does not hold the exit`() async throws {
         let desk = await NoteDesk(), note = try desk.draw()
         desk.write("um", in: note)

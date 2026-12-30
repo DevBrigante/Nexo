@@ -309,6 +309,19 @@ private struct Files {
         #expect(book.save() && files.folder.read(files.id) == .current(files.note("dois")))
     }
 
+    @Test(.enabled(if: getuid() != 0)) func `a note that the disk does not let go of is not saved until it is gone`() throws {
+        let files = Files(), book = book(files)
+        book.change(files.id) { $0.write("um") }
+        book.save()
+        chmod(files.place.path, 0o500)
+        defer { chmod(files.place.path, 0o700) }
+        #expect(book.remove(files.id)?.text == "um" && book.hasUnsaved && !book.save())
+        #expect(files.folder.ids() == [files.id])
+        chmod(files.place.path, 0o700)
+        #expect(book.save() && !book.hasUnsaved && files.folder.ids() == [])
+        #expect(self.book(files).lost(from: []) == [])
+    }
+
     @Test func `a note that was taken away comes back with all it had`() throws {
         let files = Files(), book = book(files)
         book.change(files.id) {
