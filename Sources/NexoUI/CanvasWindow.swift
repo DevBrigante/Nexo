@@ -238,6 +238,11 @@ class CanvasWindow: NSWindow {
         if canvasView.canOpenWorktreePanel { canvasView.onToggleWorktreePanel?() }
     }
 
+    @objc func toggleAgentConnectionPanel(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        if canvasView.canOpenAgentConnectionPanel { canvasView.onToggleAgentConnectionPanel?() }
+    }
+
     @objc func performNoticeAction(_ sender: Any?) {
         canvasView.shortcutUsed()
         canvasView.visibleNoticeButton?.onClick?()
@@ -272,6 +277,8 @@ class CanvasWindow: NSWindow {
             return canvasView.canSwitchProject
         case #selector(toggleWorktreePanel):
             return canvasView.canOpenWorktreePanel && canvasView.onToggleWorktreePanel != nil
+        case #selector(toggleAgentConnectionPanel):
+            return canvasView.canOpenAgentConnectionPanel && canvasView.onToggleAgentConnectionPanel != nil
         case #selector(performNoticeAction):
             if let button = canvasView.visibleNoticeButton {
                 menuItem.title = button.label.text

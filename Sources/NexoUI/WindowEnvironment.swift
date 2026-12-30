@@ -97,4 +97,12 @@ struct WindowEnvironment {
     var silenceLimit: Duration = .seconds(5)
     /// For both. It stops while the Mac sleeps, when the service cannot answer either.
     var silenceClock: any Clock<Duration> = SuspendingClock()
+    var channel: AppChannel = .current
+    /// Path to `nexo-mcp` beside this app binary.
+    var mcpHelperExecutable: URL = (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0]))
+        .resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "nexo-mcp")
+    /// Injected CLI runner for tests so real CLIs are never invoked.
+    var agentCLIRunner: (any AgentCLIRunning)? = nil
+    /// Fixed PATH directories for CLI lookup in tests.
+    var agentSearchPaths: [String]? = nil
 }

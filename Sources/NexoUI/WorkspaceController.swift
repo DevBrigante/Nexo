@@ -20,6 +20,9 @@ final class WorkspaceController {
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
     private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
     private lazy var questions = QuestionBoard(canvasView: canvasView)
+    private(set) lazy var agentConnection = AgentConnectionController(
+        canvasView: canvasView, questions: questions, environment: settings
+    )
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
@@ -100,6 +103,8 @@ final class WorkspaceController {
         canvasView.onDismissSearch = { [weak self] in self?.closeSearchPanel() }
         canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
         canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
+        canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
+        canvasView.onDismissAgentConnectionPanel = { [weak self] in self?.closeAgentConnectionPanel() }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
@@ -369,6 +374,7 @@ final class WorkspaceController {
             closeWorktreePanel()
             closeSearchPanel()
             closeMapPanel()
+            closeAgentConnectionPanel()
             active.worktrees.leave()
             connection.close()
             questions.answer(nil)
@@ -379,6 +385,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         active.restoreGrid()
         // Without the service nobody knows yet whether the files may change, and `quit` already saved what it could.
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
@@ -426,6 +433,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         notices.dismissTemporary()
         canvasView.show(welcome: nil)
         isShowingProject = true
@@ -473,6 +481,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         active.deactivate()
         showWelcome(.recentOnly(list.workspaces))
     }
@@ -505,6 +514,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
@@ -638,6 +648,7 @@ final class WorkspaceController {
         closePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let model = WorktreePanelModel(
             theme: canvasView.theme,
             report: active.worktrees.report,
@@ -696,6 +707,7 @@ final class WorkspaceController {
         closePanel()
         closeWorktreePanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let (items, recent) = buildSearchItems()
         let model = SearchPanelModel(
             theme: canvasView.theme,
@@ -782,6 +794,7 @@ final class WorkspaceController {
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
+        closeAgentConnectionPanel()
         let snapshot = active.mapSnapshot()
         let model = MapPanelModel(
             theme: canvasView.theme,
@@ -822,6 +835,28 @@ final class WorkspaceController {
 
     func closeMapPanel() {
         canvasView.show(mapPanel: nil)
+    }
+
+    func toggleAgentConnectionPanel() {
+        if canvasView.agentConnectionPanel != nil {
+            closeAgentConnectionPanel()
+        } else {
+            openAgentConnectionPanel()
+        }
+    }
+
+    @discardableResult
+    func openAgentConnectionPanel() -> Bool {
+        guard isShowingProject, canvasView.canOpenAgentConnectionPanel else { return false }
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
+        return agentConnection.open()
+    }
+
+    func closeAgentConnectionPanel() {
+        agentConnection.close()
     }
 
     private func syncSearchPanel() {

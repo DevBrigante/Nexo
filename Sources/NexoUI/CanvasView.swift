@@ -41,6 +41,10 @@ final class CanvasView: NSView {
     var onToggleMap: (() -> Void)?
     /// The person dismissed the map panel (Esc or X).
     var onDismissMap: (() -> Void)?
+    /// The person opened "Conexão entre agentes…" from the Nexo menu.
+    var onToggleAgentConnectionPanel: (() -> Void)?
+    /// The person dismissed the agent connection panel (Esc, X, or click outside).
+    var onDismissAgentConnectionPanel: (() -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
     /// The same, of the one of the worktrees.
@@ -85,6 +89,7 @@ final class CanvasView: NSView {
     private(set) var worktreePanel: WorktreePanelHostView?
     private(set) var searchPanel: SearchPanelHostView?
     private(set) var mapPanel: MapPanelHostView?
+    private(set) var agentConnectionPanel: AgentConnectionPanelHostView?
     private(set) var areaViews: [AreaView] = []
     private(set) var welcomeView: WelcomeHostView?
     private(set) var openingView: OpeningHostView?
@@ -285,6 +290,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
+        show(agentConnectionPanel: nil)
         show(enlarged: nil)
         isContentDrag = false
         cancelGestures()
@@ -314,6 +320,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
+        show(agentConnectionPanel: nil)
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -442,7 +449,9 @@ final class CanvasView: NSView {
     var canMoveCamera: Bool { takesGestures && enlarged == nil }
     /// Whether the commands about the elements work: the tool, undo and redo, and going from one to another. The panels
     /// take keys of their own.
-    var takesCommands: Bool { canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil }
+    var takesCommands: Bool {
+        canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil && agentConnectionPanel == nil
+    }
     /// Whether there is a project to go to.
     var hasProjects = false
     var canSwitchProject: Bool {
@@ -460,9 +469,13 @@ final class CanvasView: NSView {
         !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
+    var canOpenAgentConnectionPanel: Bool {
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+            && window?.attachedSheet == nil
+    }
     var visibleNoticeButton: ActionButton? {
         guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
-              window?.attachedSheet == nil else { return nil }
+              agentConnectionPanel == nil, window?.attachedSheet == nil else { return nil }
         return notice?.button
     }
 
@@ -475,7 +488,9 @@ final class CanvasView: NSView {
 
     /// What has a list of its own, the one on top first. A question without a list has nothing to scroll.
     private var cards: [NSView] {
-        let cards: [NSView?] = [modalCard, openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
+        let cards: [NSView?] = [
+            modalCard, openingView, searchPanel, workspacePanel, worktreePanel, agentConnectionPanel, mapPanel, welcomeView,
+        ]
         return cards.compactMap { $0 }
     }
 
@@ -637,7 +652,7 @@ final class CanvasView: NSView {
     /// of its own.
     var hasCard: Bool {
         modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
-            || openingView != nil || welcomeView != nil
+            || agentConnectionPanel != nil || openingView != nil || welcomeView != nil
     }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for an element; once there is
@@ -656,7 +671,7 @@ final class CanvasView: NSView {
 
     private func restoreWelcomeFocus() {
         guard modal == nil, openingView == nil, loading == nil, searchPanel == nil, workspacePanel == nil,
-              worktreePanel == nil, mapPanel == nil, let welcomeView else { return }
+              worktreePanel == nil, agentConnectionPanel == nil, mapPanel == nil, let welcomeView else { return }
         if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
     }
 
@@ -674,6 +689,7 @@ final class CanvasView: NSView {
             deactivateTool()
             show(searchPanel: nil)
             show(mapPanel: nil)
+            show(agentConnectionPanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             // The field may take a moment to come, and what is typed until then is not for the terminal either.
@@ -696,6 +712,25 @@ final class CanvasView: NSView {
             deactivateTool()
             show(searchPanel: nil)
             show(mapPanel: nil)
+            show(agentConnectionPanel: nil)
+            panelLayer.addSubview(replacement)
+            placePanelAndNotice()
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    func show(agentConnectionPanel replacement: AgentConnectionPanelHostView?) {
+        guard replacement != nil || agentConnectionPanel != nil else { return }
+        changeCards {
+            agentConnectionPanel?.removeFromSuperview()
+            agentConnectionPanel = replacement
+            guard let replacement else { return placePanelAndNotice() }
+            cancelArranging()
+            deactivateTool()
+            show(panel: nil)
+            show(worktreePanel: nil)
+            show(searchPanel: nil)
+            show(mapPanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             window?.makeFirstResponder(self)
@@ -713,6 +748,7 @@ final class CanvasView: NSView {
             show(panel: nil)
             show(worktreePanel: nil)
             show(mapPanel: nil)
+            show(agentConnectionPanel: nil)
             panelLayer.addSubview(replacement)
             replacement.place(in: bounds)
             window?.makeFirstResponder(self)
@@ -732,6 +768,7 @@ final class CanvasView: NSView {
             show(panel: nil)
             show(worktreePanel: nil)
             show(searchPanel: nil)
+            show(agentConnectionPanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             if elementViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
@@ -755,6 +792,7 @@ final class CanvasView: NSView {
                 show(worktreePanel: nil)
                 show(searchPanel: nil)
                 show(mapPanel: nil)
+                show(agentConnectionPanel: nil)
                 welcomeLayer.addSubview(replacement)
                 replacement.place(in: bounds)
             }
@@ -776,6 +814,7 @@ final class CanvasView: NSView {
             show(worktreePanel: nil)
             show(searchPanel: nil)
             show(mapPanel: nil)
+            show(agentConnectionPanel: nil)
             openingLayer.addSubview(replacement)
             replacement.place(in: bounds)
         }
@@ -793,6 +832,7 @@ final class CanvasView: NSView {
             show(worktreePanel: nil)
             show(searchPanel: nil)
             show(mapPanel: nil)
+            show(agentConnectionPanel: nil)
             replacement.frame = bounds
             replacement.autoresizingMask = [.width, .height]
             loadingLayer.addSubview(replacement)
@@ -822,12 +862,13 @@ final class CanvasView: NSView {
     /// the worktrees and the zoom controls are not there with the first. With a panel it goes between them or, without room
     /// for all of it, right above them. A panel that still gets to it, as in a small window, ends sooner.
     func placePanelAndNotice() {
-        var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, welcomeArea = bounds
+        var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, agentEnd = bounds.maxY, welcomeArea = bounds
         defer {
             welcomeView?.place(in: welcomeArea)
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
             mapPanel?.place(in: bounds, endingBefore: mapEnd)
+            agentConnectionPanel?.place(in: bounds, endingBefore: agentEnd)
             searchPanel?.place(in: bounds)
             emptyCanvasView.noticeTop = notice?.frame.minY
         }
@@ -841,6 +882,7 @@ final class CanvasView: NSView {
         }
         guard let panel = workspacePanel?.frame(fitting: bounds)
             ?? worktreePanel?.frame(fitting: bounds)
+            ?? agentConnectionPanel?.frame(fitting: bounds)
             ?? mapPanel?.frame(fitting: bounds),
               notice.frame.intersects(panel) else { return }
         var free = bounds
@@ -857,6 +899,7 @@ final class CanvasView: NSView {
             panelArea.size.height = notice.frame.minY
             worktreesEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
             mapEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
+            agentEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
         }
         if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: welcomeArea)) {
             welcomeArea.size.height = notice.frame.minY
@@ -884,6 +927,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
+        show(agentConnectionPanel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
@@ -1089,6 +1133,27 @@ final class CanvasView: NSView {
                 onDismissWorktreePanel?()
                 return true
             }
+            if let agentConnectionPanel {
+                if agentConnectionPanel.frame.contains(point) {
+                    agentConnectionPanel.model.hideFocusRing()
+                    return false
+                }
+                if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
+                    forward(event, to: workspaceBar)
+                    return true
+                }
+                if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
+                    forward(event, to: worktreeBar)
+                    return true
+                }
+                if !searchButton.isHidden, searchButton.frame.contains(point) {
+                    forward(event, to: searchButton)
+                    return true
+                }
+                press = .cancelled
+                onDismissAgentConnectionPanel?()
+                return true
+            }
             if let mapPanel, mapPanel.frame.contains(point) {
                 mapPanel.model.hideFocusRing()
                 return false
@@ -1221,8 +1286,14 @@ final class CanvasView: NSView {
                 tookKey = true
                 return true
             }
+            if let panel = agentConnectionPanel, modal == nil, openingView == nil, loading == nil,
+               takesAgentConnectionPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
             if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
-               searchPanel == nil, workspacePanel == nil, worktreePanel == nil, mapPanel == nil, window?.attachedSheet == nil,
+               searchPanel == nil, workspacePanel == nil, worktreePanel == nil, agentConnectionPanel == nil,
+               mapPanel == nil, window?.attachedSheet == nil,
                takesWelcomeKey(event, in: welcome) {
                 tookKey = true
                 return true
@@ -1311,6 +1382,36 @@ final class CanvasView: NSView {
         case "\r", "\u{03}", " ":
             tookSpace = event.charactersIgnoringModifiers == " "
             if !event.isARepeat { panel.model.confirmSelection() }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func takesAgentConnectionPanelKey(_ event: NSEvent, in panel: AgentConnectionPanelHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case "\t":
+            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.model.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}", " ":
+            tookSpace = event.charactersIgnoringModifiers == " "
+            if !event.isARepeat { panel.model.activateFocused() }
+            return true
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            panel.scrollList(by: Metrics.AgentPanel.scrollStep)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            panel.scrollList(by: -Metrics.AgentPanel.scrollStep)
+            return true
+        case String(UnicodeScalar(NSPageDownFunctionKey)!):
+            panel.scrollList(by: panel.bounds.height)
+            return true
+        case String(UnicodeScalar(NSPageUpFunctionKey)!):
+            panel.scrollList(by: -panel.bounds.height)
             return true
         default:
             return false
@@ -1423,6 +1524,10 @@ final class CanvasView: NSView {
         }
         if worktreePanel != nil {
             onDismissWorktreePanel?()
+            return true
+        }
+        if agentConnectionPanel != nil {
+            onDismissAgentConnectionPanel?()
             return true
         }
         if isToolActive {
@@ -1716,6 +1821,7 @@ final class CanvasView: NSView {
         tip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
         worktreePanel?.apply(newTheme)
+        agentConnectionPanel?.apply(newTheme)
         searchPanel?.apply(newTheme)
         mapPanel?.apply(newTheme)
         welcomeView?.apply(newTheme)
@@ -1732,7 +1838,7 @@ final class CanvasView: NSView {
         if let openingView { return [openingView] }
         if let loading { return [loading] }
         if let searchPanel { return [searchPanel] }
-        if let panel: NSView = workspacePanel ?? worktreePanel ?? mapPanel {
+        if let panel: NSView = workspacePanel ?? worktreePanel ?? agentConnectionPanel ?? mapPanel {
             var children: [Any] = [panel]
             if !workspaceBar.isHidden { children.append(workspaceBar) }
             if !worktreeBar.isHidden { children.append(worktreeBar) }
