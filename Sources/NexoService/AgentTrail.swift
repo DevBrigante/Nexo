@@ -23,15 +23,16 @@ struct PastConversation: Equatable, Sendable {
     var end = End.open
 }
 
-/// The conversations that the Antigravity of another terminal said were its own, and since when and until when it was there.
+/// A conversation that the Antigravity of another terminal said was its own, and for how long. It may be of someone else before
+/// and after that.
 struct ConversationClaim: Equatable, Sendable {
-    let ids: Set<String>
+    let id: String
     let from: Date
-    let to: Date
+    var to = Date.distantFuture
 
-    func explains(_ trace: AntigravitySession.Trace) -> Bool {
-        ids.contains(trace.id) && from <= trace.changed && trace.changed <= to
-    }
+    func explains(_ trace: AntigravitySession.Trace) -> Bool { id == trace.id && from <= trace.changed && trace.changed <= to }
+
+    func until(_ end: Date) -> ConversationClaim { ConversationClaim(id: id, from: from, to: min(to, end)) }
 }
 
 /// An Antigravity that was here for a while and never said a conversation. It had none, or its hook did not run: only the disk can
@@ -120,10 +121,14 @@ struct AgentTrail: Sendable {
         var confirmed: Date?
         /// The ones that an agent of another terminal had at the same time. What each one said is mixed in the file.
         var shared: Set<String> = []
-        /// All the ones that its hook said.
-        var claimed: Set<String> = []
-        /// When the last hook started, of the ones whose order is known.
-        var said: Date?
+        /// The ones that its hook said, in order. The last one has no end while nothing says that it left it.
+        var claims: [ConversationClaim] = []
+        /// When its hook last said the one that is known.
+        var heard: Date?
+        /// Another one that was said and is a doubt, since when at the latest it may be there and when that hook started.
+        var other: (id: String, from: Date, start: Date)?
+        /// When the last hook started, of the ones whose order is known, and whether that was at the end of a turn.
+        var said: (start: Date, hasStarted: Bool)?
         var isDoubtful = false
         /// It asked for something here, and only does it in a conversation.
         var isTalking = false
@@ -141,7 +146,8 @@ struct AgentTrail: Sendable {
     private mutating func look(_ date: Date, _ now: ContinuousClock.Instant) {
         if let clock {
             let expected = clock.date.addingTimeInterval((now - clock.now) / .seconds(1))
-            if date < expected.addingTimeInterval(-1) { unsure = max(unsure ?? expected, expected) }
+            // A short way back shows only in two looks that are closer than that.
+            if date < expected.addingTimeInterval(-1) || date < clock.date { unsure = max(unsure ?? expected, expected) }
         }
         clock = (date, now)
     }
@@ -222,9 +228,7 @@ struct AgentTrail: Sendable {
     }
 
     var claims: [ConversationClaim] {
-        entries.filter { !$0.claimed.isEmpty }.map {
-            ConversationClaim(ids: $0.claimed, from: $0.run.start, to: $0.gone ?? .distantFuture)
-        }
+        entries.flatMap { entry in entry.claims.map { $0.until(entry.gone ?? .distantFuture) } }
     }
 
     func has(_ run: ProcessRun) -> Bool { entries.contains { $0.run == run } }
@@ -274,6 +278,10 @@ struct AgentTrail: Sendable {
     ///
     /// What counts is when each `hook` started, and not when it got here: one with more to read comes after a later one. One that
     /// cannot be put in order, or that nobody listened to, leaves a doubt until a later one.
+    ///
+    /// The end of a turn may also start its hook after the person went to another conversation. By itself it takes nobody out of the
+    /// one that is known, and is a doubt: the next one of either of the two tells. The start of a conversation is where the agent is
+    /// from then on, also when it leaves a doubt.
     mutating func hear(
         _ id: String, hasStarted: Bool, by hook: ProcessRun, isListening: Bool = true, from seen: SeenAgent, at date: Date,
         _ now: ContinuousClock.Instant
@@ -281,32 +289,38 @@ struct AgentTrail: Sendable {
         look(date, now)
         if !entries.contains(where: { $0.run == seen.run }) { note(seen, at: date, now) }
         guard let i = entries.firstIndex(where: { $0.run == seen.run }) else { return }
-        if entries[i].claimed.count < Self.maxClaims { entries[i].claimed.insert(id) }
         let start = hook.start, isSame = entries[i].conversation?.id == id
         if isSame, hasStarted { entries[i].conversation?.hasStarted = true }
         // From before the clock went back, and nobody saw that.
         if start > date { unsure = max(unsure ?? start, start) }
+        var isOrdered = true
         if let unsure, start <= unsure {
-            if !isSame { entries[i].isDoubtful = true }
-            return
+            isOrdered = false
+        } else if let last = entries[i].said, start <= last.start {
+            // The start of a conversation may come after the end of a turn of the one before, which is what counted.
+            guard start == last.start || !hasStarted && last.hasStarted else { return }
+            isOrdered = false
         }
-        if let last = entries[i].said {
-            if start < last { return }
-            if start == last {
-                if !isSame { entries[i].isDoubtful = true }
-                return
-            }
-        }
-        let earlier = entries[i].said
-        entries[i].said = start
-        guard isListening else {
-            if !isSame { entries[i].isDoubtful = true }
+        // Nothing goes to the file before the first thing that is sent, and the hook runs right then. Without that hook, it may have
+        // been there since the one before.
+        let from = hasStarted ? entries[i].said?.start ?? seen.run.start : start
+        let again = entries[i].other.flatMap { $0.id == id ? $0 : nil }
+        if start > entries[i].said?.start ?? .distantPast { entries[i].said = (start, hasStarted) }
+        let isSure = isOrdered && isListening
+        guard hasStarted ? isSure && (isSame || entries[i].conversation == nil || again != nil) : isSure || !isSame else {
+            entries[i].other = isSame ? nil : again ?? (id, from, start)
+            if !isSame { entries[i].doubt() }
             return
         }
         know(.found(id: id, folder: nil, hasStarted: hasStarted), of: seen.run, at: start)
-        // Nothing goes to the file before the first thing that is sent, and the hook runs right then. Without that hook, it may have
-        // been there since the one before.
-        if !isSame { entries[i].since = hasStarted ? earlier ?? seen.run.start : start }
+        if !isSame {
+            entries[i].since = again?.from ?? from
+            entries[i].endClaim(at: hasStarted ? entries[i].heard : start)
+        }
+        if isOrdered, entries[i].claims.count < Self.maxClaims { entries[i].claim(id, from: again?.start ?? start) }
+        entries[i].heard = date
+        entries[i].other = nil
+        if !isSure { entries[i].doubt() }
     }
 
     /// From the oldest to the newest, each conversation once, where it was last used. Without the one of who asks, whose
@@ -413,6 +427,22 @@ struct AgentTrail: Sendable {
 private extension AgentTrail.Entry {
     /// Codex answers about its conversations by itself.
     var isInFile: Bool { agent != .codex }
+
+    /// It may be in another conversation by now.
+    mutating func doubt() {
+        isDoubtful = true
+        endClaim(at: heard)
+    }
+
+    mutating func claim(_ id: String, from start: Date) {
+        if let last = claims.last, last.id == id, last.to == .distantFuture { return }
+        claims.append(ConversationClaim(id: id, from: start))
+    }
+
+    mutating func endClaim(at date: Date?) {
+        guard let last = claims.indices.last, claims[last].to == .distantFuture else { return }
+        claims[last].to = max(claims[last].from, date ?? claims[last].from)
+    }
 
     /// Whoever is in front did not leave.
     mutating func isBack() {

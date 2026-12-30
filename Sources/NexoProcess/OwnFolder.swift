@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Why the conversation of an agent is not known, or not reached.
@@ -22,16 +23,50 @@ public struct SessionMark: Equatable, Sendable {
     let number: ino_t
     public let size: Int64
     public let changed: Date
+    /// Of the two ends of what was there: the same file may get something else written over it. It never leaves the memory.
+    private let fingerprint: Data
 
-    init(_ info: stat) {
+    init(_ info: stat, fingerprint: Data = Data()) {
         device = info.st_dev
         number = info.st_ino
         size = Int64(info.st_size)
         changed = Date(info.st_mtimespec)
+        self.fingerprint = fingerprint
     }
 
-    /// Whether it is still the same file, with all that it had.
-    func isIn(_ info: stat) -> Bool { info.st_dev == device && info.st_ino == number && Int64(info.st_size) >= size }
+    init(of file: FileHandle) throws(SessionFailure) {
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0 else { throw .unreadable }
+        self.init(info, fingerprint: try Self.fingerprint(of: file, upTo: Int64(info.st_size)))
+    }
+
+    /// Whether it is still the same file, with all that it had. What was written over the middle alone does not show.
+    func isIn(_ file: FileHandle) throws(SessionFailure) -> Bool {
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0 else { throw .unreadable }
+        guard info.st_dev == device, info.st_ino == number, Int64(info.st_size) >= size else { return false }
+        return try Self.fingerprint(of: file, upTo: size) == fingerprint
+    }
+
+    /// In bytes, at each end.
+    static let edge: Int64 = 8 << 10
+
+    /// Whoever reads the file after this still starts at the beginning.
+    private static func fingerprint(of file: FileHandle, upTo size: Int64) throws(SessionFailure) -> Data {
+        var hash = SHA256(), chunk = [UInt8](repeating: 0, count: Int(edge))
+        for start in [0, max(0, size - edge)] {
+            var place = start
+            let end = min(start + edge, size)
+            while place < end {
+                let count = pread(file.fileDescriptor, &chunk, Int(end - place), off_t(place))
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw .unreadable }
+                hash.update(data: Data(chunk.prefix(count)))
+                place += Int64(count)
+            }
+        }
+        return Data(hash.finalize())
+    }
 }
 
 extension Date {
@@ -66,8 +101,7 @@ public struct SessionFile: Equatable, Sendable {
     /// As it is now.
     public func mark() throws(SessionFailure) -> SessionMark {
         let (folder, name) = try place()
-        guard let info = try folder.status(of: name) else { throw .missing }
-        return SessionMark(info)
+        return try SessionMark(of: folder.openFile(name))
     }
 
     /// To read, and closed along with what comes. Only a plain file of this user, reached through no link. One that is not the
@@ -75,9 +109,7 @@ public struct SessionFile: Equatable, Sendable {
     public func open() throws(SessionFailure) -> FileHandle {
         let (folder, name) = try place()
         let file = try folder.openFile(name)
-        guard let end else { return file }
-        var info = stat()
-        guard fstat(file.fileDescriptor, &info) == 0, end.isIn(info) else { throw .unreadable }
+        if let end, try !end.isIn(file) { throw .unreadable }
         return file
     }
 

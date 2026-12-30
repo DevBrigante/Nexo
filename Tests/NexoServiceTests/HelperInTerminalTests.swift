@@ -107,15 +107,17 @@ struct HelperInTerminalTests {
     }
 
     /// Runs the hook as Antigravity does, for each conversation, and leaves what came out of it in a file at the end. Five times for
-    /// each one, as in a talk of a few turns: on a busy Mac, one of them may not be in time. With `go`, the last conversation is only
-    /// said once that file is there.
+    /// each one, as in a talk of a few turns, and the first two tell that it began: on a busy Mac, one of them may not be in time. With
+    /// `go`, the last conversation is only said once that file is there.
     private func hook(_ conversations: String..., marking end: String, after go: String? = nil) throws -> String {
         let script = "\(home)/\(end).sh", output = "\(home)/\(end).partial"
         let lines = conversations.enumerated().flatMap { place, id in
-            let event = #"{"hookEventName":"Stop","conversationId":"\#(id)","rootConversationId":"\#(id)","cwd":"/"}"#
-            let line = "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
+            let lines = ["SessionStart", "SessionStart", "Stop", "Stop", "Stop"].map { name in
+                let event = #"{"hookEventName":"\#(name)","conversationId":"\#(id)","rootConversationId":"\#(id)","cwd":"/"}"#
+                return "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
+            }
             let wait = place == conversations.count - 1 ? go.map { ["while [ ! -e '\($0)' ]; do sleep 0.1; done"] } ?? [] : []
-            return wait + Array(repeating: line, count: 5)
+            return wait + lines
         }
         let whole = ["export NEXO_HOME='\(service.base.path)'"] + lines + ["mv '\(output)' '\(home)/\(end)'"]
         try Data((whole.joined(separator: "\n") + "\n").utf8).write(to: URL(filePath: script))

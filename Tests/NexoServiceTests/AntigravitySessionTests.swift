@@ -354,6 +354,28 @@ private final class Home {
         #expect(throws: SessionFailure.missing) { _ = try found.mark() }
     }
 
+    /// As a program does that empties the file and writes another text in it.
+    @Test func `a file that something else was written over is not the same one, however large`() throws {
+        let edge = Int(SessionMark.edge)
+        for size in [3, edge, edge + 5, edge * 3] {
+            // The first byte, the last one, and the ones next to where each end stops.
+            for place in Set([0, min(edge, size) - 1, max(0, size - edge), size - 1]) {
+                let home = try Home(), text = [UInt8](repeating: 0x61, count: size)
+                try Data(text).write(to: URL(filePath: home.file))
+                let found = try #require(try AntigravitySession.conversation(Home.id, home: home.url)), marked = found.upTo(try found.mark())
+                try append("depois", to: home.file)
+                #expect(try marked.open().readToEnd()?.count == size + 6)
+                let handle = try #require(FileHandle(forUpdatingAtPath: home.file))
+                try handle.seek(toOffset: UInt64(place))
+                try handle.write(contentsOf: Data([0x62]))
+                try handle.close()
+                #expect(throws: SessionFailure.unreadable, "\(size) \(place)") { _ = try marked.open() }
+                // As it is now, it is another one.
+                #expect(try found.upTo(found.mark()).open().readToEnd()?.count == size + 6)
+            }
+        }
+    }
+
     @Test func `where an agent left its conversation is only told from what was there by then`() throws {
         let home = try Home(), finder = ConversationFinder(home: home.url), gone = Date(timeIntervalSinceNow: -100)
         func ending(_ id: String? = Home.id) -> AgentTrail.Ending? {
@@ -417,7 +439,7 @@ private final class Home {
             return nil
         }
         func claim(_ id: String = Home.id, until end: Double) -> ConversationClaim {
-            ConversationClaim(ids: [id], from: start, to: start.addingTimeInterval(end))
+            ConversationClaim(id: id, from: start, to: start.addingTimeInterval(end))
         }
         let unknown = AgentFailure(.conversationUnknown, agent: .antigravity), traces = try home.traces().get()
         for traces in [nil, traces] {

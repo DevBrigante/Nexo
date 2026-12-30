@@ -56,6 +56,8 @@ public actor ServiceCore {
     /// The shell exited by itself. When the Mac shuts down it kills the shells before the service, and those terminals must
     /// come back: only after a while are they really closed.
     private var exited: [TerminalID: LiveTerminal] = [:]
+    /// What the agents of the last terminals that were closed said was their own.
+    private var pastClaims: [ConversationClaim] = []
     /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
     private var terminating: [any TerminalProcess] = []
     /// Out of the area, and what the shell started may still be alive, for as long as it wants. No worktree goes before it.
@@ -1194,6 +1196,7 @@ public actor ServiceCore {
 
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
+        pastClaims = (pastClaims + terminal.trail.claims.map { $0.until(now()) }).suffix(1000)
         terminal.textSave?.cancel()
         linger(terminal)
         endHandoffs(as: .unavailable) { $0.terminal == id }
@@ -1381,7 +1384,7 @@ public actor ServiceCore {
     }
 
     private func claims(outside terminal: LiveTerminal) -> [ConversationClaim] {
-        terminals.values.filter { $0 !== terminal }.flatMap(\.trail.claims)
+        pastClaims + terminals.values.filter { $0 !== terminal }.flatMap(\.trail.claims)
     }
 
     /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
