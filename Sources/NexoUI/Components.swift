@@ -33,6 +33,7 @@ final class TextLabel: NSView {
         self.truncation = truncation
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityValue(text)
@@ -320,6 +321,7 @@ final class IconButton: Clickable {
         tokens = .of(theme)
         super.init(label: label)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -633,6 +635,7 @@ final class FaceView: NSView {
         self.content = content
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
     }
 
     @available(*, unavailable)

@@ -44,6 +44,7 @@ final class FrameFooter: NSView {
         self.branch = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
         addSubview(self.folder)
         addSubview(self.branch)
         update(folder: folder, branch: branch)

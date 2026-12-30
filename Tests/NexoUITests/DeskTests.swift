@@ -98,15 +98,16 @@ struct DeskTests {
         scene.service.shells[0].emit("ready")
         try #require(await waitUntil { frameView.text.contains("ready") })
         scene.window.layoutIfNeeded()
+        // Moving an ancestor flags the layer of every view under it, drawn again or not, so what counts is `draw(_:)`.
         func drawnAgain(after change: () async throws -> Void) async throws -> [String] {
             let views = bars(scene).filter { !$0.isHidden && !$0.bounds.isEmpty }
-            views.forEach {
-                $0.layer?.displayIfNeeded()
-                $0.needsDisplay = false
-            }
+            CATransaction.flush()
+            let spy = DrawSpy(views)
+            defer { spy.restore() }
             try await change()
             scene.window.layoutIfNeeded()
-            return views.filter { $0.needsDisplay || $0.layer?.needsDisplay() == true }.map { "\(type(of: $0))" }
+            CATransaction.flush()
+            return views.filter { spy.drawn.contains(ObjectIdentifier($0)) }.map { "\(type(of: $0))" }
         }
         let moved = try await drawnAgain { scene.scroll(-7, 3) }
         #expect(moved == [])
@@ -164,5 +165,41 @@ struct DeskTests {
         #expect(layers.allSatisfy { $0.mask == nil })
         let filtered = layers.filter { $0.backgroundFilters?.isEmpty == false || $0.filters?.isEmpty == false }
         #expect(filtered.isEmpty)
+    }
+}
+
+/// Notes which of `views` get `draw(_:)` called, until `restore()`.
+@MainActor
+private final class DrawSpy {
+    private(set) var drawn: Set<ObjectIdentifier> = []
+    private var originals: [(Method, IMP)] = []
+
+    init(_ views: [NSView]) {
+        let selector = #selector(NSView.draw(_:))
+        let watched = Set(views.map(ObjectIdentifier.init))
+        var seen: Set<OpaquePointer> = []
+        for view in views {
+            // A class without its own `draw(_:)` shares the method of the one above it, so each method only once.
+            guard let method = class_getInstanceMethod(type(of: view), selector), seen.insert(method).inserted else { continue }
+            typealias Draw = @convention(c) (NSView, Selector, NSRect) -> Void
+            let original = method_getImplementation(method)
+            let call = unsafeBitCast(original, to: Draw.self)
+            let spy: @convention(block) (NSView, NSRect) -> Void = { [unowned self] view, rect in
+                // Other suites draw through the same method, and those watched only draw on the main thread.
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        if watched.contains(ObjectIdentifier(view)) { _ = drawn.insert(ObjectIdentifier(view)) }
+                    }
+                }
+                call(view, selector, rect)
+            }
+            originals.append((method, original))
+            method_setImplementation(method, imp_implementationWithBlock(spy))
+        }
+    }
+
+    func restore() {
+        for (method, original) in originals { method_setImplementation(method, original) }
+        originals = []
     }
 }
