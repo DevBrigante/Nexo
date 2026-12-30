@@ -109,15 +109,16 @@ private final class House: Sendable {
             conversations: { conversations, silent, _, _ in
                 facts.duringSearch.withLock { $0 }?()
                 if let home {
-                    do throws(AgentFailure) { return .success(try ConversationFinder(home: home).sources(of: conversations, silent: silent)) } catch {
+                    do throws(AgentFailure) { return .success(try ConversationFinder(home: home).find(conversations, silent: silent)) } catch {
                         return .failure(error)
                     }
                 }
-                if let first = silent.first { return .failure(AgentFailure(.conversationUnknown, agent: first.agent)) }
                 if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }
-                return .success(conversations.map {
+                let sources = conversations.map {
                     ConversationSource(agent: $0.agent, id: $0.id, content: .file(SessionFile(root: "/", names: ["a"])), began: $0.began)
-                })
+                }
+                let missing = silent.isEmpty ? nil : AgentFailure(.conversationUnknown, agent: .antigravity)
+                return .success(FoundConversations(sources: sources, missing: missing))
             },
             files: { _, _, deadline, _ in
                 facts.gitTimes.withLock { $0.append(deadline.remaining()) }
@@ -925,7 +926,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     }
 
     /// `CODEX_HOME=… codex`, and later `nexo codex`, which knows nothing of it.
-    @Test func `a plain Codex of another folder holds nothing, and what may be missing is never silent`() async throws {
+    @Test func `an agent that nobody followed holds nothing, and what may be missing is never silent`() async throws {
         let codexes = try Codexes(home: "/elsewhere"), house = codexes.house, (client, inbox) = try await house.open()
         try await codexes.plain(Self.work, inbox: inbox)
         func askAsCodex() async throws -> AgentAnswer? {
@@ -938,12 +939,13 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         // There is nothing else, and so no question where to say it.
         #expect(try await askAsCodex() == .refused(.conversationUnknown, agent: .codex))
         try await house.bringToFront(.claudeCode, House.claude, inbox)
+        try await house.bringToFront(.antigravity, House.antigravity, inbox)
         async let answer = askAsCodex()
         let question = try await house.question(inbox)
-        #expect(question.from == [.claudeCode] && question.mayMiss == [.codex])
+        #expect(question.from == [.claudeCode] && question.mayMiss == [.codex, .antigravity])
         #expect(try await client.answer(question, allow: true))
         #expect(try await answer == first())
-        #expect(house.writer.calls.map(\.mayMiss) == [[.codex]])
+        #expect(house.writer.calls.map(\.mayMiss) == [[.codex, .antigravity]])
     }
 
     /// As when the disk does not answer. Without anything else to send there is no question where to say it.
@@ -1123,10 +1125,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     }
 
     @Test func `what is no id, or comes from another version, is not kept`() async throws {
-        // However long it takes, it counts as `agy --version`.
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .seconds(24 * 3600)
-        let house = House(timing: timing)
+        let house = House()
         let (_, inbox) = try await house.open()
         try await house.runAntigravity(inbox)
         for id in ["../../../../etc/passwd", "one", Self.one + "/..", "", "\\n" + Self.one.dropFirst(), "0x" + Self.one.dropFirst(2)] {
@@ -1137,7 +1136,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(try await house.send(AgentMessage.encode(told, version: 27)) == .refused(.versionMismatch))
         try await house.bringToFront(.codex, House.codex, inbox)
         house.recognize()
-        #expect(try await house.ask() == .nothingEarlier)
+        #expect(try await house.work().conversations.isEmpty)
     }
 
     @Test func `one that worked and never said its conversation is a refusal, until it says it`() async throws {
@@ -1174,41 +1173,54 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(house.writer.calls[0].sources.map(\.id) == [Self.two])
     }
 
+    /// However short: something may be sent in it right away, and with `agy --version` nothing changes.
     @Test(arguments: [false, true])
-    func `an Antigravity that said nothing is passed over only when no conversation changed`(hasChanged: Bool) async throws {
+    func `an Antigravity that said nothing is passed over in silence only when no conversation changed`(hasChanged: Bool) async throws {
         let home = TestFolder.new("home")
         defer { try? FileManager.default.removeItem(at: home) }
-        try write("PRIMEIRA", as: Self.one, in: home)
-        let file = home.appending(path: ".gemini/antigravity-cli/brain/\(Self.one)/.system_generated/logs/transcript.jsonl")
+        try say("PRIMEIRA", 0, to: .antigravity, in: home)
         let before = Date(timeIntervalSinceNow: -3600)
-        try FileManager.default.setAttributes([.modificationDate: before], ofItemAtPath: file.path)
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .zero
-        let house = House(home: home, timing: timing)
+        try FileManager.default.setAttributes([.modificationDate: before], ofItemAtPath: file(of: .antigravity, in: home).path)
+        let house = House(home: home)
         let (client, inbox) = try await house.open()
         try await house.runAntigravity(inbox, Self.one)
-        let silent = ProcessRun(pid: 999_995, seconds: Int64(before.timeIntervalSince1970) + 60, microseconds: 0)
-        house.factory.created[0].putInFront(nil)
-        house.factory.created[0].emit("x")
-        try #require(await waitUntil { await inbox.states(house.terminal).last?.agent == nil })
-        try await house.runAntigravity(inbox, as: silent)
+        try await leave(house, inbox)
+        try await house.bringToFront(.antigravity, startingNow(999_995), inbox)
         if hasChanged { try write("SEGUNDA", as: Self.two, in: home) }
         try await house.bringToFront(.codex, House.codex, inbox)
         house.recognize()
-        guard !hasChanged else {
-            #expect(try await house.ask() == .refused(.conversationUnknown, agent: .antigravity))
-            #expect(await inbox.questions.isEmpty)
-            return
+        let text = try await read(house, client, inbox, mayMiss: hasChanged ? [.antigravity] : [])
+        #expect(text.contains("PRIMEIRA") && !text.contains("SEGUNDA"))
+        #expect(text.contains("pode haver outra conversa do Antigravity") == hasChanged)
+        #expect(await inbox.refusals.isEmpty)
+    }
+
+    /// Nobody is in front anymore.
+    private func leave(_ house: House, _ inbox: Inbox) async throws {
+        house.factory.created[0].putInFront(nil)
+        house.factory.created[0].emit("x")
+        try #require(await waitUntil { await inbox.states(house.terminal).last?.agent == nil })
+    }
+
+    /// It was in the first one, and nothing after that says where it was in the end.
+    @Test func `a conversation in doubt does not go as if it were sure, and the rest does`() async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("CERTA", as: House.conversation, in: home)
+        let house = House(home: home), (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, House.conversation)
+        try await leave(house, inbox)
+        let run = startingNow(999_995)
+        try await house.bringToFront(.antigravity, run, inbox)
+        house.recognize(run, .antigravity)
+        for id in [Self.one, Self.two] {
+            try write("DUVIDA", as: id, in: home)
+            #expect(try await house.tell(id, by: startingNow(999_000)) == .noted)
         }
-        async let answer = house.ask()
-        let question = try await house.question(inbox)
-        #expect(question.from == [.antigravity])
-        #expect(try await client.answer(question, allow: true))
-        guard case .page(let text, nil, false) = try await answer else {
-            Issue.record("no text")
-            return
-        }
-        #expect(text.contains("PRIMEIRA"))
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        let text = try await read(house, client, inbox, mayMiss: [.antigravity])
+        #expect(text.contains("CERTA") && !text.contains("DUVIDA"))
     }
 
     /// As after the person links Nexo and Antigravity: only one that opens from then on runs the hook.
@@ -1224,10 +1236,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let home = TestFolder.new("home")
         defer { try? FileManager.default.removeItem(at: home) }
         try installHook(in: home)
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .zero
-        let house = House(home: home, timing: timing)
-        let (client, inbox) = try await house.open()
+        let house = House(home: home), (client, inbox) = try await house.open()
         // The same conversation of Claude Code, each time it is opened.
         func askAgain(as run: ProcessRun) async throws {
             try await house.bringToFront(.claudeCode, run, inbox)
@@ -1243,32 +1252,28 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         try say("PRIMEIRA", 0, to: .antigravity, in: home)
         if hasOther { try write("OUTRA", as: Self.two, in: home) }
         try await askAgain(as: House.codex)
-        // Of two, the person would not know which one to go back to.
-        let first: AgentRefusal = hasOther ? .conversationUnknown : .conversationToResume
-        #expect(try await answerWithoutQuestion(house, inbox) == .refused(first, agent: .antigravity))
-        #expect(await waitUntil { await inbox.refusals.map(\.reason) == [hasOther ? .unknown : .toResume] })
+        #expect(try await answerWithoutQuestion(house, inbox) == .refused(.conversationToResume, agent: .antigravity))
+        #expect(await waitUntil { await inbox.refusals.map(\.reason) == [.toResume] })
 
         try await goBack(to: Self.one, 999_992)
         try say("SEGUNDA", 1, to: .antigravity, in: home)
         try await askAgain(as: #require(ProcessRecord.read(getppid())).run)
-        if hasOther {
-            #expect(try await answerWithoutQuestion(house, inbox) == .refused(.conversationToResume, agent: .antigravity))
-            try await goBack(to: Self.two, 999_993)
-            try await askAgain(as: House.codex)
-        }
-        let text = try await read(house, client, inbox)
-        #expect(text.contains("PRIMEIRA") && text.contains("SEGUNDA") && text.contains("OUTRA") == hasOther)
+        let text = try await read(house, client, inbox, mayMiss: hasOther ? [.antigravity] : [])
+        #expect(text.contains("PRIMEIRA") && text.contains("SEGUNDA") && !text.contains("OUTRA"))
+        guard hasOther else { return }
+        // The person knows which one it was, and goes back to it too.
+        try await goBack(to: Self.two, 999_993)
+        try await askAgain(as: House.codex)
+        let whole = try await read(house, client, inbox, after: inbox.questions.map(\.id))
+        #expect(whole.contains("PRIMEIRA") && whole.contains("SEGUNDA") && whole.contains("OUTRA"))
     }
 
     @Test func `the person hears of the way back again each time Antigravity is opened, and not each time the agent asks`() async throws {
         let home = TestFolder.new("home")
         defer { try? FileManager.default.removeItem(at: home) }
         try installHook(in: home)
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .zero
-        let house = House(home: home, timing: timing)
-        let (client, inbox) = try await house.open()
-        func ask(_ expected: AgentRefusal) async throws {
+        let house = House(home: home), (client, inbox) = try await house.open()
+        func ask(_ expected: AgentRefusal = .conversationToResume) async throws {
             try await house.bringToFront(.codex, House.codex, inbox)
             house.recognize()
             for _ in 0..<2 { #expect(try await answerWithoutQuestion(house, inbox) == .refused(expected, agent: .antigravity)) }
@@ -1278,9 +1283,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         // Nobody could tell the conversation of this Codex once it left, and going back would not be enough.
         try await ask(.conversationUnknown)
         house.facts.codexes.withLock { $0[House.codex] = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true) }
-        try await ask(.conversationToResume)
+        try await ask()
         try await house.bringToFront(.antigravity, startingNow(999_992), inbox)
-        try await ask(.conversationToResume)
+        try await ask()
         // What the service said before this is here by now.
         _ = try await client.request(.list, as: Session.self)
         #expect(await inbox.refusals.map(\.reason) == [.unknown, .toResume, .toResume])
@@ -1314,10 +1319,14 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         try handle.close()
     }
 
-    private func read(_ house: House, _ client: NexoClient, _ inbox: Inbox, after earlier: [UUID] = []) async throws -> String {
+    private func read(
+        _ house: House, _ client: NexoClient, _ inbox: Inbox, after earlier: [UUID] = [], mayMiss: [Agent] = []
+    ) async throws -> String {
         async let answer = house.ask()
-        #expect(try await client.answer(house.question(inbox, after: earlier), allow: true))
-        guard case .page(let text, nil, false) = try await answer else {
+        let question = try await house.question(inbox, after: earlier)
+        #expect(question.mayMiss == mayMiss)
+        #expect(try await client.answer(question, allow: true))
+        guard case .page(let text, nil, !mayMiss.isEmpty) = try await answer else {
             Issue.record("no text")
             return ""
         }
@@ -1439,63 +1448,46 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     }
 
     /// The person goes on with Antigravity in another program, hours later, in a conversation that was already there.
-    @Test func `an Antigravity that had nothing when it left is not a doubt later, nor is what another terminal said was its own`() async throws {
-        let home = TestFolder.new("home"), other = TerminalID()
+    @Test func `an Antigravity that had nothing when it left is not a doubt later`() async throws {
+        let home = TestFolder.new("home")
         defer { try? FileManager.default.removeItem(at: home) }
-        try write("DE-FORA", as: Self.two, in: home)
-        let outside = home.appending(path: ".gemini/antigravity-cli/brain/\(Self.two)/.system_generated/logs/transcript.jsonl").path
+        try say("DE-FORA", 0, to: .antigravity, in: home)
+        let outside = file(of: .antigravity, in: home).path
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: outside)
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .zero
-        let house = House(home: home, timing: timing)
-        let (client, inbox) = try await house.open()
-        _ = try await NexoServiceTests.open(client, other)
-        let neighbor = startingNow(999_996)
-        try await house.bringToFront(.antigravity, neighbor, inbox, in: 1, other)
-
+        let house = House(home: home), (_, inbox) = try await house.open()
         try await house.bringToFront(.antigravity, startingNow(999_995), inbox)
-        // While that one is there, the one in the other terminal works.
-        house.recognize(neighbor, .antigravity, in: 1, other)
-        #expect(try await house.tell(Self.one, hasStarted: false, by: startingNow(999_000)) == .noted)
-        try say("DO-VIZINHO", 0, to: .antigravity, in: home)
-        #expect(try await house.tell(Self.one, by: startingNow(999_000)) == .noted)
         try await house.bringToFront(.codex, House.codex, inbox)
         house.recognize()
-        let work = try await house.work()
-        #expect(work.conversations.isEmpty && work.silent.isEmpty)
-
+        #expect(try await house.work().silent.isEmpty)
         try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: outside)
         #expect(try await house.ask() == .nothingEarlier)
         #expect(await inbox.refusals.isEmpty)
     }
 
-    enum Neighbor: CaseIterable { case stays, closes, goesToAnother }
-
-    @Test(arguments: Neighbor.allCases)
-    func `what another terminal was in is no doubt here, until it went to another conversation`(neighbor: Neighbor) async throws {
+    /// The last change to a file says nothing of the ones before it.
+    @Test func `what another terminal writes later hides nothing of what may have been said here`() async throws {
         let home = TestFolder.new("home"), other = TerminalID()
         defer { try? FileManager.default.removeItem(at: home) }
-        var timing = ServiceCore.Timing()
-        timing.shortestAgent = .zero
-        let house = House(home: home, timing: timing)
-        let (client, inbox) = try await house.open()
+        let house = House(home: home), (client, inbox) = try await house.open()
         _ = try await NexoServiceTests.open(client, other)
-        let run = startingNow(999_996)
-        try await house.bringToFront(.antigravity, run, inbox, in: 1, other)
-        house.recognize(run, .antigravity, in: 1, other)
-        #expect(try await house.tell(Self.one, hasStarted: false, by: startingNow(999_000)) == .noted)
+        // It works in one conversation, and then in another.
         try await house.bringToFront(.antigravity, startingNow(999_995), inbox)
-        try say("DO-VIZINHO", 0, to: .antigravity, in: home)
-        switch neighbor {
-        case .stays: break
-        case .closes: _ = try await client.request(.close(other, evenIfRunning: true), as: CloseResult.self)
-        case .goesToAnother:
-            #expect(try await house.tell(Self.two, hasStarted: false, by: startingNow(999_000)) == .noted)
-            try say("DAQUI", 1, to: .antigravity, in: home)
-        }
+        try say("DAQUI", 0, to: .antigravity, in: home)
+        try write("SEGUNDA", as: Self.two, in: home)
+        let neighbor = startingNow(999_996)
+        try await house.bringToFront(.antigravity, neighbor, inbox, in: 1, other)
+        house.recognize(neighbor, .antigravity, in: 1, other)
+        #expect(try await house.tell(Self.one, by: startingNow(999_000)) == .noted)
+        try say("DO-VIZINHO", 1, to: .antigravity, in: home)
+        // The person only goes back to the second one.
+        let run = startingNow(999_994)
+        try await house.bringToFront(.antigravity, run, inbox)
+        house.recognize(run, .antigravity)
+        #expect(try await house.tell(Self.two, by: startingNow(999_000)) == .noted)
         try await house.bringToFront(.codex, House.codex, inbox)
         house.recognize()
-        #expect(try await house.work().silent.map { $0.traces?.map(\.id) } == (neighbor == .goesToAnother ? [[Self.one]] : []))
+        let text = try await read(house, client, inbox, mayMiss: [.antigravity])
+        #expect(text.contains("SEGUNDA") && !text.contains("DAQUI"))
     }
 
     /// The person leaves the first one with a turn still going on.

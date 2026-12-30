@@ -38,7 +38,7 @@ final class AgentDoor: Sendable {
         var peer: @Sendable (Channel) -> ProcessToken?
         var caller: @Sendable (pid_t, [AgentCaller.Shell], [LinkedCodex]) -> Result<AgentCaller, AgentCaller.Refusal>
         var conversations: @Sendable ([PastConversation], [SilentSession], GitCommand.Deadline, GitCommand.Stop)
-            -> Result<[ConversationSource], AgentFailure>
+            -> Result<FoundConversations, AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
         /// The conversations that each one was in.
@@ -58,7 +58,7 @@ final class AgentDoor: Sendable {
                 },
                 conversations: { conversations, silent, deadline, stop in
                     do throws(AgentFailure) {
-                        return .success(try finder.sources(of: conversations, silent: silent) {
+                        return .success(try finder.find(conversations, silent: silent) {
                             stop.isAsked || deadline.remaining() <= 0
                         })
                     } catch {
@@ -241,9 +241,11 @@ final class AgentDoor: Sendable {
         let work = try await core.earlierWork(for: caller, asker)
         guard !work.conversations.isEmpty || !work.silent.isEmpty || !work.unfollowed.isEmpty else { return nil }
         earlier = work.conversations.map(\.agent) + work.unfollowed.map { _ in .codex }
-        let (past, followed) = try await follow(work), mayMiss: [Agent] = followed.mayMiss ? [.codex] : []
+        let (past, followed) = try await follow(work)
+        var mayMiss: [Agent] = followed.mayMiss ? [.codex] : [], missing: AgentFailure?
         // Without a question, nobody else would say it.
         func nothing() throws(AgentFailure) -> HandoffPackage? {
+            if let missing { throw work.canComeBack ? missing : AgentFailure(.conversationUnknown, agent: missing.agent) }
             if followed.isMissing { throw AgentFailure(.conversationUnknown, agent: .codex) }
             return nil
         }
@@ -252,12 +254,14 @@ final class AgentDoor: Sendable {
         defer { stop.ask() }
         let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent, search, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
-        let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
+        let all = try (found ?? .failure(AgentFailure(.notGathered))).get(), conversations = all.sources
+        missing = all.missing
+        if missing != nil { mayMiss.append(.antigravity) }
         earlier = conversations.map(\.agent)
         guard let began = conversations.map(\.began).min() else { return try nothing() }
 
         let deadline = GitCommand.Deadline(limits.writing, on: clock)
-        let written = await onDisk(within: limits.writing) { [sources, limits, clock] () -> Result<HandoffPackage, AgentFailure> in
+        let written = await onDisk(within: limits.writing) { [sources, limits, clock, mayMiss] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
                 let changes = try sources.files(work.folder, began, deadline.within(limits.git, on: clock), stop).get()
                 var package = try writer.prepare(

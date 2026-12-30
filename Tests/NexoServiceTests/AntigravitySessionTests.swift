@@ -166,31 +166,26 @@ private final class Home {
         let home = try Home(), finder = ConversationFinder(home: home.url)
         let start = Date(timeIntervalSinceNow: -3600), end = start.addingTimeInterval(60)
         let before = start.addingTimeInterval(-600), after = end.addingTimeInterval(600)
-        let unknown = AgentFailure(.conversationUnknown, agent: .antigravity)
-        func check(_ run: ProcessRun = ProcessRun(pid: 999_997, seconds: 1, microseconds: 0), until end: Date?) -> AgentFailure? {
-            let session = SilentSession(agent: .antigravity, run: run, began: start, ended: end, seen: start)
-            do throws(AgentFailure) {
-                let past = PastConversation(agent: .antigravity, id: Home.id, folder: nil, hasStarted: true, began: before)
-                // The one before it goes on.
-                #expect(try finder.sources(of: [past], silent: [session]).map(\.id) == [Home.id])
-                return nil
-            } catch {
-                return error
-            }
+        func mayMiss(_ run: ProcessRun = Self.gone, until end: Date?) throws -> Bool {
+            let past = PastConversation(agent: .antigravity, id: Home.id, folder: nil, hasStarted: true, began: before)
+            let found = try finder.find([past], silent: [SilentSession(run: run, began: start, ended: end, seen: start)])
+            // The one before it goes anyway.
+            #expect(found.sources.map(\.id) == [Home.id])
+            return found.missing != nil
         }
         try home.setTimes(home.file, born: before, changed: before)
-        #expect(check(until: end) == nil)
+        #expect(try !mayMiss(until: end))
         // Of another terminal, later. While it may still be there, that counts.
         let id = "22222222-2222-3333-4444-555555555555"
         try home.add(id, born: after, changed: after)
-        #expect(check(until: end) == nil && check(until: nil) == unknown)
+        #expect(try !mayMiss(until: end) && mayMiss(until: nil))
         let alive = try #require(ProcessRecord.read(getpid())).run
-        #expect(check(alive, until: end) == unknown)
+        #expect(try mayMiss(alive, until: end))
         // Empty, there is nothing in it. With something, it may be the one, and it is never the answer.
         try home.add(id, "", born: start.addingTimeInterval(10), changed: start.addingTimeInterval(10))
-        #expect(check(until: end) == nil)
+        #expect(try !mayMiss(until: end))
         try home.add(id, born: start.addingTimeInterval(10), changed: start.addingTimeInterval(20))
-        #expect(check(until: end) == unknown)
+        #expect(try mayMiss(until: end))
     }
 
     @Test func `what cannot be seen in the folder of the conversations is a doubt, and not a session without any`() throws {
@@ -215,12 +210,8 @@ private final class Home {
         #expect(home.traces() == .failure(.missing))
         try FileManager.default.removeItem(atPath: home.settings)
         #expect(home.traces() == .failure(.missing))
-        #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) {
-            let run = ProcessRun(pid: 999_997, seconds: 1, microseconds: 0)
-            _ = try ConversationFinder(home: home.url).sources(
-                of: [], silent: [SilentSession(agent: .antigravity, run: run, began: .now, ended: .now, seen: .now)]
-            )
-        }
+        let found = try ConversationFinder(home: home.url).find([], silent: [SilentSession(run: Self.gone, began: .now, ended: .now, seen: .now)])
+        #expect(found.missing == AgentFailure(.conversationUnknown, agent: .antigravity))
     }
 
     /// Whoever asked is not there anymore, and the place in the disk is for others.
@@ -244,8 +235,8 @@ private final class Home {
             }
         }
         #expect(looks == 61)
-        let session = SilentSession(agent: .antigravity, run: Self.gone, began: .now, ended: .now, seen: .now)
-        #expect(throws: AgentFailure(.notGathered)) { try finder.sources(of: [], silent: [session]) { true } }
+        let session = SilentSession(run: Self.gone, began: .now, ended: .now, seen: .now)
+        #expect(throws: AgentFailure(.notGathered)) { try finder.find([], silent: [session]) { true } }
         let left = LeftAgent(run: Self.gone, conversation: nil, began: .now, gone: .now)
         #expect(finder.ending(of: left) { true } == nil)
         // As the door asks for it.
@@ -283,7 +274,7 @@ private final class Home {
     }
 
     @Test func `an Antigravity that said nothing is no doubt when all that changed meanwhile goes, up to that change`() throws {
-        let home = try Home(), other = "22222222-2222-3333-4444-555555555555", third = "33333333-2222-3333-4444-555555555555"
+        let home = try Home(), other = "22222222-2222-3333-4444-555555555555"
         let start = Date(timeIntervalSinceNow: -3600)
         func at(_ second: Double) -> Date { start.addingTimeInterval(second) }
         try home.setTimes(home.file, born: at(-600), changed: at(20))
@@ -291,35 +282,34 @@ private final class Home {
         func past(_ id: String, _ end: PastConversation.End = .open, agent: Agent = .antigravity) -> PastConversation {
             PastConversation(agent: agent, id: id, folder: nil, hasStarted: true, began: at(100), end: end)
         }
-        func sources(
-            _ conversations: [PastConversation], _ traces: [AntigravitySession.Trace]? = nil, canGoBack: Bool = true
-        ) throws(AgentFailure) -> [ConversationSource] {
-            try finder.sources(of: conversations, silent: [SilentSession(
-                agent: .antigravity, run: Self.gone, began: .distantPast, ended: at(60), seen: at(10), canGoBack: canGoBack, traces: traces
+        func find(
+            _ conversations: [PastConversation], _ traces: [AntigravitySession.Trace]? = nil, doubtful: String? = nil
+        ) throws -> (began: [Date], missing: AgentRefusal?) {
+            let found = try finder.find(conversations, silent: [SilentSession(
+                run: Self.gone, began: .distantPast, ended: at(60), seen: at(10), doubtful: doubtful, traces: traces
             )])
+            return (found.sources.map(\.began), found.missing?.reason)
         }
-        let unknown = AgentFailure(.conversationUnknown, agent: .antigravity), toResume = AgentFailure(.conversationToResume, agent: .antigravity)
         // Without the hook, going back to it would tell nothing.
-        #expect(throws: unknown) { try sources([], traces) }
+        #expect(try find([], traces).missing == .conversationUnknown)
         try home.install(AppChannel.current.pluginName)
-        #expect(throws: toResume) { try sources([], traces) }
-        #expect(throws: unknown) { try sources([], traces, canGoBack: false) }
+        #expect(try find([], traces).missing == .conversationToResume)
         // The files that changed since then are of this work too.
-        #expect(try sources([past(Home.id)], traces).map(\.began) == [at(10)])
-        #expect(try sources([past(Home.id)]).map(\.began) == [at(10)] && sources([past(Home.id)], []).map(\.began) == [at(100)])
+        #expect(try find([past(Home.id)], traces) == ([at(10)], nil) && find([past(Home.id)]) == ([at(10)], nil))
+        #expect(try find([past(Home.id)], []) == ([at(100)], nil))
         let mark = try #require(try AntigravitySession.conversation(Home.id, home: home.url)).mark()
-        #expect(try sources([past(Home.id, .at(mark))], traces).count == 1)
+        #expect(try find([past(Home.id, .at(mark))], traces) == ([at(10)], nil))
+        // The one that was in doubt goes whole, or something of it may be missing.
+        #expect(try find([past(Home.id)], [], doubtful: Home.id).missing == nil)
+        #expect(try find([past(Home.id)], [], doubtful: other).missing == .conversationToResume)
         // It changed after the part that goes.
         try append("{}\n", to: home.file)
         try home.setTimes(home.file, born: at(-600), changed: at(30))
-        #expect(throws: toResume) { try sources([past(Home.id, .at(mark))], home.traces().get()) }
-        // Another one that does not go, and then two.
+        #expect(try find([past(Home.id, .at(mark))], home.traces().get()) == ([at(100)], .conversationToResume))
+        // Another one that does not go.
         try home.add(other, born: at(-600), changed: at(40))
-        #expect(throws: toResume) { try sources([past(Home.id)]) }
-        #expect(throws: unknown) { try sources([]) }
-        #expect(try sources([past(Home.id), past(other)]).map(\.began) == [at(10), at(10)])
-        try home.add(third, born: at(-600), changed: at(-100))
-        #expect(throws: toResume) { try sources([past(Home.id), past(third)], [traces[0], .init(id: other, born: start, changed: at(40))]) }
+        #expect(try find([past(Home.id)]) == ([at(10)], .conversationToResume))
+        #expect(try find([past(Home.id), past(other)]) == ([at(10), at(10)], nil))
     }
 
     // MARK: Up to where it was
@@ -426,27 +416,6 @@ private final class Home {
         }
         try FileManager.default.removeItem(atPath: home.file)
         for hasStarted in [false, true] { #expect(throws: unreadable) { try sources(.at(mark), hasStarted: hasStarted) } }
-    }
-
-    @Test func `a conversation that another terminal said was its own is no doubt`() throws {
-        let home = try Home(), finder = ConversationFinder(home: home.url), start = Date(timeIntervalSinceNow: -3600)
-        try home.setTimes(home.file, born: start.addingTimeInterval(10), changed: start.addingTimeInterval(20))
-        func check(_ claims: [ConversationClaim], traces: [AntigravitySession.Trace]? = nil) -> AgentFailure? {
-            var session = SilentSession(agent: .antigravity, run: Self.gone, began: start, ended: start.addingTimeInterval(60), seen: start)
-            session.claims = claims
-            session.traces = traces
-            do throws(AgentFailure) { _ = try finder.sources(of: [], silent: [session]) } catch { return error }
-            return nil
-        }
-        func claim(_ id: String = Home.id, until end: Double) -> ConversationClaim {
-            ConversationClaim(id: id, from: start, to: start.addingTimeInterval(end))
-        }
-        let unknown = AgentFailure(.conversationUnknown, agent: .antigravity), traces = try home.traces().get()
-        for traces in [nil, traces] {
-            #expect(check([], traces: traces) == unknown && check([claim(until: 30)], traces: traces) == nil)
-            // That one had left by then, or said another.
-            #expect(check([claim(until: 15)], traces: traces) == unknown && check([claim("other", until: 30)], traces: traces) == unknown)
-        }
     }
 
     /// For who keeps the settings in a folder that goes to other computers.

@@ -5,8 +5,7 @@ import NexoProtocol
 ///
 /// Nothing of the conversation is read here.
 public enum AntigravitySession {
-    /// When there was something in a conversation. A time is no way to choose one: `id` is only to leave out the ones that are known
-    /// to be of someone else.
+    /// When there was something in a conversation. A time is no way to choose one: `id` is only to tell whether it goes anyway.
     public struct Trace: Equatable, Sendable {
         public let id: String
         let born: Date

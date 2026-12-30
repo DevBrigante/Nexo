@@ -260,7 +260,9 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
     }
 
+    /// With nothing else to send, an Antigravity that is a doubt is one too.
     private func refusal(_ trail: AgentTrail) -> AgentFailure? {
+        guard trail.silent(before: []).isEmpty else { return AgentFailure(.conversationUnknown, agent: .antigravity) }
         do throws(AgentFailure) { _ = try trail.conversations(before: []) } catch { return error }
         return nil
     }
@@ -351,7 +353,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         add(.antigravity, 2, at: 100, nil, to: &trail)
         // Neither a refusal nor a gap.
         #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
-        #expect(trail.silent(before: []) == [SilentSession(agent: .antigravity, run: run(2), began: day, ended: nil, seen: day.addingTimeInterval(100), canGoBack: false)])
+        #expect(trail.silent(before: []) == [SilentSession(run: run(2), began: day, ended: nil, seen: day.addingTimeInterval(100))])
         #expect(trail.silent(before: [run(2)]).isEmpty)
         // The first look that finds it gone, and not one that only finds another in front.
         func see(_ number: Int?, at second: Int, isAlive: Bool, _ trail: inout AgentTrail) {
@@ -364,16 +366,62 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         see(3, at: 180, isAlive: false, &trail)
         #expect(trail.silent(before: []).map(\.ended) == [day.addingTimeInterval(170)])
 
-        // One that asked for something was in a conversation, one in doubt had it, and as `agy --version` there is none.
+        // However short it was, and whatever else is known of it, only the disk tells. One in doubt does not go as if it were sure.
         var talking = trail, doubtful = trail, short = AgentTrail()
         talking.heard(from: run(2))
+        doubtful.know(found(2), of: run(2))
+        #expect(doubtful.silent(before: []).isEmpty)
         doubtful.know(.doubtful, of: run(2))
-        add(.antigravity, 2, at: 100, for: 4, nil, to: &short)
-        for trail in [talking, doubtful] {
-            #expect(trail.silent(before: []).isEmpty)
-            #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) { _ = try trail.conversations(before: []) }
+        add(.claudeCode, 1, at: 0, found(1), to: &short)
+        add(.antigravity, 2, at: 100, for: 0, nil, to: &short)
+        for var trail in [talking, doubtful, short] {
+            for left in trail.leftAgents() where left.conversation != nil { trail.settle(left, .file(mark(10))) }
+            #expect(trail.silent(before: []).map(\.run) == [run(2)])
+            #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
         }
-        #expect(try short.silent(before: []).isEmpty && short.conversations(before: []).isEmpty)
+    }
+
+    @Test func `a conversation in doubt counts as one that changed, except for who is in it`() throws {
+        var trail = AgentTrail()
+        add(.antigravity, 1, at: 0, found(1), to: &trail)
+        leave(&trail, at: 61)
+        // Seen as a conversation that is known, and then it is a doubt.
+        trail.settle(try #require(trail.leftAgents().first), .file(mark(10)))
+        #expect(try trail.conversations(before: []).map(\.end) == [.at(mark(10))] && trail.leftAgents(again: true).isEmpty)
+        hear(2, by: hook(60), at: 62, from: SeenAgent(agent: .antigravity, run: run(1)), &trail)
+        let left = try #require(trail.leftAgents().first)
+        #expect(left.conversation == nil)
+        trail.settle(left, .silent([]))
+        #expect(trail.silent(before: []).map(\.doubtful) == [id(1)])
+        var own = trail
+        add(.antigravity, 3, at: 100, found(1), to: &own)
+        #expect(own.silent(before: [run(3)]).isEmpty)
+        // It was in that one after all.
+        hear(1, by: hook(61), at: 63, from: SeenAgent(agent: .antigravity, run: run(1)), &trail)
+        #expect(trail.silent(before: []).isEmpty && trail.leftAgents().map(\.conversation?.id) == [id(1)])
+        // Without anything said in it, only the disk counts.
+        trail = AgentTrail()
+        add(.antigravity, 1, at: 0, found(1, hasStarted: false), to: &trail)
+        trail.know(.doubtful, of: run(1))
+        #expect(trail.silent(before: []).map(\.doubtful) == [nil])
+    }
+
+    /// It may be in another one by now, and the one that it left would be in no text.
+    @Test(arguments: [Agent.antigravity, .claudeCode])
+    func `whoever asks in doubt about its own conversation does not take an earlier one out`(agent: Agent) throws {
+        var trail = AgentTrail()
+        add(agent, 1, at: 0, found(1), to: &trail)
+        add(agent, 2, at: 100, found(3), to: &trail)
+        add(agent, 4, at: 200, found(1), to: &trail)
+        #expect(try trail.conversations(before: [run(4)]).map(\.id) == [id(3)])
+        trail.know(.doubtful, of: run(4))
+        let doubtful = trail
+        #expect(throws: AgentFailure(.conversationUnknown, agent: agent)) { try doubtful.conversations(before: [run(4)]) }
+        trail.know(found(2), of: run(4))
+        #expect(try trail.conversations(before: [run(4)]).map(\.id) == [id(1), id(3)])
+        // With none of the earlier ones in play there is nothing to refuse.
+        trail.know(.doubtful, of: run(4))
+        #expect(try trail.conversations(before: [run(4)]).map(\.id) == [id(1), id(3)])
     }
 
     // MARK: What there was when it left
@@ -555,13 +603,9 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
             return trail.silent(before: [next])
         }
         #expect(silent(.antigravity, in: 1, before: trail).map(\.traces) == [[trace(2, 160)]])
-        // Going back to the other one would take it out of the one it is in.
-        #expect(silent(.antigravity, in: 1, before: trail).map(\.canGoBack) == [false])
         #expect(silent(.antigravity, in: 1, isDoubtful: true, before: trail).map(\.traces?.count) == [2])
         for agent in [Agent.codex, .claudeCode] {
             #expect(silent(agent, in: 1, before: trail).map(\.traces?.count) == [2])
-            #expect(silent(agent, in: 1, before: trail).map(\.canGoBack) == [true])
-            #expect(silent(agent, in: 1, isDoubtful: true, before: trail).map(\.canGoBack) == [false])
         }
         trail = AgentTrail()
         add(.antigravity, 2, at: 100, nil, to: &trail)
@@ -571,29 +615,6 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         // Something came to it after this one was there.
         trail.settle(LeftAgent(run: run(2), conversation: nil, began: day, gone: day), .silent([trace(1, 201)]))
         #expect(silent(.antigravity, in: 1, before: trail).map(\.traces) == [[trace(1, 201)]])
-    }
-
-    @Test func `a conversation is of the agent that said it only while that one was there, and in it`() {
-        let agent = SeenAgent(agent: .antigravity, run: run(1))
-        func isClaimed(_ number: Int, _ second: Double, by trail: AgentTrail) -> Bool {
-            trail.claims.contains { $0.explains(.init(id: id(number), born: day, changed: day.addingTimeInterval(second))) }
-        }
-        var trail = AgentTrail()
-        hear(1, hasStarted: false, by: hook(10), at: 11, from: agent, &trail)
-        hear(1, by: hook(20), at: 21, from: agent, &trail)
-        #expect(!isClaimed(1, 9, by: trail) && isClaimed(1, 10, by: trail) && isClaimed(1, 500, by: trail) && !isClaimed(3, 15, by: trail))
-        hear(2, hasStarted: false, by: hook(30), at: 31, from: agent, &trail)
-        #expect(isClaimed(1, 29, by: trail) && !isClaimed(1, 31, by: trail) && isClaimed(2, 31, by: trail) && !isClaimed(2, 29, by: trail))
-        // It may be there again, and until it says so once more nothing is of it.
-        hear(1, by: hook(40), at: 41, from: agent, &trail)
-        #expect(!isClaimed(1, 40, by: trail) && isClaimed(2, 31, by: trail) && !isClaimed(2, 40, by: trail))
-        var stayed = trail
-        hear(2, by: hook(50), at: 51, from: agent, &stayed)
-        #expect(!isClaimed(1, 40, by: stayed) && !isClaimed(2, 45, by: stayed) && isClaimed(2, 500, by: stayed))
-        hear(1, by: hook(60), at: 61, from: agent, &trail)
-        #expect(!isClaimed(1, 35, by: trail) && isClaimed(1, 41, by: trail) && isClaimed(2, 31, by: trail) && !isClaimed(2, 40, by: trail))
-        leave(&trail, at: 100)
-        #expect(isClaimed(1, 99, by: trail) && !isClaimed(1, 101, by: trail) && isClaimed(2, 31, by: trail) && !isClaimed(2, 99, by: trail))
     }
 
     /// The person goes to another one, and only then the turn of the one before ends.
@@ -614,7 +635,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
             #expect(refusal(trail) == unknown)
             var gone = trail
             leave(&gone, at: 35)
-            for left in gone.leftAgents() { gone.settle(left, .file(mark(10))) }
+            for left in gone.leftAgents() { gone.settle(left, .silent([.init(id: id(1), born: day, changed: day.addingTimeInterval(30))])) }
             #expect(refusal(gone) == unknown)
             // It was in the new one all along.
             var stayed = trail

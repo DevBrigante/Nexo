@@ -625,9 +625,9 @@ private let start = String(first.prefix(29))
         let isFromServer = sources.map { if case .parts = $0.content { true } else { false } }
         #expect(isFromServer == [false, true, false])
 
-        let silent = SilentSession(agent: .antigravity, run: me, began: now.addingTimeInterval(-30), ended: nil, seen: now)
-        #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) { try finder.sources(of: [all[1]], silent: [silent]) }
-        #expect(try finder.sources(of: all, silent: [silent]).map(\.id) == [id, first, id])
+        let silent = SilentSession(run: me, began: now.addingTimeInterval(-30), ended: nil, seen: now)
+        #expect(try finder.find([all[1]], silent: [silent]).missing == AgentFailure(.conversationUnknown, agent: .antigravity))
+        #expect(try finder.find(all, silent: [silent]).missing == nil)
         // Without the link nobody knows which conversation it was.
         #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try finder.sources(of: [past(.codex, first)]) }
     }

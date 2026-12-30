@@ -57,8 +57,6 @@ public actor ServiceCore {
     /// The shell exited by itself. When the Mac shuts down it kills the shells before the service, and those terminals must
     /// come back: only after a while are they really closed.
     private var exited: [TerminalID: LiveTerminal] = [:]
-    /// What the agents of the last terminals that were closed said was their own.
-    private var pastClaims: [ConversationClaim] = []
     /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
     private var terminating: [any TerminalProcess] = []
     /// Out of the area, and what the shell started may still be alive, for as long as it wants. No worktree goes before it.
@@ -1197,7 +1195,6 @@ public actor ServiceCore {
 
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
-        pastClaims = (pastClaims + terminal.trail.claims.map { $0.until(now()) }).suffix(1000)
         terminal.textSave?.cancel()
         linger(terminal)
         endHandoffs(as: .unavailable) { $0.terminal == id }
@@ -1333,7 +1330,7 @@ public actor ServiceCore {
     /// change of conversation.
     private func follow(_ terminal: LiveTerminal) {
         terminal.trail.see(terminal.process == nil ? nil : terminal.agentInFront?.run, at: now(), .now)
-        let left = terminal.trail.leftAgents(shortest: timing.shortestAgent)
+        let left = terminal.trail.leftAgents()
         if !left.isEmpty { Task { await look(at: left, of: terminal) } }
         guard terminal.process != nil, let seen = terminal.agentInFront else { return }
         let id = terminal.state.id
@@ -1378,18 +1375,9 @@ public actor ServiceCore {
         await withTaskGroup(of: (LeftAgent, AgentTrail.Ending?).self) { group in
             for one in left { group.addTask { [lookAtLeft] in (one, await lookAtLeft(one)) } }
             for await (one, ending) in group {
-                guard var ending else { continue }
-                if case .silent(let traces) = ending {
-                    let claims = claims(outside: terminal)
-                    ending = .silent(traces.filter { trace in !claims.contains { $0.explains(trace) } })
-                }
-                terminal.trail.settle(one, ending)
+                if let ending { terminal.trail.settle(one, ending) }
             }
         }
-    }
-
-    private func claims(outside terminal: LiveTerminal) -> [ConversationClaim] {
-        pastClaims + terminals.values.filter { $0 !== terminal }.flatMap(\.trail.claims)
     }
 
     /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
@@ -1462,6 +1450,8 @@ public actor ServiceCore {
         let silent: [SilentSession]
         /// Of these, the Codex that came later can tell.
         let unfollowed: [UnfollowedCodex]
+        /// Whether the conversation of who asks is still known after it leaves for another agent. Of a plain Codex it is not.
+        let canComeBack: Bool
         /// There were others before, and nobody remembers them.
         let hasLostOldest: Bool
         let folder: String
@@ -1476,22 +1466,18 @@ public actor ServiceCore {
         await findConversation(of: seen, in: terminal)
         // The one before may have left just now.
         terminal.trail.see(seen.run, at: now(), .now)
-        await look(at: terminal.trail.leftAgents(shortest: timing.shortestAgent, again: true), of: terminal)
+        await look(at: terminal.trail.leftAgents(again: true), of: terminal)
         guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
-        let claims = claims(outside: terminal)
         return EarlierWork(
             conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent)
                 .map { opened($0, in: terminal) },
-            silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent).map { session in
-                var session = session
-                session.claims = claims
-                return session
-            },
+            silent: terminal.trail.silent(before: caller.chain),
             unfollowed: terminal.trail.unfollowed(before: caller.chain, shortest: timing.shortestAgent).map { passage in
                 var passage = passage
                 passage.later = passage.later.map { opened($0, in: terminal) }
                 return passage
             },
+            canComeBack: caller.agent != .codex || terminal.trail.use(of: caller.run) != nil,
             hasLostOldest: terminal.trail.hasLostOldest,
             folder: terminal.state.folder
         )
