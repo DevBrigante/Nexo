@@ -242,7 +242,7 @@ struct WorkspaceScreensTests {
         let narrowPreview = try #require(scene.canvas.preview)
         narrowPreview.layoutSubtreeIfNeeded()
         #expect(!narrowPreview.branch.isHidden && narrowPreview.branch.text.contains("…"))
-        scene.mouse(.leftMouseDragged, 220, 299)
+        scene.mouse(.leftMouseDragged, 200, 299)
         narrowPreview.layoutSubtreeIfNeeded()
         #expect(narrowPreview.branch.isHidden && !narrowPreview.folder.text.isEmpty)
         scene.esc()

@@ -495,7 +495,7 @@ struct WorktreeScreensTests {
         #expect(!scene.canvas.emptyCanvasView.isHidden && scene.canvas.areaViews.isEmpty)
         #expect(scene.canvas.worktreeBar.label == "main")
 
-        // Choose feat/exportar -> its empty dashed area takes the place of the hint of an empty canvas.
+        // Choose feat/exportar -> its empty area takes the place of the hint of an empty canvas.
         scene.click(scene.canvas.worktreeBar)
         try await scene.settleReadings()
         scene.canvas.worktreePanel?.model.select(exportar)
@@ -509,13 +509,13 @@ struct WorktreeScreensTests {
         // No project label while project area has no terminals.
         #expect(scene.areaView(nil) == nil)
 
-        // Activating the terminal tool hides the folder icon and path inside the empty area.
+        // Activating the terminal tool hides the path inside the empty area.
         scene.pickTool()
         #expect(emptyAreaView.pathLabel.isHidden && emptyAreaView.isEmpty)
         scene.esc()
         #expect(!emptyAreaView.pathLabel.isHidden)
 
-        // Draw a terminal inside feat/exportar -> dashed box disappears, bounds match terminal.
+        // Draw a terminal inside feat/exportar -> the box disappears, bounds match terminal.
         let areaOrigin = emptyAreaView.areaFrame.origin
         let firstRect = rect(areaOrigin.x + 20, areaOrigin.y + 20, 300, 200)
         scene.drawArea(firstRect)

@@ -58,21 +58,22 @@ enum Fonts {
     static var unavailableButton: NSFont { inter(13, weight: 500) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
-    static var selectionCount: NSFont { inter(13, weight: 600) }
+    static var selectionCount: NSFont { inter(15, weight: 600) }
     static var selectionAction: NSFont { inter(13, weight: 400) }
-    static var lassoCount: NSFont { inter(13, weight: 400) }
+    /// Under what is being resized, and under the lasso.
+    static var gestureTag: NSFont { inter(13, weight: 500) }
     static var zoom: NSFont { inter(15, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
-    static var preview: NSFont { mono(12, weight: 400) }
+    static var preview: NSFont { inter(13, weight: 400) }
     static var workspaceTab: NSFont { inter(15, weight: 500) }
     static var openWorkspaceTab: NSFont { inter(15, weight: 600) }
     static var worktreeBar: NSFont { inter(15, weight: 500) }
-    static var areaLabel: NSFont { inter(14, weight: 600) }
+    static var areaLabel: NSFont { inter(15, weight: 500) }
     /// After the name, while the area is empty.
-    static var areaOrigin: NSFont { inter(13, weight: 400) }
+    static var areaOrigin: NSFont { inter(15, weight: 400) }
     /// Line count next to the area branch label (`+24  −8`).
-    static var areaDiff: NSFont { mono(12, weight: 400) }
-    static var areaStatus: NSFont { inter(14, weight: 500) }
+    static var areaDiff: NSFont { mono(13, weight: 400) }
+    static var areaStatus: NSFont { inter(15, weight: 500) }
     /// Of the search. In a low window its card is compact, and the letters are half a point smaller.
     static func searchField(isCompact: Bool) -> NSFont { inter(isCompact ? 16.5 : 18, weight: 400) }
     static func searchRowTitle(isCompact: Bool) -> NSFont { inter(isCompact ? 14.5 : 15, weight: 500) }
@@ -94,12 +95,11 @@ enum Fonts {
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }
     static var emptyTitle: NSFont { inter(30, weight: 600) }
-    static var emptyPath: NSFont { mono(14, weight: 400) }
+    static var emptyPath: NSFont { mono(13, weight: 400) }
     /// The folder below the name of a project with nothing in it.
     static var projectPath: NSFont { mono(13.5) }
     static var emptyHint: NSFont { inter(16, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 400) }
-    static var sizeTag: NSFont { mono(12, weight: 500) }
     static var agentPanelTitle: NSFont { inter(18, weight: 400) }
     /// Of both ends of a wire, and of who said what in its conversation.
     static var wireAgent: NSFont { inter(14, weight: 600) }

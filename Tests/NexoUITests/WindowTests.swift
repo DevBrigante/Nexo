@@ -65,9 +65,7 @@ struct OpenTests {
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, endX, endY)
         #expect(scene.canvas.preview?.frame == previewArea)
-        // The point is where the drawing began, whatever the direction.
-        let preview = try #require(scene.canvas.preview), origin = preview.convert(preview.origin.frame, to: scene.canvas)
-        #expect(abs(origin.midX - x) < 0.01 && abs(origin.midY - y) < 0.01 && origin.width == 7.5, "\(origin)")
+        #expect(scene.canvas.preview?.name.text == "Terminal" && scene.canvas.preview?.showsName == (previewArea.height > 60))
         if previewArea.height >= Metrics.TerminalPreview.minHeightForText && previewArea.width >= 60 {
             #expect(scene.canvas.preview?.folder.text == "~")
         }

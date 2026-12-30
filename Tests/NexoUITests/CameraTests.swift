@@ -444,9 +444,8 @@ struct ShowAllTests {
         try #require(await waitUntil { scene.canvas.showItems != nil })
         let button = try #require(scene.canvas.showItems)
         #expect(button.label.text == "Mostrar os 4 itens do canvas")
-        // As in the design, up to the width of the letters.
-        #expect(isClose(button.frame.midX, 600, 1) && isClose(button.frame.width, 246, 3))
-        #expect(button.frame.minY == 389 && button.frame.height == 32)
+        #expect(isClose(button.frame.midX, 600, 1) && button.frame.width == button.label.naturalWidth + 38)
+        #expect(button.frame.minY == 390 && button.frame.height == 42)
         #expect(!button.acceptsFirstResponder)
 
         // It leaves on its own with a frame in view, and comes back.

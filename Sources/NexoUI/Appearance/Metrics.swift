@@ -185,10 +185,8 @@ enum Metrics {
 
     /// The button that brings the terminals back into view.
     enum ShowItems {
-        static let height: CGFloat = 32
-        static let sideMargin: CGFloat = 34
         /// From its middle to the middle of the canvas.
-        static let aboveMiddle: CGFloat = 13
+        static let aboveMiddle: CGFloat = 7
     }
 
     enum TerminalFrame {
@@ -256,7 +254,7 @@ enum Metrics {
         static let margin: CGFloat = 16
         static let exit = CGRect(x: 112, y: 17, width: 150, height: 34)
         /// Of the name of its area, which starts this much before the middle of the canvas.
-        static let labelY: CGFloat = 25
+        static let labelY: CGFloat = 22.5
         static let labelBeforeMiddle: CGFloat = 67
         /// At the least, after the button.
         static let labelGap: CGFloat = 12
@@ -353,45 +351,41 @@ enum Metrics {
         /// Of a corner, along each of its sides.
         static let corner: CGFloat = 12
         static let handle: CGFloat = 9
-        static let handleRadius: CGFloat = 2
         static let handleThickness: CGFloat = 2
-        static let guideThickness: CGFloat = 1
+        static let guideThickness: CGFloat = 1.5
         /// Past the frames it aligns.
-        static let guideOverhang: CGFloat = 24
+        static let guideOverhang: CGFloat = 6
         static let previousPlaceDash: [CGFloat] = [5, 4]
         static let previousPlaceThickness: CGFloat = 1.5
     }
 
     /// A label right under what it is about.
     struct Tag {
-        let height, radius, sideMargin: CGFloat
+        let height, sideMargin: CGFloat
+        /// From the right edge of the area. Without it, in the middle.
+        var inset: CGFloat?
         /// Below the area.
-        let distance: CGFloat
-        /// From the top to the middle of the text.
-        let textY: CGFloat
-        /// Past the right edge of the area.
-        var overhang: CGFloat = 0
+        static let distance: CGFloat = 12
         /// What stays free up to the edge of the window.
         static let windowMargin: CGFloat = 8
 
         /// Of what is being resized.
-        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14, textY: 13, overhang: 4)
-        /// The same, when it cannot be smaller.
-        static let minimumSize = Tag(height: 26, radius: 5, sideMargin: 24, distance: 14, textY: 13, overhang: 4)
+        static let size = Tag(height: 28, sideMargin: 13)
         /// Of what the lasso takes.
-        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9, textY: 15)
+        static let count = Tag(height: 30, sideMargin: 14, inset: 17)
     }
 
     /// The box around the group, and the lasso. All of it is in points of the screen, at any scale.
     enum Selection {
         /// From the frames to the box.
         static let boxDistance: CGFloat = 9
-        static let boxRadius: CGFloat = 7
+        static let boxRadius: CGFloat = 32
+        static let boxThickness: CGFloat = 1.5
         static let boxDash: [CGFloat] = [6, 4]
         static let handle: CGFloat = 9
         /// The side of the square that takes a press, around the middle of the point.
         static let handleTarget: CGFloat = 16
-        static let lassoRadius: CGFloat = 3
+        static let lassoRadius: CGFloat = 6
     }
 
     /// What joins two terminals, and what pulling one shows.
@@ -568,34 +562,37 @@ enum Metrics {
 
     /// What can be done to the selected terminals.
     enum SelectionBar {
-        /// Below the header.
-        static let y: CGFloat = 84
-        static let height: CGFloat = 41
-        static let radius: CGFloat = 11
-        static let margin: CGFloat = 14
-        static let shadow: CGFloat = 12
+        static let height: CGFloat = 52
+        /// From the end of the desk, which is as far from the end of the window as the notice.
+        static let bottomInset: CGFloat = 18
+        static let padding: CGFloat = 22
+        static let endPadding: CGFloat = 9
         /// From the count to the first button.
-        static let countSpacing: CGFloat = 8
-        /// To each side of the text of a button.
-        static let buttonMargin: CGFloat = 14
+        static let countSpacing: CGFloat = 16
+        static let gap: CGFloat = 6
+        /// To the card of the map.
+        static let mapGap: CGFloat = 12
+        /// To the notice above it.
+        static let noticeGap: CGFloat = 10
     }
 
     enum TerminalPreview {
-        static let radius: CGFloat = 10
+        static let radius = Radius.frame
         static let dash: [CGFloat] = [6, 4]
-        static let thickness: CGFloat = 1.5
-        static let icon: CGFloat = 15
-        static let iconX: CGFloat = 15
-        static let textX: CGFloat = 37
-        static let rightMargin: CGFloat = 15
-        /// Preferred distance from the right edge to the start of the branch, as in the design.
-        static let branchInset: CGFloat = 113
-        /// From the top of the text to the bottom edge.
-        static let textBase: CGFloat = 29
-        /// Of the point where the drawing began, outline included.
-        static let origin: CGFloat = 7.5
-        /// Below this height, no folder or branch fits without clipping.
-        static let minHeightForText: CGFloat = 36
+        static let thickness: CGFloat = 2
+        static let margin: CGFloat = 20
+        /// Of what is being drawn, at the top.
+        static let icon: CGFloat = 20
+        static let iconY: CGFloat = 16
+        static let iconGap: CGFloat = 10
+        /// Below this height it says nothing at the top.
+        static let minHeightForName: CGFloat = 52
+        /// Of the folder and the branch, from the middle of the letters to the bottom edge.
+        static let destination: CGFloat = 28
+        /// To each side of the point between the two.
+        static let separatorGap: CGFloat = 7
+        /// Below this height, the folder would be too close to the name.
+        static let minHeightForText: CGFloat = 80
     }
 
     /// The cursor while an area is drawn: four lines around a point.
@@ -832,29 +829,29 @@ enum Metrics {
     }
 
     enum Area {
-        static let radius: CGFloat = 12
-        static let dash: [CGFloat] = [6, 5]
-        static let labelTop: CGFloat = 0
-        static let labelIcon: CGFloat = 18
+        static let radius: CGFloat = 30
+        static let border: CGFloat = 1.2
+        static let activeBorder: CGFloat = 2
+        /// Of the icon, above the terminals, and inside an area without them.
+        static let labelX: CGFloat = 12
+        static let innerLabelX: CGFloat = 20
+        /// Of the line of the label, from the top of its strip, and from the top of an area without terminals.
+        static let labelMiddle: CGFloat = 11.5
+        static let innerLabelMiddle: CGFloat = 23.5
+        static let labelIcon: CGFloat = 17
         static let labelGap: CGFloat = 7
-        static let emptyIcon: CGFloat = 36
-        /// From the top of the dashed box to the top of the folder icon.
-        static let emptyIconTop: CGFloat = 110
-        /// From the bottom of the folder icon to the top of the path.
-        static let pathGap: CGFloat = 22
-        static let pathHeight: CGFloat = 21
-        static let pathPadding: CGFloat = 24
         /// Between the name and where it came from.
-        static let originGap: CGFloat = 54
-        static let originMiddle: CGFloat = 9.5
+        static let originGap: CGFloat = 7
         /// Between the name and the `+X  −Y` summary.
-        static let diffGap: CGFloat = 29
-        static let diffMiddle: CGFloat = 9.5
-        /// From the top of the dashed box, while the worktree is being made.
-        static let statusMiddle: CGFloat = 232.5
-        static let statusPadding: CGFloat = 12
-        static let barTop: CGFloat = 271
-        static let barWidth: CGFloat = 340
+        static let diffGap: CGFloat = 15
+        static let pathPadding: CGFloat = 24
+        /// From the middle of an area without terminals. The second one is while the worktree is being made, with what says so
+        /// between it and the mark.
+        static let pathMiddle: CGFloat = -17
+        static let preparingPathMiddle: CGFloat = 49
+        static let statusMiddle: CGFloat = 22
+        static let markMiddle: CGFloat = -19
+        static let mark: CGFloat = 26
     }
 
     /// What the lists and the cards about worktrees have the same. The rest is in `Modal`.

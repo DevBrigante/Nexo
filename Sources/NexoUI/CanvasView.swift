@@ -623,7 +623,8 @@ final class CanvasView: NSView {
             enlargedLabel = nil
             return
         }
-        let start = max((bounds.midX - E.labelBeforeMiddle).rounded(), E.exit.maxX + E.labelGap)
+        // The label has its icon a little after its start.
+        let start = max((bounds.midX - E.labelBeforeMiddle).rounded(), E.exit.maxX + E.labelGap) - Metrics.Area.labelX
         let display = AreaDisplay(
             id: enlargedArea.id, title: enlargedArea.title, isDetached: enlargedArea.isDetached, folder: "",
             areaFrame: CGRect(
@@ -873,6 +874,7 @@ final class CanvasView: NSView {
 
     private func addShowItems(_ text: String) {
         let button = ActionButton(text, style: .canvasPrimary, theme: theme)
+        button.label.font = Fonts.strongControl
         button.onClick = { [weak self] in self?.request(.fitAll) }
         overlayLayer.addSubview(button, positioned: .below, relativeTo: toolbar)
         showItems = button
@@ -882,11 +884,10 @@ final class CanvasView: NSView {
 
     private func placeShowItems() {
         guard let showItems else { return }
-        typealias S = Metrics.ShowItems
-        let width = showItems.label.naturalWidth + S.sideMargin * 2
+        let width = showItems.label.naturalWidth + Metrics.Button.padding * 2, height = Metrics.Button.height
         showItems.frame = CGRect(
-            x: (desk.midX - width / 2).rounded(), y: (desk.midY - S.aboveMiddle - S.height / 2).rounded(),
-            width: width, height: S.height
+            x: (desk.midX - width / 2).rounded(), y: (desk.midY - Metrics.ShowItems.aboveMiddle - height / 2).rounded(),
+            width: width, height: height
         )
     }
 
@@ -1164,6 +1165,7 @@ final class CanvasView: NSView {
 
     /// The notice goes lower than usual where it would cover the buttons of the welcome card. A panel that gets to it ends
     /// sooner.
+    /// With the bar of the selection there, the notice goes above it, and so does the map without room beside it.
     func placePanelAndNotice() {
         var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, agentEnd = bounds.maxY, welcomeArea = bounds
         defer {
@@ -1176,11 +1178,19 @@ final class CanvasView: NSView {
             searchPanel?.place(in: bounds)
             emptyCanvasView.noticeTop = (notice?.frame.minY).map { $0 - desk.minY }
         }
-        guard let notice else { return }
+        arrange.placeBar()
+        let bar = arrange.bar.isHidden ? nil : arrange.bar.frame
+        guard let notice else {
+            if let bar, let map = mapPanel?.frame(fitting: bounds), bar.intersects(map) {
+                mapEnd = bar.minY - Metrics.Notice.abovePanel
+            }
+            return
+        }
         // In the middle of the desk, and counted from the end of the window. A narrow one gives it all its width.
         let isNarrow = bounds.width < CanvasMetrics.narrowWidth
         let area = isNarrow ? bounds : CGRect(x: desk.minX, y: 0, width: desk.width, height: bounds.height)
-        notice.place(in: area, bottomInset: isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset)
+        let usual = isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset
+        notice.place(in: area, bottomInset: bar.map { bounds.maxY - $0.minY + Metrics.SelectionBar.noticeGap } ?? usual)
         if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
             notice.place(in: area, bottomInset: Metrics.Welcome.margin)
             if notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
@@ -1191,7 +1201,7 @@ final class CanvasView: NSView {
             ?? worktreePanel?.frame(fitting: bounds)
             ?? sidePanel?.frame(fitting: bounds)
             ?? mapPanel?.frame(fitting: bounds),
-              notice.frame.intersects(panel) else { return }
+              bar.map(notice.frame.union)?.intersects(panel) ?? notice.frame.intersects(panel) else { return }
         panelArea.size.height = notice.frame.minY
         worktreesEnd = notice.frame.minY - Metrics.Notice.abovePanel
         mapEnd = worktreesEnd
@@ -1525,7 +1535,7 @@ final class CanvasView: NSView {
             if createButton.frame.contains(point) {
                 hidePreview()
             } else if let area = drawing.area {
-                showPreview(area, from: drawing.start)
+                showPreview(area)
             }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
@@ -2020,14 +2030,14 @@ final class CanvasView: NSView {
         return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
     }
 
-    private func showPreview(_ area: CGRect, from start: CGPoint) {
+    private func showPreview(_ area: CGRect) {
+        let entry = tool.flatMap { tool in createEntries.first { $0.choice == .element(tool) } }
         let preview = preview ?? TerminalPreviewView(
-            theme: theme, folder: previewFolder, branch: previewBranch, hasDestination: tool == .terminal
+            (entry ?? .terminal).tool, theme: theme, folder: previewFolder, branch: previewBranch,
+            hasDestination: tool == .terminal
         )
+        if preview.frame.size != area.size { preview.needsDisplay = true }
         preview.frame = area
-        preview.start = start
-        // The other way, with the same size, the point goes to another corner.
-        preview.needsLayout = true
         if preview.superview == nil { previewLayer.addSubview(preview) }
         preview.layoutSubtreeIfNeeded()
         self.preview = preview
@@ -2321,7 +2331,6 @@ final class CanvasView: NSView {
         placePanelAndNotice()
         dueReminder?.place(in: bounds)
         placeElementTools()
-        arrange.bar.place(in: bounds)
     }
 
     private func placeHeader() {
