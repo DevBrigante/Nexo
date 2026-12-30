@@ -868,6 +868,10 @@ enum Metrics {
         static let minHeight: CGFloat = 359
         static let maxHeight: CGFloat = 520
         static let top: CGFloat = 126
+        /// In a low window. Above it are the buttons of the window.
+        static let minTop: CGFloat = 52
+        static let bottomMargin: CGFloat = 12
+        /// To the sides of the window.
         static let margin: CGFloat = 16
         static let radius: CGFloat = 17
         static let shadow: CGFloat = 30
@@ -904,6 +908,13 @@ enum Metrics {
         static let sectionTop: CGFloat = 31
         static let sectionHintGap: CGFloat = 9
         static let recentHeaderHeight: CGFloat = 75
+        static let progressWidth: CGFloat = 482
+        static let progressTop: CGFloat = 32
+        static let progressRatio: CGFloat = 0.54
+        static let noticeTop: CGFloat = 11
+        static let noticeTextHeight: CGFloat = 16
+        static let noticeBottom: CGFloat = 4
+        static let noticeHeight = Metrics.border + noticeTop + noticeTextHeight + noticeBottom
         static let recentListTop: CGFloat = 21
         static let clearButtonTop: CGFloat = 41
         static let clearButtonWidth: CGFloat = 136

@@ -245,7 +245,7 @@ final class CanvasController {
     /// The last known branch of the project, kept when Git becomes unreadable so the bar does not lose it.
     private var lastKnownProjectBranch: String?
     /// True when the most recent Git worktree reading failed (even if a prior list was preserved).
-    private var lastWorktreeReadFailed = false
+    private(set) var lastWorktreeReadFailed = false
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,

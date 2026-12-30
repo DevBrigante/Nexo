@@ -391,6 +391,7 @@ final class Scene {
     let secureInput = FakeSecureInput()
     let picker = FakeFolderPicker()
     private(set) var revealedFolders: [String] = []
+    private(set) var revealedFiles: [String] = []
     let service: TestService
     /// What the canvas shows besides the terminals, which in the app is nothing.
     private let elementTypes: [ElementType]
@@ -436,6 +437,7 @@ final class Scene {
             connect: connect ?? { try service.connect() },
             base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
             elementTypes: elementTypes, revealFolder: { person.scene?.revealedFolders.append($0) },
+            revealFile: { person.scene?.revealedFiles.append($0) },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
             versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
