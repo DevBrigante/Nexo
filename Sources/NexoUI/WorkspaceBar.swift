@@ -1,22 +1,192 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 
-/// The project button at the top left of the window. Shows the active project and a blue dot when another project has a
-/// foreground program running.
-final class WorkspaceBar: Clickable {
-    let name: TextLabel
-    let runningDot: RunningDotView
-    private var tokens: Tokens
-
-    var projectName = "" {
-        didSet {
-            let clean = CleanName.clean(projectName)
-            guard clean != name.text else { return }
-            name.text = clean
-            updateAccessibility()
-            needsLayout = true
-        }
+/// The projects at the top of the window: the names of a few, and the button of the list of all. Nothing else in the
+/// header depends on it, so it may leave and come back by itself.
+final class WorkspaceStrip: NSView {
+    private struct Item: Equatable {
+        let id: UUID
+        let name: String
+        let isOpen: Bool
     }
+
+    let listButton: WorkspaceBar
+    private(set) var tabs: [WorkspaceTab] = []
+    var openTab: WorkspaceTab? { tabs.first(where: \.isOpen) }
+    var onChoose: ((UUID) -> Void)?
+    /// The names are others, and take another width.
+    var onChange: (() -> Void)?
+    private var items: [Item] = []
+    private var theme: Theme
+    private let well: SurfaceView
+
+    init(theme: Theme) {
+        self.theme = theme
+        listButton = WorkspaceBar(theme: theme)
+        well = SurfaceView(.well, radius: Metrics.WorkspaceStrip.radius, theme: theme)
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Projetos")
+        addSubview(well)
+        addSubview(listButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        self.theme = theme
+        well.theme = theme
+        listButton.apply(theme)
+        tabs.forEach { $0.apply(theme) }
+    }
+
+    func show(_ list: [Workspace], open: UUID?) {
+        let items = ProjectStrip.projects(of: list, open: open).map {
+            Item(id: $0.id, name: CleanName.clean($0.name), isOpen: $0.id == open)
+        }
+        guard items != self.items else { return }
+        self.items = items
+        let earlier = tabs
+        tabs = items.map { item in
+            let tab = earlier.first { $0.id == item.id } ?? add(item.id)
+            tab.show(item.name, isOpen: item.isOpen)
+            return tab
+        }
+        for tab in earlier where !tabs.contains(tab) { tab.removeFromSuperview() }
+        onChange?()
+    }
+
+    private func add(_ id: UUID) -> WorkspaceTab {
+        let tab = WorkspaceTab(id, theme: theme)
+        tab.onClick = { [weak self] in self?.onChoose?(id) }
+        addSubview(tab)
+        return tab
+    }
+
+    /// In the middle of the window, or as near to it as the bar of the worktrees lets.
+    func place(in area: CGRect, endingBefore end: CGFloat) {
+        typealias S = Metrics.WorkspaceStrip
+        let around = S.padding * 2 + S.item, available = max(0, end - S.gapBeforeBranch - S.minX)
+        let room = max(0, available - around - S.gap)
+        let kept = ProjectStrip.fitting(tabs.map(\.width), open: tabs.firstIndex { $0.isOpen }, gap: S.gap, in: room)
+        var x = S.padding, moved = false
+        for (index, tab) in tabs.enumerated() {
+            tab.isHidden = !kept.contains(index)
+            guard !tab.isHidden else { continue }
+            // The row takes the clicks from the top to the bottom.
+            let place = CGRect(x: x, y: 0, width: min(tab.width, room), height: S.height)
+            if tab.frame != place { (tab.frame, moved) = (place, true) }
+            x = place.maxX + S.gap
+        }
+        listButton.frame = CGRect(x: x, y: 0, width: S.item + S.padding, height: S.height)
+        let width = listButton.frame.maxX, middle = (area.midX - width / 2).rounded()
+        let place = CGRect(
+            x: max(S.minX, min(middle, S.minX + available - width)), y: S.y, width: width, height: S.height
+        )
+        if frame != place { (frame, moved) = (place, true) }
+        well.frame = bounds
+        // Another name may be under the pointer now, and macOS does not tell.
+        if moved { for tab in tabs where tab.isHovered { tab.findPointer() } }
+    }
+
+    override var isFlipped: Bool { true }
+    override func accessibilityChildren() -> [Any]? { tabs.filter { !$0.isHidden } + [listButton] }
+}
+
+/// The name of a project, which goes to it.
+final class WorkspaceTab: Clickable {
+    let id: UUID
+    let name: TextLabel
+    private(set) var isOpen = false
+    /// With the whole name, up to a limit.
+    private(set) var width: CGFloat = 0
+    private var theme: Theme
+    private let face: SurfaceView
+    private lazy var bright = FaceView { [unowned self] in drawBright() }
+
+    init(_ id: UUID, theme: Theme) {
+        self.id = id
+        self.theme = theme
+        name = TextLabel(font: Fonts.workspaceTab, color: Tokens.of(theme).secondary.ns)
+        face = SurfaceView(.activeItem, radius: Metrics.WorkspaceStrip.itemRadius, theme: theme)
+        super.init(label: "")
+        setAccessibilityRole(.radioButton)
+        setAccessibilitySubrole(.tabButton)
+        setAccessibilityValue(false)
+        name.setAccessibilityElement(false)
+        for view in [face, name, bright] { addSubview(view) }
+        showLook()
+    }
+
+    func show(_ text: String, isOpen: Bool) {
+        self.isOpen = isOpen
+        name.text = text
+        name.font = isOpen ? Fonts.openWorkspaceTab : Fonts.workspaceTab
+        width = min(name.naturalWidth, Metrics.WorkspaceStrip.nameWidth) + Metrics.WorkspaceStrip.itemPadding * 2
+        setAccessibilityLabel(text)
+        setAccessibilityValue(isOpen)
+        showLook()
+        needsLayout = true
+    }
+
+    func apply(_ theme: Theme) {
+        self.theme = theme
+        face.theme = theme
+        showLook()
+    }
+
+    override func hoverChanged() { showLook() }
+    override func pressChanged() { showLook() }
+
+    private func showLook() {
+        let tokens = Tokens.of(theme)
+        face.isHidden = !isOpen
+        face.state = look
+        // The letters of the open one have a gradient.
+        name.isHidden = isOpen
+        name.color = (isOpen || look != .normal ? tokens.text : tokens.secondary).ns
+        bright.isHidden = !isOpen
+        bright.needsDisplay = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        typealias S = Metrics.WorkspaceStrip
+        face.frame = bounds.insetBy(dx: 0, dy: S.padding)
+        name.place(x: S.itemPadding, midY: bounds.midY, width: max(0, bounds.width - S.itemPadding * 2))
+        bright.frame = name.frame
+        bright.needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !isOpen, let color = Surface.pointer(look, theme), let context = NSGraphicsContext.current?.cgContext else { return }
+        context.addPath(Surface.path(bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding), radius: Metrics.WorkspaceStrip.itemRadius))
+        context.setFillColor(color.ns.cgColor)
+        context.fillPath()
+    }
+
+    private func drawBright() {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer {
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+        name.draw(name.bounds)
+        context.setBlendMode(.sourceIn)
+        Surface(fill: .linear(Surface.activeItemText(theme))).draw(in: name.bounds, radius: 0, context: context)
+    }
+}
+
+/// Opens the list of all the projects. Shows a blue dot when another project has a foreground program running.
+final class WorkspaceBar: Clickable {
+    let runningDot: RunningDotView
+    private var theme: Theme
 
     /// True when at least one program is running in the foreground of another project.
     var hasOtherRunning = false {
@@ -24,7 +194,6 @@ final class WorkspaceBar: Clickable {
             guard hasOtherRunning != oldValue else { return }
             runningDot.isHidden = !hasOtherRunning
             updateAccessibility()
-            needsLayout = true
         }
     }
 
@@ -32,64 +201,47 @@ final class WorkspaceBar: Clickable {
         didSet {
             guard isOpen != oldValue else { return }
             setAccessibilityExpanded(isOpen)
+            needsDisplay = true
         }
     }
 
     init(theme: Theme) {
-        tokens = .of(theme)
-        name = TextLabel(font: Fonts.workspaceBar, color: tokens.text.ns)
+        self.theme = theme
         runningDot = RunningDotView(theme: theme)
-        super.init(label: "Workspaces")
-        name.setAccessibilityElement(false)
+        super.init(label: "")
         runningDot.isHidden = true
-        setAccessibilityHelp("Trocar de projeto")
+        updateAccessibility()
         setAccessibilityExpanded(false)
-        applyShadow(tokens, Metrics.Toolbar.shadow)
-        addSubview(name)
         addSubview(runningDot)
     }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        name.color = tokens.text.ns
+        self.theme = theme
         runningDot.apply(theme)
-        applyShadow(tokens, Metrics.Toolbar.shadow)
         needsDisplay = true
     }
 
-    func place(in area: CGRect, endingBefore end: CGFloat) {
-        typealias W = Metrics.WorkspaceBar
-        let available = max(0, end - W.x - W.gap)
-        frame = CGRect(x: W.x, y: W.y, width: min(W.size.width, available), height: W.size.height)
-    }
-
     private func updateAccessibility() {
-        let base = name.text.isEmpty ? "Workspaces" : name.text
+        let base = "Trocar de projeto"
         setAccessibilityLabel(hasOtherRunning ? "\(base), programas rodando em outro projeto" : base)
     }
 
     override func layout() {
         super.layout()
-        typealias W = Metrics.WorkspaceBar
-        let arrowX = bounds.width - W.arrowInset
-        let dotX = arrowX - W.dotGap - W.dot
-        runningDot.frame = CGRect(x: dotX, y: ((bounds.height - W.dot) / 2).rounded(), width: W.dot, height: W.dot)
-        let nameEnd = (hasOtherRunning ? dotX : arrowX) - W.nameTrailingGap
-        name.place(x: W.nameX, midY: bounds.midY, width: max(0, nameEnd - W.nameX))
+        typealias S = Metrics.WorkspaceStrip
+        runningDot.frame = CGRect(x: S.dot.x, y: S.dot.y, width: S.dotSide, height: S.dotSide)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        typealias W = Metrics.WorkspaceBar
-        drawCard(
-            bounds, radius: Metrics.Toolbar.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns
-        )
-        Icon.side.draw(
-            in: CGRect(x: W.iconX, y: (bounds.height - W.icon) / 2, width: W.icon, height: W.icon),
-            color: tokens.secondary.ns
-        )
-        Icon.down.draw(
-            in: CGRect(x: bounds.width - W.arrowInset, y: (bounds.height - W.arrow) / 2, width: W.arrow, height: W.arrow),
-            color: tokens.secondary.ns
+        typealias S = Metrics.WorkspaceStrip
+        let circle = CGRect(x: 0, y: S.padding, width: S.item, height: S.item), tokens = Tokens.of(theme)
+        if let color = Surface.pointer(look, theme) {
+            color.ns.setFill()
+            NSBezierPath(ovalIn: circle).fill()
+        }
+        DeskIcon.down.draw(
+            in: circle.insetBy(dx: (S.item - S.arrow) / 2, dy: (S.item - S.arrow) / 2),
+            color: (isOpen ? tokens.blue : look == .normal ? tokens.secondary : tokens.text).ns
         )
     }
 }

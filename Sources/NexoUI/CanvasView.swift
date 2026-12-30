@@ -29,6 +29,8 @@ final class CanvasView: NSView {
     var onLeaveEnlarged: (() -> Void)?
     /// The person clicked the workspace bar.
     var onTogglePanel: (() -> Void)?
+    /// The person clicked the name of a project at the top.
+    var onChooseProject: ((UUID) -> Void)?
     /// The person dismissed the workspace panel (Esc or click outside).
     var onDismissPanel: (() -> Void)?
     /// The person clicked the worktree bar.
@@ -82,7 +84,8 @@ final class CanvasView: NSView {
     var onCancelResize: (() -> Void)?
 
     let toolbar: ToolbarView
-    let workspaceBar: WorkspaceBar
+    let workspaceStrip: WorkspaceStrip
+    var workspaceBar: WorkspaceBar { workspaceStrip.listButton }
     let worktreeBar: WorktreeBar
     /// Opens the menu of what can be created, and turns the tool off.
     let createButton: RailButton
@@ -168,7 +171,7 @@ final class CanvasView: NSView {
     init(theme: Theme, notifications: NotificationCenter = .default) {
         self.theme = theme
         toolbar = ToolbarView(theme: theme)
-        workspaceBar = WorkspaceBar(theme: theme)
+        workspaceStrip = WorkspaceStrip(theme: theme)
         worktreeBar = WorktreeBar(theme: theme)
         createButton = RailButton(.plus, label: "Criar", theme: theme)
         createButton.setAccessibilityExpanded(false)
@@ -200,7 +203,7 @@ final class CanvasView: NSView {
         for view in onDesk + [highlightedFrameLayer] { view.clipsToBounds = true }
         placeDesk()
         overlayLayer.addSubview(toolbar)
-        overlayLayer.addSubview(workspaceBar)
+        overlayLayer.addSubview(workspaceStrip)
         overlayLayer.addSubview(worktreeBar)
         overlayLayer.addSubview(searchButton)
         overlayLayer.addSubview(createButton)
@@ -215,6 +218,9 @@ final class CanvasView: NSView {
         toolbar.mapButton.onClick = { [weak self] in self?.onToggleMap?() }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
+        workspaceStrip.onChoose = { [weak self] in self?.onChooseProject?($0) }
+        workspaceStrip.onChange = { [weak self] in self?.placeHeader() }
+        worktreeBar.onChange = { [weak self] in self?.placeHeader() }
         searchButton.onClick = { [weak self] in self?.onToggleSearch?() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
         // area asks for it.
@@ -584,7 +590,7 @@ final class CanvasView: NSView {
     private func updateChromeVisibility() {
         let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
         toolbar.isHidden = !showCanvasChrome
-        workspaceBar.isHidden = !showCanvasChrome
+        workspaceStrip.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = !showCanvasChrome
         createButton.isHidden = !showCanvasChrome
@@ -1408,12 +1414,8 @@ final class CanvasView: NSView {
                     press = .cancelled
                     return true
                 }
-                if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
-                    forward(event, to: worktreeBar)
-                    return true
-                }
-                if !searchButton.isHidden, searchButton.frame.contains(point) {
-                    forward(event, to: searchButton)
+                if let control = headerControl(at: point), control !== workspaceBar {
+                    forward(event, to: control)
                     return true
                 }
                 press = .cancelled
@@ -1426,12 +1428,8 @@ final class CanvasView: NSView {
                     // As a click of the other button.
                     return event.modifierFlags.contains(.control) && worktreePanel.openMenu(at: event.locationInWindow)
                 }
-                if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
-                    forward(event, to: workspaceBar)
-                    return true
-                }
-                if !searchButton.isHidden, searchButton.frame.contains(point) {
-                    forward(event, to: searchButton)
+                if let control = headerControl(at: point), control !== worktreeBar {
+                    forward(event, to: control)
                     return true
                 }
                 press = .cancelled
@@ -1443,16 +1441,8 @@ final class CanvasView: NSView {
                     sidePanel.keys.hideFocusRing()
                     return false
                 }
-                if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
-                    forward(event, to: workspaceBar)
-                    return true
-                }
-                if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
-                    forward(event, to: worktreeBar)
-                    return true
-                }
-                if !searchButton.isHidden, searchButton.frame.contains(point) {
-                    forward(event, to: searchButton)
+                if let control = headerControl(at: point) {
+                    forward(event, to: control)
                     return true
                 }
                 press = .cancelled
@@ -2006,11 +1996,18 @@ final class CanvasView: NSView {
         target?.mouseDown(with: event)
     }
 
+    /// What takes the person to another project, worktree or place, and works also with a panel open.
+    private func headerControl(at point: CGPoint) -> Clickable? {
+        guard let found = view(at: point) as? Clickable,
+              found === worktreeBar || found === searchButton || found.isDescendant(of: workspaceStrip) else { return nil }
+        return found
+    }
+
     /// The bars, the button of the canvas and the one of the notice work the same with the tool on. The rest of the notice
     /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
         [
-            toolbar, createButton, workspaceBar, worktreeBar, searchButton, exitButton, showItems, arrange.bar, mapPanel,
+            toolbar, createButton, workspaceStrip, worktreeBar, searchButton, exitButton, showItems, arrange.bar, mapPanel,
             elementTools, dueReminder, isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
@@ -2227,7 +2224,7 @@ final class CanvasView: NSView {
         createButton.apply(newTheme)
         createMenu?.apply(newTheme)
         deskCorners.forEach { $0.apply(newTheme) }
-        workspaceBar.apply(newTheme)
+        workspaceStrip.apply(newTheme)
         worktreeBar.apply(newTheme)
         searchButton.apply(newTheme)
         emptyCanvasView.apply(newTheme)
@@ -2267,7 +2264,7 @@ final class CanvasView: NSView {
         if let createMenu { return [createMenu, createButton] }
         if let panel: NSView = workspacePanel ?? worktreePanel ?? sidePanel ?? mapPanel {
             var children: [Any] = [panel]
-            if !workspaceBar.isHidden { children.append(workspaceBar) }
+            if !workspaceStrip.isHidden { children.append(workspaceStrip) }
             if !worktreeBar.isHidden { children.append(worktreeBar) }
             if !searchButton.isHidden { children.append(searchButton) }
             if mapPanel != nil {
@@ -2317,8 +2314,7 @@ final class CanvasView: NSView {
         createButton.frame = CGRect(origin: R.create, size: CGSize(width: Metrics.Button.create, height: Metrics.Button.create))
         searchButton.frame = CGRect(origin: R.search, size: CGSize(width: Metrics.Button.rail, height: Metrics.Button.rail))
         createMenu?.place(around: createButton.frame)
-        worktreeBar.place(in: bounds)
-        workspaceBar.place(in: bounds, endingBefore: worktreeBar.frame.minX)
+        placeHeader()
         placeShowItems()
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
@@ -2326,6 +2322,11 @@ final class CanvasView: NSView {
         dueReminder?.place(in: bounds)
         placeElementTools()
         arrange.bar.place(in: bounds)
+    }
+
+    private func placeHeader() {
+        worktreeBar.place(in: bounds)
+        workspaceStrip.place(in: bounds, endingBefore: worktreeBar.frame.minX)
     }
 
     override func draw(_ dirtyRect: NSRect) {

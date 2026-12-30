@@ -189,7 +189,7 @@ struct SearchAndMapTests {
         #expect(panel3.model.results.map(\.target) == [.project(other.id)])
         #expect(panel3.model.results[0].subtitleLeading == "Projeto")
         scene.pressReturn()
-        try #require(await waitUntil { scene.canvas.workspaceBar.projectName == "pagamentos" })
+        try #require(await waitUntil { scene.canvas.workspaceStrip.openTab?.name.text == "pagamentos" })
     }
 
     @Test func `Return reveals the original file in Finder and Esc cancels a pending file search`() async throws {

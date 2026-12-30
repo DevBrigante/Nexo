@@ -145,12 +145,6 @@ enum Metrics {
         static let topWithoutRail = CanvasMetrics.header
     }
 
-    /// Of the bars that still have the look of before.
-    enum Toolbar {
-        static let radius: CGFloat = 13
-        static let shadow: CGFloat = 13
-    }
-
     /// The round buttons beside the desk: to create and to search at the top, and the map at the bottom.
     enum Rail {
         static let x: CGFloat = 12
@@ -616,21 +610,25 @@ enum Metrics {
         static let middle: CGFloat = 2
     }
 
-    enum WorkspaceBar {
-        static let x: CGFloat = 88
-        static let y: CGFloat = 15
-        static let size = CGSize(width: 172, height: 38)
+    /// The names of the projects, at the top of the window.
+    enum WorkspaceStrip {
+        static let y: CGFloat = 11
+        static let height: CGFloat = 46
+        static let radius: CGFloat = 23
+        static let padding: CGFloat = 5
+        static let gap: CGFloat = 4
+        static let item: CGFloat = 36
+        static let itemRadius: CGFloat = 18
+        static let itemPadding: CGFloat = 16
+        static let nameWidth: CGFloat = 180
+        static let arrow: CGFloat = 17
+        /// After the buttons of macOS.
+        static let minX: CGFloat = 88
         /// At the least, before the bar of the worktrees.
-        static let gap: CGFloat = 12
-        static let icon: CGFloat = 18
-        static let iconX: CGFloat = 13
-        static let nameX: CGFloat = 41
-        static let arrow: CGFloat = 15
-        /// From the left edge of the arrow to the right edge of the bar.
-        static let arrowInset: CGFloat = 30
-        static let dot: CGFloat = 6
-        static let dotGap: CGFloat = 4
-        static let nameTrailingGap: CGFloat = 8
+        static let gapBeforeBranch: CGFloat = 12
+        static let dotSide: CGFloat = 6
+        /// On the button of the list.
+        static let dot = CGPoint(x: 26, y: 12)
     }
 
     enum WorkspacePanel {
@@ -759,17 +757,18 @@ enum Metrics {
     }
 
     enum WorktreeBar {
-        static let size = CGSize(width: 176, height: 38)
-        static let y: CGFloat = 15
-        /// To the right of the canvas.
-        static let margin: CGFloat = 16
-        static let icon: CGFloat = 18
-        static let iconX: CGFloat = 12
-        static let nameX: CGFloat = 38
-        static let arrow: CGFloat = 15
-        /// From the left edge of the arrow to the right edge of the bar.
-        static let arrowInset: CGFloat = 28
-        static let nameTrailingGap: CGFloat = 8
+        static let y: CGFloat = 11
+        static let height: CGFloat = 46
+        /// From what it shows to the edge of the window.
+        static let margin: CGFloat = 22
+        /// Around what it shows, it takes clicks too.
+        static let padding: CGFloat = 12
+        static let icon: CGFloat = 17
+        static let gap: CGFloat = 6
+        static let arrow: CGFloat = 16
+        static let nameWidth: CGFloat = 240
+        /// Of the width of a small window.
+        static let nameShare: CGFloat = 0.25
     }
 
     enum WorktreePanel {

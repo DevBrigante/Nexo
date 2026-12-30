@@ -64,8 +64,9 @@ enum Fonts {
     static var zoom: NSFont { inter(15, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 400) }
-    static var workspaceBar: NSFont { inter(13, weight: 600) }
-    static var worktreeBar: NSFont { inter(13, weight: 400) }
+    static var workspaceTab: NSFont { inter(15, weight: 500) }
+    static var openWorkspaceTab: NSFont { inter(15, weight: 600) }
+    static var worktreeBar: NSFont { inter(15, weight: 500) }
     static var areaLabel: NSFont { inter(14, weight: 600) }
     /// After the name, while the area is empty.
     static var areaOrigin: NSFont { inter(13, weight: 400) }

@@ -118,7 +118,7 @@ struct WorkspaceScreensTests {
         await scene.controller.start()
 
         #expect(scene.canvas.welcomeView?.model.mode == .firstLaunch)
-        #expect(scene.canvas.workspaceBar.isHidden && scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden)
+        #expect(scene.canvas.workspaceStrip.isHidden && scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden)
         #expect(scene.canvas.emptyCanvasView.isHidden)
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
@@ -135,8 +135,8 @@ struct WorkspaceScreensTests {
         scene.picker.answers = [appFolder]
         await scene.controller.chooseFolder()
         #expect(scene.canvas.welcomeView == nil)
-        #expect(!scene.canvas.workspaceBar.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
-        #expect(scene.canvas.workspaceBar.name.text == "app-pedidos")
+        #expect(!scene.canvas.workspaceStrip.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
+        #expect(scene.canvas.workspaceStrip.openTab?.name.text == "app-pedidos")
         #expect(!scene.canvas.emptyCanvasView.isHidden)
         #expect(scene.canvas.emptyCanvasView.title.text == "app-pedidos")
         #expect(scene.canvas.emptyCanvasView.path.text.hasSuffix("app-pedidos"))
@@ -265,7 +265,7 @@ struct WorkspaceScreensTests {
         await scene.controller.start()
         scene.picker.answers = [folder]
         await scene.controller.chooseFolder()
-        try #require(scene.canvas.workspaceBar.name.text == "app-pedidos")
+        try #require(scene.canvas.workspaceStrip.openTab?.name.text == "app-pedidos")
 
         scene.pickTool()
         scene.mouse(.leftMouseDown, 100, 100)
@@ -1153,7 +1153,7 @@ struct WorkspaceScreensTests {
 
         // In 640×480 the workspace bar does not overlap the branch, and what is free of the header still moves the window.
         scene.window.layoutIfNeeded()
-        #expect(scene.canvas.workspaceBar.frame.maxX < scene.canvas.worktreeBar.frame.minX)
+        #expect(scene.canvas.workspaceStrip.frame.maxX < scene.canvas.worktreeBar.frame.minX)
         #expect(scene.canvas.isTitleBar(CGPoint(x: scene.canvas.bounds.midX, y: 4)))
 
         // Blue dot on workspace bar with required accessibility label. That the service tells it within 3 seconds is in
@@ -2813,13 +2813,15 @@ struct WorkspaceScreensTests {
         scene.canvas.workspaceBar.hasOtherRunning = true
         scene.window.layoutIfNeeded()
         let bar = scene.canvas.workspaceBar
-        #expect(bar.frame == CGRect(x: 88, y: 15, width: 172, height: 38))
+        let strip = scene.canvas.workspaceStrip
+        #expect(strip.frame.minY == 11 && strip.frame.height == 46 && abs(strip.frame.midX - 560) <= 0.5)
         let shot = try scene.screenshot()
-        #expect(shot.color(Int(bar.frame.minX) + 6, Int(bar.frame.minY) + 6).isClose(tokens.toolbarBackground))
+        // Under the names, in the middle of the well.
+        #expect(Surface.of(.well, theme).paints(shot.color(Int(strip.frame.midX), Int(strip.frame.maxY) - 3)))
         let dotRect = scene.canvas.convert(bar.runningDot.bounds, from: bar.runningDot)
         #expect(shot.has(tokens.blue, in: dotRect))
-        // The arrow starts at 230.
-        #expect(dotRect == CGRect(x: 220, y: 31, width: 6, height: 6))
+        // Beside the arrow.
+        #expect(bar.bounds.contains(bar.runningDot.frame) && bar.runningDot.frame.size == CGSize(width: 6, height: 6))
 
         // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))

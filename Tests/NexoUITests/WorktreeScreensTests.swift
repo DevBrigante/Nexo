@@ -601,8 +601,9 @@ struct WorktreeScreensTests {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
             let bar = scene.canvas.worktreeBar
-            #expect(bar.frame == rect(size.width - 16 - 176, 15, 176, 38))
-            #expect(scene.canvas.workspaceBar.frame.maxX < bar.frame.minX)
+            // What it shows ends 22 points before the window, and it takes clicks 12 points around it.
+            #expect(bar.frame.maxX == size.width - 10 && bar.frame.minY == 11 && bar.frame.height == 46)
+            #expect(scene.canvas.workspaceStrip.frame.maxX < bar.frame.minX)
 
             scene.click(bar)
             scene.window.layoutIfNeeded()

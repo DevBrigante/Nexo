@@ -38,7 +38,8 @@ struct TextPositionTests {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
-            ("project", scene.canvas.workspaceBar.name, line(25, 13)), ("worktree", scene.canvas.worktreeBar.name, line(25, 13)),
+            ("project", try #require(scene.canvas.workspaceStrip.openTab).name, line(middle: 34, 15)),
+            ("worktree", scene.canvas.worktreeBar.name, line(middle: 34, 15)),
             ("scale", percentage, line(middle: scene.canvas.zoomControls.frame.midY, 15)),
             ("shell", frameView.name, line(middle: frame.minY + 28, 16)),
             // The footer starts 34 points above the end of the frame.

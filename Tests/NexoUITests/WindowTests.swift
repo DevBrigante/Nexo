@@ -914,7 +914,7 @@ struct DrawingTests {
         #expect(scene.canvas.convert(map.bounds, from: map) == CGRect(x: 22, y: 702, width: 52, height: 52))
         let screenshot = try scene.screenshot()
         #expect(Surface.of(.well, theme).paints(screenshot.color(200, 410)) && Surface.of(.well, theme).paints(screenshot.color(48, 410)))
-        #expect(Surface.of(.window, theme).paints(screenshot.color(560, 15)) && Surface.of(.window, theme).paints(screenshot.color(90, 410)))
+        #expect(Surface.of(.window, theme).paints(screenshot.color(300, 15)) && Surface.of(.window, theme).paints(screenshot.color(90, 410)))
         #expect(Surface.of(.focusedFrame, theme).paints(screenshot.color(500, 288)))
         // From the end of the header on, all of the frame has the color of the terminal.
         for y in [337, 600, 620] { #expect(screenshot.color(600, y).isNear(TerminalPalette.of(theme).background, 1), "\(y)") }
