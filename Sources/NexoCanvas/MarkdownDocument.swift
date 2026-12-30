@@ -19,7 +19,7 @@ public struct MarkdownDisk: Sendable {
 
     private static let queue = DispatchQueue(label: "nexo.markdown", attributes: .concurrent)
 
-    private func ask<Answer: Sendable>(_ work: @escaping @Sendable () throws(Problem) -> Answer) async -> Result<Answer, Problem> {
+    func ask<Answer: Sendable>(_ work: @escaping @Sendable () throws(Problem) -> Answer) async -> Result<Answer, Problem> {
         await ask(on: Self.queue) { () -> Result<Answer, Problem> in
             do throws(Problem) { return .success(try work()) } catch { return .failure(error) }
         }

@@ -8,7 +8,7 @@ public struct UserFile: Equatable, Sendable {
         let device: UInt64
         let number: UInt64
 
-        init(_ info: stat) {
+        package init(_ info: stat) {
             device = UInt64(truncatingIfNeeded: info.st_dev)
             number = UInt64(truncatingIfNeeded: info.st_ino)
         }
@@ -39,7 +39,7 @@ public struct UserFile: Equatable, Sendable {
         case failed
 
         /// `isWriting` is for what the system refuses to change, which it may still let Nexo read.
-        init(_ reason: Int32 = errno, isWriting: Bool = false) {
+        package init(_ reason: Int32 = errno, isWriting: Bool = false) {
             self = switch reason {
             case ENOENT, ENOTDIR, ELOOP, EISDIR: .missing
             case EACCES, EPERM: isWriting ? .readOnly : .denied
