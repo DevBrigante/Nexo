@@ -244,32 +244,32 @@ private let home = "/tmp/sample-user"
     }
 
     @Test func `the buttons are the ones of each screen`() {
-        func buttons(_ page: GroupPage) -> [String] { model(page).buttons.map { "\($0.title) \(Int($0.width))\($0.isPrimary ? "*" : "")" } }
+        func buttons(_ page: GroupPage) -> [String] { model(page).buttons.map { "\($0.title) \($0.size)\($0.isPrimary ? "*" : "")" } }
         var draft = GroupDraft(name: "", suggestedName: "Grupo 1", inside: [], outside: [])
-        #expect(buttons(.new(draft)) == ["Cancelar 108", "Agrupar 161*"])
+        #expect(buttons(.new(draft)) == ["Cancelar cancel", "Agrupar primary*"])
         draft.obstacle = GroupText.tooFew
-        #expect(buttons(.new(draft)) == ["Cancelar 108"])
+        #expect(buttons(.new(draft)) == ["Cancelar cancel"])
         var join = GroupJoin(group: "Filtros", row: row(a, "Claude Code"), way: .either)
-        #expect(buttons(.join(join)) == ["Cancelar 96", "Só ligar 96", "Entrar no grupo 140*"])
+        #expect(buttons(.join(join)) == ["Cancelar narrow", "Só ligar narrow", "Entrar no grupo join*"])
         join.obstacle = "x"
-        #expect(buttons(.join(join)) == ["Cancelar 108", "Só ligar 140*"])
+        #expect(buttons(.join(join)) == ["Cancelar cancel", "Só ligar join*"])
         join = GroupJoin(group: "Filtros", row: row(a, "Antigravity"), way: .onlyAsks)
-        #expect(buttons(.join(join)) == ["Cancelar 108", "Ligar 140*"])
-        #expect(buttons(members(.active)) == ["Desfazer grupo 148", "Ver conversa 161*"])
-        #expect(buttons(members(.paused)) == ["Desfazer grupo 120", "Ver conversa 110", "Continuar 110*"])
-        #expect(buttons(members(.inactive(canConfirm: true))) == ["Desfazer grupo 148", "Confirmar 161*"])
-        #expect(buttons(members(.inactive(canConfirm: false))) == ["Desfazer grupo 148"])
+        #expect(buttons(.join(join)) == ["Cancelar cancel", "Ligar join*"])
+        #expect(buttons(members(.active)) == ["Desfazer grupo alone", "Ver conversa primary*"])
+        #expect(buttons(members(.paused)) == ["Desfazer grupo paused", "Ver conversa beside", "Continuar beside*"])
+        #expect(buttons(members(.inactive(canConfirm: true))) == ["Desfazer grupo alone", "Confirmar primary*"])
+        #expect(buttons(members(.inactive(canConfirm: false))) == ["Desfazer grupo alone"])
         func conversation(_ kind: GroupConversation.Kind) -> GroupPage {
             .conversation(GroupConversation(group: "Filtros", kind: kind, messages: []))
         }
-        #expect(buttons(conversation(.active(isPaused: false))) == ["Ver terminais 148"])
-        #expect(buttons(conversation(.active(isPaused: true))) == ["Ver terminais 148", "Continuar 161*"])
-        #expect(buttons(conversation(.outside(name: "Antigravity"))) == ["Desconectar 148"])
+        #expect(buttons(conversation(.active(isPaused: false))) == ["Ver terminais alone"])
+        #expect(buttons(conversation(.active(isPaused: true))) == ["Ver terminais alone", "Continuar primary*"])
+        #expect(buttons(conversation(.outside(name: "Antigravity"))) == ["Desconectar alone"])
         for canConfirm in [true, false] {
             let page = conversation(.cutOff(name: "Antigravity", canConfirm: canConfirm))
-            #expect(buttons(page) == ["Remover cabo 148", "Ver terminais 161*"])
+            #expect(buttons(page) == ["Remover cabo alone", "Ver terminais primary*"])
         }
-        #expect(buttons(conversation(.ended(at: "14:52"))) == ["Apagar conversa 148"])
+        #expect(buttons(conversation(.ended(at: "14:52"))) == ["Apagar conversa alone"])
     }
 
     @Test func `the keyboard goes through the rows, and says the terminal of each one`() {

@@ -101,9 +101,12 @@ enum GroupAction: Hashable {
 }
 
 struct GroupButton: Equatable {
+    /// How wide it is, by what it is for: the points change with the height of the window.
+    enum Size { case cancel, primary, alone, join, narrow, paused, beside }
+
     let title: String
     let action: GroupAction
-    var width: CGFloat
+    var size: Size
     var isPrimary = false
 }
 
@@ -450,7 +453,7 @@ extension DialogContent {
             paragraphs: rest.compactMap { $0.map { .support($0) } }, title: title, text: text,
             buttons: [
                 Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
-                Button(title: button, style: .destructive, width: Metrics.WirePanel.disconnectWidth),
+                Button(title: button, style: .destructive, width: Metrics.WirePanel.questionWidth),
             ]
         )
     }

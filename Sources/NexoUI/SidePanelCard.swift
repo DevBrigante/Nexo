@@ -4,7 +4,6 @@ import SwiftUI
 
 /// The card of the panel of a wire, or of a group: its title, what it shows, which scrolls, and the buttons, which stay.
 struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View>: View {
-    private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     /// Another title is another page, which starts from its own top or end.
     let title: String
@@ -24,45 +23,44 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
     @State private var follower = EndFollower()
     /// With a gesture of the person.
     @State private var isScrolling = false
+    private var look: W { .of(isShort: isShort) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            PanelDivider(color: tokens.frameBorder)
             VStack(alignment: .leading, spacing: 0) { fixed() }
-                .padding(.leading, P.contentLeading)
-                .padding(.trailing, P.contentTrailing)
+                .padding(.horizontal, look.modal.margin)
             list
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { isShort = $0 }
-        .cardChrome(
-            radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens
-        )
+        .surface(.menu, radius: look.modal.radius, theme: tokens.theme)
     }
 
     private var header: some View {
         HStack(spacing: 0) {
             Text(title)
-                .font(Fonts.agentPanelTitle.swiftUI)
+                .font(look.modal.titleFont.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
-            Spacer()
+            Spacer(minLength: 0)
             Button(action: onClose) {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.frameIcons)
-                    .frame(width: P.closeHit, height: P.closeHit)
+                SwiftUIIcon(icon: .close, size: Metrics.Modal.close, color: tokens.secondary)
+                    .frame(width: W.closeHit, height: W.closeHit)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
             .focusOutline(isCloseFocused, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
-        .padding(.leading, P.headerLeading)
-        .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
+        .frame(height: look.modal.titleHeight)
+        .padding(.leading, look.modal.margin)
+        // The X itself is what keeps the distance from the edge.
+        .padding(.trailing, Metrics.Modal.closeInset - (W.closeHit - Metrics.Modal.close) / 2)
+        .padding(.top, look.modal.margin)
+        .frame(height: look.modal.header, alignment: .top)
     }
 
     private var list: some View {
@@ -71,12 +69,11 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
                 // At most 50 questions that are over, and the few that wait. A lazy stack only guesses where the end is.
                 VStack(alignment: .leading, spacing: 0) {
                     content()
-                    Spacer(minLength: 0).frame(height: W.contentTop).id(ContentEnd())
+                    Spacer(minLength: 0).frame(height: look.contentTop).id(ContentEnd())
                 }
                 // Also when no text in it is that wide.
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, P.contentLeading)
-                .padding(.trailing, P.contentTrailing)
+                .padding(.horizontal, look.modal.margin)
             }
             .scrollIndicators(.never)
             .defaultScrollAnchor(startsAtEnd ? .bottom : .top, for: .initialOffset)
@@ -104,13 +101,10 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
         }
         .overlay(alignment: .bottom) {
             if showsBottomFade {
-                LinearGradient(
-                    colors: [tokens.dialogBackground.swiftUI.opacity(0), tokens.dialogBackground.swiftUI],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .frame(height: isShort ? W.shortFade : W.fade)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                LinearGradient(colors: [tokens.listEnd.swiftUI.opacity(0), tokens.listEnd.swiftUI], startPoint: .top, endPoint: .bottom)
+                    .frame(height: look.fade)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .id(title)
@@ -121,10 +115,9 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
             Spacer(minLength: 0)
             buttons()
         }
-        .padding(.leading, P.contentLeading)
-        .padding(.trailing, P.contentTrailing)
-        .padding(.top, W.footerTop)
-        .padding(.bottom, isShort ? W.shortFooterBottom : W.footerBottom)
+        .padding(.horizontal, look.modal.margin)
+        .padding(.top, look.footerTop)
+        .padding(.bottom, look.footerBottom)
     }
 }
 

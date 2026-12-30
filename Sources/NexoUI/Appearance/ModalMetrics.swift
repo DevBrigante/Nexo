@@ -56,7 +56,7 @@ extension Metrics {
         static let windowButtons = CGSize(width: 88, height: 50)
         /// The buttons of the window show over whatever covers it. A card that would start before the first of these, from the
         /// left of the window, stays the second one from its top.
-        static let besideWindowButtons: CGFloat = 74
+        static let besideWindowButtons: CGFloat = 78
         static let belowWindowButtons: CGFloat = 48
 
         /// How far from the top of a window this wide a card of this width has to stay. It is in the middle, from side to side.

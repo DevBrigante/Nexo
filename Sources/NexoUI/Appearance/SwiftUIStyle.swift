@@ -229,6 +229,7 @@ struct SwiftUIButton: View {
     let style: Style
     let tokens: Tokens
     var width: CGFloat? = nil
+    var modal: Metrics.Modal? = nil
     let action: () -> Void
 
     /// What VoiceOver is told when Tab gets to a button of a panel that keeps the keyboard, as it says one by itself.
@@ -251,15 +252,31 @@ struct SwiftUIButton: View {
         }
     }
 
+    private var actionStyle: ActionButton.Style {
+        switch style {
+        case .normal, .unavailable: .normal
+        case .primary: .primary
+        case .secondary: .secondary
+        case .destructive: .destructive
+        }
+    }
+
+    private var font: NSFont {
+        if let modal { return modal.buttonFont(actionStyle) }
+        return style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton
+    }
+
+    private var height: CGFloat { modal?.buttonHeight ?? Metrics.Dialog.buttonHeight }
+
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font((style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton).swiftUI)
+                .font(font.swiftUI)
                 .foregroundStyle(foregroundColor.swiftUI)
                 .lineLimit(1)
                 .frame(
                     maxWidth: width == nil ? .infinity : width,
-                    minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight
+                    minHeight: height, maxHeight: height
                 )
         }
         .buttonStyle(SurfaceButtonStyle(kind: surface, theme: tokens.theme))

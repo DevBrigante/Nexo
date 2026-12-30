@@ -15,6 +15,15 @@ final class GroupPanelHostView: SidePanelHostView {
         model.onEditName = { [weak self] in self?.editName($0) }
     }
 
+    override func size(in area: CGRect) -> CGSize {
+        CGSize(width: Metrics.WirePanel.of(windowHeight: area.height).width, height: Metrics.AgentPanel.maxHeight)
+    }
+
+    override func place(in area: CGRect, endingBefore end: CGFloat) {
+        super.place(in: area, endingBefore: end)
+        model.isShort = frame.height < Metrics.WirePanel.shortHeight
+    }
+
     override var isEditingText: Bool { nameField?.field.hasKeyboard == true }
 
     private func editName(_ isEditing: Bool) {
@@ -39,25 +48,28 @@ private struct GroupPanelView: View {
     private typealias G = Metrics.GroupPanel
     @Bindable var model: GroupPanelModel
     let onFieldReady: (FormField) -> Void
-    @State private var isShort = false
+    private var look: W { .of(isShort: model.isShort) }
+    private var group: G { .of(isShort: model.isShort) }
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
         SidePanelCard(
             title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
-            showsBottomFade: $model.showsBottomFade, isShort: $isShort, tokens: tokens, onClose: { act(.close) }
+            showsBottomFade: $model.showsBottomFade, isShort: $model.isShort, tokens: tokens, onClose: { act(.close) }
         ) {
             if isPaused { fixedTop }
         } content: {
             page
         } buttons: {
             ForEach(model.buttons, id: \.action) { button in
-                SwiftUIButton(title: button.title, style: style(of: button), tokens: tokens, width: button.width) {
+                SwiftUIButton(
+                    title: button.title, style: style(of: button), tokens: tokens, width: width(of: button.size), modal: look.modal
+                ) {
                     act(button.action)
                 }
                 .focusOutline(
-                    model.isFocused(button.action) && button.action != .close, radius: Metrics.Dialog.buttonRadius,
-                    gap: button.isPrimary ? Metrics.border : 0, tokens: tokens
+                    model.isFocused(button.action) && button.action != .close, radius: look.modal.buttonHeight / 2,
+                    gap: Metrics.Button.ringGap, tokens: tokens
                 )
             }
         }
@@ -66,6 +78,18 @@ private struct GroupPanelView: View {
     private func style(of button: GroupButton) -> SwiftUIButton.Style {
         guard model.isAvailable(button.action) else { return .unavailable }
         return button.isPrimary ? .primary : .normal
+    }
+
+    private func width(of size: GroupButton.Size) -> CGFloat {
+        switch size {
+        case .cancel: look.cancelWidth
+        case .primary: look.primaryWidth
+        case .alone: look.disconnectWidth
+        case .join: group.joinWidth
+        case .narrow: group.narrowWidth
+        case .paused: group.pausedWidth
+        case .beside: group.besideWidth
+        }
     }
 
     private func act(_ action: GroupAction) {
@@ -81,10 +105,10 @@ private struct GroupPanelView: View {
     @ViewBuilder
     private var fixedTop: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(GroupText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
-            Text(WireText.howToGoOn).text(Fonts.wireNote, tokens.secondary).advance(W.optionNoteAdvance, Fonts.wireNote)
+            Text(GroupText.paused).text(look.agentFont, tokens.warning).advance(look.titleAdvance, look.agentFont)
+            Text(WireText.howToGoOn).text(look.noteFont, tokens.secondary).advance(look.optionNoteAdvance, look.noteFont)
         }
-        .padding(.top, G.contentTop)
+        .padding(.top, group.top)
         divider
     }
 
@@ -100,21 +124,21 @@ private struct GroupPanelView: View {
 
     // MARK: Texts
 
-    private var divider: some View { PanelDivider(color: tokens.frameBorder) }
+    private var divider: some View { PanelDivider(color: tokens.dialogBorder) }
 
-    private func strong(_ text: String, _ advance: CGFloat = G.statusAdvance) -> some View {
-        Text(text).text(Fonts.wireAgent, tokens.text, pitch: G.linePitch).advance(advance, Fonts.wireAgent)
+    private func strong(_ text: String, _ advance: CGFloat? = nil) -> some View {
+        Text(text).text(look.agentFont, tokens.text, pitch: group.linePitch).advance(advance ?? group.statusAdvance, look.agentFont)
     }
 
     private func explanation(_ text: String, below gap: CGFloat) -> some View {
-        Text(text).text(Fonts.wireNote, tokens.secondary, pitch: W.companyPitch).advance(W.companyPitch + gap, Fonts.wireNote)
+        Text(text).text(look.noteFont, tokens.secondary, pitch: look.companyPitch).advance(look.companyPitch + gap, look.noteFont)
     }
 
     /// Above the rows, where it shows even with many of them.
     @ViewBuilder
     private func failure(_ error: String?) -> some View {
         if let error {
-            Text(error).text(Fonts.wireText, tokens.error, pitch: W.textPitch).advance(W.textPitch + G.companyGap, Fonts.wireText)
+            Text(error).text(look.textFont, tokens.error, pitch: look.textPitch).advance(look.textPitch + group.companyGap, look.textFont)
         }
     }
 
@@ -122,55 +146,54 @@ private struct GroupPanelView: View {
 
     private func draftContent(_ draft: GroupDraft) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Nome").text(Fonts.fieldLabel, tokens.secondary).advance(G.labelAdvance, Fonts.fieldLabel).accessibilityHidden(true)
+            Text("Nome").text(look.noteFont, tokens.secondary).advance(group.labelAdvance, look.noteFont).accessibilityHidden(true)
             NameField(model: model, theme: model.theme, name: draft.name, isEnabled: !draft.isSending, onReady: onFieldReady)
-                .frame(height: G.fieldHeight)
-                .padding(.horizontal, -G.fieldOutset)
-                .padding(.bottom, G.fieldBottom)
+                .frame(height: group.fieldHeight)
+                .padding(.bottom, group.fieldBottom)
                 .id(GroupAction.name)
             if let obstacle = draft.obstacle {
-                strong(obstacle, G.linePitch + G.newCompanyGap)
+                strong(obstacle, group.linePitch + group.newCompanyGap)
             } else {
                 Text(draft.introduction)
-                    .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
-                    .advance(W.textPitch + G.introductionGap, Fonts.wireText)
-                explanation(GroupText.company, below: G.newCompanyGap)
+                    .text(look.textFont, tokens.text, pitch: look.textPitch)
+                    .advance(look.textPitch + group.introductionGap, look.textFont)
+                explanation(GroupText.company, below: group.newCompanyGap)
             }
             failure(draft.error)
             rows(inside: draft.inside, outside: draft.outside, canRemove: false)
         }
-        .padding(.top, G.contentTop - G.labelRise)
+        .padding(.top, group.top - group.labelRise)
     }
 
     // MARK: A wire to the node
 
     private func joinContent(_ join: GroupJoin) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            line(of: join.row, canRemove: false).advance(G.joinRowAdvance, Fonts.wireAgent)
-            explanation(GroupText.company, below: G.companyGap)
+            line(of: join.row, canRemove: false).advance(group.joinRowAdvance, look.agentFont)
+            explanation(GroupText.company, below: group.companyGap)
             divider
             VStack(alignment: .leading, spacing: 0) {
                 failure(join.error)
-                if let obstacle = join.obstacle { strong(obstacle, G.linePitch + G.companyGap) }
+                if let obstacle = join.obstacle { strong(obstacle, group.linePitch + group.companyGap) }
                 if join.way == .onlyAsks {
                     strong("Ele pergunta ao grupo. Ninguém pergunta a ele.")
-                    Text(GroupText.onlyReceivesWhileWorking(join.row.name)).text(Fonts.wireText, tokens.secondary, pitch: W.textPitch)
+                    Text(GroupText.onlyReceivesWhileWorking(join.row.name)).text(look.textFont, tokens.secondary, pitch: look.textPitch)
                 } else {
                     if join.obstacle == nil { way("Entrar no grupo", "Ele fala com todos, e todos falam com ele.") }
                     way("Só ligar", "Ele pergunta ao grupo, e ninguém pergunta a ele.")
                 }
             }
-            .padding(.top, W.contentTop)
+            .padding(.top, look.contentTop)
         }
-        .padding(.top, G.contentTop)
+        .padding(.top, group.top)
     }
 
     private func way(_ title: String, _ note: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            strong(title, G.wayAdvance)
+            strong(title, group.wayAdvance)
             Text(note)
-                .text(Fonts.wireText, tokens.secondary, pitch: W.textPitch)
-                .advance(isShort ? G.shortWayNoteAdvance : G.wayNoteAdvance, Fonts.wireText)
+                .text(look.textFont, tokens.secondary, pitch: look.textPitch)
+                .advance(group.wayNoteAdvance, look.textFont)
         }
         .accessibilityElement(children: .combine)
     }
@@ -180,21 +203,21 @@ private struct GroupPanelView: View {
     private func membersContent(_ members: GroupMembers) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if members.isInactive, let status = members.status { strong(status) }
-            if members.access == .inactive(canConfirm: false) { explanation(GroupText.howToConfirm, below: G.companyGap) }
-            if members.showsCompany { explanation(GroupText.company, below: G.companyGap) }
+            if members.access == .inactive(canConfirm: false) { explanation(GroupText.howToConfirm, below: group.companyGap) }
+            if members.showsCompany { explanation(GroupText.company, below: group.companyGap) }
             failure(members.error)
             if members.access == .paused, let status = members.status {
-                Text(status).text(Fonts.wireNote, tokens.warning).advance(G.countAdvance, Fonts.wireNote)
+                Text(status).text(look.noteFont, tokens.warning).advance(group.countAdvance, look.noteFont)
             } else {
-                Text(members.count).text(Fonts.wireNote, tokens.secondary).advance(G.countAdvance, Fonts.wireNote)
+                Text(members.count).text(look.noteFont, tokens.secondary).advance(group.countAdvance, look.noteFont)
             }
             rows(inside: members.inside, outside: members.outside, canRemove: true)
             if !members.isInactive {
                 divider
-                Text(GroupText.howToAdd).text(Fonts.wireNote, tokens.secondary).padding(.top, W.contentTop)
+                Text(GroupText.howToAdd).text(look.noteFont, tokens.secondary).padding(.top, group.hintTop)
             }
         }
-        .padding(.top, G.contentTop)
+        .padding(.top, group.top)
     }
 
     @ViewBuilder
@@ -203,16 +226,16 @@ private struct GroupPanelView: View {
             // Only after the last one.
             let end: CGFloat? = row.id != inside.last?.id ? nil : outside.isEmpty ? 0 : -G.listCut
             VStack(alignment: .leading, spacing: 0) {
-                let rest = row.note == nil ? G.rowAdvance + (end.map { $0 + G.listBottom } ?? 0) : G.noteAdvance
-                line(of: row, canRemove: canRemove).advance(rest, Fonts.wireAgent)
-                note(of: row, below: G.noteGap + (end ?? 0))
+                let rest = row.note == nil ? group.rowAdvance + (end.map { $0 + G.listBottom } ?? 0) : group.noteAdvance
+                line(of: row, canRemove: canRemove).advance(rest, look.agentFont)
+                note(of: row, below: group.noteGap + (end ?? 0))
             }
         }
         if !outside.isEmpty {
-            divider.padding(.bottom, W.contentTop)
+            divider.padding(.bottom, look.contentTop)
             ForEach(outside) { row in
-                line(of: row, canRemove: false).advance(row.note == nil ? G.rowAdvance : G.outsideAdvance, Fonts.wireAgent)
-                note(of: row, below: G.outsideNoteGap)
+                line(of: row, canRemove: false).advance(row.note == nil ? group.rowAdvance : group.outsideAdvance, look.agentFont)
+                note(of: row, below: group.outsideNoteGap)
             }
         }
     }
@@ -220,19 +243,19 @@ private struct GroupPanelView: View {
     private func line(of row: GroupRow, canRemove: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(row.name).text(Fonts.wireAgent, tokens.text).lineLimit(1)
-                    .padding(.leading, G.nameX)
-                    .frame(width: G.placeX, alignment: .leading)
+                Text(row.name).text(look.agentFont, tokens.text).lineLimit(1)
+                    .padding(.leading, group.nameX)
+                    .frame(width: group.placeX, alignment: .leading)
                     .overlay(alignment: .leading) {
                         DisplayIconView(icon: .of(row.agent), size: G.icon, color: tokens.blue, theme: model.theme)
                     }
                 Text(verbatim: row.place)
-                    .text(Fonts.wirePlace, tokens.secondary)
+                    .text(look.placeFont, tokens.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(row.place)
                 Spacer(minLength: G.actionGap)
-                if let side = row.side { Text(side).text(Fonts.wireNote, tokens.secondary).layoutPriority(1) }
+                if let side = row.side { Text(side).text(look.noteFont, tokens.secondary).layoutPriority(1) }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([row.spokenName, row.side].compactMap(\.self).joined(separator: ", "))
@@ -246,22 +269,22 @@ private struct GroupPanelView: View {
     private func note(of row: GroupRow, below gap: CGFloat) -> some View {
         if let note = row.note {
             HStack(alignment: .top, spacing: G.actionGap) {
-                Text(note).text(Fonts.wireNote, tokens.secondary, pitch: W.companyPitch)
+                Text(note).text(look.noteFont, tokens.secondary, pitch: look.companyPitch)
                 Spacer(minLength: 0)
                 if row.needsConfirmation {
                     link("Confirmar", GroupPanelModel.confirm(row), .confirm(row.id), height: G.confirmHeight)
                 }
             }
-            .padding(.leading, G.nameX)
-            .advance(W.companyPitch + gap, Fonts.wireNote)
+            .padding(.leading, group.nameX)
+            .advance(look.companyPitch + gap, look.noteFont)
         }
     }
 
     /// `height` is of what a press takes, which is more than the text.
     private func link(_ title: String, _ spokenName: String, _ action: GroupAction, height: CGFloat) -> some View {
-        let above = (height - Fonts.naturalLineHeight(of: Fonts.wireCancel)) / 2
+        let above = (height - Fonts.naturalLineHeight(of: look.linkFont)) / 2
         return Button { act(action) } label: {
-            Text(title).text(Fonts.wireCancel, model.isAvailable(action) ? tokens.blue : tokens.secondary)
+            Text(title).text(look.linkFont, model.isAvailable(action) ? tokens.blue : tokens.secondary)
                 .padding(.vertical, above)
                 .padding(.horizontal, G.actionMargin)
                 .contentShape(Rectangle())
@@ -270,7 +293,7 @@ private struct GroupPanelView: View {
         .disabled(!model.isAvailable(action))
         .padding(.vertical, -above)
         .padding(.horizontal, -G.actionMargin)
-        .focusOutline(model.isFocused(action), radius: Metrics.AgentPanel.focusRadius, gap: Metrics.border, tokens: tokens)
+        .focusOutline(model.isFocused(action), radius: W.linkRadius, gap: Metrics.border, tokens: tokens)
         .accessibilityLabel(spokenName)
         .id(action)
     }
@@ -286,30 +309,30 @@ private struct GroupPanelView: View {
                 SwiftUIIcon(icon: .arrow, size: W.arrow, color: tokens.blue).frame(height: 0)
                 Text(conversation.group).lineLimit(1)
             }
-            .text(Fonts.wireAgent, tokens.text)
-            .advance(G.routeAdvance, Fonts.wireAgent)
+            .text(look.agentFont, tokens.text)
+            .advance(group.routeAdvance, look.agentFont)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(name) para o grupo \(conversation.group)")
-            .padding(.top, G.contentTop)
+            .padding(.top, group.top)
             divider
         }
         if let introduction = conversation.introduction {
-            explanation(introduction, below: G.companyGap).padding(.top, G.contentTop)
+            explanation(introduction, below: group.companyGap).padding(.top, group.top)
             divider
         }
         if let interruption = conversation.interruption {
-            strong(interruption).padding(.top, W.contentTop)
+            strong(interruption).padding(.top, look.contentTop)
         } else if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
-                Text(conversation.hint).text(Fonts.wireText, tokens.secondary, pitch: W.textPitch)
+                Text("Nenhuma pergunta ainda.").text(look.agentFont, tokens.text).advance(look.emptyAdvance, look.agentFont)
+                Text(conversation.hint).text(look.textFont, tokens.secondary, pitch: look.textPitch)
             }
-            .padding(.top, hasHeader ? W.contentTop : G.contentTop)
+            .padding(.top, hasHeader ? look.contentTop : group.top)
         }
         ForEach(conversation.messages) { message in
             let isFirst = message.id == conversation.messages.first?.id
             if !isFirst { divider }
-            said(message).padding(.top, isFirst && !hasHeader ? G.contentTop : W.contentTop)
+            said(message).padding(.top, isFirst && !hasHeader ? group.top : look.contentTop)
         }
     }
 
@@ -324,28 +347,28 @@ private struct GroupPanelView: View {
     private func said(_ message: GroupMessage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Text(message.sender).text(Fonts.wireAgent, tokens.text).lineLimit(1)
+                Text(message.sender).text(look.agentFont, tokens.text).lineLimit(1)
                 Spacer(minLength: G.actionGap)
-                Text(message.time).text(Fonts.wireTime, tokens.secondary)
+                Text(message.time).text(look.timeFont, tokens.secondary)
             }
-            .advance(W.senderAdvance, Fonts.wireAgent)
+            .advance(look.senderAdvance, look.agentFont)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(message.spokenName)
             .accessibilityAddTraits(.isHeader)
             Text(verbatim: message.text)
-                .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
+                .text(look.textFont, tokens.text, pitch: look.textPitch)
                 .textSelection(.enabled)
-                .advance(message.notes.isEmpty ? W.textToDivider : W.textToNote, Fonts.wireText)
+                .advance(message.notes.isEmpty ? look.textToDivider : look.textToNote, look.textFont)
             ForEach(Array(message.notes.enumerated()), id: \.offset) { place, note in
                 let isLast = place == message.notes.count - 1
                 HStack(alignment: .top, spacing: W.noteGap) {
-                    Text(note.text).text(Fonts.wireNote, note.tone.color(tokens), pitch: W.companyPitch)
+                    Text(note.text).text(look.noteFont, note.tone.color(tokens), pitch: look.companyPitch)
                     Spacer(minLength: 0)
                     if note.canCancel {
                         link("Cancelar", "Cancelar pergunta", .cancel(message.id.question), height: G.confirmHeight)
                     }
                 }
-                .advance(isLast ? W.noteToDivider : G.receiptAdvance, Fonts.wireNote)
+                .advance(isLast ? look.noteToDivider : group.receiptAdvance, look.noteFont)
             }
         }
     }

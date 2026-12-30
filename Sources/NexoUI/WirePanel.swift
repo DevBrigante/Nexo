@@ -143,14 +143,24 @@ final class WirePanelHostView: SidePanelHostView {
         self.model = model
         super.init(keys: model, hosting: NSHostingView(rootView: WirePanelView(model: model)))
     }
+
+    override func size(in area: CGRect) -> CGSize {
+        CGSize(width: Metrics.WirePanel.of(windowHeight: area.height).width, height: Metrics.AgentPanel.maxHeight)
+    }
+
+    override func place(in area: CGRect, endingBefore end: CGFloat) {
+        super.place(in: area, endingBefore: end)
+        model.isShort = frame.height < Metrics.WirePanel.shortHeight
+    }
 }
 
 private struct WirePanelView: View {
-    private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
     private var isShort: Bool { model.isShort }
+    private var look: W { .of(isShort: isShort) }
     private var tokens: Tokens { Tokens.of(model.theme) }
+    private var divider: some View { PanelDivider(color: tokens.dialogBorder) }
 
     var body: some View {
         SidePanelCard(
@@ -161,17 +171,19 @@ private struct WirePanelView: View {
         } content: {
             if !isPaused || isShort {
                 route
-                PanelDivider(color: tokens.frameBorder)
+                divider
             }
             page
         } buttons: {
             ForEach(model.buttons, id: \.action) { button in
-                SwiftUIButton(title: button.title, style: style(of: button), tokens: tokens, width: width(of: button)) {
+                SwiftUIButton(
+                    title: button.title, style: style(of: button), tokens: tokens, width: width(of: button), modal: look.modal
+                ) {
                     act(button.action)
                 }
                 .focusOutline(
-                    model.isFocused(button.action) && button.action != .close, radius: Metrics.Dialog.buttonRadius,
-                    gap: button == model.primary ? Metrics.border : 0, tokens: tokens
+                    model.isFocused(button.action) && button.action != .close, radius: look.modal.buttonHeight / 2,
+                    gap: Metrics.Button.ringGap, tokens: tokens
                 )
             }
         }
@@ -188,16 +200,16 @@ private struct WirePanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !isShort {
                 route
-                PanelDivider(color: tokens.frameBorder)
+                divider
             }
             Text(WireText.paused)
-                .text(Fonts.wireAgent, tokens.warning)
-                .advance(W.titleAdvance, Fonts.wireAgent)
-                .padding(.top, isShort ? W.routeTop : W.contentTop)
+                .text(look.agentFont, tokens.warning)
+                .advance(look.titleAdvance, look.agentFont)
+                .padding(.top, isShort ? look.pausedTop : look.contentTop)
             Text(WireText.howToGoOn)
-                .text(Fonts.wireNote, tokens.secondary)
-                .advance(W.optionNoteAdvance, Fonts.wireNote)
-            PanelDivider(color: tokens.frameBorder)
+                .text(look.noteFont, tokens.secondary)
+                .advance(look.optionNoteAdvance, look.noteFont)
+            divider
         }
     }
 
@@ -209,23 +221,23 @@ private struct WirePanelView: View {
                     .frame(height: 0)
                 Text(model.route.target).lineLimit(1)
             }
-            .text(Fonts.wireAgent, tokens.text)
-            .advance(W.nameAdvance, Fonts.wireAgent)
+            .text(look.agentFont, tokens.text)
+            .advance(look.nameAdvance, look.agentFont)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.route.spokenName)
-            Text(verbatim: model.route.fittedPlace(within: P.width - P.contentLeading - P.contentTrailing, Fonts.wirePlace))
-                .text(Fonts.wirePlace, tokens.secondary)
+            Text(verbatim: model.route.fittedPlace(within: look.room, look.placeFont))
+                .text(look.placeFont, tokens.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(model.route.place)
                 .accessibilityLabel(model.route.place)
-                .advance(W.placeAdvance - (isShort ? W.shortCut : 0), Fonts.wirePlace)
+                .advance(look.placeAdvance, look.placeFont)
         }
-        .padding(.top, W.routeTop - (isShort ? W.shortTopCut : 0))
+        .padding(.top, look.routeTop)
     }
 
     /// From the divider below the route.
-    private var pageTop: CGFloat { W.contentTop - (isShort ? W.shortCut : 0) }
+    private var pageTop: CGFloat { look.pageTop }
 
     @ViewBuilder
     private var page: some View {
@@ -241,28 +253,28 @@ private struct WirePanelView: View {
     private func formContent(_ form: WireForm) -> some View {
         if let obstacle = form.obstacle {
             VStack(alignment: .leading, spacing: 0) {
-                Text(obstacle.title).text(Fonts.wireAgent, tokens.text).advance(W.titleAdvance, Fonts.wireAgent)
-                if let note = obstacle.note { Text(note).text(Fonts.wireText, tokens.secondary, pitch: W.textPitch) }
+                Text(obstacle.title).text(look.agentFont, tokens.text).advance(look.titleAdvance, look.agentFont)
+                if let note = obstacle.note { Text(note).text(look.textFont, tokens.secondary, pitch: look.textPitch) }
             }
             .padding(.top, pageTop)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if let reason = form.reason {
-                    Text(reason).text(Fonts.wireAgent, tokens.text).advance(W.reasonAdvance, Fonts.wireAgent)
+                    Text(reason).text(look.agentFont, tokens.text).advance(look.reasonAdvance, look.agentFont)
                 }
                 Text(model.wording.sourceAsks)
-                    .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
-                    .advance(W.introAdvance, Fonts.wireText)
+                    .text(look.textFont, tokens.text, pitch: look.textPitch)
+                    .advance(look.introAdvance, look.textFont)
                 Text(WireText.company)
-                    .text(Fonts.wireNote, tokens.secondary, pitch: W.companyPitch)
-                    .advance(W.companyAdvance, Fonts.wireNote)
+                    .text(look.noteFont, tokens.secondary, pitch: look.companyPitch)
+                    .advance(look.companyAdvance, look.noteFont)
                 if form.canGoBothWays {
                     option(
                         model.wording.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
                         isEnabled: !form.isSending, action: .toggleAnsweringBack
                     )
                 }
-                if let error = form.error { Text(error).text(Fonts.wireText, tokens.error, pitch: W.textPitch) }
+                if let error = form.error { Text(error).text(look.textFont, tokens.error, pitch: look.textPitch) }
             }
             .padding(.top, pageTop)
         }
@@ -274,8 +286,8 @@ private struct WirePanelView: View {
                 SwiftUICheckBox(isOn: isOn, isEnabled: isEnabled, isAlone: true, tokens: tokens)
                     .focusOutline(model.isFocused(action), radius: Metrics.CheckBox.radius, gap: Metrics.border, tokens: tokens)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(title).text(Fonts.wireText, tokens.text).advance(W.optionAdvance, Fonts.wireText)
-                    Text(note).text(Fonts.wireNote, tokens.secondary)
+                    Text(title).text(look.textFont, tokens.text).advance(look.optionAdvance, look.textFont)
+                    Text(note).text(look.noteFont, tokens.secondary)
                 }
             }
             .contentShape(Rectangle())
@@ -285,7 +297,7 @@ private struct WirePanelView: View {
         .accessibilityRepresentation {
             Toggle("\(title). \(note)", isOn: Binding(get: { isOn }, set: { _ in act(action) })).disabled(!isEnabled)
         }
-        .advance(W.optionNoteAdvance, Fonts.wireNote)
+        .advance(look.optionNoteAdvance, look.noteFont)
         .id(action)
     }
 
@@ -295,47 +307,47 @@ private struct WirePanelView: View {
     private func conversationContent(_ conversation: WireConversation) -> some View {
         if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
-                Text(model.route.firstQuestion).text(Fonts.wireText, tokens.secondary, pitch: W.textPitch)
+                Text("Nenhuma pergunta ainda.").text(look.agentFont, tokens.text).advance(look.emptyAdvance, look.agentFont)
+                Text(model.route.firstQuestion).text(look.textFont, tokens.secondary, pitch: look.textPitch)
             }
-            .padding(.top, conversation.access == .paused ? W.contentTop : pageTop)
+            .padding(.top, conversation.access == .paused ? look.contentTop : pageTop)
         }
         ForEach(conversation.messages) { message in
             let isFirst = message.id == conversation.messages.first?.id
-            if !isFirst { PanelDivider(color: tokens.frameBorder) }
-            row(message).padding(.top, isFirst && conversation.access != .paused ? pageTop : W.contentTop)
+            if !isFirst { divider }
+            row(message).padding(.top, isFirst && conversation.access != .paused ? pageTop : look.contentTop)
         }
     }
 
     private func row(_ message: WireMessage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Text(message.sender).text(Fonts.wireAgent, tokens.text)
+                Text(message.sender).text(look.agentFont, tokens.text)
                 Spacer()
-                Text(message.time).text(Fonts.wireTime, tokens.secondary)
+                Text(message.time).text(look.timeFont, tokens.secondary)
             }
-            .advance(W.senderAdvance, Fonts.wireAgent)
+            .advance(look.senderAdvance, look.agentFont)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(message.spokenName)
             .accessibilityAddTraits(.isHeader)
             Text(verbatim: message.text)
-                .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
+                .text(look.textFont, tokens.text, pitch: look.textPitch)
                 .textSelection(.enabled)
-                .advance(message.note == nil ? W.textToDivider : W.textToNote, Fonts.wireText)
+                .advance(message.note == nil ? look.textToDivider : look.textToNote, look.textFont)
             if let note = message.note {
                 HStack(alignment: .top, spacing: W.noteGap) {
-                    Text(note).text(Fonts.wireNote, message.tone.color(tokens), pitch: W.companyPitch)
+                    Text(note).text(look.noteFont, message.tone.color(tokens), pitch: look.companyPitch)
                     Spacer(minLength: 0)
                     if message.canCancel {
                         let action = WireAction.cancel(message.id.question)
-                        Button { act(action) } label: { Text("Cancelar").text(Fonts.wireCancel, tokens.blue) }
+                        Button { act(action) } label: { Text("Cancelar").text(look.linkFont, tokens.blue) }
                             .buttonStyle(.clickable)
-                            .focusOutline(model.isFocused(action), radius: P.focusRadius, gap: Metrics.border, tokens: tokens)
+                            .focusOutline(model.isFocused(action), radius: W.linkRadius, gap: Metrics.border, tokens: tokens)
                             .accessibilityLabel("Cancelar pergunta")
                             .id(action)
                     }
                 }
-                .advance(W.noteToDivider, Fonts.wireNote)
+                .advance(look.noteToDivider, look.noteFont)
             }
         }
     }
@@ -348,9 +360,9 @@ private struct WirePanelView: View {
     }
 
     private func width(of button: WireButton) -> CGFloat {
-        if button == model.primary { return W.primaryWidth }
-        if button.action == .close { return W.cancelWidth }
-        return model.buttons.count > 1 ? W.besideWidth : W.disconnectWidth
+        if button == model.primary { return look.primaryWidth }
+        if button.action == .close { return look.cancelWidth }
+        return model.buttons.count > 1 ? look.besideWidth : look.disconnectWidth
     }
 
     private func act(_ action: WireAction) {

@@ -806,12 +806,12 @@ struct WorktreeConflictViewTests {
 
     @Test func `a narrower card stays in the middle, however low the window is`() {
         typealias M = Metrics.Modal
-        // In a window of 640, a card of up to 492 starts where the buttons of the window end.
-        #expect(M.cardTop(width: 492, inWindow: 640) == 0 && M.cardTop(width: 493, inWindow: 640) == M.belowWindowButtons)
+        // In a window of 640, a card of up to 484 starts where the buttons of the window end.
+        #expect(M.cardTop(width: 484, inWindow: 640) == 0 && M.cardTop(width: 485, inWindow: 640) == M.belowWindowButtons)
         #expect(M.cardTop(width: 1000, inWindow: 1120) == 48 && M.cardTop(width: 558, inWindow: 1120) == 0)
         let files = LocalFilesView(theme: .light) { _ in }, branches = BranchListView(theme: .light) { _ in }
         let removal = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: [".env"], theme: .light) { _ in }
-        for (view, width, isWide) in [(files, 523, true), (branches, 443, false), (removal, 491, false)] as [(WorktreeCardView, CGFloat, Bool)] {
+        for (view, width, isWide) in [(files, 523, true), (branches, 443, false), (removal, 491, true)] as [(WorktreeCardView, CGFloat, Bool)] {
             view.frame = CGRect(origin: .zero, size: Metrics.minWindow)
             view.layoutSubtreeIfNeeded()
             #expect(view.roomHeight(forWidth: width) == (isWide ? 420 : 456), "\(width)")
@@ -821,14 +821,15 @@ struct WorktreeConflictViewTests {
         }
     }
 
-    @Test func `the title of a card that still gets to the buttons of the window starts beside them`() {
+    @Test func `the card of two versions stays below the buttons of the window, with its title in line with the rest`() {
         let scene = Scene(), card = MarkdownCompareView(.changed, name: "notas.md", theme: .light) { _ in }
-        for (size, isBeside) in [(Metrics.minWindow, true), (Metrics.window, false)] {
+        for (size, isLow) in [(Metrics.minWindow, true), (Metrics.window, false)] {
             scene.window.setContentSize(size)
             scene.canvas.show(dialog: card)
             scene.window.layoutIfNeeded()
-            let x = card.convert(card.title.bounds, from: card.title).minX
-            #expect(isBeside ? x == Metrics.Modal.windowButtons.width : card.title.frame.minX == Metrics.MarkdownCompare.titleX, "\(size)")
+            let measures = Metrics.Modal.of(windowHeight: size.height)
+            #expect(card.title.frame.minX == measures.margin, "\(size)")
+            if isLow { #expect(card.card.frame.minY == Metrics.Modal.belowWindowButtons, "\(size)") }
             #expect(card.title.frame.maxX <= card.closeButton.frame.minX)
         }
     }

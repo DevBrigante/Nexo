@@ -345,7 +345,7 @@ extension DialogContent {
             secondary: lost, note: unanswered,
             buttons: [
                 Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
-                Button(title: "Desconectar", style: .destructive, width: Metrics.WirePanel.disconnectWidth),
+                Button(title: "Desconectar", style: .destructive, width: Metrics.WirePanel.questionWidth),
             ]
         )
     }

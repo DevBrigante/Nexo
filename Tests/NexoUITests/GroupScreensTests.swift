@@ -153,11 +153,11 @@ struct GroupCanvasTests {
     @Test func `the node goes to the nearest free place, with a line to each terminal and nothing else moved`() async throws {
         let team = try await Team(), scene = team.scene, node = try await team.make()
         #expect(node.frame.origin == nodeOrigin && node.frame.size == GroupNodeView.size(name: "Filtros", count: 2))
-        #expect(node.frame.height == 32 && team.frames.map(\.frame) == places)
+        #expect(node.frame.height == Metrics.GroupNode.height && team.frames.map(\.frame) == places)
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais" && node.accessibilityRole() == .button)
         let lines = team.canvas.groupWires
         #expect(lines.map(\.terminal) == Array(team.ids.prefix(2)))
-        #expect(lines.map(\.path?.start) == [CGPoint(x: 534, y: 304.5), CGPoint(x: 637, y: 296.5)])
+        #expect(lines.compactMap(\.path) == places.prefix(2).map { CanvasGroup.path(from: $0, to: node.frame) })
         // Everybody inside talks to everybody.
         #expect(lines.allSatisfy { $0.style == .init(isBlue: true, isDashed: false) && !$0.isAccessibilityElement() })
         #expect(scene.savedGroups.map(\.name) == ["Filtros"] && scene.savedGroups.map(\.frame) == [node.frame])
@@ -762,11 +762,13 @@ struct GroupPanelTests {
             #expect(await isAtEnd() && height > before + 1, "\(size)")
             // The first line of the reason, and the divider that the messages go by.
             let panel = try #require(team.canvas.groupPanel).frame
+            let look = Metrics.WirePanel.of(windowHeight: size.height), group = Metrics.GroupPanel.of(isShort: look == .compact)
+            let reason = Int(look.modal.header + group.top), divider = reason + Int(look.titleAdvance + look.optionNoteAdvance)
             #expect(await waitUntil {
                 guard let shot = try? scene.screenshot() else { return false }
                 func color(_ x: Int, _ y: Int) -> ColorValue { shot.color(Int(panel.minX) + x, Int(panel.minY) + y) }
-                return [30, 200, 400].allSatisfy { color($0, 132).isClose(tokens.frameBorder) }
-                    && (78..<96).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
+                return [30, 200, 400].allSatisfy { color($0, divider).isClose(tokens.dialogBorder) }
+                    && (reason..<reason + 18).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
             }, "\(size)")
             scene.esc()
         }
@@ -862,7 +864,7 @@ struct GroupPanelTests {
         scene.controller.groups.propose(team.ids)
         try check("new")
         let field = try #require(team.canvas.groupPanel?.nameField)
-        #expect(field.frame.height == 35 && team.canvas.bounds.contains(team.canvas.convert(field.bounds, from: field)))
+        #expect(field.frame.height == Metrics.GroupPanel.compact.fieldHeight && team.canvas.bounds.contains(team.canvas.convert(field.bounds, from: field)))
         try scene.act(.create)
         try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
         let id = try #require(team.node).group.id
