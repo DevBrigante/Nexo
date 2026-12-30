@@ -33,7 +33,8 @@ extension UserShell {
     func finding(commandsIn folder: String?) -> UserShell {
         guard let folder else { return self }
         var shell = self
-        shell.environment["PATH"] = [shell.environment["PATH"], folder].compactMap(\.self).joined(separator: ":")
+        // An empty part would be the current folder.
+        shell.environment["PATH"] = [shell.environment["PATH"] ?? "", folder].filter { !$0.isEmpty }.joined(separator: ":")
         return shell
     }
 }

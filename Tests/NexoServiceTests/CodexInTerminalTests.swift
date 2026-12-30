@@ -489,6 +489,10 @@ final class CodexInTerminalTests {
         let shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin"])
         #expect(shell.finding(commandsIn: place).environment["PATH"] == "/usr/bin:/bin:\(place)")
         #expect(shell.finding(commandsIn: nil).environment["PATH"] == "/usr/bin:/bin")
+        // An empty part would look for programs in the folder where the person is.
+        for environment in [[:], ["PATH": ""]] {
+            #expect(UserShell(path: "/bin/zsh", environment: environment).finding(commandsIn: place).environment["PATH"] == place)
+        }
     }
 
     @Test func `a folder that someone else put there, or that would break the PATH, is not used`() throws {

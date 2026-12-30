@@ -60,6 +60,14 @@ private final class Processes {
         processes.seen = SeenAgent(agent: .codex, run: processes.run(215))
         #expect(try find().get().run.pid == 215)
         #expect(try find().get().chain.contains(processes.run(215)))
+        // By mise, with more in between, and never another agent.
+        processes.add(217, parent: 215, .codex)
+        processes.agents[215] = nil
+        processes.seen = SeenAgent(agent: .codex, run: processes.run(217))
+        #expect(try find().get().run.pid == 217)
+        #expect(try find().get().chain.map(\.pid) == [213, 212, 210, 200, 217, 215])
+        processes.agents[215] = .claudeCode
+        #expect(find() == .failure(.noAgent))
     }
 
     @Test func `without a link, or with a terminal, the rule is the same as always`() {

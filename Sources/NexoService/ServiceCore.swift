@@ -30,12 +30,13 @@ public actor ServiceCore {
     nonisolated let codex: CodexServers?
     /// By name. Each one stays for as long as its terminal, or its server.
     private var codexes: [String: CodexLink] = [:]
+    private var openedCodexes = 0
     /// The servers that nobody looks after anymore and are being ended.
     private var endingCodexes: Set<String> = []
     /// The same, with the little time that the service has when it leaves.
     private var lastCodexes: Set<String> = []
     private var pendingCodexEnds = 0
-    private let codexReadings = FreshReadings<String, CodexServers.Found>(
+    private let codexReadings = FreshReadings<CodexLink.Look, CodexServers.Found>(
         queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
     )
     private let localFiles = LocalFileRequests()
@@ -1490,12 +1491,13 @@ public actor ServiceCore {
         for window in windows.values where window.hasList { send(.codex(notice), window) }
     }
 
-    /// The one of this process, or of who started it: installed by npm, Codex is started by another program.
+    /// The one of this process, or of who started it: Codex may be opened by one or more programs that install it, as `npm` and
+    /// `mise`.
     private func link(of seen: SeenAgent, in terminal: LiveTerminal) -> CodexLink? {
         guard seen.agent == .codex else { return nil }
-        let id = terminal.state.id, parent = ProcessRecord.read(seen.run.pid)?.parent
+        let id = terminal.state.id
         return codexes.values.first {
-            $0.terminal == id && ($0.interface == seen.run || $0.interface.pid == parent && $0.interface.isAlive)
+            $0.terminal == id && ($0.interface == seen.run || ProcessRecord.descends(seen.run.pid, from: $0.interface))
         }
     }
 
@@ -1513,7 +1515,8 @@ public actor ServiceCore {
         // It asked before, and gave up on the answer.
         for old in codexes.values where old.interface == place.run && old.keeper == nil { codexes[old.name] = nil }
         let name = CodexSocket.newName()
-        codexes[name] = CodexLink(name: name, terminal: place.terminal, interface: place.run)
+        openedCodexes += 1
+        codexes[name] = CodexLink(name: name, terminal: place.terminal, interface: place.run, order: openedCodexes)
         return name
     }
 
@@ -1528,6 +1531,8 @@ public actor ServiceCore {
         codexes[name]?.keeper = keeper
         codexes[name]?.server = server
         codexes[name]?.program = program
+        // What is there now does work.
+        for other in codexes.values where other.terminal == link.terminal { codexes[other.name]?.isUnchecked = false }
         return true
     }
 
@@ -1565,7 +1570,8 @@ public actor ServiceCore {
                 guard let known = link.current, known.id.hasPrefix(start) else { return .nothing }
                 return .found(id: known.id, folder: known.folder, hasStarted: true)
             }
-            let found = await codexReadings.read(link.name, within: .milliseconds(1500)) {
+            let look = CodexLink.Look(name: link.name, start: start, server: link.server)
+            let found = await codexReadings.read(look, within: .milliseconds(1500)) {
                 codex.find(start, in: link, until: .init(awakeFor: .milliseconds(1500)))
             } ?? .init(reading: .nothing)
             let reading = found.reading
@@ -1586,9 +1592,11 @@ public actor ServiceCore {
     /// With how to read it, when it is of a Codex.
     private func opened(_ conversation: PastConversation, in terminal: LiveTerminal) -> PastConversation {
         guard conversation.agent == .codex else { return conversation }
-        let id = terminal.state.id, links = codexes.values.filter { $0.terminal == id && $0.conversations.contains(conversation.id) }
+        let id = terminal.state.id
+        let links = codexes.values.filter { $0.terminal == id && $0.conversations.contains(conversation.id) }
+            .sorted { $0.order > $1.order }
         var conversation = conversation
-        // The one that is still there answers for it.
+        // The one that is still there answers for it, and then the last one that was opened.
         conversation.codex = links.first { $0.interface.isAlive } ?? links.first
         return conversation
     }

@@ -98,17 +98,21 @@ extension AgentCaller {
         guard above.allSatisfy({ (agent($0.run.pid) ?? .codex) == .codex }) else { throw .severalAgents }
 
         let groups = front.groups(codex.interface.pid)
-        // Installed by npm, the one with the name is started by the one that was opened.
-        guard groups.own > 0, groups.own == groups.front, let seen = front.agent(groups.own), seen.agent == .codex,
-              let inFront = read(seen.run.pid), inFront.run == seen.run,
-              seen.run == codex.interface || inFront.parent == codex.interface.pid
+        guard groups.own > 0, groups.own == groups.front, let seen = front.agent(groups.own), seen.agent == .codex
         else { throw .noAgent }
+        // Installed by npm or mise, the one with the name is started by the one that was opened, or by others in between.
+        var below: [ProcessRecord] = [], next = seen.run.pid
+        while next != codex.interface.pid {
+            guard next > 1, below.count < maxDepth, let record = read(next), (agent(next) ?? .codex) == .codex else { throw .noAgent }
+            below.append(record)
+            next = record.parent
+        }
+        guard seen.run == below.first?.run ?? codex.interface else { throw .noAgent }
 
-        for record in records + above {
+        for record in records + above + below {
             guard read(record.run.pid) == record else { throw .changed }
         }
-        var chain = records.map(\.run) + above.map(\.run)
-        if seen.run != codex.interface { chain.append(seen.run) }
+        let chain = (records + above + below).map(\.run)
         return AgentCaller(terminal: terminal, shell: shell.run, agent: .codex, run: seen.run, chain: chain)
     }
 }

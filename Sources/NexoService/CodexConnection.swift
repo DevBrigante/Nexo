@@ -130,7 +130,10 @@ final class CodexConnection {
         var params = Self.turns(of: id, limit: limit)
         params["cursor"] = cursor
         let page = try call("thread/turns/list", params, limit: bytes)
-        guard page["data"] is [Any], let data = try? JSONSerialization.data(withJSONObject: page) else { throw .invalid }
+        // Codex does not escape them either, and a page that fit has to fit again for whoever reads it.
+        guard page["data"] is [Any], let data = try? JSONSerialization.data(withJSONObject: page, options: .withoutEscapingSlashes)
+        else { throw .invalid }
+        guard data.count <= bytes else { throw .tooLarge }
         return (data, page["nextCursor"] as? String == nil)
     }
 

@@ -66,7 +66,7 @@ private final class ScriptedServer: @unchecked Sendable {
             lock.withLock { heard.append(asked) }
             guard let id = asked["id"], let method = asked["method"] as? String else { continue }
             func say(_ object: [String: Any], inPieces: Bool = false) {
-                let body = Array(try! JSONSerialization.data(withJSONObject: object))
+                let body = Array(try! JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes))
                 if asLines { send(descriptor, body + [0x0A]) } else { sendFrames(descriptor, body, inPieces: inPieces) }
             }
             if method != "initialize" {
@@ -494,6 +494,15 @@ private let start = String(first.prefix(29))
         #expect(await areGone(readers))
     }
 
+    /// As a command with many paths. What reads the page has the same limit.
+    @Test func `a page that fits when it comes also fits when it is read`() throws {
+        let paths = String(repeating: "/", count: 5 << 20)
+        disk.conversations[first]?.turns = [paths, paths]
+        guard case .parts(let part) = servers().content(of: first, in: try link(isOpen: false)) else { return }
+        let page = try part(nil, .init(awakeFor: .seconds(20)), .init())
+        #expect(page.count > 2 * paths.utf8.count && page.count <= CodexServers.largestPage)
+    }
+
     @Test func `an answer that never ends, or never comes, ends with the deadline or the stop`() async throws {
         for (isOpen, server) in [(true, live), (false, disk)] {
             for manner in [ScriptedServer.Manner.mute, .slow] {
@@ -656,6 +665,18 @@ private let start = String(first.prefix(29))
         // The same conversation, written again by the new connection.
         factory.created[0].emit("\u{1B}]0;\(start)...\u{07}")
         #expect(await waitUntil { await hasScreen() })
+    }
+
+    @Test func `once a Codex is linked, the terminal is not of a version not checked anymore`() async throws {
+        let keeper = try sleeper(), (name, client) = try await open(keeper: keeper, server: sleeper())
+        defer { withExtendedLifetime(client) {} }
+        let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
+        let old = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: sleeper())))
+        await core.giveUpCodex(old)
+        #expect(await core.codex(named: old)?.isUnchecked == true)
+        #expect(try await link(name, keeper: keeper, server: sleeper()))
+        #expect(await core.codex(named: old)?.isUnchecked == false)
+        #expect(await core.linkedCodexes().count == 1)
     }
 
     /// With who watched over it killed, there is nobody else. One that is watched is left to who does it.

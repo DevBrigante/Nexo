@@ -10,6 +10,8 @@ struct CodexLink: Equatable, Sendable {
     let name: String
     let terminal: TerminalID
     let interface: ProcessRun
+    /// Which one it is of all that were opened.
+    var order = 0
     /// Who watches over the server.
     var keeper: ProcessRun?
     /// Only of one that answered.
@@ -31,6 +33,11 @@ struct CodexLink: Equatable, Sendable {
     var current: Conversation?
     /// All that were on the screen.
     var conversations: Set<String> = []
+
+    /// What one look depends on.
+    struct Look: Hashable, Sendable {
+        let name: String, start: String, server: ProcessRun?
+    }
 
     struct Conversation: Equatable, Sendable {
         let id: String
