@@ -83,39 +83,27 @@ final class SearchPanelModel {
     private(set) var results: [SearchItem] = []
     private(set) var isLoadingFiles = false
     struct FileNotice {
-        let emptyTitle: String?
         let text: String
-        var isWarning: Bool { emptyTitle != nil }
+        /// Some file was left out of the scan, whether or not anything was found.
+        let isWarning: Bool
 
         init?(_ answer: ProjectFileSearch.Results) {
-            let title: String
-            let hint: String
             switch (answer.unreadable, answer.limited, answer.timedOut) {
-            case (true, false, false):
-                title = "Uma pasta não pôde ser lida"
-                hint = " Pode faltar algum arquivo."
-            case (false, true, false):
-                title = "A busca atingiu o limite de arquivos"
-                hint = " Pode faltar algum."
-            case (false, false, true):
-                title = "A busca de arquivos demorou demais"
-                hint = " Pode faltar algum."
+            case (true, false, false): text = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
+            case (false, true, false): text = "A busca atingiu o limite de arquivos. Pode faltar algum."
+            case (false, false, true): text = "A busca de arquivos demorou demais. Pode faltar algum."
             case (false, false, false):
                 guard answer.hasMoreMatches else { return nil }
-                emptyTitle = nil
                 text = "Mostrando só \(answer.files.count) arquivos. Digite mais para achar os outros."
+                isWarning = false
                 return
-            default:
-                title = "Parte dos arquivos ficou fora da busca"
-                hint = ""
+            default: text = "Parte dos arquivos ficou fora da busca."
             }
-            emptyTitle = title
-            text = title + "." + hint
+            isWarning = true
         }
     }
 
-    private var scanNotice: FileNotice?
-    var fileNotice: FileNotice? { results.isEmpty ? nil : scanNotice }
+    private(set) var fileNotice: FileNotice?
     @ObservationIgnored var fileScope: ProjectFileSearch.Scope? {
         didSet {
             if fileScope != oldValue && isSearching { refreshSearch(reset: false) }
@@ -216,10 +204,7 @@ final class SearchPanelModel {
     var isSearching: Bool { !trimmedQuery.isEmpty }
 
     var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
-    var noResultsTitle: String { scanNotice?.emptyTitle ?? "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
-    var noResultsHint: String {
-        scanNotice == nil ? "Tente outro nome." : "Tente outro nome ou faça a busca novamente."
-    }
+    var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
 
     private func matches(in items: [SearchItem]) -> [SearchItem] {
         guard isSearching else { return [] }
@@ -238,6 +223,10 @@ final class SearchPanelModel {
         if case .file? = selectedTarget { return "Mostrar no Finder" }
         return "Abrir"
     }
+    /// The keys of the footer. Without rows there is nothing to go through or to open.
+    var legend: String {
+        displayedItems.isEmpty ? "Esc  Fechar" : "↑ ↓  Navegar       ↵  \(confirmTitle)       Esc  Fechar"
+    }
 
     func cancelFileSearch() {
         fileCheck?.cancel()
@@ -251,7 +240,7 @@ final class SearchPanelModel {
         cancelFileSearch()
         if reset { fileItems = matches(in: fileItems) }
         if fileScope == nil { fileItems = [] }
-        scanNotice = nil
+        fileNotice = nil
         results = matches(in: items) + fileItems
         if reset { fileUpdate = .rankAndSelect }
         isLoadingFiles = fileScope != nil && isSearching
@@ -271,7 +260,7 @@ final class SearchPanelModel {
     private func receiveFiles(_ answer: ProjectFileSearch.Results) {
         isLoadingFiles = false
         fileTask = nil
-        scanNotice = FileNotice(answer)
+        fileNotice = FileNotice(answer)
         let incoming = answer.files.map { file in
             SearchItem(
                 target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.file), title: file.name,
@@ -309,6 +298,7 @@ final class SearchPanelModel {
 
     static let closeTitle = "Fechar"
     static let clearTitle = "Limpar busca"
+    static let noResultsHint = "Tente outro nome."
 
     func moveFocus(step: Int) {
         let stops = focusOrder
@@ -417,9 +407,7 @@ final class SearchPanelModel {
         let count = results.count
         let countText = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
         let message: String
-        if count == 0, let title = scanNotice?.emptyTitle {
-            message = title
-        } else if let fileNotice {
+        if let fileNotice {
             message = "\(countText). \(fileNotice.text)"
         } else {
             message = count == 0 && isLoadingFiles ? loadingTitle : countText
@@ -760,7 +748,7 @@ private struct SearchPanelView: View {
             if model.isLoadingFiles {
                 emptySection(model.loadingTitle, hint: "Os terminais continuam em execução.")
             } else {
-                emptySection(model.noResultsTitle, hint: model.noResultsHint)
+                emptySection(model.noResultsTitle, hint: SearchPanelModel.noResultsHint)
             }
         } else {
             resultsList(model.results, topPadding: P.listTop)
@@ -927,7 +915,7 @@ private struct SearchPanelView: View {
     }
 
     private var footer: some View {
-        Text("↑ ↓  Navegar       ↵  \(model.confirmTitle)       Esc  Fechar")
+        Text(model.legend)
             .font(Fonts.rowSubtitle.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .lineLimit(1)

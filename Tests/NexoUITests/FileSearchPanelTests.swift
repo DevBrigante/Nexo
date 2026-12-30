@@ -141,18 +141,45 @@ struct FileSearchPanelTests {
         #expect(model.selectedTarget == choice && model.scroll == scroll)
     }
 
-    @Test func emptyIncompleteSearchUsesOnlyTheTitleAndKeepsMinimumHeight() async throws {
+    @Test func emptyIncompleteSearchKeepsTheUsualTextsAndAddsTheNotice() async throws {
         let model = makeModel(TestFolder.new().path)
         var announcements: [String] = []
         model.onAnnounce = { announcements.append($0) }
         model.query = "missing"
         try #require(await waitUntil { !model.isLoadingFiles })
-        #expect(model.results.isEmpty && model.fileNotice == nil)
-        #expect(model.noResultsTitle == "Uma pasta não pôde ser lida")
-        #expect(model.noResultsHint == "Tente outro nome ou faça a busca novamente.")
-        #expect(announcements == [model.loadingTitle, "Uma pasta não pôde ser lida"])
+        let notice = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
+        #expect(model.results.isEmpty && model.fileNotice?.text == notice && model.fileNotice?.isWarning == true)
+        #expect(model.noResultsTitle == "Nenhum resultado para “missing”")
+        #expect(SearchPanelModel.noResultsHint == "Tente outro nome.")
+        #expect(announcements == [model.loadingTitle, "Nenhum resultado. " + notice])
         #expect(model.desiredHeight == Metrics.SearchPanel.minHeight)
         #expect(model.height(fitting: Metrics.SearchPanel.maxHeight) == Metrics.SearchPanel.minHeight)
+    }
+
+    @Test func legendOffersOnlyWhatTheRowsAllow() async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(path: "notes.md"))
+        let model = makeModel(folder.path), onlyClose = "Esc  Fechar"
+        #expect(model.legend == onlyClose)
+        model.query = "notes"
+        #expect(model.isLoadingFiles && model.results.isEmpty && model.legend == onlyClose)
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.first?.icon == .symbol(.file))
+        #expect(model.legend == "↑ ↓  Navegar       ↵  Mostrar no Finder       Esc  Fechar")
+        model.query = "main"
+        #expect(model.isLoadingFiles && model.legend == "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar")
+        model.query = "absent"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.legend == onlyClose)
+    }
+
+    @Test(arguments: [
+        (780, 126, 520), (658, 126, 520), (657, 125, 520), (600, 68, 520), (584, 52, 520), (583, 52, 519), (480, 52, 416), (40, 52, 0),
+    ] as [(CGFloat, CGFloat, CGFloat)])
+    func cardStaysBelowTheWindowButtonsAndAboveTheBottom(window: CGFloat, top: CGFloat, available: CGFloat) {
+        let place = SearchPanelHostView.verticalPlace(in: window)
+        #expect(place.top == top && place.available == available)
     }
 
     @Test func newQueryAndPartialResults() async throws {
@@ -196,7 +223,6 @@ struct FileSearchPanelTests {
             both.hasMoreMatches = true
             for answer in [result, both] {
                 #expect(Notice(answer)?.text == text && Notice(answer)?.isWarning == true)
-                #expect(Notice(answer)?.emptyTitle == String(text.prefix { $0 != "." }))
             }
         }
         #expect(Notice(.init()) == nil)
