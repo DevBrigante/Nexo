@@ -25,7 +25,8 @@ struct NarrowWindowTests {
         let scene = await open(), canvas = scene.canvas
         for (width, isNarrow) in [(640, true), (899, true), (900, false), (1120, false), (640, true)] as [(CGFloat, Bool)] {
             resize(scene, CGSize(width: width, height: 600))
-            #expect(canvas.isNarrow == isNarrow && canvas.toolbar.isHidden == isNarrow && canvas.searchButton.isHidden == isNarrow)
+            #expect(canvas.isNarrow == isNarrow && canvas.toolbar.isHidden == isNarrow)
+            #expect(canvas.searchButton.isHidden == isNarrow)
             #expect(!canvas.createButton.isHidden && !canvas.workspaceStrip.isHidden && !canvas.worktreeBar.isHidden)
             #expect(canvas.createButton.frame.origin == (isNarrow ? CGPoint(x: 18, y: 68) : CGPoint(x: 20, y: 80)), "\(width)")
             #expect(canvas.desk.contains(canvas.createButton.frame) == isNarrow)

@@ -264,7 +264,7 @@ struct HandoffScreenTests {
                 view.place(in: CGRect(origin: .zero, size: size))
                 view.layoutSubtreeIfNeeded()
                 #expect(view.text.text == text && view.button?.label.text == action && view.tint == color)
-                #expect(view.frame.height == 52 && view.frame.maxY == size.height - 74 && isClose(view.frame.midX, size.width / 2))
+                #expect(view.frame.height == 52 && view.frame.maxY == size.height - 34 && isClose(view.frame.midX, size.width / 2))
                 #expect(view.text.naturalWidth <= view.text.frame.width + 1, "\(text) \(size)")
             }
         }
