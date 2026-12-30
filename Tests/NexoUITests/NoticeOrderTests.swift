@@ -27,7 +27,8 @@ import Testing
 
         /// Until this one shows, after the time of the one before.
         func pass(_ time: Duration, to notice: CanvasNotice?) async -> Bool {
-            guard await waitUntil({ self.clock.waits == [time] }) else { return false }
+            let waiting = await waitUntil { self.clock.waits == [time] }
+            guard waiting else { return false }
             clock.advance(by: time)
             return await waitUntil { self.shown == notice }
         }
