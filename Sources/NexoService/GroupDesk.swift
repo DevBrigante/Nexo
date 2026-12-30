@@ -182,11 +182,11 @@ extension WireDesk {
             return .done(state(circles[index]))
         }
         if let party = comer.party, before.party != party {
-            cut(before, byPerson: false, on: date)
+            cut(before, as: .left, on: date)
             circles[index].seats[place] = Seat(terminal: before.terminal, isOutside: before.isOutside, party: party, sight: before.sight)
         }
         // Nobody asks it anymore.
-        if isOutside, !before.isOutside { cut(before, byPerson: true, onlyTo: true, on: date) }
+        if isOutside, !before.isOutside { cut(before, as: .byPerson, onlyTo: true, on: date) }
         circles[index].seats[place].isOutside = isOutside
         circles[index].seats[place].sight = comer.sight
         if circles[index].seats[place].live != before.live { tell(index) }
@@ -199,7 +199,7 @@ extension WireDesk {
               let place = circles[index].seats.firstIndex(where: { $0.terminal == terminal }) else { return .left(WireCut()) }
         let seat = circles[index].seats[place]
         guard seat.isOutside || circles[index].inside > 2 else { return .wouldEnd }
-        let gone = cut(seat, byPerson: true, on: date)
+        let gone = cut(seat, as: .byPerson, on: date)
         circles[index].seats.remove(at: place)
         tell(index)
         return .left(WireCut(alreadyGone: gone))
@@ -283,7 +283,7 @@ extension WireDesk {
     }
 
     private func takeAway(_ place: Int, in index: Int, on date: Date) {
-        cut(circles[index].seats[place], byPerson: false, on: date)
+        cut(circles[index].seats[place], as: .left, on: date)
         circles[index].seats[place].party = nil
     }
 
@@ -291,13 +291,13 @@ extension WireDesk {
     func close(_ terminal: TerminalID, on date: Date) {
         for index in circles.indices.reversed() {
             guard let place = circles[index].seats.firstIndex(where: { $0.terminal == terminal }) else { continue }
-            cut(circles[index].seats[place], byPerson: false, on: date)
+            cut(circles[index].seats[place], as: .left, on: date)
             circles[index].seats.remove(at: place)
             guard circles[index].inside < 2 else {
                 tell(index)
                 continue
             }
-            circles[index].seats.forEach { cut($0, byPerson: true, on: date) }
+            circles[index].seats.forEach { cut($0, as: .groupOver, on: date) }
             var circle = circles.remove(at: index)
             let ended = ending(of: circle, .terminalClosed, date)
             news.append(.groupEnded(ended, questions: circle.messages))
@@ -309,10 +309,18 @@ extension WireDesk {
         }
     }
 
+    private enum Cut {
+        case byPerson
+        /// The one there left, or its terminal closed.
+        case left
+        /// Another terminal closed, and there is no group without it.
+        case groupOver
+    }
+
     /// Ends what this one asked and what it was asked, and nobody answers any of it anymore. Returns what had already gone, and had no
-    /// answer. Without `byPerson`, the one there left or closed.
+    /// answer.
     @discardableResult
-    private func cut(_ seat: Seat, byPerson: Bool, onlyTo: Bool = false, on date: Date) -> [UUID] {
+    private func cut(_ seat: Seat, as reason: Cut, onlyTo: Bool = false, on date: Date) -> [UUID] {
         var changed: [UUID] = [], gone: [UUID] = []
         for entry in inOrder {
             guard let route = entry.route, route.to == seat.id || !onlyTo && route.from == seat.id else { continue }
@@ -320,7 +328,12 @@ extension WireDesk {
             let state: AgentQuestion.State? = switch entry.question.state {
             // Nobody can take it back, and it may still get there.
             case .waiting where entry.isLeaving: .unanswered(.notConfirmed)
-            case .waiting: .notDelivered(byPerson ? .notAllowed : route.to == seat.id ? .receiverGone : .askerGone)
+            case .waiting:
+                switch reason {
+                case .byPerson: .notDelivered(.notAllowed)
+                case .left: .notDelivered(route.to == seat.id ? .receiverGone : .askerGone)
+                case .groupOver: .notDelivered(.groupOver)
+                }
             case .delivered, .unanswered(.turnEnded), .unanswered(.timedOut): .unanswered(.cut)
             case .unanswered, .answered, .notDelivered: nil
             }
@@ -341,15 +354,27 @@ extension WireDesk {
 
     // MARK: Questions
 
-    /// The one that this agent calls by `tag`, among the ones that it may ask now. Without it, the only agent that there is. With two that
-    /// look the same, nobody can tell which one it means.
+    /// The one that this agent calls by `tag`, among the ones that it may ask now. With two that look the same, nobody can tell which one it
+    /// means.
+    ///
+    /// Without it, the only agent that there is, however many ways lead to it. By a wire when there is one: the person made it for these
+    /// two, and the group for all that are in it.
     func destination(_ tag: AgentTag?, for who: HandoffAsker) throws(AgentFailure) -> Destination {
-        var found: [(id: UUID, place: Destination)] = others(than: who).filter(\.mayAsk).map { ($0.id, .wire($0.id)) }
+        let wired = others(than: who).filter(\.mayAsk)
+        guard let tag else {
+            let seats = circles.flatMap { circle in
+                circle.receivers(for: who).map { (party: $0.party, place: Destination.seat($0.id, in: circle.id)) }
+            }
+            guard let one = wired.first.map({ Destination.wire($0.id) }) ?? seats.first?.place else { throw AgentFailure(.notConnected) }
+            guard Set(wired.map(\.party) + seats.compactMap(\.party)).count == 1 else { throw AgentFailure(.severalConnected) }
+            return one
+        }
+        var found: [(id: UUID, place: Destination)] = wired.map { ($0.id, .wire($0.id)) }
         for circle in circles where circle.seat(of: who) != nil {
             found += circle.receivers(for: who).map { ($0.id, .seat($0.id, in: circle.id)) }
-            if tag != nil { found.append((circle.id, .all(in: circle.id))) }
+            found.append((circle.id, .all(in: circle.id)))
         }
-        if let tag { found.removeAll { AgentTag(of: $0.id) != tag } }
+        found.removeAll { AgentTag(of: $0.id) != tag }
         guard let one = found.first else { throw AgentFailure(.notConnected) }
         guard found.count == 1 else { throw AgentFailure(.severalConnected) }
         return one.place

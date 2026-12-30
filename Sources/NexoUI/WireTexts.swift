@@ -260,6 +260,7 @@ enum WireText {
         // Only of a group.
         case .notDelivered(.receiverGone): ("Não entregue. O \(answerer.named) foi fechado antes da entrega.", .failure)
         case .notDelivered(.askerGone): ("Não entregue. O \(asker.named) foi fechado antes da entrega.", .failure)
+        case .notDelivered(.groupOver): ("Não entregue. O grupo foi desfeito antes da entrega.", .failure)
         case .notDelivered(.wouldGoAround):
             ("Não entregue. O \(answerer.named) já espera uma resposta que depende do \(asker.named).", .failure)
         case .notDelivered(.queueFull): ("Não entregue. O \(answerer.named) já tem muitas perguntas na fila.", .failure)

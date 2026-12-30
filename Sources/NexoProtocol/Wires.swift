@@ -129,6 +129,8 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case receiverGone
         /// The same, of who asked.
         case askerGone
+        /// One of the other terminals closed, and with only one left there is no group.
+        case groupOver
         /// In a message to all: this one already waits for who asked, maybe through others.
         case wouldGoAround
         /// In a message to all: too many questions wait for this one.

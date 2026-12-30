@@ -990,7 +990,8 @@ struct WireScreensTests {
             (.unanswered(.cut), "Entregue às 14:36. Sem resposta.", .neutral),
             (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure),
             (.notDelivered(.askerGone), "Não entregue. O Claude Code foi fechado antes da entrega.", .failure),
-            (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta do Claude Code.", .failure),
+            (.notDelivered(.groupOver), "Não entregue. O grupo foi desfeito antes da entrega.", .failure),
+            (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta que depende do Claude Code.", .failure),
             (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure),
         ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
             let message = messages(state)[0]

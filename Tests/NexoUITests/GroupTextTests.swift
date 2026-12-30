@@ -114,6 +114,7 @@ private let home = "/tmp/sample-user"
         (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral, false),
         (.notDelivered(.askerGaveUp), "Não entregue. O Claude Code desistiu da pergunta.", .neutral, false),
         (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure, false),
+        (.notDelivered(.groupOver), "Não entregue. O grupo foi desfeito antes da entrega.", .failure, false),
         (.unanswered(.turnEnded), "Entregue às 14:36. O Codex parou sem responder. A resposta ainda pode chegar.", .neutral, false),
     ])
     func `what came of a question`(state: AgentQuestion.State, text: String, tone: WireMessage.Tone, canCancel: Bool) {

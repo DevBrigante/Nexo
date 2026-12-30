@@ -700,7 +700,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
         _ = try await house.connect(asker, claude, window.0)
         let channel = try asker.connect()
-        channel.send(try AgentMessage.encode(.ask(wire: nil, text: "Qual filtro?")))
+        channel.send(try AgentMessage.encode(.ask(to: nil, text: "Qual filtro?")))
         _ = try await question(window.1) { $0 == .waiting(.notListening) }
         channel.close()
         _ = try await question(window.1) { $0 == .notDelivered(.askerGaveUp) }
@@ -1002,6 +1002,44 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(isAnswered(try await answer?.first, "a"))
     }
 
+    @Test func `an agent that gives up a question to all is not taken for the person, and what went goes on`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        let codex = try await house.add(.codex, window)
+        let group = try await house.form([asker, claude, codex], window.0)
+        let channel = try asker.connect()
+        channel.send(try AgentMessage.encode(.ask(to: AgentTag(of: group), text: "Alguém mexeu?")))
+        _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening), .delivered] }
+        channel.close()
+        _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGaveUp), .delivered] }
+        #expect(try await codex.answer("a") == .noted)
+    }
+
+    /// The other side of the same look, right before it goes: what was asked is of an agent that is not there anymore.
+    @Test(arguments: [true, false])
+    func `another agent in the terminal of who asked is found before the question goes`(isInGroup: Bool) async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        if isInGroup { _ = try await house.form([asker, claude], window.0) } else { _ = try await house.connect(asker, claude, window.0) }
+        async let answer = asker.say(.ask(to: nil, text: "do anterior"))
+        if isInGroup {
+            _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening)] }
+        } else {
+            _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        }
+        // The one that asked still runs, and says that it is in the same conversation. It is only not the one in front.
+        let run = try house.sleepers.new()
+        house.moments.set(run, isIdle: true)
+        house.factory.created[0].putInFront(SeenAgent(agent: .claudeCode, run: run))
+        let hook = claude.listen()
+        #expect(try await answer == .refused(.questionUnknown))
+        if isInGroup { _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGone)] } }
+        #expect(asker.run.isAlive)
+        #expect(try await claude.received().isEmpty)
+        house.sleepers.end(claude.run)
+        #expect(try await hook.value == nil)
+    }
+
     @Test func `taking one out ends its part at once, and the others go on`() async throws {
         let house = try House(), window = try await house.open()
         let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
@@ -1058,11 +1096,11 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         let house = try House(), window = try await house.open()
         let claude = try await house.add(.claudeCode, window), codex = try await house.add(.codex, window)
         let group = try await house.form([claude, codex], window.0), wire = try await house.connect(claude, codex, window.0)
-        #expect(try await claude.say(.ask(to: nil, text: "a")) == .refused(.severalConnected))
         async let all = claude.askAll(group, "pelo grupo")
         _ = try await groupQuestion(window.1) { $0 == [.delivered] }
-        async let single = claude.ask("pelo cabo", wire: wire)
-        _ = try await question(window.1) { $0 == .waiting(.busy) }
+        // Without saying whom: there is only one agent, and the wire is what the person made for these two.
+        async let single = claude.ask("pelo cabo")
+        #expect(try await question(window.1) { $0 == .waiting(.busy) }.wire == wire)
         let first = try await codex.received()
         #expect(first.map(\.text) == ["pelo grupo"])
         #expect(try await codex.answer("a") == .noted)
