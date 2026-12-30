@@ -40,10 +40,6 @@ enum Fonts {
         let font = terminal as CTFont
         return (Metrics.Terminal.lineHeight - 0.5) / (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
     }
-    static var dialogTitle: NSFont { inter(18, weight: 600) }
-    static var dialogText: NSFont { inter(15, weight: 600) }
-    static var locateText: NSFont { inter(14, weight: 550) }
-    static var folderText: NSFont { inter(14, weight: 500) }
     static var alertText: NSFont { inter(14, weight: 600) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
     static var loadingTitle: NSFont { inter(19, weight: 600) }
@@ -83,8 +79,6 @@ enum Fonts {
     static var fieldText: NSFont { inter(14, weight: 400) }
     /// The title of a card with a form.
     static var formTitle: NSFont { inter(18, weight: 400) }
-    /// Of a command to copy, in a question.
-    static var command: NSFont { mono(13, weight: 400) }
     static var branchPath: NSFont { mono(13, weight: 400) }
     /// Of "Arquivos locais" and "Excluídos da cópia".
     static var formSection: NSFont { inter(14, weight: 600) }
@@ -115,7 +109,6 @@ enum Fonts {
     static var agentPanelTitle: NSFont { inter(18, weight: 400) }
     static var agentPanelBody: NSFont { inter(13, weight: 400) }
     static var agentPanelAction: NSFont { inter(13, weight: 600) }
-    static var agentDialogMono: NSFont { mono(13, weight: 400) }
     /// Of both ends of a wire, and of who said what in its conversation.
     static var wireAgent: NSFont { inter(14, weight: 600) }
     static var wirePlace: NSFont { inter(13, weight: 400) }

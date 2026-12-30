@@ -270,39 +270,6 @@ enum Metrics {
             /// `nil` for all the room there is.
             var noteWidth: CGFloat?
 
-            static let closing = Shape(
-                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
-            )
-            static let alert = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25, buttonsBottom: 33
-            )
-            /// With three buttons and a program list.
-            /// Secondary: line 1 takes 351, with "30" 373 (midpoint 362).
-            /// Note: line 1 takes 361, line 2 takes 383, line 1 with "terminais" 426 (midpoint 404).
-            static let quit = Shape(
-                size: CGSize(width: 490, height: 258), titleX: 22, buttonsRight: 26, buttonsBottom: 25,
-                lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 32.5, secondaryPitch: 17.5,
-                secondaryWidth: 362, noteWidth: 404
-            )
-            static let save = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
-                buttonsBottom: 33, lastButtonSpacing: 13
-            )
-            static let folder = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
-                buttonsBottom: 33, lineSpacing: 7, aboveMiddle: 10
-            )
-            static let locate = Shape(
-                size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, titleX: 22, buttonsRight: 23,
-                buttonsBottom: 26, buttonSpacing: 8, lineSpacing: 7, aboveMiddle: 7
-            )
-            static let occupied = {
-                var shape = locate
-                shape.secondaryPitch = 24
-                // The first line ends at "Escolha outro": it takes 278, the second one 304, and with one more word 339.
-                shape.secondaryWidth = 321
-                return shape
-            }()
             /// The first line is the branch. See `Removal`.
             static let removal = Shape(
                 size: CGSize(width: 490, height: 286), textY: 76, secondaryY: 135, titleX: 22, buttonsRight: 25,
@@ -313,23 +280,13 @@ enum Metrics {
         static let radius: CGFloat = Radius.dialog
         static let header: CGFloat = 56
         static let margin: CGFloat = 23
-        static let titleY: CGFloat = 18
-        static let close: CGFloat = 18
-        /// From the left edge of the X to the right edge of the dialog.
-        static let closeInset: CGFloat = 38
-        static let closeY: CGFloat = 20
         static let textLines = 3
         /// For multi-line explanations and long program or folder names.
         static let explanationLines = 5
         static let programHeadingY: CGFloat = 76
-        static let programListY: CGFloat = 102
-        static let programRowHeight: CGFloat = 25
         static let programMaxUnscrolledRows = 6
-        static let programListHeight: CGFloat = 170
         static let programListFade: CGFloat = 30
-        static let programFolderX: CGFloat = 150
         static let programColumnGap: CGFloat = 12
-        static let programListToText: CGFloat = 18
         static let programScrollSlack: CGFloat = 0.5
         /// Clearance between a displaced close dialog and the terminal header or outline.
         static let targetGap: CGFloat = 8
@@ -339,8 +296,6 @@ enum Metrics {
         static let nameLetters = 40
         /// At the least.
         static let textToButtons: CGFloat = 24
-        /// From the end of a title that takes the whole line to the right edge.
-        static let titleToEdge: CGFloat = 54
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = buttonHeight / 2
@@ -358,17 +313,11 @@ enum Metrics {
         static let saveRetryWidth: CGFloat = 139
         static let minButtonWidth: CGFloat = 100
         static let buttonPadding: CGFloat = 18
-        /// From one line to the next, in a question with several paragraphs.
-        static let paragraphPitch: CGFloat = 17.5
-        /// Of the line of a command among them.
-        static let commandHeight: CGFloat = 22
         static let sendWidth: CGFloat = 150
         /// Of the name of a branch in the middle of a sentence.
         static let branchLetters = 36
         /// The same, in the question that has the most to say.
         static let shortBranchLetters = 24
-        /// How far up the texts may go when the window is too short for all of them.
-        static let crowdedLift: CGFloat = 16
         static let locateBackWidth: CGFloat = 94
         static let locateWidth: CGFloat = 171
     }
@@ -378,19 +327,8 @@ enum Metrics {
         static let automatic: CGFloat = 193
         static let endAll: CGFloat = 218
         static let discard: CGFloat = 186
-        static let line: CGFloat = 17.5
-        static let paragraphGap: CGFloat = 6
         static let notesFade: CGFloat = 24
         static let visibleLines = 5
-        static let notesGap: CGFloat = 15
-        static let programGap: CGFloat = 14
-        static let warningGap: CGFloat = 12.5
-        static let supportGap: CGFloat = 12
-        static let busyGap: CGFloat = 8
-        static let notesToButtons: CGFloat = 23.5
-        static let lossToButtons: CGFloat = 28
-        static let plainHeight: CGFloat = 270
-        static let unsavedHeight: CGFloat = 274
     }
 
     enum Loading {
@@ -1365,13 +1303,6 @@ enum Metrics {
 
     /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskAgy`, `cliRemove`).
     enum AgentDialog {
-        /// Allows `cliAsk-estreita` (461 pt tall) to fit centered in a 640 × 480 window without scrolling.
-        static let minMargin: CGFloat = 8
-        static let textPitch: CGFloat = 17.5
-        static let monoPitch: CGFloat = 19
-        static let strongMinAdvance: CGFloat = 30
-        static let paragraphGap: CGFloat = 8
-        static let monoGap: CGFloat = 11
         static let fadeHeight: CGFloat = 24
         static let buttonWidth: CGFloat = 110
     }

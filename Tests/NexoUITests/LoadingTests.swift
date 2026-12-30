@@ -341,11 +341,12 @@ struct ScreenPolishTests {
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.card.frame == CGRect(x: 315, y: 261, width: 490, height: 258))
-        #expect(dialog.text.frame.minY == 86)
-        #expect(dialog.secondary.frame.minY == 116)
-        #expect(dialog.buttons[0].frame == CGRect(x: 139, y: 193, width: 110, height: 32))
-        #expect(dialog.buttons[1].frame == CGRect(x: 261, y: 193, width: 204, height: 32))
+        // As tall as what is in it, and in the middle.
+        #expect(dialog.card.frame == CGRect(x: 291, y: 289, width: 539, height: 203))
+        #expect(dialog.text.frame.minY == 64)
+        #expect(dialog.secondary.frame.minY == 93)
+        #expect(dialog.buttons[0].frame == CGRect(x: 156, y: 133, width: 121, height: 42))
+        #expect(dialog.buttons[1].frame == CGRect(x: 287, y: 133, width: 224, height: 42))
 
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
@@ -367,10 +368,10 @@ struct ScreenPolishTests {
         }
         // From the left edge of the canvas to the two sides of each button.
         for (content, titleX, sides) in [
-            (.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), 352, [[486, 597], [609, 766]]),
-            (.question(.running(programs), home: "/"), 337, [[386, 486], [498, 638], [651, 779]]),
-            (.question(.textNotSaved, home: "/"), 337, [[366, 476], [488, 628], [641, 780]]),
-            (.question(.silentService, home: "/"), 337, [[454, 564], [576, 780]]),
+            (.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), 335, [[480, 602], [612, 785]]),
+            (.question(.running(programs), home: "/"), 319, [[377, 487], [497, 651], [661, 802]]),
+            (.question(.layoutNotSaved, home: "/"), 319, [[354, 475], [485, 639], [649, 802]]),
+            (.question(.silentService, home: "/"), 319, [[447, 568], [578, 802]]),
         ] as [(DialogContent, CGFloat, [[CGFloat]])] {
             let dialog = DialogView(content, theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -378,18 +379,38 @@ struct ScreenPolishTests {
             let card = dialog.card.frame
             #expect(card.minX + dialog.title.frame.minX == titleX, "\(content.title)")
             #expect(dialog.buttons.map { [card.minX + $0.frame.minX, card.minX + $0.frame.maxX] } == sides, "\(content.title)")
-            #expect(dialog.title.font == Fonts.inter(18, weight: 600))
-            #expect(dialog.text.font == Fonts.inter(content.terminal == nil ? 14 : 15, weight: 600))
-            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 600) })
+            #expect(dialog.title.font == Fonts.inter(23, weight: 600) && dialog.text.font == Fonts.inter(15, weight: 600))
+            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(15, weight: $0.style == .normal ? 500 : 600) })
         }
         // A title that does not fit in the usual width makes the question wider.
         let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
         version.frame = CGRect(origin: .zero, size: Metrics.window)
         version.layout()
-        #expect(abs(version.card.frame.width - 504) <= 2, "\(version.card.frame.width)")
+        #expect(abs(version.card.frame.width - 619) <= 2, "\(version.card.frame.width)")
         // The ones on the canvas are lighter.
         for style in [ActionButton.Style.canvas, .canvasPrimary] {
             #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))
+        }
+    }
+
+    /// With less than 600 points everything is smaller, and what does not fit in a list scrolls.
+    @Test func `a low window has the compact question, and a taller one brings the other back`() throws {
+        Fonts.register()
+        let programs = (1...9).map { RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/\($0)") }
+        let dialog = DialogView(.question(.running(programs), home: "/"), theme: .light) { _ in }
+        let list = try #require(dialog.programList)
+        for (size, card, title, text, button, radius) in [
+            (CGSize(width: 1120, height: 600), 539, 23, 15, 42, 32), (CGSize(width: 1120, height: 599), 490, 19, 14.5, 34, 26),
+            (CGSize(width: 640, height: 380), 490, 19, 14.5, 34, 26), (Metrics.window, 539, 23, 15, 42, 32),
+        ] as [(CGSize, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
+            dialog.frame = CGRect(origin: .zero, size: size)
+            dialog.layoutSubtreeIfNeeded()
+            #expect(dialog.card.frame.width == card && dialog.card.radius == radius, "\(size)")
+            #expect(dialog.title.font.pointSize == title && dialog.text.font.pointSize == text, "\(size)")
+            #expect(dialog.secondary.leadIn?.font.pointSize == text && list.rows[0].nameLabel.font.pointSize == text, "\(size)")
+            #expect(dialog.buttons.allSatisfy { $0.frame.height == button && dialog.card.bounds.contains($0.frame) }, "\(size)")
+            #expect(dialog.card.frame.minY >= 12 && dialog.card.frame.maxY <= size.height - 12, "\(size) \(dialog.card.frame)")
+            #expect(list.canScroll && list.showsBottomFade, "\(size)")
         }
     }
 
@@ -405,12 +426,12 @@ struct ScreenPolishTests {
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.buttons.map(\.frame.width) == [100, 140, 128])
+        #expect(dialog.buttons.map(\.frame.width) == [110, 154, 141])
         #expect(dialog.buttons[0].style == .normal)
         #expect(dialog.buttons[1].style == .normal)
         #expect(dialog.buttons[2].style == .destructive)
         let note = try #require(dialog.note)
-        #expect(dialog.buttons[0].frame.minY - note.frame.maxY >= Metrics.Dialog.textToButtons)
+        #expect(dialog.buttons[0].frame.minY - note.frame.maxY >= Metrics.Modal.regular.bodyGap)
 
         // VoiceOver finds the modal dialog and all three buttons, and nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -453,7 +474,7 @@ struct ScreenPolishTests {
             #expect(dialog.bounds.contains(dialog.card.frame), "\(content.title)")
             let shownLabels = [dialog.text, dialog.secondary, dialog.note].compactMap(\.self).filter { !$0.text.isEmpty }
             let lastLabel = shownLabels.last!
-            #expect(dialog.buttons[0].frame.minY - lastLabel.frame.maxY >= Metrics.Dialog.textToButtons, "\(content.title)")
+            #expect(dialog.buttons[0].frame.minY - lastLabel.frame.maxY >= Metrics.Modal.compact.bodyGap, "\(content.title)")
         }
     }
 

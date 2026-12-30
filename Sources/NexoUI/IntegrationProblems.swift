@@ -67,15 +67,17 @@ extension DialogContent {
     static func resolved(source: String, target: String) -> DialogContent {
         typealias D = Metrics.Dialog
         let source = WorktreePresentation.cleanBranch(source), target = WorktreePresentation.cleanBranch(target)
-        let width = D.Shape.occupied.size.width, arrow = " → ", font = Fonts.secondaryText
+        typealias M = Metrics.Modal
+        // A line has less room in a low window, and the title in the others.
+        let width = M.locateWidth, arrow = " → ", font = M.compact.textFont
         func measure(_ text: String) -> CGFloat {
             (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
         }
-        let room = share(width - D.margin * 2 - measure(arrow), measure(source), measure(target))
+        let room = share(width - M.compact.margin * 2 - measure(arrow), measure(source), measure(target))
         return DialogContent(
             layout: .occupied,
             title: WorktreePresentation.fittingBranch(
-                target, between: "Integrar em ", and: "?", width: width - D.margin - D.titleToEdge, font: Fonts.formTitle
+                target, between: "Integrar em ", and: "?", width: M.regular.titleRoom(inCard: width), font: M.regular.titleFont
             ),
             spokenTitle: "Integrar em \(target)?",
             text: fitMiddle(source, width: room.first, font: font) + arrow + fitMiddle(target, width: room.second, font: font),
@@ -93,7 +95,7 @@ extension DialogContent {
         typealias D = Metrics.Dialog
         let title = WorktreePresentation.fittingBranch(
             branch, between: "A branch ", and: " mudou",
-            width: D.Shape.folder.size.width - D.margin - D.titleToEdge, font: Fonts.formTitle
+            width: Metrics.Modal.regular.titleRoom(inCard: Metrics.Modal.questionWidth), font: Metrics.Modal.regular.titleFont
         )
         return DialogContent(
             layout: .worktree, title: title, spokenTitle: "A branch \(WorktreePresentation.cleanBranch(branch)) mudou",
@@ -159,7 +161,8 @@ extension DialogContent {
             )
         case .unconfirmed:
             let whole = WorktreePresentation.cleanBranch(target)
-            let name = fitMiddle(whole, width: D.Shape.folder.size.width - D.margin * 2, font: Fonts.secondaryText)
+            let measures = Metrics.Modal.compact
+            let name = fitMiddle(whole, width: Metrics.Modal.questionWidth - measures.margin * 2, font: measures.textFont)
             func check(_ name: String) -> String { "Confira a branch \(name) antes de tentar de novo." }
             var result = content(
                 "Não foi possível confirmar o resultado.", check(name), title: "Confira a integração"

@@ -396,14 +396,14 @@ struct TextPositionTests {
         dialog.frame = CGRect(origin: .zero, size: Metrics.window)
         dialog.layoutSubtreeIfNeeded()
         let card = dialog.card.frame
-        #expect(card == CGRect(x: 315, y: 251, width: 490, height: 258))
-        #expect(card.minX + dialog.title.frame.minX == 337 && card.minY + dialog.title.frame.minY == 269)
-        #expect(card.minX + dialog.text.frame.minX == 338 && card.minY + dialog.text.frame.minY == 337)
-        #expect(card.minX + dialog.secondary.frame.minX == 338 && card.minY + dialog.secondary.frame.minY == 367)
+        #expect(card == CGRect(x: 291, y: 289, width: 539, height: 203))
+        #expect(card.minX + dialog.title.frame.minX == 319 && card.minY + dialog.title.frame.minY == 317)
+        #expect(card.minX + dialog.text.frame.minX == 319 && card.minY + dialog.text.frame.minY == 353)
+        #expect(card.minX + dialog.secondary.frame.minX == 319 && card.minY + dialog.secondary.frame.minY == 382)
         #expect(dialog.buttons.map { $0.frame.offsetBy(dx: card.minX, dy: card.minY) } == [
-            CGRect(x: 454, y: 444, width: 110, height: 32), CGRect(x: 576, y: 444, width: 204, height: 32),
+            CGRect(x: 447, y: 422, width: 121, height: 42), CGRect(x: 578, y: 422, width: 224, height: 42),
         ])
-        #expect(dialog.buttons.allSatisfy { isClose(card.minY + $0.frame.minY + $0.label.baseline, line(middle: 460, 13)) })
+        #expect(dialog.buttons.allSatisfy { isClose(card.minY + $0.frame.minY + $0.label.baseline, line(middle: 443, 15)) })
     }
 
     @Test func `both sides of a conflict, and what a choice gives, sit where the designs have them`() async throws {
@@ -500,13 +500,13 @@ struct TextPositionTests {
         // The top of the title, of the text and of what is below it.
         for (content, card, x, tops, buttons) in [
             (
-                .abortIntegration, CGRect(x: 315, y: 251, width: 490, height: 258), 337, (269, 337, 367),
-                [CGRect(x: 454, y: 444, width: 110, height: 32), CGRect(x: 576, y: 444, width: 204, height: 32)]
+                .abortIntegration, CGRect(x: 291, y: 289, width: 539, height: 203), 319, (317, 353, 382),
+                [CGRect(x: 447, y: 422, width: 121, height: 42), CGRect(x: 578, y: 422, width: 224, height: 42)]
             ),
             (
-                .resolved(source: "feat/filtros", target: "main"), CGRect(x: 341, y: 253, width: 438, height: 260), 363,
-                (271, 330, 354),
-                [CGRect(x: 483, y: 455, width: 94, height: 32), CGRect(x: 585, y: 455, width: 171, height: 32)]
+                .resolved(source: "feat/filtros", target: "main"), CGRect(x: 319, y: 279, width: 482, height: 223), 347,
+                (307, 343, 372),
+                [CGRect(x: 472, y: 432, width: 103, height: 42), CGRect(x: 585, y: 432, width: 188, height: 42)]
             ),
         ] as [(DialogContent, CGRect, CGFloat, (CGFloat, CGFloat, CGFloat), [CGRect])] {
             let dialog = DialogView(content, theme: .light) { _ in }
@@ -514,25 +514,25 @@ struct TextPositionTests {
             dialog.layoutSubtreeIfNeeded()
             #expect(dialog.card.frame == card, "\(content.title)")
             for (label, x, top, size) in [
-                (dialog.title, x, tops.0, 18), (dialog.text, x + 1, tops.1, 14), (dialog.secondary, x + 1, tops.2, 14),
+                (dialog.title, x, tops.0, 23), (dialog.text, x, tops.1, 15), (dialog.secondary, x, tops.2, 15),
             ] as [(TextLabel, CGFloat, CGFloat, CGFloat)] {
                 #expect(isClose(card.minX + label.frame.minX, x), "\(label.text)")
                 #expect(isClose(card.minY + label.baseline, line(top, size)), "\(label.text)")
             }
             #expect(dialog.buttons.map { $0.frame.offsetBy(dx: card.minX, dy: card.minY) } == buttons, "\(content.title)")
         }
-        // The last lines are 24 points apart, and the names are as light as they are.
+        // The names are as light as the last lines.
         let resolved = DialogView(.resolved(source: "feat/filtros", target: "main"), theme: .light) { _ in }
-        #expect(resolved.text.text == "feat/filtros → main" && resolved.text.font == Fonts.secondaryText)
-        #expect(resolved.secondary.linePitch == 24)
+        #expect(resolved.text.text == "feat/filtros → main" && resolved.text.font == Fonts.inter(15, weight: 400))
+        #expect(resolved.secondary.linePitch == 20)
     }
 
-    @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
+    @Test func `the questions about a worktree sit where the design has them, with a lighter first line`() {
         let folder = "/casa/worktrees/app-pedidos/exportar"
         for (problem, card, text, secondary, buttons, weight) in [
-            (.gitBusy, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
-            (.noSpace, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
-            (.folderOccupied, CGRect(x: 341, y: 253, width: 438, height: 260), 330, 354, [483, 585], 400),
+            (.gitBusy, CGRect(x: 291, y: 289, width: 539, height: 203), 353, 382, [447, 578], 500),
+            (.noSpace, CGRect(x: 291, y: 289, width: 539, height: 203), 353, 382, [447, 578], 500),
+            (.folderOccupied, CGRect(x: 319, y: 279, width: 482, height: 223), 343, 372, [472, 585], 400),
         ] as [(WorktreeProblem, CGRect, CGFloat, CGFloat, [CGFloat], CGFloat)] {
             let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa", leavesWorktree: true), theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -540,14 +540,10 @@ struct TextPositionTests {
             #expect(dialog.card.frame == card, "\(dialog.card.frame)")
             #expect(card.minY + dialog.text.frame.minY == text && card.minY + dialog.secondary.frame.minY == secondary)
             #expect(dialog.buttons.map { $0.frame.minX + card.minX } == buttons)
-            #expect(dialog.title.font == Fonts.inter(18, weight: 400) && dialog.text.font == Fonts.inter(14, weight: weight))
-            #expect(dialog.secondary.font == Fonts.inter(14, weight: 400))
-            #expect(dialog.secondary.frame.width == (problem == .folderOccupied ? 321 : 444))
-            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 400) })
+            #expect(dialog.title.font == Fonts.inter(23, weight: 600) && dialog.text.font == Fonts.inter(15, weight: weight))
+            #expect(dialog.secondary.font == Fonts.inter(15, weight: 400))
+            #expect(isClose(dialog.secondary.frame.width, problem == .folderOccupied ? 344 : 483))
         }
-        let other = DialogView(.damagedLayout, theme: .light) { _ in }
-        #expect(other.secondary.linePitch == nil && other.title.font == Fonts.dialogTitle)
-        #expect(other.buttons.allSatisfy { $0.label.font == Fonts.button })
     }
 
     /// Only what is drawn tells where AppKit puts the second line.
@@ -557,10 +553,10 @@ struct TextPositionTests {
         let dialog = DialogView(.notCreated(.folderOccupied, folder: "/casa/a", home: "/casa"), theme: .light) { _ in }
         scene.canvas.show(dialog: dialog)
         var image = try scene.screenshot(pixelsPerPoint: scale)
-        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 354)
-        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 703.
-        for (top, expected) in [(354, 642), (378, 668)] as [(Int, CGFloat)] {
-            let last = (364 * scale..<770 * scale).last { x in
+        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 372)
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 708.
+        for (top, expected) in [(372, 643), (392, 671)] as [(Int, CGFloat)] {
+            let last = (347 * scale..<770 * scale).last { x in
                 ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
             }
             let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
@@ -572,12 +568,12 @@ struct TextPositionTests {
         dialog.secondary.text = Array(repeating: String(repeating: "H", count: 25), count: 2).joined(separator: " ")
         image = try scene.screenshot(pixelsPerPoint: scale)
         // The box of each line, on the screen. Half way from the letters to the card counts as a letter.
-        for top in [354, 378] {
+        for top in [372, 392] {
             let last = ((top * scale)..<((top + 20) * scale)).last { y in
-                (364 * scale..<400 * scale).contains { image.color($0, y).r < 176 }
+                (347 * scale..<383 * scale).contains { image.color($0, y).r < 176 }
             }
             let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
-            #expect(isClose(end, line(CGFloat(top), 14)), "\(end) of \(line(CGFloat(top), 14))")
+            #expect(isClose(end, line(CGFloat(top), 15)), "\(end) of \(line(CGFloat(top), 15))")
         }
     }
 

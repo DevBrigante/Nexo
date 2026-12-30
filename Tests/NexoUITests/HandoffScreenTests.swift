@@ -78,38 +78,27 @@ struct HandoffScreenTests {
 
     private struct Design {
         let content: DialogContent
-        /// The top of each text below the title in the design, and how many lines it takes there.
-        let texts: [(top: CGFloat, lines: Int)]
-        let buttonsY: CGFloat
+        /// How many lines each text below the title takes, in a window of the usual height and in a low one.
+        let lines, lowLines: [Int]
         let buttons: [String]
-        let height: CGFloat
+        let height, lowHeight: CGFloat
     }
 
     private var designs: [Design] {
         let send = ["Não enviar", "Enviar ao Codex"], copy = ["Fechar", "Copiar comando"]
+        func design(
+            _ content: DialogContent, _ lines: [Int], low: [Int]? = nil, _ buttons: [String], _ height: CGFloat, _ lowHeight: CGFloat
+        ) -> Design {
+            Design(content: content, lines: lines, lowLines: low ?? lines, buttons: buttons, height: height, lowHeight: lowHeight)
+        }
         return [
-            Design(content: .handoff(question()), texts: [(306.5, 2), (349.5, 3), (410, 2), (453, 1)], buttonsY: 494.5, buttons: send, height: 339),
-            Design(
-                content: .handoff(question(isLong: true)), texts: [(285, 2), (328, 2), (371, 3), (431.5, 2), (474.5, 1)],
-                buttonsY: 516, buttons: send, height: 382
-            ),
-            Design(
-                content: .handoff(question(mayMiss: [.codex])), texts: [(276, 2), (319, 3), (379.5, 3), (440, 2), (483, 1)],
-                buttonsY: 525, buttons: send, height: 400
-            ),
-            Design(
-                content: .handoff(question(isLong: true, mayMiss: [.codex, .antigravity])),
-                texts: [(254.5, 2), (297.5, 2), (340.5, 3), (401, 3), (461.5, 2), (504.5, 1)], buttonsY: 546.5, buttons: send, height: 443
-            ),
-            Design(content: .codex(.connect), texts: [(304, 2), (347, 1), (377, 2), (420, 3)], buttonsY: 497, buttons: copy, height: 344),
-            Design(
-                content: .codex(.start(from: .claudeCode)), texts: [(291.5, 2), (334.5, 1), (364.5, 2), (407.5, 1), (433, 3)],
-                buttonsY: 509.5, buttons: copy, height: 369
-            ),
-            Design(
-                content: .codex(.recognize(to: .claudeCode)), texts: [(298, 1), (328, 2), (371, 2), (414, 1), (444, 2)],
-                buttonsY: 503, buttons: copy, height: 356
-            ),
+            design(.handoff(question()), [2, 3, 2, 1], send, 341, 298),
+            design(.handoff(question(isLong: true)), [2, 2, 3, 2, 1], send, 390, 341),
+            design(.handoff(question(mayMiss: [.codex])), [2, 3, 3, 2, 1], send, 410, 359),
+            design(.handoff(question(isLong: true, mayMiss: [.codex, .antigravity])), [2, 2, 3, 3, 2, 1], send, 459, 402),
+            design(.codex(.connect), [2, 1, 2, 2], low: [2, 1, 3, 3], copy, 327, 321),
+            design(.codex(.start(from: .claudeCode)), [2, 1, 2, 1, 3], copy, 376, 328),
+            design(.codex(.recognize(to: .claudeCode)), [1, 2, 2, 1, 2], low: [1, 2, 2, 1, 3], copy, 356, 328),
         ]
     }
 
@@ -120,35 +109,40 @@ struct HandoffScreenTests {
             // Changed with the question open.
             let dialog = DialogView(design.content, theme: theme == .light ? .dark : .light) { _ in }
             dialog.apply(theme)
-            for size in [Metrics.window, Metrics.minWindow] {
+            for (size, measures) in [(Metrics.window, Metrics.Modal.regular), (Metrics.minWindow, .compact)] {
+                let isLow = measures == .compact, margin = measures.margin
                 dialog.frame = CGRect(origin: .zero, size: size)
                 dialog.layoutSubtreeIfNeeded()
                 let card = dialog.card.frame, name = "\(design.content.title) \(size)"
-                #expect(card.size == CGSize(width: 490, height: design.height), "\(name) \(card)")
-                #expect(dialog.bounds.contains(card) && isClose(card.midX, size.width / 2) && isClose(card.midY, size.height / 2))
-                // The design is of the large window.
-                let offset = CGPoint(x: card.minX - 315, y: card.minY - (780 - design.height) / 2)
-                #expect(dialog.title.frame.origin == CGPoint(x: 22, y: 18))
+                #expect(card.size == CGSize(width: isLow ? 490 : 539, height: isLow ? design.lowHeight : design.height), "\(name) \(card)")
+                #expect(dialog.bounds.contains(card))
+                #expect(abs(card.midX - size.width / 2) <= 1 && abs(card.midY - size.height / 2) <= 1)
+                #expect(dialog.title.frame.minX == margin && dialog.title.frame.maxY < dialog.text.frame.minY)
 
-                let labels = [dialog.text] + dialog.paragraphs.map { $0.label }
-                try #require(labels.count == design.texts.count)
-                for (label, expected) in zip(labels, design.texts) {
-                    let isCommand = label.font == Fonts.command
-                    // The box of the design is taller than the letters of a single line.
-                    let top = isCommand ? label.baseline - 13 * (1.25 + 1.02 - 0.3) / 2 : label.frame.minY
-                    #expect(isClose(card.minY + top, expected.top + offset.y), "\(name) \(label.text) \(label.frame)")
-                    #expect(isClose(card.minX + label.frame.minX, 338 + offset.x))
-                    #expect(label.lineCount(forWidth: label.frame.width) == expected.lines, "\(name) \(label.text)")
+                let labels = [dialog.text] + dialog.paragraphs.map { $0.label }, lines = isLow ? design.lowLines : design.lines
+                try #require(labels.count == lines.count)
+                var top: CGFloat = isLow ? 55 : 64
+                for (label, count) in zip(labels, lines) {
+                    let isCommand = label.font == measures.commandFont
+                    if isCommand {
+                        #expect(isClose(label.frame.midY, top + measures.commandLine / 2), "\(name) \(label.frame)")
+                    } else {
+                        #expect(label.frame.minY == top, "\(name) \(label.text) \(label.frame)")
+                    }
+                    #expect(label.frame.minX == margin)
+                    #expect(label.lineCount(forWidth: label.frame.width) == count, "\(name) \(label.text)")
                     #expect(label.color == (isCommand || label === dialog.text ? tokens.text : tokens.secondary).ns)
+                    let gap = isCommand ? measures.subjectGap : measures.textGap
+                    top += CGFloat(count) * (isCommand ? measures.commandLine : measures.textLine) + gap
                 }
                 for (label, next) in zip(labels, labels.dropFirst()) { #expect(label.frame.maxY <= next.frame.minY) }
 
                 #expect(dialog.titles == design.buttons)
-                #expect(dialog.buttons.map(\.frame.size) == [CGSize(width: 110, height: 32), CGSize(width: 150, height: 32)])
-                for (button, x) in zip(dialog.buttons, [508, 630] as [CGFloat]) {
-                    #expect(isClose(card.minX + button.frame.minX, x + offset.x))
-                    #expect(isClose(card.minY + button.frame.minY, design.buttonsY + offset.y))
-                }
+                #expect(dialog.buttons.map(\.frame.width) == (isLow ? [110, 150] : [121, 165]))
+                #expect(dialog.buttons.allSatisfy { $0.frame.height == (isLow ? 34 : 42) })
+                #expect(dialog.buttons.allSatisfy { $0.frame.maxY == card.height - margin })
+                #expect(dialog.confirmButton.frame.maxX == card.width - margin)
+                #expect(dialog.cancelButton.frame.maxX + 10 == dialog.confirmButton.frame.minX)
             }
         }
     }

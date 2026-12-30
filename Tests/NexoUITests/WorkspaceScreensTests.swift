@@ -2769,14 +2769,14 @@ struct WorkspaceScreensTests {
         }
         let designs = [
             Design(
-                problem: .moved, card: CGRect(x: 341, y: 253, width: 438, height: 260),
-                cancel: CGRect(x: 483, y: 455, width: 94, height: 32), confirm: CGRect(x: 585, y: 455, width: 171, height: 32),
-                lines: [330, 354, 378], weight: 550
+                problem: .moved, card: CGRect(x: 319, y: 274, width: 482, height: 232),
+                cancel: CGRect(x: 472, y: 436, width: 103, height: 42), confirm: CGRect(x: 585, y: 436, width: 188, height: 42),
+                lines: [338, 367, 396], weight: 550
             ),
             Design(
-                problem: .volumeMissing, card: CGRect(x: 315, y: 251, width: 490, height: 258),
-                cancel: CGRect(x: 454, y: 444, width: 110, height: 32), confirm: CGRect(x: 576, y: 444, width: 204, height: 32),
-                lines: [337, 367], weight: 500
+                problem: .volumeMissing, card: CGRect(x: 291, y: 289, width: 539, height: 203),
+                cancel: CGRect(x: 447, y: 422, width: 121, height: 42), confirm: CGRect(x: 578, y: 422, width: 224, height: 42),
+                lines: [353, 382], weight: 500
             ),
         ]
         for design in designs {
@@ -2787,12 +2787,11 @@ struct WorkspaceScreensTests {
             func shown(_ view: NSView) -> CGRect { scene.canvas.convert(view.bounds, from: view) }
             #expect(shown(dialog.card) == design.card)
             #expect(shown(dialog.cancelButton) == design.cancel && shown(dialog.confirmButton) == design.confirm)
-            #expect(shown(dialog.title).minX == design.card.minX + 22)
+            #expect(shown(dialog.title).minX == design.card.minX + 28)
             #expect(dialog.lines.map { shown($0).minY } == design.lines)
-            #expect(dialog.lines.allSatisfy { shown($0).minX == design.card.minX + 23 })
-            #expect(dialog.text.font == Fonts.inter(14, weight: design.weight))
+            #expect(dialog.lines.allSatisfy { shown($0).minX == design.card.minX + 28 })
+            #expect(dialog.text.font == Fonts.inter(15, weight: design.weight))
         }
-        // The one about a busy terminal has a design of its own.
         let close = DialogView(.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
         #expect(close.text.font == Fonts.inter(15, weight: 600))
     }
