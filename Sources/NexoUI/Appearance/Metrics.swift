@@ -53,9 +53,17 @@ enum Metrics {
         static let rail: CGFloat = 52
         static let create: CGFloat = 56
         static let send: CGFloat = 36
+        static let roundIcon: CGFloat = 22
         static let frame: CGFloat = 28
         /// From the button to the ring of the keyboard, which is `focus` wide.
         static let ringGap: CGFloat = 2
+    }
+
+    /// Of the elements on the canvas in the new look. `TerminalFrame` has the ones in use until the frames change.
+    enum Frame {
+        static let header: CGFloat = Surface.frameHeader
+        static let footer: CGFloat = 34
+        static let minimum = CGSize(width: 140, height: 130)
     }
 
     enum Field {
@@ -188,7 +196,7 @@ enum Metrics {
         /// What the name has in the smallest frame. With less than this beside it, the icon that enlarges does not show.
         static let minName: CGFloat = 47
         static let highlight = CGSize(width: 24, height: 24)
-        static let highlightRadius: CGFloat = 6
+        static let highlightRadius: CGFloat = 12
         static let tip = CGSize(width: 128, height: 29)
         static let tipRadius: CGFloat = 6
         static let tipShadow: CGFloat = 8
@@ -302,7 +310,7 @@ enum Metrics {
             )
         }
 
-        static let radius: CGFloat = 17
+        static let radius: CGFloat = Radius.dialog
         static let header: CGFloat = 56
         static let margin: CGFloat = 23
         static let titleY: CGFloat = 18
@@ -335,7 +343,7 @@ enum Metrics {
         static let titleToEdge: CGFloat = 54
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
-        static let buttonRadius: CGFloat = 8
+        static let buttonRadius: CGFloat = buttonHeight / 2
         static let cancelWidth: CGFloat = 111
         static let closeWidth: CGFloat = 157
         static let recoveryLines = 2
@@ -398,26 +406,19 @@ enum Metrics {
     }
 
     enum Notice {
-        static let height: CGFloat = 46
-        static let radius: CGFloat = 11
-        /// See `CanvasNotice.isRounder`.
-        static let largeRadius: CGFloat = 12
-        static let bottomInset: CGFloat = 80
+        static let height: CGFloat = 52
+        static let bottomInset: CGFloat = 74
         /// Between the two, when the panel takes the usual place of the notice.
         static let aboveZoomControls: CGFloat = 8
-        /// With an action. See `CanvasNotice.hasStrongOutline`.
-        static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
-        static let margin: CGFloat = 17
-        /// The design sizes the notice by the number of letters, not by the drawn text.
-        static let textLetter: CGFloat = 7.6
-        static let actionLetter: CGFloat = 8
-        static let slack: CGFloat = 90
-        /// From the estimated end of the action to the right edge.
-        static let actionInset: CGFloat = 22
-        /// At the least, between the text and the action.
+        /// To each side of the window.
+        static let margin: CGFloat = 12
+        static let padding: CGFloat = 18
+        static let icon: CGFloat = 17
+        static let iconGap: CGFloat = 9
+        /// From what it says to the action, and from there to the edge.
         static let actionGap: CGFloat = 12
-        static let shadow: CGFloat = 14
+        static let actionEnd: CGFloat = 9
     }
 
     /// Moving and resizing. All of it is in points of the screen, at any scale.
@@ -983,7 +984,7 @@ enum Metrics {
         static let titleX: CGFloat = 22
         static let x: CGFloat = 26
         static let fieldSize = CGSize(width: 451, height: 34)
-        static let fieldRadius: CGFloat = 7
+        static let fieldRadius: CGFloat = fieldSize.height / 2
         static let fieldInset: CGFloat = 11
         /// What the text field of AppKit puts before its text.
         static let fieldPadding: CGFloat = 2
@@ -1041,7 +1042,8 @@ enum Metrics {
         static let checkedSide: CGFloat = 17
         /// In a list.
         static let rowSide: CGFloat = 16
-        static let radius: CGFloat = 4
+        /// As round as the one of `Choice`, which is larger.
+        static let radius: CGFloat = 6
     }
 
     /// Of the files without a commit. The Y of each thing counts from the top of the card.

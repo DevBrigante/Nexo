@@ -216,7 +216,7 @@ struct EnlargedTests {
         for theme in Theme.allCases {
             scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
             let image = try scene.screenshot(), tokens = Tokens.of(theme)
-            #expect(image.color(120, 22).isClose(tokens.buttonBackground))
+            #expect(Surface.of(.raised, theme).paints(image.color(120, 22)))
             #expect(image.has(tokens.buttonText, in: button.frame.insetBy(dx: 10, dy: 6)))
         }
         #expect(button.accessibilityPerformPress())

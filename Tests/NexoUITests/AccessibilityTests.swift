@@ -426,7 +426,7 @@ struct KeyboardAccessibilityTests {
         let tokens = Tokens.of(.light)
         let filterLeftRing = CGRect(x: 16, y: 104, width: 3, height: 20)
         let initialShot = try scene.screenshot(panel)
-        #expect(!initialShot.has(tokens.blue, in: filterLeftRing))
+        #expect(!initialShot.has(tokens.accent, in: filterLeftRing))
 
         // Tabbing through all panel stops never leaks to the terminal behind it, and brings back the blue ring on filter.
         var visited: [WorkspacePanelModel.Focus] = [panel.model.focus]
@@ -439,7 +439,7 @@ struct KeyboardAccessibilityTests {
         }
         #expect(visited.contains(.openFolder) && visited.contains(.close))
         #expect(panel.model.focus == .filter && panel.model.isFilterFocused && panel.model.showsFocusRing)
-        #expect(try scene.screenshot(panel).has(tokens.blue, in: filterLeftRing))
+        #expect(try scene.screenshot(panel).has(tokens.accent, in: filterLeftRing))
         await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
         _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(shell.typed.isEmpty)
@@ -447,7 +447,7 @@ struct KeyboardAccessibilityTests {
         // Typing hides the focus ring; Shift+Tab brings it back; clicking inside the panel hides it again.
         scene.key("a")
         #expect(!panel.model.showsFocusRing)
-        #expect(try !scene.screenshot(panel).has(tokens.blue, in: filterLeftRing))
+        #expect(try !scene.screenshot(panel).has(tokens.accent, in: filterLeftRing))
         panel.model.query = ""
         scene.key("\t", .shift, code: 48)
         #expect(panel.model.showsFocusRing)
@@ -1524,20 +1524,20 @@ struct ReduceMotionTests {
         let right = CGRect(x: width - segment, y: 0, width: segment, height: Metrics.Opening.barHeight)
         func blueColumns(in shot: NSBitmapImageRep) -> [Int] {
             let midY = Int(Metrics.Opening.barHeight / 2)
-            return (0..<Int(width)).filter { shot.color($0, midY).isClose(tokens.blue) }
+            return (0..<Int(width)).filter { shot.color($0, midY).isClose(tokens.accent) }
         }
 
         let first = try scene.screenshot(host)
         let firstBlue = blueColumns(in: first)
         #expect(!firstBlue.isEmpty)
-        #expect(first.has(tokens.blue, in: left))
-        #expect(!first.has(tokens.blue, in: right))
+        #expect(first.has(tokens.accent, in: left))
+        #expect(!first.has(tokens.accent, in: right))
 
         try await Task.sleep(for: .milliseconds(300))
         let second = try scene.screenshot(host)
         #expect(blueColumns(in: second) == firstBlue)
-        #expect(second.has(tokens.blue, in: left))
-        #expect(!second.has(tokens.blue, in: right))
+        #expect(second.has(tokens.accent, in: left))
+        #expect(!second.has(tokens.accent, in: right))
     }
 }
 

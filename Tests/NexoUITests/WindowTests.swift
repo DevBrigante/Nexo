@@ -473,28 +473,27 @@ struct CloseTests {
         func ringed(_ image: NSBitmapImageRep) -> [Bool] {
             [dialog.cancelButton, dialog.confirmButton].map {
                 let frame = scene.canvas.convert($0.bounds, from: $0)
-                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(tokens.blue)
+                return image.color(Int(frame.midX), Int(frame.minY) - 3).isClose(tokens.accent)
             }
         }
-        func checkCancelEdge(_ image: NSBitmapImageRep, focused: Bool) {
-            let cancelFrame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
-            let expectedEdge = focused ? tokens.buttonBackground : tokens.buttonBorder
-            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY)).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.maxY) - 1).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.minX), Int(cancelFrame.midY)).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.maxX) - 1, Int(cancelFrame.midY)).isClose(expectedEdge))
-            if focused {
-                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 1).isClose(tokens.blue))
-                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 2).isClose(tokens.blue))
-            }
+        /// The four edges of the button, and what is between it and the ring.
+        func cancelEdges(_ image: NSBitmapImageRep) -> (button: [ColorValue], gap: ColorValue) {
+            let frame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
+            let edges = [
+                image.color(Int(frame.midX), Int(frame.minY)), image.color(Int(frame.midX), Int(frame.maxY) - 1),
+                image.color(Int(frame.minX), Int(frame.midY)), image.color(Int(frame.maxX) - 1, Int(frame.midY)),
+            ]
+            return (edges, image.color(Int(frame.midX), Int(frame.minY) - 1))
         }
         let focused = try scene.screenshot()
         #expect(ringed(focused) == [true, false])
-        checkCancelEdge(focused, focused: true)
         scene.key("\t", code: 48)
         let unfocused = try scene.screenshot()
         #expect(ringed(unfocused) == [false, true])
-        checkCancelEdge(unfocused, focused: false)
+        // The ring is apart from the button, and changes nothing in it.
+        #expect(zip(cancelEdges(focused).button, cancelEdges(unfocused).button).allSatisfy { $0.isClose($1) })
+        #expect(cancelEdges(focused).button.allSatisfy { !$0.isClose(tokens.accent) })
+        #expect(cancelEdges(focused).gap.isClose(cancelEdges(unfocused).gap))
         scene.key("\t", code: 48)
         let focusedAgain = try scene.screenshot()
         #expect(ringed(focusedAgain) == [true, false])
@@ -853,22 +852,22 @@ struct CanvasTerminalTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         let fixed = ColorValue(r: 10, g: 200, b: 30)
         let light = try scene.screenshot(frameView.surface)
-        #expect(light.color(5, 200).isClose(ColorValue(0xFFFFFF)))
-        #expect(frameView.surface.screen.layerBackground == ColorValue(0xFFFFFF))
+        #expect(light.color(5, 200).isClose(ColorValue(0xFBFCFE)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0xFBFCFE))
         #expect(light.color(25, 25).isClose(TerminalPalette.of(.light).ansi[1]))
         #expect(light.color(50, 25).isClose(fixed))
 
         scene.window.appearance = NSAppearance(named: .darkAqua)
         #expect(await waitUntil { scene.canvas.theme == .dark })
         let dark = try scene.screenshot(frameView.surface)
-        #expect(dark.color(5, 200).isClose(ColorValue(0x1C1D20)))
-        #expect(frameView.surface.screen.layerBackground == ColorValue(0x1C1D20))
-        #expect(dark.color(25, 25).isClose(ColorValue(0xF28B82)))
+        #expect(dark.color(5, 200).isClose(ColorValue(0x1B1C21)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0x1B1C21))
+        #expect(dark.color(25, 25).isClose(ColorValue(0xFF8E8E)))
         #expect(dark.color(50, 25).isClose(fixed))
 
         #expect(await waitUntil {
             scene.service.shells[0].emit("\u{1B}]11;?\u{07}")
-            return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+            return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1b1b/1c1c/2121\u{07}")
         })
         #expect(scene.service.shells.count == 1)
     }
@@ -884,7 +883,7 @@ struct CanvasTerminalTests {
         // Nothing waits in between: the key goes out in the same turn as the theme.
         scene.key("\r", code: 36)
         #expect(await waitUntil { shell.typed.hasSuffix("\u{07}") })
-        #expect(shell.typed == "\r\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+        #expect(shell.typed == "\r\u{1B}]11;rgb:1b1b/1c1c/2121\u{07}")
     }
 }
 
@@ -932,8 +931,8 @@ struct DrawingTests {
         #expect(dialog.confirmButton.frame == CGRect(x: 279, y: 167, width: 157, height: 32))
         #expect(dialog.cancelButton.frame == CGRect(x: 156, y: 167, width: 111, height: 32))
         let withDialog = try scene.screenshot()
-        #expect(withDialog.color(620, 455).isClose(tokens.destructiveButtonBackground))
-        #expect(withDialog.color(400, 480).isClose(tokens.dialogBackground))
+        #expect(Surface.of(.destructive, theme).paints(withDialog.color(620, 455)))
+        #expect(Surface.of(.menu, theme).paints(withDialog.color(400, 480)))
     }
 
     @Test func `the outline follows the corners of the frame without a gap`() async throws {
@@ -964,41 +963,34 @@ struct DrawingTests {
         }
     }
 
-    @Test func `the notice has the width and the action place of the design`() throws {
+    @Test func `the notice has the size and the places of the design`() throws {
         let scene = Scene()
-        scene.canvas.show(notice: .shellFailedToOpen)
-        scene.window.layoutIfNeeded()
-        let notice = try #require(scene.canvas.notice), button = try #require(notice.button)
-        #expect(isClose(notice.frame.minX, 316) && isClose(notice.frame.maxX, 804))
-        #expect(notice.frame.minY == 654 && notice.frame.height == 46)
-        #expect(notice.text.frame.minX == 17)
-        #expect(isClose(button.frame.midX - button.label.naturalWidth / 2, notice.frame.width - 70))
-
-        // From the two sides of the notice, in the design. Only one with an action has a minimum width, and only when it is
-        // not about the folder of a project.
-        for (kind, minX, maxX) in [
-            (.layout(.resizeCancelled), 451, 669), (.layout(.undone(.align)), 405, 715),
-            (.folderLocated(path: "/a", restored: false), 414.4, 705.6), (.alreadyOpen("app-pedidos"), 364.4, 755.6),
-        ] as [(CanvasNotice, CGFloat, CGFloat)] {
+        for kind in [
+            CanvasNotice.shellFailedToOpen, .layout(.resizeCancelled), .layout(.undone(.align)),
+            .folderLocated(path: "/a", restored: false), .folderMissing("/tmp/a"), .alreadyOpen("app-pedidos"),
+        ] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
-            let frame = try #require(scene.canvas.notice).frame
-            // The width without an action is the one of the text, and AppKit does not measure it exactly as the browser.
-            let slack: CGFloat = kind.action == nil ? 2 : 1
-            #expect(abs(frame.minX - minX) <= slack && abs(frame.maxX - maxX) <= slack, "\(kind): \(frame)")
+            let notice = try #require(scene.canvas.notice), end = notice.text.frame.maxX
+            #expect(isClose(notice.frame.midX, 560) && notice.frame.minY == 654 && notice.frame.height == 52, "\(kind)")
+            // The icon has 17 points, and 9 after it.
+            #expect(notice.text.frame.minX == (kind.icon == nil ? 18 : 44), "\(kind)")
+            #expect((kind.icon == nil) == (kind.tone == .neutral), "\(kind)")
+            #expect(notice.text.text == kind.text && notice.text.frame.width == notice.text.naturalWidth, "\(kind)")
+            #expect((notice.button == nil) == (kind.action == nil))
+            guard let button = notice.button else {
+                #expect(notice.frame.width == end + 18, "\(kind)")
+                continue
+            }
+            button.layoutSubtreeIfNeeded()
+            // 14 points to each side of its text. All the end of the notice takes the click.
+            #expect(button.label.frame.width == button.label.naturalWidth + 28 && button.label.frame.minX == 12, "\(kind)")
+            #expect(button.frame.minX == end && button.frame.maxX == notice.frame.width && button.frame.height == 52, "\(kind)")
+            #expect(button.frame.maxX - (button.frame.minX + button.label.frame.maxX) == 9, "\(kind)")
         }
         let integration = CanvasNotice.merged(WorktreeCompareRequest(
             project: "/a", sourcePath: "/b", sourceBranch: "feat/filtros", targetBranch: "main"
         ))
-        for kind in [
-            CanvasNotice.shellFailedToOpen, .layoutNotSaved, .alreadyOpen("a"), .folderLocated(path: "/a", restored: true),
-            .layout(.done(.move, count: 2)), .layout(.done(.align)), .layout(.undone(.align)), .layout(.redone(.move)), integration,
-        ] { #expect(kind.isRounder, "\(kind)") }
-        for kind in [
-            CanvasNotice.destinationChanged, .damagedLayout, .newerLayout, .listFull, .serviceStopped, .textNotSaved,
-            .folderLocated(path: "/a", restored: false), .layout(.done(.move)), .layout(.done(.resize)), .layout(.resizeCancelled),
-        ] { #expect(!kind.isRounder, "\(kind)") }
-
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
         for kind in [
@@ -1649,7 +1641,7 @@ struct PointerTests {
         #expect(drawings.map(\.pixelsWide) == [20, 40] && drawings.map(\.pixelsHigh) == [20, 40])
         #expect(drawings.allSatisfy { $0.size == CGSize(width: 20, height: 20) })
         let image = try #require(drawings.last)
-        let blue = ColorValue(0x076DD7), black = ColorValue(0x202124), white = ColorValue(0xFFFFFF)
+        let blue = ColorValue(0x2261F0), black = ColorValue(0x14161D), white = ColorValue(0xFFFFFF)
         // Two pixels per point, and the middle is between the 19 and the 20.
         for (a, b) in [(19, 19), (19, 20), (20, 19), (20, 20)] { #expect(image.color(a, b).isClose(blue)) }
         for along in [10, 29] {

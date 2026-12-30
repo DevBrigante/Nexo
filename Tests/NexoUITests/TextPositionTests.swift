@@ -40,7 +40,7 @@ struct TextPositionTests {
             ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(frame.minY + 8, 14)),
             // The footer of the design starts 26 points above the end of the frame.
             ("folder", frameView.folder, line(frame.maxY - 26 + 5, 11, isMono: true)),
-            ("notice", notice.text, line(668, 13)), ("action", action, line(668, 13)),
+            ("notice", notice.text, line(670, 15)), ("action", action, line(middle: 680, 13)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
         }
@@ -387,13 +387,10 @@ struct TextPositionTests {
         notice.place(in: CGRect(origin: .zero, size: Metrics.window))
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
-        #expect(isClose(notice.frame.minX, 365.2) && notice.frame.minY == 654)
-        #expect(isClose(notice.frame.width, 389.6) && notice.frame.height == 46)
-        #expect(isClose(notice.frame.minX + notice.text.frame.minX, 382.2))
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(668, 13)))
-        let actionX = notice.frame.minX + action.frame.midX - action.label.naturalWidth / 2
-        #expect(isClose(actionX, 668.8) && isClose(notice.frame.minY + action.label.baseline, line(668, 13)))
-        #expect(notice.text.color == Tokens.of(.light).success.ns && action.label.font == Fonts.noticeAction)
+        #expect(notice.frame.minY == 654 && notice.frame.height == 52 && notice.text.frame.minX == 44)
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(670, 15)))
+        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 680, 13)))
+        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.noticeAction)
 
         let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: Metrics.window)

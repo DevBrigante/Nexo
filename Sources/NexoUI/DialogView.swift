@@ -50,7 +50,9 @@ final class DialogView: ModalView {
         noteLeadIn = content.noteLeadIn
         self.onAnswer = onAnswer
         let tokens = Tokens.of(theme)
-        card = DialogCard(theme: theme)
+        let hasNotes = if case .found(let notes, _) = content.updateBody { !notes.isEmpty } else { false }
+        // A list fades into a card of one color.
+        card = DialogCard(theme: theme, isPlain: !content.programs.isEmpty || !content.blocks.isEmpty || hasNotes)
         title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
         programList = content.programs.isEmpty ? nil : ProgramListView(items: content.programs, theme: theme)
@@ -391,14 +393,20 @@ final class DialogView: ModalView {
     }
 }
 
-/// The dialog rectangle, with the header separated by a line.
+/// The rectangle of a dialog.
 final class DialogCard: NSView {
+    /// Of one color, for what paints its own rows with that color.
+    private let isPlain: Bool
+    /// The title is apart from the rest by a line.
+    private let hasHeader: Bool
     private var tokens: Tokens
 
-    init(theme: Theme) {
+    init(theme: Theme, isPlain: Bool = false, hasHeader: Bool = false) {
+        self.isPlain = isPlain
+        self.hasHeader = hasHeader
         tokens = .of(theme)
         super.init(frame: .zero)
-        applyShadow(tokens, Metrics.Dialog.shadow)
+        wantsLayer = true
     }
 
     @available(*, unavailable)
@@ -406,14 +414,32 @@ final class DialogCard: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        applyShadow(tokens, Metrics.Dialog.shadow)
+        castShadow()
+        needsDisplay = true
+    }
+
+    private var surface: Surface {
+        var options = DisplayOptions.current
+        if isPlain { options.reducesTransparency = true }
+        return .of(.menu, tokens.theme, options: options)
+    }
+
+    private func castShadow() { castShadow(surface.shadow, radius: Metrics.Dialog.radius) }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changes = newSize != frame.size
+        super.setFrameSize(newSize)
+        guard changes else { return }
+        castShadow()
         needsDisplay = true
     }
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        drawCard(bounds, radius: Metrics.Dialog.radius, background: tokens.dialogBackground.ns, border: tokens.dialogBorder.ns)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        surface.draw(in: bounds, radius: Metrics.Dialog.radius, context: context)
+        guard hasHeader else { return }
         tokens.frameBorder.ns.setFill()
         CGRect(x: 0, y: Metrics.Dialog.header, width: bounds.width, height: Metrics.border).fill()
     }

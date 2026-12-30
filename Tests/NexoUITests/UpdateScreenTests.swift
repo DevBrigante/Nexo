@@ -141,29 +141,29 @@ struct UpdateScreenTests {
     func `update notices and saving use the canvas geometry and theme`(theme: Theme) throws {
         let scene = Scene(), tokens = Tokens.of(theme)
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        let cases: [(UpdateNotice, String, String?, CGFloat, NSColor)] = [
-            (.searching, "Buscando atualizações…", "Cancelar", 321.2, tokens.text.ns),
-            (.none("1.1"), "O Nexo já está na versão mais nova, a 1.1.", nil, 290, tokens.success.ns),
-            (.offline, "Não foi possível buscar atualizações. Confira a internet.", nil, 381, tokens.error.ns),
-            (.available("1.2"), "O Nexo 1.2 está disponível.", "Atualizar…", 375.2, tokens.text.ns),
+        let cases: [(UpdateNotice, String, String?, ColorValue)] = [
+            (.searching, "Buscando atualizações…", "Cancelar", tokens.text),
+            (.none("1.1"), "O Nexo já está na versão mais nova, a 1.1.", nil, tokens.success),
+            (.offline, "Não foi possível buscar atualizações. Confira a internet.", nil, tokens.error),
+            (.available("1.2"), "O Nexo 1.2 está disponível.", "Atualizar…", tokens.text),
             (.downloading("1.2", received: 7_000_000, total: 18_000_000),
-             "Baixando o Nexo 1.2…  7 de 18 MB", "Cancelar", 397.2, tokens.text.ns),
-            (.checking("1.2"), "Conferindo o Nexo 1.2…", "Cancelar", 321.2, tokens.text.ns),
-            (.ready("1.2"), "O Nexo 1.2 está pronto para instalar.", "Atualizar…", 451.2, tokens.text.ns),
-            (.done("1.2"), "O Nexo foi atualizado para a versão 1.2.", nil, 279, tokens.success.ns),
-            (.problem("1.2", installing: false), "Não foi possível preparar o Nexo 1.2.", "Ver detalhes", 467.2, tokens.error.ns),
+             "Baixando o Nexo 1.2…  7 de 18 MB", "Cancelar", tokens.text),
+            (.checking("1.2"), "Conferindo o Nexo 1.2…", "Cancelar", tokens.text),
+            (.ready("1.2"), "O Nexo 1.2 está pronto para instalar.", "Atualizar…", tokens.text),
+            (.done("1.2"), "O Nexo foi atualizado para a versão 1.2.", nil, tokens.success),
+            (.problem("1.2", installing: false), "Não foi possível preparar o Nexo 1.2.", "Ver detalhes", tokens.error),
         ]
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
-            for (state, text, action, width, color) in cases {
+            for (state, text, action, color) in cases {
                 scene.canvas.show(notice: .update(state))
                 scene.window.layoutIfNeeded()
                 let view = try #require(scene.canvas.notice)
                 #expect(view.text.text == text && view.button?.label.text == action)
-                #expect(view.text.color == color && view.text.font.pointSize == 13)
-                #expect(abs(view.frame.width - width) <= 2, "\(text) \(view.frame)")
+                #expect(view.tint == color && view.text.color == tokens.text.ns && view.text.font.pointSize == 15)
+                #expect(view.text.frame.width == view.text.naturalWidth, "\(text) \(view.frame)")
                 #expect(abs(view.frame.midX - size.width / 2) <= 1)
-                #expect(view.frame.height == 46 && view.frame.maxY == size.height - 80)
+                #expect(view.frame.height == 52 && view.frame.maxY == size.height - 74)
             }
             scene.canvas.show(notice: nil)
         }

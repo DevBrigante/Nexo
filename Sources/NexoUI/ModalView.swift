@@ -54,7 +54,7 @@ class CardModalView: ModalView {
     ) {
         let tokens = Tokens.of(theme)
         self.onBack = onBack
-        card = DialogCard(theme: theme)
+        card = DialogCard(theme: theme, isPlain: true, hasHeader: true)
         title = TextLabel(text, font: Fonts.formTitle, color: tokens.text.ns)
         backButton = ActionButton(back, style: .normal, theme: theme)
         confirmButton = ActionButton(confirm, style: style, theme: theme)

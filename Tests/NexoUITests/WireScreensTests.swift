@@ -215,7 +215,7 @@ struct WireScreensTests {
         pair.pull(to: pair.scene.shown(850, 300))
         #expect(pair.scene.notice == "Claude Code e Codex já estão conectados.")
         let notice = try #require(pair.canvas.notice)
-        #expect(abs(notice.frame.width - 490) <= 2)
+        #expect(notice.text.text == notice.notice.text && notice.text.frame.width >= notice.text.naturalWidth)
         pair.scene.click(try #require(notice.button))
         #expect(pair.title == "Conversa" && pair.saved.count == 1 && pair.wires.allowed.count == 1)
     }
@@ -638,12 +638,12 @@ struct WireScreensTests {
             #expect(panel.frame == frame, "\(theme.rawValue) \(size)")
             let shot = try pair.scene.screenshot()
             // "Continuar", and "Desconectar" beside it.
-            #expect(shot.color(Int(primary.x), Int(primary.y)).isClose(tokens.primaryButtonBackground))
+            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(Int(primary.x), Int(primary.y))))
             #expect(shot.color(Int(primary.x) - 143, Int(primary.y)).isClose(tokens.buttonBackground))
             #expect(shot.color(Int(frame.minX) + 34, Int(primary.y)).isClose(tokens.dialogBackground))
             // How far they are from the bottom.
             let end = Int(frame.maxY) - (size == Metrics.minWindow ? 20 : 32)
-            #expect(shot.color(Int(primary.x), end - 3).isClose(tokens.primaryButtonBackground), "\(theme.rawValue) \(size)")
+            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(Int(primary.x), end - 3)), "\(theme.rawValue) \(size)")
             #expect(shot.color(Int(primary.x), end + 3).isClose(tokens.dialogBackground), "\(theme.rawValue) \(size)")
             pair.scene.esc()
         }
@@ -710,13 +710,13 @@ struct WireScreensTests {
         pair.pull(to: pair.scene.shown(850, 300))
         pair.scene.window.layoutIfNeeded()
         let tokens = Tokens.of(.light)
-        #expect(try pair.scene.screenshot().color(920, 658).isClose(tokens.primaryButtonBackground))
+        #expect(Surface.of(.primary, .light).paints(try pair.scene.screenshot().color(920, 658)))
         #expect(try pair.scene.screenshot().color(800, 658).isClose(tokens.buttonBackground))
         try pair.act(.toggleAnsweringBack)
         // The box of the other way.
         #expect(await waitUntil {
             let shot = try? pair.scene.screenshot()
-            return shot?.has(tokens.primaryButtonBackground, in: CGRect(x: 694, y: 300, width: 20, height: 40)) == true
+            return shot?.has(tokens.accent, in: CGRect(x: 694, y: 300, width: 20, height: 40)) == true
         })
         pair.scene.esc()
         _ = try await pair.connect()
@@ -726,7 +726,8 @@ struct WireScreensTests {
         try pair.open()
         #expect(pair.form?.canConnect == false && pair.canvas.wirePanel?.frame.height == 636)
         let shot = try pair.scene.screenshot()
-        #expect(shot.color(920, 658).isClose(tokens.frameHeader))
+        let faded = AlphaColor(color: tokens.buttonBackground, alpha: Surface.disabledOpacity).over(tokens.dialogBackground)
+        #expect(shot.color(920, 658).isClose(faded))
         // "Remover cabo", beside it.
         #expect(shot.color(787, 658).isClose(tokens.buttonBackground))
     }

@@ -103,13 +103,15 @@ extension NSView {
 
 /// A piece of the window, to put behind what goes on it. It draws once, and again only when it changes, and moving it or what
 /// is around it costs no drawing. It takes no clicks and says nothing to VoiceOver.
-final class SurfaceView: NSView {
+class SurfaceView: NSView {
     var kind: Surface.Kind { didSet { if kind != oldValue { changed() } } }
     var state = Surface.State.normal { didSet { if state != oldValue { changed() } } }
     var isEnabled = true { didSet { if isEnabled != oldValue { changed() } } }
     /// `nil` for a capsule.
     var radius: CGFloat? { didSet { if radius != oldValue { changed() } } }
     var theme: Theme { didSet { if theme != oldValue { changed() } } }
+    /// All around, inside the edge: what it holds is wrong.
+    var warningRing: ColorValue? { didSet { if warningRing != oldValue { needsDisplay = true } } }
     private var glow: CALayer?
 
     init(_ kind: Surface.Kind, radius: CGFloat? = nil, theme: Theme) {
@@ -152,6 +154,11 @@ final class SurfaceView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         surface.draw(in: bounds, radius: corner, context: context)
+        guard let warningRing else { return }
+        context.addPath(Surface.path(bounds.insetBy(dx: Metrics.focus / 2, dy: Metrics.focus / 2), radius: corner - Metrics.focus / 2))
+        context.setStrokeColor(warningRing.ns.cgColor)
+        context.setLineWidth(Metrics.focus)
+        context.strokePath()
     }
 
     private func castAround() {
@@ -218,6 +225,7 @@ private struct SurfaceBackground: NSViewRepresentable {
     let kind: Surface.Kind
     let radius: CGFloat?
     let state: Surface.State
+    let isEnabled: Bool
     let theme: Theme
 
     func makeNSView(context: Context) -> SurfaceView { SurfaceView(kind, radius: radius, theme: theme) }
@@ -226,15 +234,18 @@ private struct SurfaceBackground: NSViewRepresentable {
         view.kind = kind
         view.radius = radius
         view.state = state
+        view.isEnabled = isEnabled
         view.theme = theme
     }
 }
 
 extension View {
     /// Puts a piece of the design behind this one. Without a radius it is a capsule.
-    func surface(_ kind: Surface.Kind, radius: CGFloat? = nil, state: Surface.State = .normal, theme: Theme) -> some View {
+    func surface(
+        _ kind: Surface.Kind, radius: CGFloat? = nil, state: Surface.State = .normal, isEnabled: Bool = true, theme: Theme
+    ) -> some View {
         background(
-            SurfaceBackground(kind: kind, radius: radius, state: state, theme: theme)
+            SurfaceBackground(kind: kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
                 .allowsHitTesting(false).accessibilityHidden(true)
         )
     }

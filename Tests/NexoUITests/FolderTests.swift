@@ -852,13 +852,13 @@ struct FolderDialogTests {
         let tokens = Tokens.of(theme)
         func ring() throws -> ColorValue {
             let image = try scene.screenshot(), frame = scene.canvas.convert(dialog.confirmButton.bounds, from: dialog.confirmButton)
-            #expect(image.color(Int(frame.minX) + 10, Int(frame.midY)).isClose(tokens.primaryButtonBackground))
-            return image.color(Int(frame.midX), Int(frame.minY) - 2)
+            #expect(Surface.of(.primary, theme).paints(image.color(Int(frame.minX) + 10, Int(frame.midY))))
+            return image.color(Int(frame.midX), Int(frame.minY) - 3)
         }
-        #expect(try ring().isClose(tokens.dialogBackground))
+        #expect(Surface.of(.menu, theme).paints(try ring()))
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.confirmButton)
-        #expect(try ring().isClose(tokens.blue))
+        #expect(try ring().isClose(tokens.accent))
         scene.key("\r", code: 36)
         #expect(confirmed == 0)
         scene.key(" ", code: 49)

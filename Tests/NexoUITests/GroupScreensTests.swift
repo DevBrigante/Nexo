@@ -227,13 +227,13 @@ struct GroupCanvasTests {
             colors[0].isClose(background) && colors[1].isClose(tokens.wireSignBorder)
         }
         let width = node.frame.width
-        #expect(isClose(try colors(), ColorValue(0x076DD7)))
+        #expect(isClose(try colors(), ColorValue(0x2456FA)))
         team.groups.change(id) { $0.isPaused = true }
-        #expect(isClose(try colors(), ColorValue(0x65696F)) && node.group.suffix == " · Em pausa" && node.frame.width == width)
+        #expect(isClose(try colors(), ColorValue(0x616573)) && node.group.suffix == " · Em pausa" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: false) })
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais, em pausa")
         team.groups.ledger = GroupLedger()
-        #expect(isClose(try colors(), ColorValue(0x65696F)) && team.looks == [.inactive] && node.group.suffix == " · 2")
+        #expect(isClose(try colors(), ColorValue(0x616573)) && team.looks == [.inactive] && node.group.suffix == " · 2")
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: true) })
     }
 

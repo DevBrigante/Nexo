@@ -45,7 +45,7 @@ class DialogListView: NSView {
     func layoutRows(width: CGFloat) {}
 
     init(theme: Theme) {
-        focus = FocusOutline(color: Tokens.of(theme).blue.ns, radius: Metrics.Dialog.buttonRadius, gap: Metrics.border)
+        focus = FocusOutline(color: Tokens.of(theme).blue.ns, radius: Metrics.Radius.checkBox, gap: Metrics.border)
         topFade = FadeEdgeView(edge: .top, theme: theme)
         bottomFade = FadeEdgeView(edge: .bottom, theme: theme)
         super.init(frame: .zero)

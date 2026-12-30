@@ -1540,7 +1540,7 @@ struct WorkspaceScreensTests {
         let restoredNotice = try #require(scene.canvas.notice)
         #expect(restoredNotice.text.text == "Pasta localizada. Layout restaurado.")
         #expect(restoredNotice.button?.label.text == "Ver pasta")
-        #expect(restoredNotice.text.color == Tokens.of(theme).success.ns)
+        #expect(restoredNotice.tint == Tokens.of(theme).success)
         scene.window.layoutIfNeeded()
         scene.click(try #require(restoredNotice.button))
         #expect(scene.revealedFolders == [movedApp])
@@ -2425,7 +2425,10 @@ struct WorkspaceScreensTests {
         first.canvas.show(welcome: firstCard)
         first.window.layoutIfNeeded()
         #expect(firstCard.frame == CGRect(x: 365, y: 193, width: 390, height: 376))
-        var button = try place(of: tokens.primaryButtonBackground, in: firstCard.frame, first.screenshot(pixelsPerPoint: 2))
+        /// The blue of the button, also under the light along its top.
+        func isOfButton(_ color: ColorValue) -> Bool { color.b > 200 && color.r < 190 }
+        let below = CGRect(x: 445, y: 463, width: 230, height: 44)
+        var button = try place(in: below, first.screenshot(pixelsPerPoint: 2), where: isOfButton)
         #expect(isAt(button, 451, 469, 218, 32))
 
         let recent = Scene(), recentCard = welcomeCard(.recentOnly([makeProject("/tmp/a"), makeProject("/tmp/b")]))
@@ -2433,7 +2436,7 @@ struct WorkspaceScreensTests {
         recent.window.layoutIfNeeded()
         #expect(recentCard.frame == CGRect(x: 247, y: 186, width: 626, height: 401))
         let image = try recent.screenshot(pixelsPerPoint: 2)
-        button = try place(of: tokens.primaryButtonBackground, in: recentCard.frame, image)
+        button = try place(in: CGRect(x: 279, y: 496, width: 218, height: 44), image, where: isOfButton)
         #expect(isAt(button, 285, 502, 206, 32))
         let divider = try place(of: tokens.frameBorder, in: CGRect(x: 495, y: 190, width: 60, height: 390), image)
         #expect(isAt(divider, 535, 224, 1, 320))
@@ -2448,11 +2451,11 @@ struct WorkspaceScreensTests {
         reading.window.layoutIfNeeded()
         #expect(card.frame == CGRect(x: 318, y: 266, width: 484, height: 240))
         let picture = try reading.screenshot(pixelsPerPoint: 2)
-        let bar = try place(of: tokens.blue, in: CGRect(x: 330, y: 360, width: 460, height: 60), picture)
+        let bar = try place(of: tokens.accent, in: CGRect(x: 330, y: 360, width: 460, height: 60), picture)
         #expect(bar.minY == 393 && bar.height == 4 && abs(bar.minX - 345) <= 1)
-        let track = try place(of: tokens.frameBorder, in: CGRect(x: 330, y: 385, width: 460, height: 20), picture)
+        let track = try place(of: tokens.progressTrack, in: CGRect(x: 330, y: 385, width: 460, height: 20), picture)
         #expect(track.minY == 393 && track.height == 4 && abs(track.maxX - 773) <= 1)
-        let cancel = try place(of: tokens.buttonBorder, in: CGRect(x: 600, y: 430, width: 190, height: 60), picture)
+        let cancel = try place(of: tokens.buttonBackground, in: CGRect(x: 600, y: 430, width: 190, height: 60), picture)
         #expect(isAt(cancel, 656, 441, 118, 32))
     }
 
@@ -2512,7 +2515,7 @@ struct WorkspaceScreensTests {
         var image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, 211, 288, 57))
         #expect(isAt(try place(of: tokens.fieldBorder, in: CGRect(x: 25, y: 150, width: 290, height: 50), image), 34, 160, 271, 34))
-        #expect(isAt(try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 640, width: 290, height: 60), image), 34, 656, 272, 32))
+        #expect(isAt(try place(of: tokens.buttonBackground, in: CGRect(x: 25, y: 640, width: 290, height: 60), image), 34, 656, 272, 32))
         let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 100, width: 100, height: 30), image)
         #expect(header.minY == 118 && header.height == 1)
         let close = try place(of: tokens.secondary, in: CGRect(x: 270, y: 70, width: 50, height: 40), image)
@@ -2545,7 +2548,7 @@ struct WorkspaceScreensTests {
         #expect(abs(text.minX - 40) <= 1 && abs(text.minY - 254) <= 1, "\(text)")
         let messageInk = darkest(in: message, image)
         #expect(isInk(messageInk, of: tokens.text, on: tokens.dialogBackground), "\(String(describing: messageInk))")
-        let clear = try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 280, width: 280, height: 80), image)
+        let clear = try place(of: tokens.buttonBackground, in: CGRect(x: 25, y: 280, width: 280, height: 80), image)
         #expect(isAt(clear, 39, 300, 140, 32))
     }
 
@@ -2571,7 +2574,7 @@ struct WorkspaceScreensTests {
         // The capital letters start 3 points below the line of the text.
         let text = try place(in: CGRect(x: 25, y: 430, width: 200, height: 40), image) { !$0.isClose(tokens.dialogBackground) }
         #expect(abs(text.minX - 38) <= 1.5 && abs(text.minY - 455) <= 1)
-        #expect(isAt(try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 600, width: 410, height: 70), image), 39, 620, 196, 32))
+        #expect(isAt(try place(of: tokens.buttonBackground, in: CGRect(x: 25, y: 600, width: 410, height: 70), image), 39, 620, 196, 32))
 
         // The ones in the background are a little narrower.
         panel.model.selectedID = projects[3].id
@@ -2711,7 +2714,7 @@ struct WorkspaceScreensTests {
             #expect(text.map { abs($0.minX - 43) <= 1 && abs($0.minY - 264) <= 1 } == true, "\(filter): \(String(describing: text))")
             let ink = darkest(in: message, image)
             #expect(isInk(ink, of: tokens.text, on: tokens.dialogBackground), "\(filter): \(String(describing: ink))")
-            let clear = find(in: CGRect(x: 25, y: 300, width: 400, height: 60), image) { $0.isClose(tokens.buttonBorder) }
+            let clear = find(in: CGRect(x: 25, y: 300, width: 400, height: 60), image) { $0.isClose(tokens.buttonBackground) }
             #expect(clear.map { isAt($0, 42, 310, 140, 32) } == true, "\(filter): \(String(describing: clear))")
         }
 
@@ -2741,8 +2744,8 @@ struct WorkspaceScreensTests {
     @Test func `what the new screens share with the design is the same in the tokens`() {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light)
-        #expect(tokens.selectedRowBackground == ColorValue(0xE6F1FF) && tokens.frameBorder == ColorValue(0xDADCE0))
-        #expect([tokens.previousPlaceFill, tokens.groupFill, tokens.lassoFill].allSatisfy { $0.color == ColorValue(0x007AFF) })
+        #expect(tokens.selectedRowBackground == ColorValue(0xECEFF8) && tokens.frameBorder == ColorValue(0xD3D8E4))
+        #expect([tokens.previousPlaceFill, tokens.groupFill, tokens.lassoFill].allSatisfy { $0.color == ColorValue(0x3781FC) })
         #expect(Fonts.sectionHeader == Fonts.inter(13, weight: 600) && Fonts.worktreesHeader == Fonts.inter(13, weight: 400))
         #expect(Fonts.worktreePanelTitle == Fonts.inter(18, weight: 400) && Fonts.worktreeTitle == Fonts.inter(14, weight: 400))
         #expect(Fonts.workspacePanelTitle == Fonts.inter(18, weight: 400) && Fonts.fieldLabel == Fonts.inter(13, weight: 400))

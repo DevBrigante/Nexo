@@ -267,7 +267,7 @@ struct LocalFilesViewTests {
 
     @Test(arguments: Theme.allCases)
     func `the ring stays apart from a box that is as blue as it is`(theme: Theme) async throws {
-        let scene = Scene(), (view, _) = show(state([file("a"), file("b")]), in: scene), blue = Tokens.of(theme).blue
+        let scene = Scene(), (view, _) = show(state([file("a"), file("b")]), in: scene), blue = Tokens.of(theme).accent
         view.apply(theme)
         scene.key(" ")
         for _ in 0..<3 { scene.key("\t", code: 48) }

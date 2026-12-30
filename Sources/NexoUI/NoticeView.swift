@@ -272,22 +272,13 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
-    /// The design draws these with larger corners.
-    var isRounder: Bool {
-        switch self {
-        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
-             .wireToItself, .wireExists, .wireStillApart, .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)),
-             .layout(.done(.distribute, _, _)): true
-        case .layout(.done(_, let count, _)): count > 1
-        default: false
-        }
-    }
-
-    /// Notices with a stronger outline and no minimum width.
-    var hasStrongOutline: Bool {
-        switch self {
-        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart: true
-        default: false
+    /// Beside the text, so that the color is not the only sign. `nil` when there is nothing to tell apart.
+    var icon: Icon? {
+        switch tone {
+        case .error: .failed
+        case .warning: .alert
+        case .success: .done
+        case .neutral: nil
         }
     }
 
@@ -586,17 +577,19 @@ final class NoticeView: NSView {
     let text: TextLabel
     let button: ActionButton?
     private var tokens: Tokens
+    private let face: SurfaceView
+    private lazy var icon = FaceView { [unowned self] in drawIcon() }
 
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
         tokens = .of(theme)
-        text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
+        text = TextLabel(notice.text, font: Fonts.control, color: tokens.text.ns)
         text.accessibleText = notice.wholeText
-        button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
+        button = notice.action.map { ActionButton($0, style: .notice, theme: theme) }
+        face = SurfaceView(.menu, theme: theme)
         super.init(frame: .zero)
         if notice.wholeText != notice.text { toolTip = notice.wholeText }
-        applyShadow(tokens, Metrics.Notice.shadow)
-        addSubview(text)
+        for view in [face, icon, text] { addSubview(view) }
         if let button {
             button.onClick = onAction
             addSubview(button)
@@ -614,12 +607,17 @@ final class NoticeView: NSView {
         return true
     }
 
-    private static func textColor(_ tone: CanvasNotice.Tone, _ tokens: Tokens) -> NSColor {
-        switch tone {
-        case .error: tokens.error.ns
-        case .warning: tokens.warning.ns
-        case .neutral: tokens.text.ns
-        case .success: tokens.success.ns
+    private func drawIcon() {
+        notice.icon?.draw(in: CGRect(origin: .zero, size: CGSize(width: Metrics.Notice.icon, height: Metrics.Notice.icon)), color: tint.ns)
+    }
+
+    /// Of the icon.
+    var tint: ColorValue {
+        switch notice.tone {
+        case .error: tokens.error
+        case .warning: tokens.warning
+        case .neutral: tokens.text
+        case .success: tokens.success
         }
     }
 
@@ -628,56 +626,62 @@ final class NoticeView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        text.color = Self.textColor(notice.tone, tokens)
+        text.color = tokens.text.ns
+        face.theme = theme
+        icon.needsDisplay = true
         button?.apply(theme)
-        applyShadow(tokens, Metrics.Notice.shadow)
-        needsDisplay = true
     }
 
-    /// The estimated width of the action, as in the design.
-    private var actionWidth: CGFloat { CGFloat(button?.label.text.count ?? 0) * Metrics.Notice.actionLetter }
+    private var textX: CGFloat {
+        typealias A = Metrics.Notice
+        return A.padding + (notice.icon == nil ? 0 : A.icon + A.iconGap)
+    }
 
-    /// The label is centered in the button, so this width is what makes it start where the design puts it.
-    private var buttonWidth: CGFloat {
-        button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
+    /// From the end of the text to the right edge.
+    private var afterText: CGFloat {
+        typealias A = Metrics.Notice
+        return button.map { A.actionGap + $0.label.naturalWidth + Metrics.Button.smallPadding * 2 + A.actionEnd } ?? A.padding
     }
 
     func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
         typealias A = Metrics.Notice
-        // Without an action there is nothing to keep apart from the text.
-        let wanted = button == nil
-            ? text.naturalWidth + A.margin * 2
-            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.hasStrongOutline ? 0 : A.minWidth)
-        let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
+        text.text = notice.text
+        let limit = min(A.maxWidth, area.width - A.margin * 2)
+        func wanted() -> CGFloat { textX + text.naturalWidth + afterText }
+        // In a narrow window smaller letters come before a text without its end.
+        for font in [Fonts.control, Fonts.notice, Fonts.tip] {
+            text.font = font
+            if wanted() <= limit { break }
+        }
+        let width = min(wanted(), limit)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
             width: width, height: A.height
         )
+        needsLayout = true
     }
 
     override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
-        let margin = Metrics.Notice.margin
-        // The button takes the full height, to be easy to hit.
-        button?.frame = CGRect(x: bounds.width - buttonWidth, y: 0, width: buttonWidth, height: bounds.height)
-        // In a narrow window the text goes over the empty side of the button, as far as its label.
-        let end = button.map { $0.frame.midX - $0.label.naturalWidth / 2 - Metrics.Notice.actionGap } ?? bounds.width - margin
-        text.place(x: margin, midY: bounds.midY, width: end - margin)
+        typealias A = Metrics.Notice
+        face.frame = bounds
+        icon.frame = CGRect(x: A.padding, y: (bounds.height - A.icon) / 2, width: A.icon, height: A.icon)
+        if let button {
+            // The button takes the full height and the space beside it, to be easy to hit.
+            let shown = button.label.naturalWidth + Metrics.Button.smallPadding * 2
+            let width = A.actionGap + shown + A.actionEnd, above = (bounds.height - Metrics.Button.smallHeight) / 2
+            button.frame = CGRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
+            button.margins = NSEdgeInsets(top: above, left: A.actionGap, bottom: above, right: A.actionEnd)
+        }
+        text.place(x: textX, midY: bounds.midY, width: max(0, bounds.width - textX - afterText))
         // The name gives way, and not the words after it.
         text.text = notice.text
         var letters = text.text.count
-        while text.naturalWidth > text.frame.width, letters > 1 {
+        while text.naturalWidth > text.frame.width + Metrics.Text.slack, letters > 1 {
             letters -= 1
             text.text = notice.text(nameLetters: letters)
         }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        drawCard(
-            bounds, radius: notice.isRounder ? Metrics.Notice.largeRadius : Metrics.Notice.radius,
-            background: tokens.toolbarBackground.ns, border: (notice.hasStrongOutline ? tokens.frameBorder : tokens.toolbarBorder).ns
-        )
     }
 }

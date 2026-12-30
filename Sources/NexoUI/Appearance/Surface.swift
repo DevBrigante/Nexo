@@ -168,11 +168,22 @@ struct Surface: Sendable, Equatable {
         case .normal: return nil
         case .hovered where kind == .primary: return nil
         case .hovered where isStrong: return AlphaColor(0xFFFFFF, 0.10)
-        case .hovered: return theme == .light ? AlphaColor(0x19285A, 0.05) : AlphaColor(0xFFFFFF, 0.07)
+        case .hovered: return pointer(.hovered, theme)
         // As dark as the others, it would leave the red letters of the light theme hard to read.
         case .pressed where kind == .destructive && theme == .light: return AlphaColor(0x000000, 0.05)
         case .pressed where isStrong: return AlphaColor(0x000000, 0.16)
-        case .pressed: return theme == .light ? AlphaColor(0x19285A, 0.10) : AlphaColor(0x000000, 0.20)
+        case .pressed: return pointer(.pressed, theme)
+        }
+    }
+
+    /// What the pointer puts over anything without a strong color, also where there is no surface.
+    static func pointer(_ state: State, _ theme: Theme) -> AlphaColor? {
+        switch (state, theme) {
+        case (.normal, _): nil
+        case (.hovered, .light): AlphaColor(0x19285A, 0.05)
+        case (.hovered, .dark): AlphaColor(0xFFFFFF, 0.07)
+        case (.pressed, .light): AlphaColor(0x19285A, 0.10)
+        case (.pressed, .dark): AlphaColor(0x000000, 0.20)
         }
     }
 

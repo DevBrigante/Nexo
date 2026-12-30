@@ -3,6 +3,8 @@ import AppKit
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable, Sendable {
     case terminal, folder, close, minus, plus, expand, side, down, arrow, bothWays, pause, branch, find, map, check, clock, alert
+    /// How something ended.
+    case done, failed
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
@@ -90,6 +92,13 @@ enum Icon: String, CaseIterable, Sendable {
             drawing.addEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16), transform: t)
             move(10, 6); line(10, 11)
             move(10, 14); line(10, 14.2)
+        case .done:
+            drawing.addEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16), transform: t)
+            move(6.5, 10.2); line(9, 12.7); line(13.5, 7.5)
+        case .failed:
+            drawing.addEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16), transform: t)
+            move(7.3, 7.3); line(12.7, 12.7)
+            move(12.7, 7.3); line(7.3, 12.7)
         }
         return drawing
     }

@@ -725,6 +725,37 @@ extension ColorValue {
         func isClose(_ a: UInt8, _ b: UInt8) -> Bool { abs(Int(a) - Int(b)) <= 1 }
         return isClose(r, other.r) && isClose(g, other.g) && isClose(b, other.b)
     }
+
+    /// Core Graphics rounds a gradient in its own way, and the middle of a pixel is not where the color was asked for.
+    func isNear(_ other: ColorValue, _ slack: Int = 4) -> Bool {
+        [\ColorValue.r, \.g, \.b].allSatisfy { abs(Int(self[keyPath: $0]) - Int(other[keyPath: $0])) <= slack }
+    }
+}
+
+extension Surface {
+    /// All the colors of the background, over an opaque one.
+    func colors(over background: ColorValue) -> [ColorValue] {
+        let all: [AlphaColor] = switch fill {
+        case .solid(let color): [color]
+        case .linear(let gradient): Self.steps(gradient.stops)
+        case .radial(_, let stops): Self.steps(stops)
+        }
+        return all.map { color in
+            let painted = color.over(background)
+            return overlay?.over(painted) ?? painted
+        }
+    }
+
+    private static func steps(_ stops: [SurfaceGradient.Stop]) -> [AlphaColor] {
+        zip(stops, stops.dropFirst()).flatMap { a, b in
+            (0...64).map { a.color.mixed(with: b.color, CGFloat($0) / 64) }
+        }
+    }
+
+    /// Whether the background has this color somewhere.
+    func paints(_ color: ColorValue, over background: ColorValue = ColorValue(0xFFFFFF)) -> Bool {
+        colors(over: background).contains { $0.isNear(color) }
+    }
 }
 
 extension DialogView {

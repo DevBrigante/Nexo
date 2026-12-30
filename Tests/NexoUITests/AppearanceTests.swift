@@ -5,7 +5,7 @@ import NexoProtocol
 import Testing
 @testable import NexoUI
 
-private enum Contrast {
+enum Contrast {
     static func ratio(_ a: ColorValue, _ b: ColorValue) -> Double {
         func channel(_ value: UInt8) -> Double {
             let c = Double(value) / 255
@@ -65,7 +65,10 @@ struct ContrastTests {
             ("map active branch", t.blue, t.dialogBackground),
             ("map empty label", t.secondary, t.mapSurface),
             ("map active terminal", t.mapTerminal, t.mapSurface),
-            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
+            ("active worktree and selected search row title", t.blue, t.selectedRowBackground),
+            ("active diff file", t.blue, t.diffActiveRow),
+            ("worktree being made", t.blue, emptyAreaBackground),
+            ("progress", t.progress, t.dialogBackground),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
             ("active area label", t.blue, t.canvas),
@@ -97,14 +100,6 @@ struct ContrastTests {
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // One of the two exceptions: the approved design has the title of the active worktree and selected search row in this blue on
-        // this background, and in the light theme that is 4.40. Nothing else may go below the limit because of it.
-        #expect(
-            Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5),
-            "active worktree and selected search row title"
-        )
-        // The other is the active file of a comparison, at 4.296 in the light theme.
-        #expect(Contrast.ratio(t.blue, t.diffActiveRow) >= (theme == .light ? 4.29 : 4.5), "active diff file")
     }
 
     @Test("icons", arguments: Theme.allCases)
@@ -124,7 +119,11 @@ struct ContrastTests {
             ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
             ("check mark", t.primaryButtonText, t.primaryButtonBackground),
-            ("checked box", t.primaryButtonBackground, t.dialogBackground),
+            ("checked box", t.accent, t.dialogBackground),
+            ("mark of a checked box", t.primaryButtonText, t.accent),
+            ("box to check", t.checkBoxBorder, t.dialogBackground),
+            ("ring of the keyboard", t.accent, t.dialogBackground),
+            ("ring of the keyboard on the canvas", t.accent, t.canvas),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

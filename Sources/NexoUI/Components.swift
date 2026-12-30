@@ -205,7 +205,15 @@ class Clickable: NSView {
     /// second one of a double click.
     var needsOwnClick = false
     /// The press that is being released started here. What came under the pointer meanwhile does not answer for it.
-    private var isPressed = false
+    private(set) var isPressed = false {
+        didSet {
+            guard isPressed != oldValue else { return }
+            needsDisplay = true
+            pressChanged()
+        }
+    }
+    /// How the surface of this control looks now.
+    var look: Surface.State { isPressed && isEnabled ? .pressed : isHovered && isEnabled ? .hovered : .normal }
 
     init(label: String) {
         super.init(frame: .zero)
@@ -218,6 +226,7 @@ class Clickable: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func hoverChanged() {}
+    func pressChanged() {}
     func enabledChanged() {}
 
     override var isFlipped: Bool { true }
@@ -291,7 +300,7 @@ class Clickable: NSView {
     }
 }
 
-/// The X and the icon next to it, with a highlight under the pointer.
+/// The X and the icon next to it, with a round highlight under the pointer.
 final class IconButton: Clickable {
     var onHover: ((Bool) -> Void)?
     private let icon: Icon
@@ -313,66 +322,185 @@ final class IconButton: Clickable {
     override func hoverChanged() { onHover?(isHovered) }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isHovered {
-            tokens.closeHighlight.ns.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: Metrics.TerminalFrame.highlightRadius, yRadius: Metrics.TerminalFrame.highlightRadius).fill()
+        if let highlight = Surface.pointer(look, tokens.theme) {
+            let side = min(bounds.width, bounds.height)
+            highlight.ns.setFill()
+            NSBezierPath(ovalIn: CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)).fill()
         }
         let margin = (bounds.width - size) / 2
-        icon.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.frameIcons.ns)
+        icon.draw(in: bounds.insetBy(dx: margin, dy: margin), color: (look == .normal ? tokens.frameIcons : tokens.text).ns)
+    }
+}
+
+/// A round button with an icon: the one that creates, the ones of the rail beside it, and the one that sends.
+final class RoundButton: Clickable {
+    enum Style { case create, rail, send }
+
+    /// Of one of the rail, while what it opens is on the screen.
+    var isOpen = false { didSet { if isOpen != oldValue { showLook() } } }
+    var takesKeyboard = false
+    private let icon: Icon
+    private let style: Style
+    private var tokens: Tokens
+    private let focusOutline: FocusOutline
+    private let face: SurfaceView
+    private lazy var drawing = FaceView { [unowned self] in drawIcon() }
+
+    init(_ icon: Icon, style: Style, label: String, theme: Theme) {
+        self.icon = icon
+        self.style = style
+        tokens = .of(theme)
+        focusOutline = FocusOutline(color: tokens.accent.ns, gap: Metrics.Button.ringGap)
+        face = SurfaceView(Self.kind(style, isOpen: false), theme: theme)
+        super.init(label: label)
+        focusOutline.isHidden = true
+        for view in [focusOutline, face, drawing] { addSubview(view) }
+    }
+
+    static func side(_ style: Style) -> CGFloat {
+        switch style {
+        case .create: Metrics.Button.create
+        case .rail: Metrics.Button.rail
+        case .send: Metrics.Button.send
+        }
+    }
+
+    private static func kind(_ style: Style, isOpen: Bool) -> Surface.Kind {
+        switch style {
+        case .create: .create
+        case .rail: isOpen ? .raised : .railButton
+        case .send: .primary
+        }
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        focusOutline.color = tokens.accent.ns
+        face.theme = theme
+        drawing.needsDisplay = true
+    }
+
+    override func hoverChanged() { showLook() }
+    override func pressChanged() { showLook() }
+    override func enabledChanged() { showLook() }
+
+    private func showLook() {
+        face.kind = Self.kind(style, isOpen: isOpen)
+        face.state = look
+        face.isEnabled = isEnabled
+        drawing.alphaValue = isEnabled ? 1 : Surface.disabledOpacity
+        drawing.needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        focusOutline.surround(bounds)
+        face.frame = bounds
+        drawing.frame = bounds
+    }
+
+    private func drawIcon() {
+        let color = style != .rail ? tokens.primaryButtonText : isOpen ? tokens.blue : look == .normal ? tokens.secondary : tokens.text
+        let side = style == .send ? Metrics.Button.icon : Metrics.Button.roundIcon
+        let place = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+        // It goes up, as what is sent in a conversation.
+        guard style == .send, icon == .arrow, let context = NSGraphicsContext.current?.cgContext else {
+            return icon.draw(in: place, color: color.ns)
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: -.pi / 2)
+        icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: color.ns)
+    }
+
+    // MARK: Keyboard
+
+    override var acceptsFirstResponder: Bool { takesKeyboard && isEnabled }
+    override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
+
+    override func becomeFirstResponder() -> Bool {
+        focusOutline.isHidden = false
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusOutline.isHidden = true
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.isPressOfButton else { return super.keyDown(with: event) }
+        if !event.isARepeat, isEnabled { onClick?() }
     }
 }
 
 final class ActionButton: Clickable {
     enum Style {
         case normal, primary, destructive
+        /// Beside a `primary` that asks for the same attention, with an edge of more than one color.
+        case secondary
         /// Look like `normal` and `primary`, but on the canvas.
         case canvas, canvasPrimary
-        /// Only the blue text, as in the notices.
+        /// In a notice.
+        case notice
+        /// Only the blue text.
         case link
         /// Only the text, in the selection bar. The one that undoes is blue.
         case selection, selectionUndo
 
         /// It is part of a line of text, and not in a button of its own.
-        var isInLine: Bool { [.link, .selection, .selectionUndo].contains(self) }
+        var isInLine: Bool { surface == nil }
+
+        var surface: Surface.Kind? {
+            switch self {
+            case .normal, .notice: .subtle
+            case .primary, .canvasPrimary: .primary
+            case .destructive: .destructive
+            case .secondary: .secondary
+            // What is on the canvas would show through a subtle one.
+            case .canvas: .raised
+            case .link, .selection, .selectionUndo: nil
+            }
+        }
     }
 
     let label: TextLabel
     let style: Style
     /// Only in what covers the canvas, whose buttons must not take the keyboard from the terminal.
     var takesKeyboard: Bool
+    /// Around what shows of it, and also takes the click.
+    var margins = NSEdgeInsets() { didSet { needsLayout = true } }
     private var tokens: Tokens
     private let focusOutline: FocusOutline
-    private lazy var face = FaceView { [unowned self] in drawFace() }
+    private let face: SurfaceView?
 
     init(_ text: String, style: Style, theme: Theme) {
         self.style = style
-        takesKeyboard = [.normal, .primary, .destructive].contains(style)
+        takesKeyboard = [.normal, .primary, .secondary, .destructive].contains(style)
         tokens = .of(theme)
         label = TextLabel(
             text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
-        // Nothing covers the middle of a text without a background: a solid ring would hide its letters.
-        focusOutline = FocusOutline(
-            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius,
-            gap: style == .primary || style.isInLine ? Metrics.border : 0
-        )
+        focusOutline = FocusOutline(color: tokens.accent.ns, gap: Metrics.Button.ringGap)
+        face = style.surface.map { SurfaceView($0, theme: theme) }
         super.init(label: text)
         focusOutline.isHidden = true
-        for view in [focusOutline, face, label] { addSubview(view) }
+        for case let view? in [focusOutline, face, label] as [NSView?] { addSubview(view) }
     }
 
     private static func font(_ style: Style) -> NSFont {
         switch style {
-        case .normal, .destructive, .primary: Fonts.button
+        case .normal, .destructive, .primary, .secondary: Fonts.button
         case .canvas, .canvasPrimary: Fonts.panelButton
-        case .link: Fonts.noticeAction
+        case .link, .notice: Fonts.noticeAction
         case .selection, .selectionUndo: Fonts.selectionAction
         }
     }
 
     private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
         switch style {
-        case .normal, .canvas, .selection: tokens.buttonText.ns
+        case .normal, .secondary, .canvas, .notice, .selection: tokens.buttonText.ns
         case .primary, .canvasPrimary: tokens.primaryButtonText.ns
         case .destructive: tokens.destructiveButtonText.ns
         case .link, .selectionUndo: tokens.blue.ns
@@ -381,20 +509,31 @@ final class ActionButton: Clickable {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        focusOutline.color = tokens.blue.ns
+        focusOutline.color = tokens.accent.ns
+        face?.theme = theme
         enabledChanged()
     }
 
+    override func hoverChanged() { face?.state = look }
+    override func pressChanged() { face?.state = look }
+
     override func enabledChanged() {
-        label.color = isEnabled ? Self.textColor(style, tokens) : tokens.secondary.ns
-        face.needsDisplay = true
+        face?.isEnabled = isEnabled
+        face?.state = look
+        // Without a surface there is nothing to fade but the text.
+        label.color = isEnabled || face != nil ? Self.textColor(style, tokens) : tokens.secondary.ns
+        label.alphaValue = isEnabled || face == nil ? 1 : Surface.disabledOpacity
     }
 
     override func layout() {
         super.layout()
-        focusOutline.surround(bounds)
-        face.frame = bounds
-        label.place(x: 0, midY: bounds.midY, width: bounds.width, isExact: !style.isInLine)
+        let shown = CGRect(
+            x: margins.left, y: margins.top, width: max(0, bounds.width - margins.left - margins.right),
+            height: max(0, bounds.height - margins.top - margins.bottom)
+        )
+        focusOutline.surround(shown)
+        face?.frame = shown
+        label.place(x: shown.minX, midY: shown.midY, width: shown.width, isExact: !style.isInLine)
     }
 
     // MARK: Keyboard
@@ -406,57 +545,39 @@ final class ActionButton: Clickable {
 
     override func becomeFirstResponder() -> Bool {
         focusOutline.isHidden = false
-        face.needsDisplay = true
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
         focusOutline.isHidden = true
-        face.needsDisplay = true
         return super.resignFirstResponder()
     }
 
     override func keyDown(with event: NSEvent) {
-        // With one of these it is a shortcut of someone else.
-        guard event.charactersIgnoringModifiers == " ", event.modifierFlags.isDisjoint(with: [.control, .option, .command])
-        else { return super.keyDown(with: event) }
+        guard event.isPressOfButton else { return super.keyDown(with: event) }
         // Held down, it may be of what was here before.
         if !event.isARepeat, isEnabled { onClick?() }
     }
+}
 
-    // MARK: Drawing
-
-    private func drawFace() {
-        switch style {
-        case .normal, .canvas: tokens.buttonBackground.ns.setFill()
-        case .primary, .canvasPrimary: tokens.primaryButtonBackground.ns.setFill()
-        case .destructive: tokens.destructiveButtonBackground.ns.setFill()
-        case .link, .selection, .selectionUndo: return
-        }
-        if !isEnabled { tokens.frameHeader.ns.setFill() }
-        let radius = Metrics.Dialog.buttonRadius
-        let hasBorder = style == .canvas || (style == .normal && focusOutline.isHidden)
-        let inset = hasBorder ? Metrics.border / 2 : 0
-        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
-        outline.fill()
-        if hasBorder {
-            tokens.buttonBorder.ns.setStroke()
-            outline.stroke()
-        }
+private extension NSEvent {
+    /// Space alone. With one of the others it is a shortcut of someone else.
+    var isPressOfButton: Bool {
+        charactersIgnoringModifiers == " " && modifierFlags.isDisjoint(with: [.control, .option, .command])
     }
 }
 
 /// The ring around whoever has the keyboard. It sits outside, and does not change the size of what it surrounds.
 ///
 /// Without a gap it is solid, and what it surrounds covers the middle: with a hole, two touching curves would let what is
-/// behind show between them. With a gap, the hole lets the card background separate a blue button from the blue ring.
+/// behind show between them. With a gap, the hole lets the background separate a blue button from the blue ring.
 final class FocusOutline: NSView {
     var color: NSColor { didSet { needsDisplay = true } }
-    /// Of the corners of what is inside.
-    private let radius: CGFloat
+    /// Of the corners of what is inside. `nil` for a capsule.
+    private let radius: CGFloat?
     private let gap: CGFloat
 
-    init(color: NSColor, radius: CGFloat, gap: CGFloat = 0) {
+    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {
         self.color = color
         self.radius = radius
         self.gap = gap
@@ -474,11 +595,11 @@ final class FocusOutline: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let outer = radius + gap + Metrics.focus
+        let outer = radius.map { $0 + gap + Metrics.focus } ?? min(bounds.width, bounds.height) / 2
         let path = NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer)
         if gap > 0 {
-            let inner = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus)
-            path.append(NSBezierPath(roundedRect: inner, xRadius: radius + gap, yRadius: radius + gap))
+            let inner = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus), corner = outer - Metrics.focus
+            path.append(NSBezierPath(roundedRect: inner, xRadius: corner, yRadius: corner))
             path.windingRule = .evenOdd
         }
         color.setFill()

@@ -94,7 +94,7 @@ struct Tokens: Sendable {
         let secondary = strong ? color(0x3A3F4D, 0xD5D8E0) : color(0x5B6070, 0x9A9DAA)
         // The separator of the design over a card, and what a row gets under the pointer.
         let line = strong ? color(0x5B6070, 0x9A9DAA) : color(0xE4E7EE, 0x37383E)
-        let raised = color(0xFAFBFE, 0x25262B), subtle = color(0xEDF0F8, 0x33343A)
+        let raised = color(0xFAFBFE, 0x25262B), subtle = color(0xECEFF8, 0x323338)
         let action = ColorValue(0x2456FA), field = color(0xEDF0F6, 0x0F1013), white = ColorValue(0xFFFFFF)
         let terminal = color(0xFBFCFE, 0x1B1C21), track = strong ? line : color(0xC9CFDD, 0x3A3C45)
         // Of a comparison, over the background of its lines.
@@ -133,7 +133,7 @@ struct Tokens: Sendable {
             progressTrack: track,
             activeIconBackground: subtle,
             selectedRowBackground: subtle,
-            menuButtonBackground: color(0xE0E5F2, 0x3F4046),
+            menuButtonBackground: color(0xDFE4F2, 0x3E3F44),
             diffActiveRow: subtle,
             diffContextBackground: field,
             diffRemovedBackground: removed,

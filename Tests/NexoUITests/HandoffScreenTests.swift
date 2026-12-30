@@ -245,33 +245,32 @@ struct HandoffScreenTests {
             .handoffRefused(HandoffRefusal(terminal: terminal, from: [agent], to: .codex, reason: reason))
         }
         let both = question(from: [.claudeCode, .codex], to: .antigravity)
-        let cases: [(CanvasNotice, String, String?, CGFloat?, ColorValue)] = [
-            (.handoffWaiting(question(), project: nil), waiting, "Revisar…", 458, tokens.text),
-            (.handoffWaiting(both, project: nil), "O Antigravity pediu o trabalho do Claude Code e do Codex.", "Revisar…", nil, tokens.text),
-            (.handoffWaiting(question(), project: "app-pedidos"), "O Codex pediu um trabalho em app-pedidos.", "Revisar…", nil, tokens.text),
-            (refusal(.unknown), unknown, nil, 465.7, tokens.warning),
-            (refusal(.unreadable), "Não deu para ler a conversa do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
-            (refusal(.shared), "A conversa do Claude Code ficou aberta em dois terminais. Nada foi enviado.", nil, nil, tokens.warning),
-            (refusal(.shared, of: .codex), "A conversa do Codex ficou aberta em dois terminais. Nada foi enviado.", nil, nil, tokens.warning),
+        let cases: [(CanvasNotice, String, String?, ColorValue)] = [
+            (.handoffWaiting(question(), project: nil), waiting, "Revisar…", tokens.text),
+            (.handoffWaiting(both, project: nil), "O Antigravity pediu o trabalho do Claude Code e do Codex.", "Revisar…", tokens.text),
+            (.handoffWaiting(question(), project: "app-pedidos"), "O Codex pediu um trabalho em app-pedidos.", "Revisar…", tokens.text),
+            (refusal(.unknown), unknown, nil, tokens.warning),
+            (refusal(.unreadable), "Não deu para ler a conversa do Claude Code. Nada foi enviado.", nil, tokens.warning),
+            (refusal(.shared), "A conversa do Claude Code ficou aberta em dois terminais. Nada foi enviado.", nil, tokens.warning),
+            (refusal(.shared, of: .codex), "A conversa do Codex ficou aberta em dois terminais. Nada foi enviado.", nil, tokens.warning),
             (
-                refusal(.shared, of: .antigravity), "A conversa do Antigravity ficou aberta em dois terminais. Nada foi enviado.", nil, nil,
+                refusal(.shared, of: .antigravity), "A conversa do Antigravity ficou aberta em dois terminais. Nada foi enviado.", nil,
                 tokens.warning
             ),
-            (refusal(.notGathered), "Não deu para reunir o trabalho do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
-            (.handoffRefused(toResume(terminal)), wayBack, "Entendi", nil, tokens.warning),
-            (.codexCanContinue(terminal, from: .claudeCode), "O Codex pode continuar o trabalho do Claude Code.", "Ver como…", 534.4, tokens.text),
-            (.codexUnknown(terminal, to: .claudeCode), "A conversa do Codex não foi reconhecida. Nada foi enviado.", "Ver como…", 602.8, tokens.warning),
-            (.codexUnchecked(terminal, to: .claudeCode), "Esta versão do Codex ainda não foi conferida. Nada foi enviado.", nil, nil, tokens.warning),
-            (.commandCopied, "Copiado.", nil, nil, tokens.text),
+            (refusal(.notGathered), "Não deu para reunir o trabalho do Claude Code. Nada foi enviado.", nil, tokens.warning),
+            (.handoffRefused(toResume(terminal)), wayBack, "Entendi", tokens.warning),
+            (.codexCanContinue(terminal, from: .claudeCode), "O Codex pode continuar o trabalho do Claude Code.", "Ver como…", tokens.text),
+            (.codexUnknown(terminal, to: .claudeCode), "A conversa do Codex não foi reconhecida. Nada foi enviado.", "Ver como…", tokens.warning),
+            (.codexUnchecked(terminal, to: .claudeCode), "Esta versão do Codex ainda não foi conferida. Nada foi enviado.", nil, tokens.warning),
+            (.commandCopied, "Copiado.", nil, tokens.text),
         ]
         for size in [Metrics.window, Metrics.minWindow] {
-            for (notice, text, action, width, color) in cases {
+            for (notice, text, action, color) in cases {
                 let view = NoticeView(notice, theme: theme) {}
                 view.place(in: CGRect(origin: .zero, size: size))
                 view.layoutSubtreeIfNeeded()
-                #expect(view.text.text == text && view.button?.label.text == action && view.text.color == color.ns)
-                if let width { #expect(abs(view.frame.width - width) <= 2, "\(text) \(view.frame)") }
-                #expect(view.frame.height == 46 && view.frame.maxY == size.height - 80 && isClose(view.frame.midX, size.width / 2))
+                #expect(view.text.text == text && view.button?.label.text == action && view.tint == color)
+                #expect(view.frame.height == 52 && view.frame.maxY == size.height - 74 && isClose(view.frame.midX, size.width / 2))
                 #expect(view.text.naturalWidth <= view.text.frame.width + 1, "\(text) \(size)")
             }
         }

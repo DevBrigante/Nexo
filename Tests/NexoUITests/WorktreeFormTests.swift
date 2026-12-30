@@ -686,13 +686,13 @@ struct WorktreeFormTests {
         let inside = button.convert(button.bounds, to: form)
         // Its first and last points of height have no letters.
         let top = CGRect(x: inside.minX + 8, y: inside.minY, width: inside.width - 16, height: 1)
-        let above = top.offsetBy(dx: 0, dy: -Metrics.focus)
-        #expect(try !scene.screenshot(form).has(tokens.blue, in: above))
+        let above = top.offsetBy(dx: 0, dy: -Metrics.focus - Metrics.Button.ringGap)
+        #expect(try !scene.screenshot(form).has(tokens.accent, in: above))
 
         try #require(scene.window.makeFirstResponder(button))
         let focused = try scene.screenshot(form)
-        #expect(focused.has(tokens.blue, in: above))
-        #expect(!focused.has(tokens.blue, in: top))
+        #expect(focused.has(tokens.accent, in: above))
+        #expect(!focused.has(tokens.accent, in: top))
     }
 
     @Test func `nothing that is done in the form gets to the terminal behind it`() async throws {

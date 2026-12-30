@@ -350,14 +350,14 @@ struct ScreenPolishTests {
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
         let primary = scene.canvas.convert(dialog.buttons[1].bounds, from: dialog.buttons[1])
-        #expect(image.color(Int(primary.minX) + 8, Int(primary.midY)).isClose(tokens.primaryButtonBackground))
+        #expect(Surface.of(.primary, theme).paints(image.color(Int(primary.minX) + 8, Int(primary.midY))))
 
         // Focusing the primary button draws a visible blue ring separated from the button fill.
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.buttons[1])
         let focused = try scene.screenshot()
-        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 1).isClose(tokens.dialogBackground))
-        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 2).isClose(tokens.blue))
+        #expect(Surface.of(.menu, theme).paints(focused.color(Int(primary.midX), Int(primary.minY) - 1)))
+        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 3).isClose(tokens.accent))
     }
 
     @Test func `the title and the buttons of each question are where the design has them, with its weights`() {
@@ -475,9 +475,11 @@ struct ScreenPolishTests {
             scene.canvas.show(notice: kind) { clicked += 1 }
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)
-            #expect(notice.text.color == expected.ns)
-            let image = try scene.screenshot(notice)
-            #expect(image.has(expected, in: notice.text.frame), "\(kind)")
+            #expect(notice.tint == expected && notice.text.color == tokens.text.ns)
+            let image = try scene.screenshot(notice, pixelsPerPoint: 2)
+            #expect((kind.icon == nil) == (kind.tone == .neutral), "\(kind)")
+            // In pixels. The icon is there, or the start of the text where there is none.
+            #expect(image.has(expected, in: CGRect(x: 36, y: 34, width: 36, height: 36)), "\(kind)")
             #expect(notice.text.isAccessibilityElement())
             #expect(notice.text.accessibilityValue() as? String == kind.text)
             if let action {

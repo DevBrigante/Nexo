@@ -36,13 +36,13 @@ struct WireViewTests {
         let view = try scene.showWire(from: frames[0], to: frames[1])
         #expect(!view.isHidden && view.path?.start == CGPoint(x: 534, y: 225) && view.path?.end == CGPoint(x: 637, y: 269))
         #expect(view.path?.control == CGPoint(x: 579, y: 315))
-        for (theme, border) in [(NSAppearance.Name.aqua, 0xFFFFFF), (.darkAqua, 0x141518)] as [(NSAppearance.Name, UInt32)] {
+        for (theme, border) in [(NSAppearance.Name.aqua, 0xFFFFFF), (.darkAqua, 0x101013)] as [(NSAppearance.Name, UInt32)] {
             scene.window.appearance = NSAppearance(named: theme)
             try scene.showWire(from: frames[0], to: frames[1])
             let active = try scene.screenshot(pixelsPerPoint: 2), tokens = Tokens.of(scene.canvas.theme)
             #expect(tokens.wireSignBorder == ColorValue(border))
             // Inside the sign, beside the arrow.
-            #expect(active.color(2 * 571, 2 * 281).isClose(ColorValue(0x076DD7)))
+            #expect(active.color(2 * 571, 2 * 281).isClose(ColorValue(0x2456FA)))
             #expect(active.has(tokens.blue, in: CGRect(x: 2 * 544, y: 2 * 235, width: 2 * 12, height: 2 * 20)))
             func painted(_ image: NSBitmapImageRep, _ color: ColorValue) -> Int {
                 (2 * 536..<2 * 566).reduce(0) { count, x in
@@ -51,8 +51,8 @@ struct WireViewTests {
             }
             let whole = painted(active, tokens.blue)
             for (look, color, sign, isDashed) in [
-                (.draft, tokens.blue, 0x076DD7, true), (.idle, tokens.secondary, 0x65696F, true),
-                (.paused, tokens.secondary, 0x65696F, false),
+                (.draft, tokens.blue, 0x2456FA, true), (.idle, tokens.secondary, 0x616573, true),
+                (.paused, tokens.secondary, 0x616573, false),
             ] as [(WireDisplay.Look, ColorValue, UInt32, Bool)] {
                 try scene.showWire(from: frames[0], to: frames[1], look: look)
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)

@@ -759,11 +759,11 @@ struct DestinationNoticeCloseTests {
         // The last one is of the service, before it opens.
         #expect(looksA.all == ["main", "main", "outra"])
         // Something to do again, not a failure: amber as in the design, and red only for what failed.
-        #expect(sceneA.canvas.notice?.text.color == ColorValue(0x9D4A00).ns)
+        #expect(sceneA.canvas.notice?.tint == ColorValue(0x835200))
         sceneA.window.appearance = NSAppearance(named: .darkAqua)
-        #expect(await waitUntil { sceneA.canvas.notice?.text.color == ColorValue(0xFFBD81).ns })
+        #expect(await waitUntil { sceneA.canvas.notice?.tint == ColorValue(0xFFC56B) })
         sceneA.canvas.show(notice: .shellFailedToOpen)
-        #expect(sceneA.canvas.notice?.text.color == Tokens.of(.dark).error.ns)
+        #expect(sceneA.canvas.notice?.tint == Tokens.of(.dark).error)
 
         // (b) Branch changes while tool is active, BEFORE the stroke starts -> opens without notice, footer shows `outra`.
         try Data("ref: refs/heads/main\n".utf8).write(to: repo.appending(path: ".git/HEAD"))

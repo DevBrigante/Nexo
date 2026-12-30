@@ -142,14 +142,43 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
     static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
 }
 
-/// The plain style fades what is disabled, and the design already has the colors of a button that is not available.
-private struct UnavailableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
+/// A button with a surface behind it, which answers to the pointer.
+struct SurfaceButtonStyle: ButtonStyle {
+    let kind: Surface.Kind
+    var radius: CGFloat? = nil
+    let theme: Theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, kind: kind, radius: radius, theme: theme)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: Surface.Kind
+        let radius: CGFloat?
+        let theme: Theme
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        private var state: Surface.State {
+            guard isEnabled else { return .normal }
+            return configuration.isPressed ? .pressed : isHovered ? .hovered : .normal
+        }
+
+        var body: some View {
+            configuration.label
+                .opacity(isEnabled ? 1 : Surface.disabledOpacity)
+                .surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
+                .contentShape(Rectangle())
+                .background { if isEnabled { ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true) } }
+                .onHover { isHovered = $0 }
+        }
+    }
 }
 
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
-    enum Style { case normal, primary, unavailable }
+    enum Style { case normal, primary, secondary, destructive, unavailable }
 
     let title: String
     let style: Style
@@ -160,54 +189,37 @@ struct SwiftUIButton: View {
     /// What VoiceOver is told when Tab gets to a button of a panel that keeps the keyboard, as it says one by itself.
     static func spokenName(_ title: String) -> String { "\(title), botão" }
 
-    private var label: some View {
-        Text(title)
-            .font((style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton).swiftUI)
-            .foregroundStyle(foregroundColor.swiftUI)
-            .lineLimit(1)
-            .frame(
-                maxWidth: width == nil ? .infinity : width,
-                minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight
-            )
-            .background(
-                RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                    .fill(backgroundColor.swiftUI)
-            )
-            .overlay {
-                if style == .normal {
-                    RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                        .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
-                }
-            }
+    private var surface: Surface.Kind {
+        switch style {
+        case .normal, .unavailable: .subtle
+        case .primary: .primary
+        case .secondary: .secondary
+        case .destructive: .destructive
+        }
     }
 
     private var foregroundColor: ColorValue {
         switch style {
-        case .normal: tokens.buttonText
+        case .normal, .secondary, .unavailable: tokens.buttonText
         case .primary: tokens.primaryButtonText
-        case .unavailable: tokens.secondary
-        }
-    }
-
-    private var backgroundColor: ColorValue {
-        switch style {
-        case .normal: tokens.buttonBackground
-        case .primary: tokens.primaryButtonBackground
-        case .unavailable: tokens.frameHeader
+        case .destructive: tokens.destructiveButtonText
         }
     }
 
     var body: some View {
-        if style == .unavailable {
-            Button(action: {}) { label }
-                .buttonStyle(UnavailableButtonStyle())
-                .disabled(true)
-                .frame(width: width)
-        } else {
-            Button(action: action) { label }
-                .buttonStyle(.clickable)
-                .frame(width: width)
+        Button(action: action) {
+            Text(title)
+                .font((style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton).swiftUI)
+                .foregroundStyle(foregroundColor.swiftUI)
+                .lineLimit(1)
+                .frame(
+                    maxWidth: width == nil ? .infinity : width,
+                    minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight
+                )
         }
+        .buttonStyle(SurfaceButtonStyle(kind: surface, theme: tokens.theme))
+        .disabled(style == .unavailable)
+        .frame(width: width)
     }
 }
 
@@ -221,18 +233,18 @@ struct SwiftUICheckBox: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.CheckBox.radius)
-        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
         shape
-            .fill(background.swiftUI)
+            .fill(isOn ? tokens.accent.swiftUI : .clear)
             .overlay {
                 if isOn {
                     SwiftUIIcon(icon: .check, size: Metrics.CheckBox.rowSide, color: tokens.primaryButtonText)
                 } else {
-                    let border = isAlone ? tokens.checkBoxBorder : tokens.fieldBorder
-                    shape.strokeBorder(border.swiftUI, lineWidth: Metrics.border)
+                    let border = isAlone ? tokens.checkBoxBorder : tokens.secondary
+                    shape.strokeBorder(border.swiftUI, lineWidth: Metrics.Choice.checkBoxBorder)
                 }
             }
             .frame(width: Metrics.CheckBox.rowSide, height: Metrics.CheckBox.rowSide)
+            .opacity(isEnabled ? 1 : Surface.disabledOpacity)
     }
 }
 
@@ -257,9 +269,9 @@ struct IndeterminateBar: View {
             let segment = width * Metrics.Opening.barSegmentRatio
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(tokens.frameBorder.swiftUI)
+                    .fill(tokens.progressTrack.swiftUI)
                 Capsule()
-                    .fill(tokens.blue.swiftUI)
+                    .fill(tokens.accent.swiftUI)
                     .frame(width: segment)
                     .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
@@ -323,15 +335,16 @@ struct CardChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(RoundedRectangle(cornerRadius: radius).fill(background.swiftUI))
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
             .clipShape(RoundedRectangle(cornerRadius: radius))
-            .shadow(
-                color: tokens.shadow.swiftUI,
-                radius: shadow * Metrics.Shadow.blur,
-                x: 0,
-                y: shadow * Metrics.Shadow.drop
+            // Of the card alone, so that nothing that changes in it draws the shadow again.
+            .background(
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(background.swiftUI)
+                    .shadow(
+                        color: tokens.shadow.swiftUI, radius: shadow * Metrics.Shadow.blur, x: 0, y: shadow * Metrics.Shadow.drop
+                    )
             )
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
     }
 }
 
@@ -346,7 +359,7 @@ extension View {
         overlay {
             if active {
                 RoundedRectangle(cornerRadius: radius + gap + Metrics.focus / 2)
-                    .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
+                    .stroke(tokens.accent.swiftUI, lineWidth: Metrics.focus)
                     .padding(-gap - Metrics.focus / 2)
             }
         }
