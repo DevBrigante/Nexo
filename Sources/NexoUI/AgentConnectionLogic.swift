@@ -266,6 +266,7 @@ enum AgentDiskState: Equatable, Sendable {
     case configUnreadable(file: String)
     case claudeMarketplaceOnly
     case antigravityFolderOnly
+    case antigravityIncompleteCopy
 }
 
 /// Comparable pre-flight snapshot used to detect external changes between asking and running.
@@ -339,6 +340,7 @@ enum AgentInstallStatus: Equatable, Sendable {
     case claudePartialRemove
     case antigravityPartialInstall(folderPath: String, detail: String?)
     case antigravityPartialRemove(folderPath: String, detail: String?)
+    case antigravityIncompleteCopy(folderPath: String)
     case versionUnrecognized(isInstalled: Bool)
     case versionTooOld(isInstalled: Bool)
     case cliMissing
@@ -347,6 +349,23 @@ enum AgentInstallStatus: Equatable, Sendable {
     case codexConnected(openBeforeCount: Int)
     case codexConnectFailed
     case codexDisconnectFailed
+
+    /// Only failed/partial command outcomes and the "Removido…" leftover note stay sticky across panel reopens.
+    /// Discovery states (`cliMissing`, version checks, `ready`, plain `notInstalled`) are never held sticky.
+    var isStickyOutcome: Bool {
+        switch self {
+        case .installFailed, .removeFailed, .claudePartialInstall, .claudePartialRemove,
+             .antigravityPartialInstall, .antigravityPartialRemove, .codexConnectFailed, .codexDisconnectFailed:
+            return true
+        case .notInstalled(let note):
+            return note != nil
+        case .preparing, .installing, .removing, .ready, .disabledByUser, .appMoved,
+             .pluginFolderMissing, .foreignConflict, .configUnreadable, .versionCheckFailed,
+             .antigravityIncompleteCopy, .versionUnrecognized, .versionTooOld, .cliMissing,
+             .codexDefaultReady, .codexConnected:
+            return false
+        }
+    }
 }
 
 /// Full model of one discovered agent row in the panel.
@@ -398,6 +417,7 @@ struct AgentRowPresentation: Equatable, Sendable {
         var fullDetail: String?
         var secondaryAction: ActionDisplay?
         var isPaused = false
+        var isTooOld = false
 
         func actionDisplay(_ title: String, _ action: AgentRowAction, preposition: String = "no") -> ActionDisplay {
             let cleanTitle = title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
@@ -422,7 +442,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             statusText = "Pronto"
             statusTone = .success
             primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
-            noteText = justInstalled ? "Vale quando o \(name) abrir de novo." : entry.lastRefusal?.panelNote
+            noteText = entry.lastRefusal?.panelNote ?? (justInstalled ? "Vale quando o \(name) abrir de novo." : nil)
             noteTone = .neutral
 
         case .disabledByUser:
@@ -444,7 +464,7 @@ struct AgentRowPresentation: Equatable, Sendable {
 
         case .pluginFolderMissing:
             primaryAction = actionDisplay("Reinstalar…", .reinstall)
-            noteText = "A pasta do auxiliar do \(name) não foi encontrada. Reinstale para voltar a usar."
+            noteText = "Faltam arquivos do auxiliar do \(name). Reinstale para voltar a usar."
             noteTone = .failure
 
         case .foreignConflict:
@@ -521,6 +541,15 @@ struct AgentRowPresentation: Equatable, Sendable {
                 action: .revealInFinder(folderPath)
             )
 
+        case .antigravityIncompleteCopy(let folderPath):
+            noteText = "A pasta do plugin do Nexo em \(paths.antigravityDisplayInstalledPath) está incompleta e não pôde ser conferida. Nada foi apagado."
+            noteTone = .failure
+            secondaryAction = ActionDisplay(
+                title: "Mostrar no Finder",
+                accessibilityLabel: "Mostrar pasta do Antigravity no Finder",
+                action: .revealInFinder(folderPath)
+            )
+
         case .versionUnrecognized(let isInstalled):
             isPaused = true
             statusText = "Em pausa"
@@ -536,6 +565,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             }
 
         case .versionTooOld(let isInstalled):
+            isTooOld = true
             if isInstalled {
                 primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
             }
@@ -585,7 +615,14 @@ struct AgentRowPresentation: Equatable, Sendable {
             noteTone = .failure
         }
 
-        let available = isPaused ? "Em pausa" : "Disponível"
+        let available: String
+        if isTooOld {
+            available = "Não disponível nesta versão"
+        } else if isPaused {
+            available = "Em pausa"
+        } else {
+            available = "Disponível"
+        }
         let receiveValue = agent.supportsReceivingWireQuestions ? available : "Não disponível nesta CLI"
         let capabilities = [
             Capability(label: "Continuar entre agentes", value: available),
@@ -1008,12 +1045,22 @@ enum AgentDiskInspector {
             paths.normalizedPath(paths.cleanMCPHelperPath),
         ].joined(separator: "|")
 
+        if case .unreadable = manifestRead {
+            return Inspection(
+                diskState: .configUnreadable(file: "~/.gemini/config/import_manifest.json"),
+                fingerprint: fingerprint
+            )
+        }
+
         var info = stat()
         let exists = lstat(installedPath, &info) == 0
         guard exists else {
             return Inspection(diskState: .notInstalled, fingerprint: fingerprint)
         }
         guard isOwnedAntigravityPluginDirectory(paths: paths) else {
+            if isLikelyIncompleteNexoAntigravityCopy(paths: paths, manifestRead: manifestRead) {
+                return Inspection(diskState: .antigravityIncompleteCopy, fingerprint: fingerprint)
+            }
             return Inspection(diskState: .foreignConflict, fingerprint: fingerprint)
         }
 
@@ -1047,9 +1094,78 @@ enum AgentDiskInspector {
         return Inspection(diskState: .ready, fingerprint: fingerprint)
     }
 
+    static func hasAntigravityManifestEntry(paths: AgentChannelPaths) -> Bool {
+        guard case .object(let manifestJSON, _) = readUserJSON(paths.antigravityImportManifestFile) else {
+            return false
+        }
+        return hasAntigravityManifestImport(named: paths.channel.pluginName, in: manifestJSON)
+    }
+
     private static func hasAntigravityManifestImport(named pluginName: String, in manifest: [String: Any]) -> Bool {
         guard let imports = manifest["imports"] as? [[String: Any]] else { return false }
         return imports.contains { ($0["name"] as? String) == pluginName }
+    }
+
+    /// Distinguishes a cut/truncated copy of Nexo's own plugin folder from a genuinely foreign plugin,
+    /// without relaxing the strict deletion criteria in `isOwnedAntigravityPluginDirectory`.
+    private static func isLikelyIncompleteNexoAntigravityCopy(
+        paths: AgentChannelPaths,
+        manifestRead: JSONObjectRead,
+        expectedUID: uid_t = getuid()
+    ) -> Bool {
+        let folderPath = paths.antigravityInstalledPluginPath
+        var folderInfo = stat()
+        guard lstat(folderPath, &folderInfo) == 0,
+              (folderInfo.st_mode & S_IFMT) == S_IFDIR,
+              folderInfo.st_uid == expectedUID
+        else { return false }
+
+        let folder = paths.antigravityInstalledPluginFolder
+        let pluginURL = folder.appending(path: "plugin.json")
+        let pluginPath = AgentTextSanitizer.stripTrailingSlash(pluginURL.path(percentEncoded: false))
+        let mcpURL = folder.appending(path: "mcp_config.json")
+        let mcpPath = AgentTextSanitizer.stripTrailingSlash(mcpURL.path(percentEncoded: false))
+
+        var mcpInfo = stat()
+        let mcpExists = lstat(mcpPath, &mcpInfo) == 0
+        if mcpExists {
+            guard (mcpInfo.st_mode & S_IFMT) == S_IFREG else { return false }
+            if let mcpData = readPrivateRegularFile(mcpURL),
+               parseJSONObject(mcpData) != nil {
+                // Valid JSON in mcp_config.json that does not point to Nexo's server/helper is foreign.
+                guard let command = extractMCPCommand(from: mcpData, serverName: paths.channel.pluginName),
+                      URL(filePath: AgentTextSanitizer.stripTrailingSlash(command)).lastPathComponent == "nexo-mcp"
+                else {
+                    return false
+                }
+            }
+        }
+
+        var pluginInfo = stat()
+        if lstat(pluginPath, &pluginInfo) == 0 {
+            guard (pluginInfo.st_mode & S_IFMT) == S_IFREG else { return false }
+            if let pluginData = readPrivateRegularFile(pluginURL),
+               let pluginJSON = parseJSONObject(pluginData) {
+                return (pluginJSON["name"] as? String) == paths.channel.pluginName
+                    && (pluginJSON["author"] as? String) == "Nexo"
+            }
+            // Truncated/unparseable `plugin.json` inside a user-owned folder with no foreign `mcp_config.json`.
+            return true
+        }
+
+        // `plugin.json` is absent: treat as cut Nexo copy only if folder is empty or contains exclusively Nexo plugin files.
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folderPath) else { return false }
+        if names.isEmpty { return true }
+        let expectedNames: Set<String> = ["mcp_config.json", "hooks.json", ".DS_Store"]
+        guard names.allSatisfy({ expectedNames.contains($0) || ($0.hasPrefix(".") && $0.hasSuffix(".tmp")) }) else {
+            return false
+        }
+        let inManifest: Bool = if case .object(let manifestJSON, _) = manifestRead {
+            hasAntigravityManifestImport(named: paths.channel.pluginName, in: manifestJSON)
+        } else {
+            false
+        }
+        return inManifest || mcpExists || names.contains("hooks.json")
     }
 
     private static func isAntigravityPluginDisabled(named pluginName: String, in config: [String: Any]) -> Bool {
@@ -1375,6 +1491,9 @@ struct AgentConnectionService: Sendable {
         if inspection.diskState == .foreignConflict {
             return .blocked(.foreignConflict)
         }
+        if inspection.diskState == .antigravityIncompleteCopy {
+            return .blocked(.antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath))
+        }
         if inspection.diskState == .disabledByUser {
             return .blocked(.disabledByUser)
         }
@@ -1416,6 +1535,9 @@ struct AgentConnectionService: Sendable {
         }
         if currentInspection.diskState == .foreignConflict {
             return .finished(.foreignConflict)
+        }
+        if currentInspection.diskState == .antigravityIncompleteCopy {
+            return .finished(.antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath))
         }
         if currentInspection.diskState == .disabledByUser {
             return .finished(.disabledByUser)
@@ -1470,6 +1592,9 @@ struct AgentConnectionService: Sendable {
         }
         if currentInspection.diskState == .foreignConflict {
             return .foreignConflict
+        }
+        if currentInspection.diskState == .antigravityIncompleteCopy {
+            return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
         }
         if currentInspection.diskState == .notInstalled {
             return .notInstalled()
@@ -1602,11 +1727,17 @@ struct AgentConnectionService: Sendable {
             case .success(let output):
                 step1Failed = output.exitCode != 0; step1Failure = nil; step1Output = output
             }
-            if step1Failed && afterStep1 != .claudeMarketplaceOnly && afterStep1 != .notInstalled {
-                return .installFailed(
-                    message: translateClaudeInstallFailure(failure: step1Failure, result: step1Output),
-                    detail: step1Output.flatMap(sanitizedDetail)
-                )
+            if step1Failed {
+                // `executeInstall` already refreshed our plugin folder before running `uninstall`.
+                // If disk confirms the plugin is installed and pointing to the current helper, trust disk.
+                if afterStep1 == .ready { return .ready(justInstalled: true) }
+                if afterStep1 == .disabledByUser { return .disabledByUser }
+                if afterStep1 != .claudeMarketplaceOnly && afterStep1 != .notInstalled {
+                    return .installFailed(
+                        message: translateClaudeInstallFailure(failure: step1Failure, result: step1Output),
+                        detail: step1Output.flatMap(sanitizedDetail)
+                    )
+                }
             }
         } else {
             // Fresh install step 1 is `marketplace add`.
@@ -1750,7 +1881,11 @@ struct AgentConnectionService: Sendable {
         }
         let outcome = await runCommand(executable: plan.executablePath, arguments: arguments, environment: environment)
         let afterDisk = AgentDiskInspector.inspect(.antigravity, paths: paths).diskState
+        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file) }
         if afterDisk == .foreignConflict { return .foreignConflict }
+        if afterDisk == .antigravityIncompleteCopy {
+            return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
+        }
         // Regardless of exit code or timeout, if BOTH folder (with hooks + mcp) AND manifest are valid on disk, it succeeded.
         if afterDisk == .ready { return .ready(justInstalled: true) }
         if afterDisk == .disabledByUser { return .disabledByUser }
@@ -1759,9 +1894,17 @@ struct AgentConnectionService: Sendable {
         case .failure(.notFound):
             return .cliMissing
         case .failure(let failure):
-            return handleAntigravityFailure(isInstall: true, detail: translateGenericRunFailure(failure))
+            return handleAntigravityFailure(
+                isInstall: true,
+                isReinstall: plan.isReinstall,
+                detail: translateGenericRunFailure(failure)
+            )
         case .success(let output):
-            return handleAntigravityFailure(isInstall: true, detail: sanitizedDetail(output))
+            return handleAntigravityFailure(
+                isInstall: true,
+                isReinstall: plan.isReinstall,
+                detail: sanitizedDetail(output)
+            )
         }
     }
 
@@ -1772,7 +1915,11 @@ struct AgentConnectionService: Sendable {
             environment: environment
         )
         let afterDisk = AgentDiskInspector.inspect(.antigravity, paths: paths).diskState
+        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file) }
         if afterDisk == .foreignConflict { return .foreignConflict }
+        if afterDisk == .antigravityIncompleteCopy {
+            return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
+        }
         // If disk confirms the plugin folder is gone (even if command timed out or was already removed in terminal), it is removed.
         if afterDisk == .notInstalled { return .notInstalled() }
 
@@ -1780,17 +1927,31 @@ struct AgentConnectionService: Sendable {
         case .failure(.notFound):
             return .cliMissing
         case .failure(let failure):
-            return handleAntigravityFailure(isInstall: false, detail: translateGenericRunFailure(failure))
+            return handleAntigravityFailure(
+                isInstall: false,
+                isReinstall: false,
+                detail: translateGenericRunFailure(failure)
+            )
         case .success(let output):
-            return handleAntigravityFailure(isInstall: false, detail: sanitizedDetail(output))
+            return handleAntigravityFailure(
+                isInstall: false,
+                isReinstall: false,
+                detail: sanitizedDetail(output)
+            )
         }
     }
 
-    private func handleAntigravityFailure(isInstall: Bool, detail: String?) -> AgentInstallStatus {
+    private func handleAntigravityFailure(isInstall: Bool, isReinstall: Bool, detail: String?) -> AgentInstallStatus {
         let folderPath = paths.antigravityInstalledPluginPath
         let isGone = AgentDiskInspector.removeOwnedAntigravityPluginDirectoryIfPresent(paths: paths)
         if isInstall {
             if isGone {
+                if isReinstall || AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
+                    return .installFailed(
+                        message: "Não foi reinstalado. O auxiliar saiu do Antigravity, e pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
+                        detail: detail
+                    )
+                }
                 return .installFailed(
                     message: "Não foi instalado. Nada do Nexo ficou no Antigravity.",
                     detail: detail
@@ -1842,6 +2003,9 @@ struct AgentConnectionService: Sendable {
         if inspection.diskState == .foreignConflict {
             return .foreignConflict
         }
+        if inspection.diskState == .antigravityIncompleteCopy {
+            return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
+        }
 
         let versionStatus = await checkVersion(agent, executable: executable, environment: environment)
         switch versionStatus {
@@ -1881,6 +2045,8 @@ struct AgentConnectionService: Sendable {
                 folderPath: paths.antigravityInstalledPluginPath,
                 detail: nil
             )
+        case (_, .antigravityIncompleteCopy):
+            return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
         }
     }
 
@@ -1910,7 +2076,7 @@ struct AgentConnectionService: Sendable {
         switch state {
         case .ready, .disabledByUser, .appMoved, .pluginFolderMissing, .claudeMarketplaceOnly, .antigravityFolderOnly:
             return true
-        case .notInstalled, .foreignConflict, .configUnreadable:
+        case .notInstalled, .foreignConflict, .configUnreadable, .antigravityIncompleteCopy:
             return false
         }
     }

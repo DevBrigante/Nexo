@@ -121,6 +121,9 @@ final class AgentConnectionController {
         lastRefusals[agent] = record
         if let index = entries.firstIndex(where: { $0.agent == agent }) {
             entries[index].lastRefusal = record
+            if entries[index].status == .ready(justInstalled: true) {
+                entries[index].status = .ready(justInstalled: false)
+            }
             syncPanelModel()
         }
     }
@@ -173,7 +176,7 @@ final class AgentConnectionController {
             entry.lastRefusal = lastRefusals[entry.agent]
             if inFlight[entry.agent] != nil || preparing[entry.agent] != nil, let live = preserved[entry.agent] {
                 entry.status = live.status
-            } else if let sticky = lastOutcome[entry.agent] {
+            } else if let sticky = lastOutcome[entry.agent], acceptsStickyOutcome(entry.status) {
                 let currentDisk = AgentDiskInspector.inspect(entry.agent, paths: paths).diskState
                 if currentDisk == sticky.diskState {
                     entry.status = sticky.status
@@ -188,6 +191,17 @@ final class AgentConnectionController {
             merged.append(existing)
         }
         entries = merged
+    }
+
+    /// Sticky command outcomes apply only when fresh discovery found the CLI in an accepted version and readable config.
+    private func acceptsStickyOutcome(_ discoveredStatus: AgentInstallStatus) -> Bool {
+        switch discoveredStatus {
+        case .cliMissing, .versionTooOld, .versionUnrecognized, .versionCheckFailed,
+             .configUnreadable, .foreignConflict, .antigravityIncompleteCopy:
+            return false
+        default:
+            return true
+        }
     }
 
     private func handle(_ action: AgentRowAction, for agent: AgentCLIKind) {
@@ -243,7 +257,6 @@ final class AgentConnectionController {
             }
             switch prepared {
             case .blocked(let status):
-                self.recordStickyOutcome(status, for: agent)
                 self.updateStatus(status, for: agent)
                 self.announceOutcome(status, for: agent)
             case .confirm(let request):
@@ -267,7 +280,6 @@ final class AgentConnectionController {
             guard let self else { return }
             self.preparing.removeValue(forKey: agent)
             self.discoverGeneration += 1
-            self.recordStickyOutcome(freshStatus, for: agent)
             self.updateStatus(freshStatus, for: agent)
             self.announceOutcome(freshStatus, for: agent)
         }
@@ -327,6 +339,14 @@ final class AgentConnectionController {
                     self.askInstallConfirmation(updatedRequest)
                 }
             case .finished(let finalStatus):
+                if finalStatus == .ready(justInstalled: true) {
+                    // Clear any pre-install refusal so "Vale quando abrir de novo." shows; a refusal arriving
+                    // after installation via `record(_:at:)` will immediately take priority over it.
+                    self.lastRefusals.removeValue(forKey: agent)
+                    if let index = self.entries.firstIndex(where: { $0.agent == agent }) {
+                        self.entries[index].lastRefusal = nil
+                    }
+                }
                 self.recordStickyOutcome(finalStatus, for: agent)
                 self.updateStatus(finalStatus, for: agent)
                 self.announceOutcome(finalStatus, for: agent)
@@ -355,6 +375,10 @@ final class AgentConnectionController {
     }
 
     private func recordStickyOutcome(_ status: AgentInstallStatus, for agent: AgentCLIKind) {
+        guard status.isStickyOutcome else {
+            lastOutcome.removeValue(forKey: agent)
+            return
+        }
         let diskState = AgentDiskInspector.inspect(agent, paths: channelPaths).diskState
         lastOutcome[agent] = StickyOutcome(status: status, diskState: diskState)
     }
@@ -408,9 +432,9 @@ final class AgentConnectionController {
             let message = presentation.noteText ?? "\(agent.displayName): \(presentation.statusText ?? "atualizado")."
             environment().announce(message)
         case .installFailed, .removeFailed, .claudePartialInstall, .claudePartialRemove,
-             .antigravityPartialInstall, .antigravityPartialRemove, .foreignConflict,
-             .configUnreadable, .versionCheckFailed, .appMoved, .pluginFolderMissing,
-             .cliMissing, .codexConnectFailed, .codexDisconnectFailed:
+             .antigravityPartialInstall, .antigravityPartialRemove, .antigravityIncompleteCopy,
+             .foreignConflict, .configUnreadable, .versionCheckFailed, .appMoved,
+             .pluginFolderMissing, .cliMissing, .codexConnectFailed, .codexDisconnectFailed:
             let spoken: String?
             if let note = presentation.noteText, let detail = presentation.fullDetail, !detail.hasPrefix(note) {
                 spoken = "\(note) \(detail)"

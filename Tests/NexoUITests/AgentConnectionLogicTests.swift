@@ -37,8 +37,10 @@ struct AgentConnectionLogicTests {
             try fm.createDirectory(at: dataBase, withIntermediateDirectories: true)
             try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
             try fm.createDirectory(at: helperURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helperURL)
-            chmod(helperURL.path(percentEncoded: false), 0o755)
+            _ = try Self.writeExecutableAtomically(
+                at: helperURL,
+                content: "#!/bin/sh\nexit 0\n"
+            )
         }
 
         deinit {
@@ -72,10 +74,17 @@ struct AgentConnectionLogicTests {
             let dir = directory ?? binDir
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appending(path: name, directoryHint: .notDirectory)
+            return try Self.writeExecutableAtomically(
+                at: file,
+                content: "#!/bin/sh\nexport PATH=\"/usr/bin:/bin:$PATH\"\n" + body + "\n"
+            )
+        }
+
+        private static func writeExecutableAtomically(at file: URL, content: String) throws -> URL {
             let targetPath = AgentTextSanitizer.stripTrailingSlash(file.path(percentEncoded: false))
             let tempPath = targetPath + ".\(UUID().uuidString).tmp"
-            let script = Data(("#!/bin/sh\nexport PATH=\"/usr/bin:/bin:$PATH\"\n" + body + "\n").utf8)
-            // Use O_CLOEXEC + atomic rename so parallel test spawns never inherit a writable FD (ETXTBSY on Linux).
+            let script = Data(content.utf8)
+            // Use O_CLOEXEC + fsync + close before atomic rename so parallel spawns never hit ETXTBSY on Linux.
             let fd = open(tempPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o755)
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             script.withUnsafeBytes { raw in
@@ -92,7 +101,11 @@ struct AgentConnectionLogicTests {
                 }
             }
             _ = fchmod(fd, 0o755)
-            _ = close(fd)
+            _ = fsync(fd)
+            guard close(fd) == 0 else {
+                _ = unlink(tempPath)
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
             guard rename(tempPath, targetPath) == 0 else {
                 _ = unlink(tempPath)
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -401,8 +414,18 @@ struct AgentConnectionLogicTests {
             paths: [box.binDir.path(percentEncoded: false), "/usr/bin", "/bin"]
         )
 
+        let pidsFile = box.root.appending(path: "grandchild.pids", directoryHint: .notDirectory)
+        defer {
+            if let text = try? String(contentsOf: pidsFile, encoding: .utf8) {
+                for line in text.split(separator: "\n") {
+                    if let pid = pid_t(line) { _ = kill(pid, SIGKILL) }
+                }
+            }
+        }
+
         let okWithGrandchild = try box.installScript(named: "ok-grandchild", body: """
-        (sleep 30) &
+        (sleep 5) &
+        printf '%s\\n' "$!" >> "\(pidsFile.path(percentEncoded: false))"
         printf 'done\\n'
         exit 0
         """)
@@ -421,7 +444,8 @@ struct AgentConnectionLogicTests {
         #expect(clock.now - start < .seconds(3))
 
         let failWithGrandchild = try box.installScript(named: "fail-grandchild", body: """
-        (sleep 30) &
+        (sleep 5) &
+        printf '%s\\n' "$!" >> "\(pidsFile.path(percentEncoded: false))"
         printf 'broken pipe\\n' >&2
         exit 1
         """)
@@ -625,7 +649,8 @@ struct AgentConnectionLogicTests {
             #expect(await service.executeUninstall(for: .antigravity) == .notInstalled())
         }
 
-        // (f) Reinstall where step 1 (`plugin uninstall`) fails leaving `.appMoved` -> stops before step 2, keeps marketplace.
+        // (f) Reinstall where step 1 (`plugin uninstall`) fails AFTER our folder was refreshed:
+        // if disk says `.ready`, trust disk and return `.ready(justInstalled: true)` without running step 2.
         do {
             let box = try TempSandbox()
             let oldPaths = box.paths(helperPath: "/Downloads/Nexo.app/Contents/MacOS/nexo-mcp")
@@ -648,14 +673,37 @@ struct AgentConnectionLogicTests {
                 Issue.record("expected reinstall plan"); return
             }
             #expect(plan.isReinstall)
-            let outcome = await service.executeInstall(confirmed: plan)
-            guard case .finished(.installFailed) = outcome else {
-                Issue.record("expected installFailed when reinstall uninstall step fails, got \(outcome)"); return
-            }
+            #expect(await service.executeInstall(confirmed: plan) == .finished(.ready(justInstalled: true)))
             // Step 2 (`plugin install`) and `marketplace remove` must NOT have executed.
             let commands = box.readLog()
             #expect(!commands.contains { $0.hasPrefix("plugin install") })
             #expect(!commands.contains { $0.hasPrefix("plugin marketplace remove") })
+        }
+
+        // (f2) Reinstall where step 1 (`plugin uninstall`) fails AND leaves disk NOT ready (e.g. plugin folder removed) -> installFailed.
+        do {
+            let box = try TempSandbox()
+            let oldPaths = box.paths(helperPath: "/Downloads/Nexo.app/Contents/MacOS/nexo-mcp")
+            try AgentPluginWriter.writeClaudePlugin(paths: oldPaths)
+            try box.writeClaudeInstalledFiles(paths: oldPaths)
+
+            let movedPaths = box.paths(helperPath: "/Applications/Nexo.app/Contents/MacOS/nexo-mcp")
+            try box.installScript(named: "claude", body: """
+            if [ "$1" = "--version" ]; then printf '2.1.358\\n'; exit 0; fi
+            if [ "$1" = "plugin" ] && [ "$2" = "uninstall" ]; then
+                rm -rf "\(movedPaths.claudePluginPath)"
+                printf 'broken uninstall\\n' >&2
+                exit 1
+            fi
+            exit 0
+            """)
+            let service = AgentConnectionService(paths: movedPaths, runner: box.runner())
+            guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+                Issue.record("expected reinstall plan"); return
+            }
+            guard case .finished(.installFailed) = await service.executeInstall(confirmed: plan) else {
+                Issue.record("expected installFailed when disk is not ready after failed reinstall uninstall"); return
+            }
         }
     }
 
@@ -691,8 +739,8 @@ struct AgentConnectionLogicTests {
             return
         }
 
-        // 3. Reopening after 22 (folder present, manifest corrupted/unwritable) still shows 22, never Pronto.
-        try box.writeFile(paths.antigravityImportManifestFile, text: "{ corrupt")
+        // 3. Reopening after 22 (folder present, manifest readable without our plugin) still shows 22, never Pronto.
+        try box.writeFile(paths.antigravityImportManifestFile, text: "{\"imports\":[{\"name\":\"other\"}]}\n")
         let after22 = await service.discover()
         guard case .antigravityPartialInstall = after22.first?.status else {
             Issue.record("reopening after 22 must show 22, never ready")
@@ -759,6 +807,8 @@ struct AgentConnectionLogicTests {
         #expect(missingEntries.first?.status == .pluginFolderMissing)
         let missingPres = AgentRowPresentation.make(from: missingEntries[0], paths: movedPaths)
         #expect(missingPres.primaryAction?.title == "Reinstalar…")
+        #expect(missingPres.noteText == "Faltam arquivos do auxiliar do Claude Code. Reinstale para voltar a usar.")
+        #expect(missingPres.noteTone == .failure)
         #expect(missingPres.statusText != "Pronto")
     }
 
@@ -1273,6 +1323,21 @@ struct AgentConnectionLogicTests {
         #expect(tooOld.statusText == nil)
         #expect(tooOld.primaryAction == nil)
         #expect(tooOld.noteText == "Esta versão do Claude Code não tem suporte à conexão.")
+        #expect(tooOld.capabilities.map(\.value) == [
+            "Não disponível nesta versão",
+            "Não disponível nesta versão",
+            "Não disponível nesta versão",
+        ])
+
+        let tooOldAgy = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .versionTooOld(isInstalled: false)),
+            paths: prodPaths
+        )
+        #expect(tooOldAgy.capabilities.map(\.value) == [
+            "Não disponível nesta versão",
+            "Não disponível nesta versão",
+            "Não disponível nesta CLI",
+        ])
 
         let withRefusal = AgentRowPresentation.make(
             from: AgentEntryState(
@@ -1284,5 +1349,239 @@ struct AgentConnectionLogicTests {
             paths: prodPaths
         )
         #expect(withRefusal.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
+    }
+
+    // MARK: Round 3 Review — Sticky Classification, Signal Hygiene, Shell Limit & Cleanup, Antigravity Manifest/Copy
+
+    @Test func `sticky outcome classification and refusal priority over justInstalled`() throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+
+        // Only failed/partial command outcomes and the "Removido…" note are sticky.
+        #expect(AgentInstallStatus.installFailed(message: "err", detail: nil).isStickyOutcome)
+        #expect(AgentInstallStatus.removeFailed(message: "err", detail: nil).isStickyOutcome)
+        #expect(AgentInstallStatus.claudePartialInstall.isStickyOutcome)
+        #expect(AgentInstallStatus.claudePartialRemove.isStickyOutcome)
+        #expect(AgentInstallStatus.antigravityPartialInstall(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
+        #expect(AgentInstallStatus.antigravityPartialRemove(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
+        #expect(AgentInstallStatus.codexConnectFailed.isStickyOutcome)
+        #expect(AgentInstallStatus.codexDisconnectFailed.isStickyOutcome)
+        #expect(AgentInstallStatus.notInstalled(note: "Removido.").isStickyOutcome)
+
+        // Discovery/normal states are NEVER sticky.
+        #expect(!AgentInstallStatus.cliMissing.isStickyOutcome)
+        #expect(!AgentInstallStatus.versionTooOld(isInstalled: false).isStickyOutcome)
+        #expect(!AgentInstallStatus.versionUnrecognized(isInstalled: true).isStickyOutcome)
+        #expect(!AgentInstallStatus.versionCheckFailed.isStickyOutcome)
+        #expect(!AgentInstallStatus.ready(justInstalled: true).isStickyOutcome)
+        #expect(!AgentInstallStatus.ready(justInstalled: false).isStickyOutcome)
+        #expect(!AgentInstallStatus.notInstalled(note: nil).isStickyOutcome)
+        #expect(!AgentInstallStatus.disabledByUser.isStickyOutcome)
+        #expect(!AgentInstallStatus.appMoved.isStickyOutcome)
+        #expect(!AgentInstallStatus.pluginFolderMissing.isStickyOutcome)
+        #expect(!AgentInstallStatus.foreignConflict.isStickyOutcome)
+        #expect(!AgentInstallStatus.configUnreadable(file: "~/.claude/settings.json").isStickyOutcome)
+        #expect(!AgentInstallStatus.antigravityIncompleteCopy(folderPath: "/tmp/p").isStickyOutcome)
+
+        // Refusal arriving after install takes priority over "Vale quando o Claude Code abrir de novo.".
+        let refusal = AgentRefusalRecord(timeText: "14:42", reason: "a conversa não foi identificada")
+        let withRefusalAfterInstall = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .claudeCode, executablePath: nil, status: .ready(justInstalled: true), lastRefusal: refusal),
+            paths: paths
+        )
+        #expect(withRefusalAfterInstall.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
+
+        let withoutRefusalAfterInstall = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .claudeCode, executablePath: nil, status: .ready(justInstalled: true), lastRefusal: nil),
+            paths: paths
+        )
+        #expect(withoutRefusalAfterInstall.noteText == "Vale quando o Claude Code abrir de novo.")
+    }
+
+    @Test func `runner resets child signals with SETSIGMASK and SETSIGDEF and kills full group on timeout even if leader exits early`() async throws {
+        let box = try TempSandbox()
+        let runner = box.runner()
+        let env = SystemAgentCLIRunner.commandEnvironment(
+            home: box.home.path(percentEncoded: false),
+            paths: [box.binDir.path(percentEncoded: false), "/usr/bin", "/bin"]
+        )
+        let intMarker = box.root.appending(path: "got-int.txt", directoryHint: .notDirectory)
+        let childPidFile = box.root.appending(path: "child.pid", directoryHint: .notDirectory)
+
+        // Script spawns a child ignoring SIGINT, traps SIGINT on the leader to write a marker and exit immediately.
+        let trapScript = try box.installScript(named: "trap-int", body: """
+        (trap '' INT; sleep 30) &
+        printf '%s\\n' "$!" > "\(childPidFile.path(percentEncoded: false))"
+        trap 'printf GOT_INT > "\(intMarker.path(percentEncoded: false))"; exit 0' INT
+        while true; do sleep 1; done
+        """)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        await #expect(throws: AgentCLIRunFailure.timedOut) {
+            _ = try await runner.run(
+                executable: trapScript.path(percentEncoded: false),
+                arguments: [],
+                environment: env,
+                workingDirectory: box.home.path(percentEncoded: false),
+                timeout: .milliseconds(250),
+                outputLimit: 4096
+            )
+        }
+        let elapsed = clock.now - start
+
+        // 1. SIGINT was NOT blocked (SETSIGMASK + SETSIGDEF): leader handled SIGINT and exited promptly without waiting full 1 s grace.
+        #expect(try String(contentsOf: intMarker, encoding: .utf8) == "GOT_INT")
+        #expect(elapsed < .milliseconds(900))
+
+        // 2. Even though leader exited on SIGINT, runner sent SIGKILL to the full group so the child ignoring SIGINT is dead.
+        let childPidText = try String(contentsOf: childPidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let childPid = try #require(pid_t(childPidText))
+        defer { _ = kill(childPid, SIGKILL) }
+        var isGone = false
+        for _ in 0..<20 {
+            if kill(childPid, 0) != 0 && errno == ESRCH {
+                isGone = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(isGone)
+    }
+
+    @Test func `runner defaults shell probe timeout to 8s, salvages PATH past output limit, and kills only the probe process group`() async throws {
+        let box = try TempSandbox()
+        let homePath = AgentTextSanitizer.stripTrailingSlash(box.home.path(percentEncoded: false))
+
+        // Default shell probe timeout is 8 seconds.
+        #expect(SystemAgentCLIRunner().shellProbeTimeout == .seconds(8))
+
+        // 1. Shell prints markers + PATH and then exceeds 64 KB output cap -> PATH is still salvaged.
+        let noisyShell = try box.installScript(named: "noisy-shell", in: box.root, body: """
+        PATH="/opt/over-limit-bin:/usr/bin" /bin/sh -c "$4"
+        head -c 80000 /dev/zero | tr '\\0' 'z'
+        """)
+        let noisyRunner = SystemAgentCLIRunner(shellPathOverride: noisyShell.path(percentEncoded: false), shellProbeTimeout: .seconds(5))
+        let salvaged = await noisyRunner.searchPaths(home: homePath)
+        #expect(salvaged.contains("/opt/over-limit-bin"))
+
+        // 2. Shell spawns a background child in its rc session and exits 0 -> probe kills that child's group, not unrelated processes.
+        let bgPidFile = box.root.appending(path: "rc-bg.pid", directoryHint: .notDirectory)
+        let rcShell = try box.installScript(named: "rc-bg-shell", in: box.root, body: """
+        (sleep 30) &
+        printf '%s\\n' "$!" > "\(bgPidFile.path(percentEncoded: false))"
+        PATH="/opt/probe-clean-bin:/usr/bin" /bin/sh -c "$4"
+        exit 0
+        """)
+        let probeRunner = SystemAgentCLIRunner(shellPathOverride: rcShell.path(percentEncoded: false), shellProbeTimeout: .seconds(5))
+        let probed = await probeRunner.searchPaths(home: homePath)
+        #expect(probed.contains("/opt/probe-clean-bin"))
+
+        let bgPidText = try String(contentsOf: bgPidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let bgPid = try #require(pid_t(bgPidText))
+        defer { _ = kill(bgPid, SIGKILL) }
+        var bgGone = false
+        for _ in 0..<20 {
+            if kill(bgPid, 0) != 0 && errno == ESRCH {
+                bgGone = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(bgGone)
+    }
+
+    @Test func `antigravity unreadable import_manifest reports configUnreadable and never deletes valid plugin folder`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        try box.installScript(named: "agy", body: "if [ \"$1\" = \"--version\" ]; then printf 'agy 1.6.5\\n'; exit 0; fi; exit 1")
+        try box.writeAntigravityInstalledFiles(paths: paths)
+        try box.writeFile(paths.antigravityImportManifestFile, text: "{ broken json")
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        let discovered = await service.discover()
+        #expect(discovered.first?.status == .configUnreadable(file: "~/.gemini/config/import_manifest.json"))
+
+        let presentation = AgentRowPresentation.make(from: discovered[0], paths: paths)
+        #expect(presentation.noteText == "Não deu para ler ~/.gemini/config/import_manifest.json. Nada mudou. Confira o arquivo e abra o painel de novo.")
+        #expect(presentation.primaryAction == nil)
+
+        #expect(await service.prepareInstall(for: .antigravity) == .blocked(.configUnreadable(file: "~/.gemini/config/import_manifest.json")))
+        #expect(await service.executeUninstall(for: .antigravity) == .configUnreadable(file: "~/.gemini/config/import_manifest.json"))
+        // Valid plugin folder was NEVER deleted.
+        #expect(FileManager.default.fileExists(atPath: paths.antigravityInstalledPluginPath))
+    }
+
+    @Test func `antigravity failed reinstall reports leftover manifest line instead of saying nothing remained`() async throws {
+        let box = try TempSandbox()
+        let oldPaths = box.paths(helperPath: "/Downloads/Nexo.app/Contents/MacOS/nexo-mcp")
+        try box.writeAntigravityInstalledFiles(paths: oldPaths)
+
+        let movedPaths = box.paths(helperPath: "/Applications/Nexo.app/Contents/MacOS/nexo-mcp")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        if [ "$1" = "plugin" ] && [ "$2" = "install" ]; then
+            printf 'manifest locked\\n' >&2
+            exit 1
+        fi
+        exit 1
+        """)
+
+        let service = AgentConnectionService(paths: movedPaths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected reinstall plan"); return
+        }
+        #expect(plan.isReinstall)
+
+        let outcome = await service.executeInstall(confirmed: plan)
+        guard case .finished(.installFailed(let message, let detail)) = outcome else {
+            Issue.record("expected installFailed, got \(outcome)"); return
+        }
+        #expect(message == "Não foi reinstalado. O auxiliar saiu do Antigravity, e pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.")
+        #expect(detail == "manifest locked")
+        #expect(!FileManager.default.fileExists(atPath: movedPaths.antigravityInstalledPluginPath))
+
+        let pres = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .installFailed(message: message, detail: detail)),
+            paths: movedPaths
+        )
+        #expect(pres.primaryAction?.title == "Tentar de novo")
+        #expect(pres.cliErrorSuffix == "Erro do agy: manifest locked")
+    }
+
+    @Test func `antigravity cut copy without plugin.json or with truncated mcp_config does not claim foreign and is never deleted`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        try box.installScript(named: "agy", body: "if [ \"$1\" = \"--version\" ]; then printf 'agy 1.6.5\\n'; exit 0; fi; exit 1")
+        let installedDir = paths.antigravityInstalledPluginFolder
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+
+        // Case A: valid Nexo plugin.json + truncated mcp_config.json -> incomplete copy (not foreign), never deleted.
+        try box.writeFile(installedDir.appending(path: "plugin.json"), text: "{\"name\":\"nexo\",\"author\":\"Nexo\",\"version\":\"1.0.0\"}\n")
+        try box.writeFile(installedDir.appending(path: "mcp_config.json"), text: "{\"mcpServers\":")
+        #expect(AgentDiskInspector.inspect(.antigravity, paths: paths).diskState == .antigravityIncompleteCopy)
+        #expect(!AgentDiskInspector.isOwnedAntigravityPluginDirectory(paths: paths))
+        #expect(!AgentDiskInspector.removeOwnedAntigravityPluginDirectoryIfPresent(paths: paths))
+        #expect(FileManager.default.fileExists(atPath: paths.antigravityInstalledPluginPath))
+
+        let discoveredA = await service.discover()
+        #expect(discoveredA.first?.status == .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath))
+        let presA = AgentRowPresentation.make(from: discoveredA[0], paths: paths)
+        #expect(presA.noteText?.contains("não é deste app") != true)
+        #expect(presA.secondaryAction?.title == "Mostrar no Finder")
+
+        // Case B: cut copy with no plugin.json (empty dir, or only hooks.json) -> incomplete copy, never deleted.
+        try FileManager.default.removeItem(at: installedDir)
+        try FileManager.default.createDirectory(at: installedDir, withIntermediateDirectories: true)
+        #expect(AgentDiskInspector.inspect(.antigravity, paths: paths).diskState == .antigravityIncompleteCopy)
+        #expect(!AgentDiskInspector.removeOwnedAntigravityPluginDirectoryIfPresent(paths: paths))
+
+        try box.writeFile(installedDir.appending(path: "hooks.json"), text: "{\"nexo\":{}}")
+        #expect(AgentDiskInspector.inspect(.antigravity, paths: paths).diskState == .antigravityIncompleteCopy)
+
+        // Case C: unrelated foreign folder with no plugin.json and non-Nexo file -> still foreignConflict.
+        try FileManager.default.removeItem(at: installedDir)
+        try box.writeFile(installedDir.appending(path: "other-plugin.js"), text: "export default {}")
+        #expect(AgentDiskInspector.inspect(.antigravity, paths: paths).diskState == .foreignConflict)
     }
 }
