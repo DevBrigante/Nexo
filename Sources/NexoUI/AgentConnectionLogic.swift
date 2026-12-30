@@ -410,6 +410,8 @@ struct AgentEntryState: Equatable, Identifiable, Sendable {
     var lastRefusal: AgentRefusalRecord?
     /// False for a version that nothing can wake. The rest works in it.
     var takesQuestions = true
+    /// The plugin has to be installed again before anything wakes the agent, also after that was tried and failed.
+    var lacksQuestionHook = false
 }
 
 /// Exact presentation derived from an `AgentEntryState` for rendering, tooltips, and VoiceOver.
@@ -638,7 +640,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             "Não disponível nesta CLI"
         } else if !entry.takesQuestions {
             "Não disponível nesta versão"
-        } else if entry.status == .claudeOutdated {
+        } else if !isTooOld, !isPaused, entry.status == .claudeOutdated || entry.lacksQuestionHook {
             "Depois de reinstalar"
         } else {
             available
@@ -1004,7 +1006,7 @@ enum AgentDiskInspector {
                   let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName),
                   localHooksData == nil || localHook != nil
             else {
-                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
+                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
             }
             let expectedHelper = paths.normalizedPath(paths.cleanMCPHelperPath)
             let isHere = paths.normalizedPath(localCommand) == expectedHelper && (localHook ?? paths.claudeHookCommand) == paths.claudeHookCommand
@@ -2011,7 +2013,10 @@ struct AgentConnectionService: Sendable {
     private func inspectEntry(_ agent: AgentCLIKind, executable: String, environment: [String: String]) async -> AgentEntryState {
         var takesQuestions = true
         let status = await inspectEntryStatus(agent, executable: executable, environment: environment, takesQuestions: &takesQuestions)
-        return AgentEntryState(agent: agent, executablePath: executable, status: status, takesQuestions: takesQuestions)
+        return AgentEntryState(
+            agent: agent, executablePath: executable, status: status, takesQuestions: takesQuestions,
+            lacksQuestionHook: status == .claudeOutdated
+        )
     }
 
     private func inspectEntryStatus(

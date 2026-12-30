@@ -874,6 +874,39 @@ struct AgentConnectionLogicTests {
         #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .appMoved)
     }
 
+    @Test func `while the hook is missing, the panel says that questions come after installing again`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        var entry = try #require(await service.discover().first)
+        #expect(entry.status == .claudeOutdated && entry.lacksQuestionHook)
+        func receives() -> String? { AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value }
+        // What the panel shows of it while it is tried, and when that fails.
+        for status in [AgentInstallStatus.claudeOutdated, .preparing, .installing, .installFailed(message: "x", detail: nil)] {
+            entry.status = status
+            #expect(receives() == "Depois de reinstalar")
+        }
+        entry.status = .versionTooOld(isInstalled: true)
+        #expect(receives() == "Não disponível nesta versão")
+        entry.status = .disabledByUser
+        #expect(receives() == "Em pausa")
+        // One that failed with the hook in place promises what it did before.
+        entry.status = .installFailed(message: "x", detail: nil)
+        entry.lacksQuestionHook = false
+        #expect(receives() == "Disponível")
+
+        // The rest of the plugin may be damaged too.
+        let folder = paths.claudePluginDirectory.appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
+        try FileManager.default.removeItem(at: folder.appending(path: ".mcp.json"))
+        let damaged = AgentDiskInspector.inspect(.claudeCode, paths: paths)
+        #expect(damaged.diskState == .pluginFolderMissing && !damaged.hasQuestionHook)
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).hasQuestionHook)
+        #expect(try #require(await service.discover().first).lacksQuestionHook == false)
+    }
+
     @Test func `only a Claude Code that a hook wakes takes questions`() {
         func takes(_ agent: AgentCLIKind, _ patch: Int) -> Bool {
             AgentVersionPolicy.takesQuestions(agent, AgentCLIVersion(major: 2, minor: 1, patch: patch))
