@@ -117,7 +117,7 @@ final class Server: @unchecked Sendable {
             Home.log("loaded \(getpid())")
             return .success(["data": lock.withLock { loaded }, "nextCursor": NSNull()])
         case "thread/read":
-            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
         case "thread/turns/list":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
