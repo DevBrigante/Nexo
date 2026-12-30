@@ -68,9 +68,10 @@ final class WireDesk {
         /// Of all the ones that were asked.
         let number: Int
         let end: ContinuousClock.Instant
-        /// The one that it was asked in. `nil` when nobody could tell, and then it is of the process, whatever conversation it goes to.
-        let asker: String?
-        /// The one that the other agent was in when this question was first about to go. No question goes without it.
+        /// The one that it was asked in, and the only one that reads the answer.
+        let asker: String
+        /// The one that the other agent was in when this was asked, or the first that it was seen in after that. No question goes
+        /// without it, or to another.
         var conversation: String?
         /// It is on its way, and nobody can tell yet whether it got there.
         var isLeaving = false
@@ -226,7 +227,7 @@ final class WireDesk {
 
     /// A question that this one asked, in the conversation that it is in.
     func asked(_ id: UUID, by who: HandoffAsker, in conversation: String?) -> (question: AgentQuestion, to: Other)? {
-        guard let entry = entries[id], entry.from.who == who, entry.asker == nil || Self.isSame(entry.asker, conversation),
+        guard let entry = entries[id], entry.from.who == who, Self.isSame(entry.asker, conversation),
               let other = others(than: who).first(where: { $0.wire == entry.question.wire }) else { return nil }
         return (entry.question, other)
     }
@@ -237,14 +238,26 @@ final class WireDesk {
         return one.hasPrefix(other) || other.hasPrefix(one)
     }
 
-    /// `text` has nothing to clean anymore. Returns the question, which waits.
-    func ask(
-        _ who: HandoffAsker, in conversation: String?, wire: UUID?, text: String, on date: Date, at now: ContinuousClock.Instant
-    ) throws(AgentFailure) -> UUID {
+    private func line(from who: HandoffAsker, _ wire: UUID?) throws(AgentFailure) -> Line {
         let allowed = lines.filter { $0.isAllowed(who) && (wire == nil || $0.wire.id == wire) }
         guard let line = allowed.first else { throw AgentFailure(.notConnected) }
         guard allowed.count == 1 else { throw AgentFailure(.severalConnected) }
-        let other = line.other(than: who)
+        return line
+    }
+
+    /// Whom a question of this one would go to.
+    func receiver(from who: HandoffAsker, _ wire: UUID?) throws(AgentFailure) -> WireParty { try line(from: who, wire).other(than: who) }
+
+    /// `text` has nothing to clean anymore. Returns the question, which waits. `destination` is the conversation that the other agent is
+    /// in now. `nil` when it is not in any that is known, and then the question is for the first one that it is seen in.
+    ///
+    /// Who asks has to be in a known one. Otherwise, whatever conversation the process went to would read the answer.
+    func ask(
+        _ who: HandoffAsker, in conversation: String?, to destination: String?, wire: UUID?, text: String, on date: Date,
+        at now: ContinuousClock.Instant
+    ) throws(AgentFailure) -> UUID {
+        let line = try line(from: who, wire), other = line.other(than: who)
+        guard let conversation, !conversation.isEmpty else { throw AgentFailure(.askerUnknown) }
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
         guard !waits(other.who, for: who) else { throw AgentFailure(.wouldGoAround, agent: other.agent) }
@@ -259,7 +272,7 @@ final class WireDesk {
         )
         entries[question.id] = Entry(
             question: question, from: line.first.who == who ? line.first : line.second, to: other, number: lastNumber, end: now + limits.time,
-            asker: conversation
+            asker: conversation, conversation: destination
         )
         if let index = lines.firstIndex(where: { $0.wire.id == line.wire.id }) {
             lines[index].lastNumber += 1
@@ -377,7 +390,7 @@ final class WireDesk {
     /// go anywhere: there would be nobody to read the answer.
     func isIn(_ conversation: String, _ who: HandoffAsker) {
         for entry in inOrder where entry.from.who == who && entry.isWaiting && !entry.isLeaving {
-            if let asker = entry.asker, !Self.isSame(asker, conversation) { settle(entry.question.id, .notDelivered(.conversationChanged)) }
+            if !Self.isSame(entry.asker, conversation) { settle(entry.question.id, .notDelivered(.conversationChanged)) }
         }
         for (id, entry) in entries where entry.to.who == who && entry.isOpen && !entry.isLeaving {
             guard let before = entry.conversation else {

@@ -30,9 +30,12 @@ import Testing
     }
 
     private func ask(
-        _ asker: WireParty, _ text: String = "?", wire: UUID? = nil, at second: Int = 0, on desk: WireDesk? = nil, in conversation: String? = "a"
+        _ asker: WireParty, _ text: String = "?", wire: UUID? = nil, at second: Int = 0, on desk: WireDesk? = nil, in conversation: String? = "a",
+        to destination: String? = nil
     ) throws -> UUID {
-        try (desk ?? self.desk).ask(asker.who, in: conversation, wire: wire, text: text, on: date, at: now + .seconds(second))
+        try (desk ?? self.desk).ask(
+            asker.who, in: conversation, to: destination, wire: wire, text: text, on: date, at: now + .seconds(second)
+        )
     }
 
     private func deliver(_ id: UUID, on desk: WireDesk? = nil) {
@@ -302,6 +305,21 @@ import Testing
         #expect(!desk.begin(third, in: "a") && desk.begin(third, in: "b"))
     }
 
+    @Test func `a question is for the conversation that was there when it was asked, or for the first one after that`() throws {
+        try connect(claude, codex)
+        // Nobody looked at it before the other agent went to another one.
+        let known = try ask(claude, to: "a")
+        #expect(!desk.begin(known, in: "b"))
+        desk.isIn("b", codex.who)
+        #expect(state(known) == .notDelivered(.conversationChanged))
+        let early = try ask(claude)
+        desk.hold(for: codex.who, .notListening)
+        desk.isIn("b", codex.who)
+        #expect(state(early) == .waiting(.notListening) && desk.next(for: codex.who)?.question.id == early)
+        desk.isIn("a", codex.who)
+        #expect(state(early) == .notDelivered(.conversationChanged) && desk.next(for: codex.who) == nil)
+    }
+
     /// With `/clear`, for one, the same process goes to a conversation that knows nothing of what was asked before.
     @Test func `another conversation of who got a question neither sees it nor answers it`() throws {
         try connect(claude, codex)
@@ -336,15 +354,22 @@ import Testing
         #expect(desk.next(for: codex.who) == nil && desk.askers(of: codex.who).isEmpty)
     }
 
-    /// Antigravity may not have said it yet. Then the question is of the process.
-    @Test func `without knowing who asked in what conversation, any of the same agent reads the answer`() throws {
-        try connect(parties[2], codex)
-        let id = try ask(parties[2], in: nil)
-        desk.isIn("b", parties[2].who)
+    /// Whatever conversation the process went to would read the answer.
+    @Test(arguments: [Agent.claudeCode, .codex, .antigravity])
+    func `without knowing in what conversation it is, no agent asks`(agent: Agent) throws {
+        let asker = WireParty(who: parties[2].who, agent: agent)
+        try connect(asker, claude, secondAsks: false)
+        _ = desk.takeNews()
+        for conversation in [nil, ""] { refusal(.askerUnknown) { _ = try ask(asker, in: conversation) } }
+        #expect(desk.questions.isEmpty && desk.takeNews().isEmpty && desk.expected.isEmpty)
+        // As soon as it is known.
+        let id = try ask(asker)
         deliver(id)
-        try answer(id, by: codex)
-        for conversation in ["a", "b", nil] { #expect(desk.asked(id, by: parties[2].who, in: conversation) != nil) }
-        #expect(desk.asked(id, by: claude.who, in: "a") == nil)
+        try answer(id, by: claude)
+        #expect(desk.asked(id, by: asker.who, in: "a") != nil)
+        for conversation in ["b", nil] { #expect(desk.asked(id, by: asker.who, in: conversation) == nil) }
+        // Who has no wire hears that, and not of its conversation.
+        refusal(.notConnected) { _ = try ask(parties[3], in: nil) }
     }
 
     /// The title of Codex only has room for the start of the id.

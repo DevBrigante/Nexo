@@ -121,6 +121,8 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     case serviceEnding
     /// No wire lets this agent do that.
     case notConnected
+    /// Nobody can tell which conversation the one who asks is in, and so who may read the answer.
+    case askerUnknown
     /// More than one agent may be asked, and the request does not say which.
     case severalConnected
     case textEmpty

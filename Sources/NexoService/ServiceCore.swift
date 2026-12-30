@@ -1899,7 +1899,7 @@ public actor ServiceCore {
     }
 
     /// Each question belongs to the conversation that asked it and to the one that got it: with `/clear`, for one, the same process goes
-    /// to another that knows nothing of it. `nil` when the agent does not say, or left a doubt.
+    /// to another that knows nothing of it. `nil` when the agent did not say it, or left a doubt. Then it asks for nothing.
     private func conversation(of who: HandoffAsker, _ agent: Agent) async -> String? {
         guard let terminal = terminal(of: who) else { return nil }
         switch agent {
@@ -1950,8 +1950,14 @@ public actor ServiceCore {
     /// given up before it went does not go.
     func ask(_ caller: AgentCaller, wire: UUID?, _ text: String) async throws(AgentFailure) -> AskedQuestion {
         let (who, conversation) = try await place(of: caller)
+        // The person may go to another one before anyone looks at the question.
+        let receiver = try wires.receiver(from: who, wire), destination = await self.conversation(of: receiver.who, receiver.agent)
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard try wires.receiver(from: who, wire) == receiver else { throw AgentFailure(.notConnected) }
         defer { tellWires() }
-        let id = try wires.ask(who, in: conversation, wire: wire, text: HandoffText.speech(text), on: now(), at: .now)
+        let id = try wires.ask(
+            who, in: conversation, to: destination, wire: wire, text: HandoffText.speech(text), on: now(), at: .now
+        )
         tellWires()
         // The person may take long, and hears of it from the agent.
         let asked = try question(id, of: who, in: conversation)
@@ -2140,10 +2146,12 @@ public actor ServiceCore {
     private func tendCodex(_ who: HandoffAsker) async {
         await lookAtAskers(of: who)
         guard let codex, let terminal = terminal(of: who), let link = link(of: SeenAgent(agent: .codex, run: who.run), in: terminal),
-              link.hasScreen, link.titleStart != nil else {
+              link.hasScreen, let start = link.titleStart else {
             wires.hold(for: who, .notListening)
             return tellWires()
         }
+        // Before asking the server, which may take a while: meanwhile the person may go from this one to another.
+        wires.isIn(start, who)
         let delivery = await withCheckedContinuation { answer in
             codexQuestions.async { [self] in
                 answer.resume(returning: codex.deliver(to: link, until: .init(awakeFor: .seconds(5))) { choose(for: who, link, $0) })
@@ -2169,6 +2177,7 @@ public actor ServiceCore {
                 defer { core.tellWires() }
                 // While the server answered, the person may have gone to another conversation, or left.
                 guard core.isOnScreen(look.conversation, of: link, who) else {
+                    if let start = core.codexes[link.name]?.titleStart { core.wires.isIn(start, who) }
                     core.wires.hold(for: who, .notListening)
                     return nil
                 }
