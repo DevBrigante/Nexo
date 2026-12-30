@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 import NexoStorage
 
@@ -192,7 +193,7 @@ extension DialogContent {
                 layout: .closing,
                 title: "Salvar \(files(names)) antes de sair?",
                 text: isOne ? "Esta nota tem alterações ainda não gravadas." : "Estas notas têm alterações ainda não gravadas.",
-                secondary: "Os terminais continuam rodando no Mac.",
+                secondary: "",
                 buttons: [
                     Button(title: "Cancelar", width: D.cancelWidth),
                     Button(title: "Salvar e sair", style: .primary, width: D.closeWidth),
@@ -270,10 +271,19 @@ extension DialogContent {
     }
 
     /// The person takes the note off the canvas, and only Nexo has some of what is in it.
-    static func markdownRemoval(_ name: String, isEdited: Bool) -> DialogContent {
-        DialogContent(
+    static func markdownRemoval(_ name: String, isEdited: Bool, _ trouble: MarkdownNote.Trouble?) -> DialogContent {
+        let text = if isEdited { "O arquivo não recebeu suas últimas alterações." } else {
+            switch trouble {
+            case .missing: "O arquivo não foi encontrado."
+            case .denied: "Sem permissão para ler o arquivo."
+            case .tooLarge: "O arquivo passou de 1 MB, o limite de uma nota."
+            case .notText: "O arquivo não é mais um texto em UTF-8."
+            case .unreadable, nil: "O Mac não conseguiu ler o arquivo."
+            }
+        }
+        return DialogContent(
             layout: .save, title: "Remover \(files([name])) do canvas?", spokenTitle: "Remover \(CleanName.clean(name)) do canvas?",
-            text: isEdited ? "O arquivo não recebeu suas últimas alterações." : "O arquivo não foi encontrado.",
+            text: text,
             secondary: isEdited ? "Ao remover, o rascunho delas se perde."
                 : "Ao remover, o último conteúdo guardado aqui se perde.",
             buttons: [

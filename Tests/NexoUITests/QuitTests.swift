@@ -264,6 +264,8 @@ struct QuitFlowTests {
         // What the buttons say is what they do.
         #expect(QuitFlow.Question.filesLate([]).answers == [.cancel, .saveAndLeave])
         #expect(DialogContent.question(.filesLate(["a.md"]), home: "/").buttons.map(\.title) == ["Cancelar", "Salvar e sair"])
+        // Nobody knows yet whether the terminals go on.
+        #expect(DialogContent.question(.filesLate(["a.md"]), home: "/").secondary.isEmpty)
         #expect(QuitFlow.Question.filesUndecided([]).answers == [.cancel, .leaveWithoutSaving])
         let content = DialogContent.question(.filesUndecided(["a.md", "b.md"]), home: "/")
         #expect(content.title == "Sair sem salvar 2 notas?")

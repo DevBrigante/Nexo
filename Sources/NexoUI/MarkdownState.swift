@@ -61,7 +61,10 @@ struct MarkdownState: Equatable {
         if note.conflict != nil {
             // Until the file is read there is nothing to compare with.
             guard note.other != nil else { return Status(text: "Lendo o arquivo…", tone: .waiting) }
-            return Status(text: "O arquivo foi alterado fora do Nexo.", tone: .warning, action: .compare)
+            return Status(
+                text: note.isChangedOutside ? "O arquivo foi alterado fora do Nexo." : "Há um rascunho que não foi salvo.",
+                tone: .warning, action: .compare
+            )
         }
         if note.isEdited, let failure = note.failure {
             return switch failure {
@@ -131,7 +134,7 @@ enum MarkdownNotice: Equatable, Sendable {
         case .draftsLost(let count): "Não foi possível ler \(count) rascunhos. Eles foram preservados."
         case .draftsUnreadable: "O Mac não deixou ler os rascunhos. Nada foi apagado."
         case .alreadyOpen(_, let name): "\(short(name)) já está no canvas."
-        case .renamed: "Nota renomeada. Vínculos mantidos."
+        case .renamed: "Nota renomeada."
         case .located: "Arquivo localizado."
         case .removed(let name): "\(short(name)) saiu do canvas. O arquivo foi mantido."
         case .draftCopied(let path): "Rascunho salvo em \(short(Self.name(path)))."
