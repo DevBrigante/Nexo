@@ -411,7 +411,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         return ordered
     }
 
-    private enum SpawnOutcome: Sendable {
+    enum SpawnOutcome: Sendable {
         case completed(AgentCLIRunResult)
         case failed(AgentCLIRunFailure, partialStdout: String)
     }
@@ -456,7 +456,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         return true
     }
 
-    private static func runSynchronously(
+    static func runSynchronously(
         executable: String,
         arguments: [String],
         environment: [String: String],

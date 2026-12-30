@@ -24,8 +24,11 @@ enum AgentConnectionCopy {
         }
     }
 
-    static func unreadableConfigNote(file: String) -> String {
-        "Não deu para ler \(file). Nada mudou. Confira o arquivo e abra o painel de novo."
+    static func unreadableConfigNote(file: String, unchanged: Bool = true) -> String {
+        if unchanged {
+            return "Não deu para ler \(file). Nada mudou. Confira o arquivo e abra o painel de novo."
+        }
+        return "Não deu para ler \(file). Confira o arquivo e abra o painel de novo."
     }
 
     static func didNotRespondNote(for agent: AgentCLIKind) -> String {
@@ -333,7 +336,7 @@ enum AgentInstallStatus: Equatable, Sendable {
     case appMoved
     case pluginFolderMissing
     case foreignConflict
-    case configUnreadable(file: String)
+    case configUnreadable(file: String, unchanged: Bool = true)
     case versionCheckFailed
     case installFailed(message: String, detail: String?)
     case removeFailed(message: String, detail: String?)
@@ -479,8 +482,8 @@ struct AgentRowPresentation: Equatable, Sendable {
                 noteText = "Já existe um item \(paths.channel.pluginName) em ~/.codex/config.toml que não é deste app. Nada mudou."
             }
 
-        case .configUnreadable(let file):
-            noteText = AgentConnectionCopy.unreadableConfigNote(file: file)
+        case .configUnreadable(let file, let unchanged):
+            noteText = AgentConnectionCopy.unreadableConfigNote(file: file, unchanged: unchanged)
             noteTone = .failure
 
         case .versionCheckFailed:
@@ -747,7 +750,7 @@ enum AgentPluginWriter {
         return ["1", "0", "0"].joined(separator: ".")
     }
 
-    private static func ensurePrivateDirectoryChain(from base: URL, to target: URL) throws(WriteFailure) {
+    static func ensurePrivateDirectoryChain(from base: URL, to target: URL) throws(WriteFailure) {
         let basePath = AgentTextSanitizer.stripTrailingSlash(base.standardizedFileURL.path(percentEncoded: false))
         let targetPath = AgentTextSanitizer.stripTrailingSlash(target.standardizedFileURL.path(percentEncoded: false))
         guard targetPath == basePath || targetPath.hasPrefix(basePath + "/") else {
@@ -1264,12 +1267,39 @@ enum AgentDiskInspector {
         return true
     }
 
+    /// Removes stale `.leaving-<uuid>` folders left behind inside `pluginsRoot` if the app closed between rename and deletion.
+    /// Only inspects direct children of a real `pluginsRoot` directory owned by `expectedUID`, never follows symlinks,
+    /// and deletes only real directories owned by `expectedUID`.
+    static func cleanStaleLeavingDirectories(
+        paths: AgentChannelPaths,
+        expectedUID: uid_t = getuid()
+    ) {
+        let rootPath = AgentTextSanitizer.stripTrailingSlash(paths.pluginsRoot.path(percentEncoded: false))
+        var rootInfo = stat()
+        guard lstat(rootPath, &rootInfo) == 0,
+              (rootInfo.st_mode & S_IFMT) == S_IFDIR,
+              rootInfo.st_uid == expectedUID
+        else { return }
+
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: rootPath) else { return }
+        for name in entries where name.hasPrefix(".leaving-") {
+            let candidate = rootPath + "/" + name
+            var childInfo = stat()
+            guard lstat(candidate, &childInfo) == 0,
+                  (childInfo.st_mode & S_IFMT) == S_IFDIR,
+                  childInfo.st_uid == expectedUID
+            else { continue }
+            try? FileManager.default.removeItem(atPath: candidate)
+        }
+    }
+
     /// Removes ONLY our verified Antigravity plugin folder after a failed `agy` command, never touching `import_manifest.json`.
     /// Returns `true` if the folder is verified gone afterward.
     static func removeOwnedAntigravityPluginDirectoryIfPresent(
         paths: AgentChannelPaths,
         expectedUID: uid_t = getuid()
     ) -> Bool {
+        cleanStaleLeavingDirectories(paths: paths, expectedUID: expectedUID)
         let folderPath = paths.antigravityInstalledPluginPath
         var info = stat()
         if lstat(folderPath, &info) != 0 {
@@ -1280,12 +1310,14 @@ enum AgentDiskInspector {
         }
         // It leaves in one step or stays whole. Deleting it in place empties it first, and what is left when the folder
         // around it is locked could no longer be told as ours.
-        try? FileManager.default.createDirectory(at: paths.pluginsRoot, withIntermediateDirectories: true)
-        let leaving = paths.pluginsRoot.appending(path: ".leaving-\(UUID().uuidString)").path(percentEncoded: false)
-        if rename(folderPath, leaving) == 0 {
-            try? FileManager.default.removeItem(atPath: leaving)
-        } else if errno == EXDEV {
-            try? FileManager.default.removeItem(atPath: folderPath)
+        let ensuredRoot = (try? AgentPluginWriter.ensurePrivateDirectoryChain(from: paths.dataBase, to: paths.pluginsRoot)) != nil
+        if ensuredRoot {
+            let leaving = paths.pluginsRoot.appending(path: ".leaving-\(UUID().uuidString)").path(percentEncoded: false)
+            if rename(folderPath, leaving) == 0 {
+                try? FileManager.default.removeItem(atPath: leaving)
+            } else if errno == EXDEV {
+                try? FileManager.default.removeItem(atPath: folderPath)
+            }
         }
         return lstat(folderPath, &info) != 0 && errno == ENOENT
     }
@@ -1559,6 +1591,9 @@ struct AgentConnectionService: Sendable {
             }
         }
 
+        // Clean any leftover `.leaving-<uuid>` directories from an earlier interrupted removal.
+        AgentDiskInspector.cleanStaleLeavingDirectories(paths: paths)
+
         // Write our own plugin folder ONLY after the user confirmed and pre-flight matched.
         do {
             switch plan.agent {
@@ -1603,6 +1638,8 @@ struct AgentConnectionService: Sendable {
         if currentInspection.diskState == .notInstalled {
             return .notInstalled()
         }
+
+        AgentDiskInspector.cleanStaleLeavingDirectories(paths: paths)
 
         switch agent {
         case .claudeCode:
@@ -1716,7 +1753,7 @@ struct AgentConnectionService: Sendable {
         }
         let step1 = await runCommand(executable: plan.executablePath, arguments: plan.commands[0], environment: environment)
         let afterStep1 = AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState
-        if case .configUnreadable(let file) = afterStep1 { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterStep1 { return .configUnreadable(file: file, unchanged: false) }
         if afterStep1 == .foreignConflict { return .foreignConflict }
 
         if plan.isReinstall {
@@ -1784,7 +1821,7 @@ struct AgentConnectionService: Sendable {
 
         let step2 = await runCommand(executable: plan.executablePath, arguments: plan.commands[1], environment: environment)
         let afterStep2 = AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState
-        if case .configUnreadable(let file) = afterStep2 { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterStep2 { return .configUnreadable(file: file, unchanged: false) }
         if afterStep2 == .foreignConflict { return .foreignConflict }
         // Regardless of exit code or timeout, if disk confirms installed and ready, trust disk.
         if afterStep2 == .ready { return .ready(justInstalled: true) }
@@ -1828,7 +1865,7 @@ struct AgentConnectionService: Sendable {
             environment: environment
         )
         let afterRollback = AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState
-        if case .configUnreadable(let file) = afterRollback { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterRollback { return .configUnreadable(file: file, unchanged: false) }
         if afterRollback == .claudeMarketplaceOnly {
             return wasReinstall ? .claudePartialRemove : .claudePartialInstall
         }
@@ -1850,7 +1887,7 @@ struct AgentConnectionService: Sendable {
                 environment: environment
             )
             let afterStep1 = AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState
-            if case .configUnreadable(let file) = afterStep1 { return .configUnreadable(file: file) }
+            if case .configUnreadable(let file) = afterStep1 { return .configUnreadable(file: file, unchanged: false) }
             if afterStep1 == .notInstalled { return .notInstalled() }
             if afterStep1 != .claudeMarketplaceOnly {
                 switch step1 {
@@ -1873,7 +1910,7 @@ struct AgentConnectionService: Sendable {
             environment: environment
         )
         let afterStep2 = AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState
-        if case .configUnreadable(let file) = afterStep2 { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterStep2 { return .configUnreadable(file: file, unchanged: false) }
         if afterStep2 == .notInstalled { return .notInstalled() }
         if case .failure(.notFound) = step2 { return .cliMissing }
         return .claudePartialRemove
@@ -1885,7 +1922,7 @@ struct AgentConnectionService: Sendable {
         }
         let outcome = await runCommand(executable: plan.executablePath, arguments: arguments, environment: environment)
         let afterDisk = AgentDiskInspector.inspect(.antigravity, paths: paths).diskState
-        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file, unchanged: false) }
         if afterDisk == .foreignConflict { return .foreignConflict }
         if afterDisk == .antigravityIncompleteCopy {
             return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
@@ -1919,7 +1956,7 @@ struct AgentConnectionService: Sendable {
             environment: environment
         )
         let afterDisk = AgentDiskInspector.inspect(.antigravity, paths: paths).diskState
-        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file) }
+        if case .configUnreadable(let file) = afterDisk { return .configUnreadable(file: file, unchanged: false) }
         if afterDisk == .foreignConflict { return .foreignConflict }
         if afterDisk == .antigravityIncompleteCopy {
             return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
@@ -1950,9 +1987,15 @@ struct AgentConnectionService: Sendable {
         let isGone = AgentDiskInspector.removeOwnedAntigravityPluginDirectoryIfPresent(paths: paths)
         if isInstall {
             if isGone {
-                if isReinstall || AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
+                if isReinstall {
                     return .installFailed(
                         message: "Não foi reinstalado. O auxiliar saiu do Antigravity, e pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
+                        detail: detail
+                    )
+                }
+                if AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
+                    return .installFailed(
+                        message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
                         detail: detail
                     )
                 }
