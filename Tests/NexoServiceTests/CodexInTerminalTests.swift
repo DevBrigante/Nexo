@@ -669,7 +669,11 @@ final class CodexInTerminalTests {
         try set(["mute": "yes"])
         let terminal = try await open()
         window.sendInput(terminal, "nexo codex\n")
-        try #require(await waitUntil { log("reader").count == 1 })
+        // The one that is tried has a folder of its own, and tells nothing in the one of the person.
+        try #require(await waitUntil {
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: address.codexFolder.path)) ?? []
+            return files.contains { $0.hasPrefix("trial-") }
+        })
         let server = try #require(log("server").first), keeper = parent(of: server)
         kill(keeper, SIGKILL)
         try #require(await waitUntil { await count("=PLAIN=", in: terminal) == 1 }, "Codex did not open")
