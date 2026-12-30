@@ -1250,7 +1250,7 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
             return reason
         }
         #expect(try await refusal([claude.member(), far.member()]) == .terminal(far.terminal, .otherProject))
-        #expect(try await refusal([claude.member(), other.member(), gemini.member()]) == .terminal(gemini.terminal, .cannotReceive))
+        #expect(try await refusal([claude.member(), gemini.member()]) == .tooFew)
         #expect(try await refusal([claude.member(), gemini.member(isOutside: true)]) == .tooFew)
         let nowhere = TerminalID()
         #expect(try await refusal([claude.member(), GroupMember(terminal: nowhere, agent: .codex)]) == .terminal(nowhere, .unknownTerminal))

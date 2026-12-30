@@ -593,13 +593,13 @@ final class GroupFlow {
         }
     }
 
-    /// All at once. Who only asks goes by outside, because the service takes nobody else inside.
+    /// All at once, each one where it was.
     private func confirmAll(_ id: UUID, _ model: GroupPanelModel) {
         guard case .members(let members) = model.page, members.access == .inactive(canConfirm: true), let service,
               let group = group(id) else { return }
         let rows = members.inside + members.outside
         let allowed = AgentGroup(id: id, name: group.name, members: rows.map { row in
-            GroupMember(terminal: TerminalID(row.id), agent: row.agent, isOutside: row.isOutside || role(of: row.id) == .onlyAsks)
+            GroupMember(terminal: TerminalID(row.id), agent: row.agent, isOutside: row.isOutside)
         })
         send(from: model, members) { [weak self] in
             let answer = await service.form(allowed)

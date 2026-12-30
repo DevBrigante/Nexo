@@ -124,7 +124,8 @@ extension WireDesk {
 
     // MARK: What the person does
 
-    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`.
+    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`. One that only asks may be
+    /// inside: that is how it was in the group that the person confirms again.
     func form(_ group: AgentGroup, in project: UUID, _ comers: [Comer]) -> GroupOutcome {
         if let live = self.group(group.id) { return .done(live) }
         var terminals: Set<TerminalID> = []
@@ -134,7 +135,7 @@ extension WireDesk {
         let inside = comers.filter { !$0.member.isOutside }
         guard inside.count <= AgentGroup.maxMembers, comers.count - inside.count <= AgentGroup.maxMembers else { return .refused(.full) }
         for one in inside {
-            if let denial = obstacle(to: one, in: group.id) { return .refused(denial) }
+            if let denial = twin(of: one, in: group.id) { return .refused(denial) }
         }
         guard inside.count(where: { $0.party?.receives == true }) > 1 else { return .refused(.tooFew) }
         guard circles.count(where: { $0.project == project }) < AgentGroup.maxGroups else { return .refused(.tooMany) }
@@ -150,13 +151,11 @@ extension WireDesk {
         Seat(terminal: comer.member.terminal, isOutside: comer.member.isOutside, party: comer.party, sight: comer.sight)
     }
 
-    /// Why this one may not come inside.
-    private func obstacle(to comer: Comer, in group: UUID) -> GroupDenial? {
+    /// A terminal is inside one group only.
+    private func twin(of comer: Comer, in group: UUID) -> GroupDenial? {
         let terminal = comer.member.terminal
-        if let other = circles.first(where: { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }) {
-            return .inOtherGroup(terminal, group: other.id)
-        }
-        return comer.sight.role == .onlyAsks ? .terminal(terminal, .cannotReceive) : nil
+        let other = circles.first { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }
+        return other.map { .inOtherGroup(terminal, group: $0.id) }
     }
 
     /// Another terminal, or who is now in one that was already there.
@@ -165,7 +164,10 @@ extension WireDesk {
         let circle = circles[index], isOutside = comer.member.isOutside
         let place = circle.seats.firstIndex { $0.terminal == comer.member.terminal }, before = place.map { circle.seats[$0] }
         if before?.isOutside != isOutside {
-            if !isOutside, let denial = obstacle(to: comer, in: id) { return .refused(denial) }
+            if !isOutside {
+                if let denial = twin(of: comer, in: id) { return .refused(denial) }
+                guard comer.sight.role != .onlyAsks else { return .refused(.terminal(comer.member.terminal, .cannotReceive)) }
+            }
             guard circle.seats.count(where: { $0.isOutside == isOutside }) < AgentGroup.maxMembers else { return .refused(.full) }
             // Going outside, it leaves the others.
             guard before == nil || !isOutside || circle.inside > 2 else { return .refused(.tooFew) }
