@@ -1,63 +1,19 @@
 import Foundation
 
-public struct ConversationEntry: Equatable, Sendable {
-    public enum Speaker: Equatable, Hashable, Sendable {
-        case person
-        case program
-        case agent
-    }
+/// Centralized internal limits for reading and preparing handoffs.
+struct HandoffLimits: Sendable {
+    static let standard = HandoffLimits()
 
-    public enum Kind: Equatable, Hashable, Sendable {
-        case speech(Speaker)
-        case interruption
-    }
-
-    public let id: String?
-    public let kind: Kind
-    public let text: String
-    public let date: Date?
-
-    public var speaker: Speaker? {
-        if case .speech(let speaker) = kind { return speaker }
-        return nil
-    }
-
-    public init(id: String? = nil, kind: Kind, text: String, date: Date? = nil) {
-        self.id = id
-        self.kind = kind
-        self.text = text
-        self.date = date
-    }
-
-    public init(id: String? = nil, speaker: Speaker, text: String, date: Date? = nil) {
-        self.id = id
-        self.kind = .speech(speaker)
-        self.text = text
-        self.date = date
-    }
-}
-
-public struct Conversation: Equatable, Sendable {
-    /// Ordered from oldest to newest.
-    public let entries: [ConversationEntry]
-    public let cliVersion: String?
-    public let ignoredKinds: Set<String>
-    public let omittedUncertainCount: Int
-    public let hasOlderUnread: Bool
-
-    public init(
-        entries: [ConversationEntry],
-        cliVersion: String? = nil,
-        ignoredKinds: Set<String> = [],
-        omittedUncertainCount: Int = 0,
-        hasOlderUnread: Bool = false
-    ) {
-        self.entries = entries
-        self.cliVersion = cliVersion
-        self.ignoredKinds = ignoredKinds
-        self.omittedUncertainCount = omittedUncertainCount
-        self.hasOlderUnread = hasOlderUnread
-    }
+    var maxPackageBytes: Int = 256 * 1024
+    var maxSingleSpeechBytes: Int = 64 * 1024
+    var maxBytesReadPerSource: Int = 512 * 1024 * 1024
+    var maxLineBytes: Int = 16 * 1024 * 1024
+    var maxCodexPages: Int = 100
+    var maxBranchBytes: Int = 120
+    var maxFilePathBytes: Int = 200
+    var maxAgentNameBytes: Int = 48
+    var maxIgnoredKindsListed: Int = 5
+    var maxIgnoredKindBytes: Int = 40
 }
 
 public enum ConversationFailure: Error, Equatable, Sendable {
@@ -70,33 +26,21 @@ public enum ConversationFailure: Error, Equatable, Sendable {
 }
 
 /// Request passed to the Codex `thread/turns/list` page fetcher closure.
+/// Callers must pass `sortDirection: "desc"` and `itemsView: "full"` to Codex.
 public struct CodexTurnsRequest: Equatable, Sendable {
-    public enum SortDirection: String, Equatable, Sendable {
-        case descending = "desc"
-    }
-
     public let cursor: String?
-    public let sortDirection: SortDirection
-    public let itemsView: String
 
-    public init(
-        cursor: String?,
-        sortDirection: SortDirection = .descending,
-        itemsView: String = "full"
-    ) {
+    public init(cursor: String?) {
         self.cursor = cursor
-        self.sortDirection = sortDirection
-        self.itemsView = itemsView
     }
 }
 
-/// One conversation source in the chronological order of agent switches (oldest agent first).
+/// One conversation source in chronological order of agent switches (oldest first, most recent last).
 public struct HandoffSource: Sendable {
     public enum Kind: Sendable {
         case claude(file: URL)
         case antigravity(file: URL)
         case codex(fetchPage: @Sendable (CodexTurnsRequest) throws -> Data)
-        case memory(Conversation)
     }
 
     public let agentName: String
@@ -134,4 +78,61 @@ public enum HandoffFailure: Error, Equatable, Sendable {
     case invalidCursor
     case limitTooSmall(minimum: Int)
     case sourceFailed(agentName: String, failure: ConversationFailure)
+}
+
+// MARK: - Internal conversation model
+
+struct ConversationEntry: Equatable, Sendable {
+    enum Speaker: Equatable, Hashable, Sendable {
+        case person
+        case program
+        case agent
+    }
+
+    enum Kind: Equatable, Hashable, Sendable {
+        case speech(Speaker)
+        case interruption
+    }
+
+    let kind: Kind
+    let text: String
+    let wasMiddleCut: Bool
+
+    init(kind: Kind, text: String, wasMiddleCut: Bool = false) {
+        self.kind = kind
+        self.text = text
+        self.wasMiddleCut = wasMiddleCut
+    }
+}
+
+struct Conversation: Equatable, Sendable {
+    /// Ordered oldest to newest.
+    let entries: [ConversationEntry]
+    let ignoredKinds: Set<String>
+    let omittedUncertainCount: Int
+    let incompleteStatusCount: Int
+    let skippedOversizedLines: Int
+    let chainBrokenBySkippedLine: Bool
+    let hasOlderUnread: Bool
+    let hitReadByteLimit: Bool
+
+    init(
+        entries: [ConversationEntry],
+        ignoredKinds: Set<String> = [],
+        omittedUncertainCount: Int = 0,
+        incompleteStatusCount: Int = 0,
+        skippedOversizedLines: Int = 0,
+        chainBrokenBySkippedLine: Bool = false,
+        hasOlderUnread: Bool = false,
+        hitReadByteLimit: Bool = false
+    ) {
+        self.entries = entries
+        self.ignoredKinds = ignoredKinds
+        self.omittedUncertainCount = omittedUncertainCount
+        self.incompleteStatusCount = incompleteStatusCount
+        self.skippedOversizedLines = skippedOversizedLines
+        self.chainBrokenBySkippedLine = chainBrokenBySkippedLine
+        self.hasOlderUnread = hasOlderUnread
+        self.hitReadByteLimit = hitReadByteLimit
+    }
 }

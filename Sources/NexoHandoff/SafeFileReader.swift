@@ -9,11 +9,7 @@ import Foundation
 func withScopedAutoreleasePool<T, E: Error>(_ body: () throws(E) -> T) throws(E) -> T {
     #if canImport(ObjectiveC)
     let result: Result<T, E> = autoreleasepool {
-        do {
-            return .success(try body())
-        } catch {
-            return .failure(error)
-        }
+        capturePoolResult(body)
     }
     return try result.get()
     #else
@@ -21,11 +17,20 @@ func withScopedAutoreleasePool<T, E: Error>(_ body: () throws(E) -> T) throws(E)
     #endif
 }
 
-struct BackwardLine {
-    let data: Data
-    let lineStartOffset: Int64
-    let lineEndOffset: Int64
-    let isFinalLineWithoutNewline: Bool
+/// Captures a typed-throwing closure with `do throws(E)` so Darwin's `autoreleasepool`
+/// compiles under both `rethrows` and `throws(E)` signatures in Swift 6.
+@inline(__always)
+func capturePoolResult<T, E: Error>(_ body: () throws(E) -> T) -> Result<T, E> {
+    do throws(E) {
+        return .success(try body())
+    } catch {
+        return .failure(error)
+    }
+}
+
+enum BackwardLine {
+    case line(data: Data, startOffset: Int64, endOffset: Int64, isFinalWithoutNewline: Bool)
+    case oversized(startOffset: Int64, endOffset: Int64)
 }
 
 enum ScanControl {
@@ -35,43 +40,26 @@ enum ScanControl {
 
 struct BackwardScanSummary: Equatable {
     let reachedStartOfFile: Bool
-    let nextOffset: Int64
-    let bytesScanned: Int
     let stoppedByByteBudget: Bool
 }
 
-/// An opened regular file verified with `O_NOFOLLOW`, `O_NONBLOCK`, `S_IFREG`, and owner UID.
-/// Supports streaming backward line-by-line via `pread` without imposing a total file size limit.
+/// Regular file verified with `O_NOFOLLOW`, `O_NONBLOCK`, `S_IFREG`, and owner UID.
+/// Streams lines backward via `pread` without a total file size limit; oversized single lines are skipped cleanly.
 final class OpenedRegularFile {
-    static let defaultChunkSize = 65_536
-    static let defaultMaxLineBytes = 16 * 1024 * 1024
-    static let defaultMaxScanBytesPerPage = 32 * 1024 * 1024
+    private static let chunkSize = 65_536
 
     private let descriptor: Int32
     let fileSize: Int64
 
     init(_ url: URL, expectedUID: uid_t = geteuid()) throws(ConversationFailure) {
-        guard url.isFileURL else {
-            throw .notRegularFile
+        guard url.isFileURL else { throw .notRegularFile }
+        let fd: Int32 = url.withUnsafeFileSystemRepresentation { ptr in
+            guard let ptr else { errno = EINVAL; return -1 }
+            return open(ptr, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         }
-
-        let fd: Int32 = url.withUnsafeFileSystemRepresentation { pointer in
-            guard let pointer else {
-                errno = EINVAL
-                return -1
-            }
-            return open(pointer, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        }
-
         guard fd >= 0 else {
-            switch errno {
-            case ENOENT, ENOTDIR:
-                throw .missing
-            default:
-                throw .notRegularFile
-            }
+            throw (errno == ENOENT || errno == ENOTDIR) ? .missing : .notRegularFile
         }
-
         var info = stat()
         guard fstat(fd, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG,
@@ -81,250 +69,161 @@ final class OpenedRegularFile {
             close(fd)
             throw .notRegularFile
         }
-
         self.descriptor = fd
         self.fileSize = Int64(info.st_size)
     }
 
-    deinit {
-        close(descriptor)
-    }
+    deinit { close(descriptor) }
 
-    /// Scans non-empty lines backward from `endOffset` toward offset 0 using bounded memory.
     func scanBackward(
         from endOffset: Int64,
-        maxBytesToScan: Int = OpenedRegularFile.defaultMaxScanBytesPerPage,
-        maxLineBytes: Int = OpenedRegularFile.defaultMaxLineBytes,
-        chunkSize: Int = OpenedRegularFile.defaultChunkSize,
+        maxBytesToScan: Int,
+        maxLineBytes: Int,
         visit: (BackwardLine) throws(ConversationFailure) -> ScanControl
     ) throws(ConversationFailure) -> BackwardScanSummary {
-        guard endOffset >= 0, endOffset <= fileSize else {
-            throw .truncated
-        }
+        guard endOffset >= 0, endOffset <= fileSize else { throw .truncated }
         if endOffset == 0 {
-            return BackwardScanSummary(
-                reachedStartOfFile: true,
-                nextOffset: 0,
-                bytesScanned: 0,
-                stoppedByByteBudget: false
-            )
+            return BackwardScanSummary(reachedStartOfFile: true, stoppedByByteBudget: false)
         }
 
-        let effectiveChunkSize = max(1, chunkSize)
-        var buffer = [UInt8](repeating: 0, count: effectiveChunkSize)
-
-        // Tail pieces belonging to the line currently being assembled, in reverse order (later chunks first).
+        var buffer = [UInt8](repeating: 0, count: Self.chunkSize)
         var reversedPieces: [Data] = []
-        var pendingByteCount = 0
-        var pendingLineEndOffset = endOffset
-        var hasSeenAnyNewline = false
-        var bytesScanned = 0
+        var pendingBytes = 0
+        var skippingOversized = false
+        var pendingEndOffset = endOffset
+        var sawNewline = false
         var readCursor = endOffset
 
-        func emitPendingLine(startOffset: Int64, isFinalWithoutNewline: Bool) throws(ConversationFailure) -> ScanControl {
-            guard pendingByteCount > 0 else {
-                return .continueScanning
+        func emit(startOffset: Int64, isFinalNoNewline: Bool) throws(ConversationFailure) -> ScanControl {
+            defer {
+                reversedPieces.removeAll(keepingCapacity: true)
+                pendingBytes = 0
+                skippingOversized = false
             }
-
+            if skippingOversized {
+                return try visit(.oversized(startOffset: startOffset, endOffset: pendingEndOffset))
+            }
+            guard pendingBytes > 0 else { return .continueScanning }
             var assembled = Data()
-            assembled.reserveCapacity(pendingByteCount)
-            for piece in reversedPieces.reversed() {
-                assembled.append(piece)
-            }
-            reversedPieces.removeAll(keepingCapacity: true)
-            pendingByteCount = 0
-
+            assembled.reserveCapacity(pendingBytes)
+            for piece in reversedPieces.reversed() { assembled.append(piece) }
             let trimmed = trimTrailingCR(assembled)
-            if isBlank(trimmed) {
-                return .continueScanning
-            }
-
-            let line = BackwardLine(
+            if isBlank(trimmed) { return .continueScanning }
+            return try visit(.line(
                 data: trimmed,
-                lineStartOffset: startOffset,
-                lineEndOffset: pendingLineEndOffset,
-                isFinalLineWithoutNewline: isFinalWithoutNewline
-            )
-            return try visit(line)
+                startOffset: startOffset,
+                endOffset: pendingEndOffset,
+                isFinalWithoutNewline: isFinalNoNewline
+            ))
+        }
+
+        func accumulate(_ slice: ArraySlice<UInt8>) {
+            guard !skippingOversized, !slice.isEmpty else { return }
+            if pendingBytes + slice.count > maxLineBytes {
+                skippingOversized = true
+                reversedPieces.removeAll(keepingCapacity: false)
+                pendingBytes = 0
+            } else {
+                reversedPieces.append(Data(slice))
+                pendingBytes += slice.count
+            }
         }
 
         while readCursor > 0 {
-            let toRead = Int(min(Int64(effectiveChunkSize), readCursor))
+            let toRead = Int(min(Int64(Self.chunkSize), readCursor))
             let chunkStart = readCursor - Int64(toRead)
-            let bytesRead = try preadExact(into: &buffer, count: toRead, offset: chunkStart)
-            guard bytesRead == toRead else {
+            guard try preadExact(into: &buffer, count: toRead, offset: chunkStart) == toRead else {
                 throw .truncated
             }
             readCursor = chunkStart
 
-            var segmentEnd = toRead
+            var segEnd = toRead
             var i = toRead - 1
             while i >= 0 {
                 if buffer[i] == 0x0A {
-                    let pieceLength = segmentEnd - (i + 1)
-                    if pieceLength > 0 {
-                        if pendingByteCount + pieceLength > maxLineBytes {
-                            throw .tooLarge
-                        }
-                        reversedPieces.append(Data(buffer[(i + 1)..<segmentEnd]))
-                        pendingByteCount += pieceLength
-                    }
-
+                    accumulate(buffer[(i + 1)..<segEnd])
                     let lineStart = chunkStart + Int64(i + 1)
-                    let isFinalNoNewline = !hasSeenAnyNewline && endOffset == fileSize && pendingLineEndOffset == fileSize
-                    hasSeenAnyNewline = true
+                    let isFinalNoNL = !sawNewline && endOffset == fileSize && pendingEndOffset == fileSize
+                    sawNewline = true
 
-                    let control = try emitPendingLine(startOffset: lineStart, isFinalWithoutNewline: isFinalNoNewline)
-                    bytesScanned = Int(min(Int64(Int.max), endOffset - lineStart))
-
-                    pendingLineEndOffset = chunkStart + Int64(i + 1)
-                    segmentEnd = i
+                    let control = try emit(startOffset: lineStart, isFinalNoNewline: isFinalNoNL)
+                    pendingEndOffset = lineStart
+                    segEnd = i
 
                     if control == .stop {
-                        return BackwardScanSummary(
-                            reachedStartOfFile: lineStart == 0,
-                            nextOffset: lineStart,
-                            bytesScanned: bytesScanned,
-                            stoppedByByteBudget: false
-                        )
+                        return BackwardScanSummary(reachedStartOfFile: lineStart == 0, stoppedByByteBudget: false)
                     }
-                    if bytesScanned >= maxBytesToScan && lineStart > 0 {
-                        return BackwardScanSummary(
-                            reachedStartOfFile: false,
-                            nextOffset: lineStart,
-                            bytesScanned: bytesScanned,
-                            stoppedByByteBudget: true
-                        )
+                    if endOffset - lineStart >= Int64(maxBytesToScan) && lineStart > 0 {
+                        return BackwardScanSummary(reachedStartOfFile: false, stoppedByByteBudget: true)
                     }
                 }
                 i -= 1
             }
-
-            if segmentEnd > 0 {
-                if pendingByteCount + segmentEnd > maxLineBytes {
-                    throw .tooLarge
-                }
-                reversedPieces.append(Data(buffer[0..<segmentEnd]))
-                pendingByteCount += segmentEnd
-            }
+            accumulate(buffer[0..<segEnd])
         }
 
-        // Emit the first line of the file (at offset 0).
-        let isFinalNoNewline = !hasSeenAnyNewline && endOffset == fileSize && pendingLineEndOffset == fileSize
-        _ = try emitPendingLine(startOffset: 0, isFinalWithoutNewline: isFinalNoNewline)
-        bytesScanned = Int(min(Int64(Int.max), endOffset))
-
-        return BackwardScanSummary(
-            reachedStartOfFile: true,
-            nextOffset: 0,
-            bytesScanned: bytesScanned,
-            stoppedByByteBudget: false
-        )
+        let isFinalNoNL = !sawNewline && endOffset == fileSize && pendingEndOffset == fileSize
+        _ = try emit(startOffset: 0, isFinalNoNewline: isFinalNoNL)
+        return BackwardScanSummary(reachedStartOfFile: true, stoppedByByteBudget: false)
     }
 
     private func preadExact(into buffer: inout [UInt8], count: Int, offset: Int64) throws(ConversationFailure) -> Int {
         var total = 0
         while total < count {
-            let n = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let base = rawBuffer.baseAddress else { return -1 }
+            let n = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
                 return pread(descriptor, base.advanced(by: total), count - total, off_t(offset + Int64(total)))
             }
-            if n > 0 {
-                total += n
-            } else if n == 0 {
-                return total
-            } else if errno == EINTR {
-                continue
-            } else {
-                throw .notRegularFile
-            }
+            if n > 0 { total += n }
+            else if n == 0 { return total }
+            else if errno == EINTR { continue }
+            else { throw .notRegularFile }
         }
         return total
     }
 
     private func isBlank(_ data: Data) -> Bool {
-        for byte in data {
-            if byte != 0x20 && byte != 0x09 && byte != 0x0D && byte != 0x0A {
-                return false
-            }
-        }
-        return true
+        data.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D || $0 == 0x0A }
     }
 
     private func trimTrailingCR(_ data: Data) -> Data {
         var end = data.endIndex
-        while end > data.startIndex {
-            let prev = data.index(before: end)
-            if data[prev] == 0x0D {
-                end = prev
-            } else {
-                break
-            }
+        while end > data.startIndex && data[data.index(before: end)] == 0x0D {
+            end = data.index(before: end)
         }
         return end == data.endIndex ? data : Data(data[data.startIndex..<end])
     }
 }
 
 enum JSONLineParser {
-    /// Parses a single JSON object line.
-    /// Repairs unpaired UTF-16 surrogates (e.g. `\ud83d`) before giving up, so a truncated emoji in a tool output
-    /// never aborts the entire conversation.
-    /// Returns `nil` only when `allowTruncated` is true and the line is a half-written JSON object.
-    static func parseObject(
-        _ data: Data,
-        allowTruncated: Bool
-    ) throws(ConversationFailure) -> [String: Any]? {
-        if let object = try? decodeJSONObject(data) {
-            return object
-        }
-
-        // Fallback: repair unpaired UTF-16 surrogates inside JSON string literals.
-        if let repaired = repairLoneJSONSurrogates(in: data) {
-            if let object = try? decodeJSONObject(repaired) {
-                return object
-            }
-        }
-
-        if allowTruncated && startsWithObjectBrace(data) {
-            return nil
-        }
-
+    static func parseObject(_ data: Data, allowTruncated: Bool) throws(ConversationFailure) -> [String: Any]? {
+        if let obj = try? decodeObject(data) { return obj }
+        if let repaired = repairLoneJSONSurrogates(in: data), let obj = try? decodeObject(repaired) { return obj }
+        if allowTruncated && startsWithObjectBrace(data) { return nil }
         throw .unknownFormat
     }
 
-    /// Parses a full JSON payload (such as Codex `thread/turns/list`), repairing lone surrogates if needed.
     static func parsePayloadObject(_ data: Data) throws(ConversationFailure) -> [String: Any] {
-        if let object = try? decodeJSONObject(data) {
-            return object
-        }
-        if let repaired = repairLoneJSONSurrogates(in: data),
-           let object = try? decodeJSONObject(repaired)
-        {
-            return object
-        }
+        if let obj = try? decodeObject(data) { return obj }
+        if let repaired = repairLoneJSONSurrogates(in: data), let obj = try? decodeObject(repaired) { return obj }
         throw .unknownFormat
     }
 
-    private static func decodeJSONObject(_ data: Data) throws -> [String: Any] {
-        let parsed = try JSONSerialization.jsonObject(with: data, options: [])
-        guard let dictionary = parsed as? [String: Any] else {
+    private static func decodeObject(_ data: Data) throws -> [String: Any] {
+        guard let dict = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
             throw ConversationFailure.unknownFormat
         }
-        return dictionary
+        return dict
     }
 
     private static func startsWithObjectBrace(_ data: Data) -> Bool {
-        for byte in data {
-            if byte == 0x20 || byte == 0x09 || byte == 0x0D {
-                continue
-            }
-            return byte == 0x7B // '{'
+        for byte in data where byte != 0x20 && byte != 0x09 && byte != 0x0D {
+            return byte == 0x7B
         }
         return false
     }
 
     /// Replaces unpaired `\uD800`–`\uDFFF` escapes inside JSON strings with `\uFFFD`.
-    /// Returns `nil` when no lone surrogates were found.
     static func repairLoneJSONSurrogates(in data: Data) -> Data? {
         let bytes = Array(data)
         let count = bytes.count
@@ -332,103 +231,54 @@ enum JSONLineParser {
         var inString = false
         var escaped = false
         var i = 0
+        let replacement: [UInt8] = [0x5C, 0x75, 0x46, 0x46, 0x46, 0x44] // \uFFFD
 
-        func ensureOutput(copyingUpTo index: Int) {
+        func ensureOutput(_ index: Int) {
             if output == nil {
-                var buf: [UInt8] = []
-                buf.reserveCapacity(count)
-                buf.append(contentsOf: bytes[0..<index])
-                output = buf
+                output = Array(bytes[0..<index])
+                output?.reserveCapacity(count)
             }
         }
-
-        let replacement: [UInt8] = [0x5C, 0x75, 0x46, 0x46, 0x46, 0x44] // \uFFFD
 
         while i < count {
             let b = bytes[i]
             if !inString {
-                if b == 0x22 { // '"'
-                    inString = true
-                }
-                output?.append(b)
-                i += 1
-                continue
+                if b == 0x22 { inString = true }
+                output?.append(b); i += 1; continue
             }
-
-            if escaped {
-                escaped = false
-                output?.append(b)
-                i += 1
-                continue
-            }
-
-            if b == 0x22 { // closing '"'
-                inString = false
-                output?.append(b)
-                i += 1
-                continue
-            }
-
-            if b == 0x5C { // '\'
-                if i + 5 < count, bytes[i + 1] == 0x75, // 'u'
-                   let unit = parseHex4(bytes, at: i + 2)
-                {
+            if escaped { escaped = false; output?.append(b); i += 1; continue }
+            if b == 0x22 { inString = false; output?.append(b); i += 1; continue }
+            if b == 0x5C {
+                if i + 5 < count, bytes[i + 1] == 0x75, let unit = parseHex4(bytes, at: i + 2) {
                     if (0xD800...0xDBFF).contains(unit) {
-                        // High surrogate: keep only if immediately followed by a valid low surrogate.
-                        if i + 11 < count,
-                           bytes[i + 6] == 0x5C,
-                           bytes[i + 7] == 0x75,
-                           let low = parseHex4(bytes, at: i + 8),
-                           (0xDC00...0xDFFF).contains(low)
-                        {
-                            output?.append(contentsOf: bytes[i..<(i + 12)])
-                            i += 12
-                            continue
+                        if i + 11 < count, bytes[i + 6] == 0x5C, bytes[i + 7] == 0x75,
+                           let low = parseHex4(bytes, at: i + 8), (0xDC00...0xDFFF).contains(low) {
+                            output?.append(contentsOf: bytes[i..<(i + 12)]); i += 12; continue
                         }
-                        ensureOutput(copyingUpTo: i)
-                        output?.append(contentsOf: replacement)
-                        i += 6
-                        continue
+                        ensureOutput(i); output?.append(contentsOf: replacement); i += 6; continue
                     } else if (0xDC00...0xDFFF).contains(unit) {
-                        // Lone low surrogate.
-                        ensureOutput(copyingUpTo: i)
-                        output?.append(contentsOf: replacement)
-                        i += 6
-                        continue
+                        ensureOutput(i); output?.append(contentsOf: replacement); i += 6; continue
                     }
-                    output?.append(contentsOf: bytes[i..<(i + 6)])
-                    i += 6
-                    continue
+                    output?.append(contentsOf: bytes[i..<(i + 6)]); i += 6; continue
                 }
                 escaped = true
-                output?.append(b)
-                i += 1
-                continue
             }
-
-            output?.append(b)
-            i += 1
+            output?.append(b); i += 1
         }
-
         return output.map { Data($0) }
     }
 
-    private static func parseHex4(_ bytes: [UInt8], at index: Int) -> UInt16? {
-        guard let d0 = hexValue(bytes[index]),
-              let d1 = hexValue(bytes[index + 1]),
-              let d2 = hexValue(bytes[index + 2]),
-              let d3 = hexValue(bytes[index + 3])
-        else {
-            return nil
-        }
+    private static func parseHex4(_ bytes: [UInt8], at i: Int) -> UInt16? {
+        guard let d0 = hex(bytes[i]), let d1 = hex(bytes[i + 1]),
+              let d2 = hex(bytes[i + 2]), let d3 = hex(bytes[i + 3]) else { return nil }
         return (UInt16(d0) << 12) | (UInt16(d1) << 8) | (UInt16(d2) << 4) | UInt16(d3)
     }
 
-    private static func hexValue(_ byte: UInt8) -> UInt8? {
-        switch byte {
-        case 0x30...0x39: return byte - 0x30
-        case 0x41...0x46: return byte - 0x41 + 10
-        case 0x61...0x66: return byte - 0x61 + 10
+    private static func hex(_ b: UInt8) -> UInt8? {
+        switch b {
+        case 0x30...0x39: return b - 0x30
+        case 0x41...0x46: return b - 0x41 + 10
+        case 0x61...0x66: return b - 0x61 + 10
         default: return nil
         }
     }
