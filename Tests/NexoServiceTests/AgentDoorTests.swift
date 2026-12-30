@@ -59,6 +59,9 @@ private final class Facts: Sendable {
     /// Happens while the conversations are looked for, and while Git is asked.
     let duringSearch = Mutex<(@Sendable () -> Void)?>(nil)
     let duringGit = Mutex<(@Sendable () -> Void)?>(nil)
+    /// The Codexes that are linked, with the conversation of each one.
+    let codexes = Mutex<[ProcessRun: AgentTrail.Reading]>([:])
+    let unfollowed = Mutex<(@Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> Result<[Set<String>], AgentFailure>)?>(nil)
     /// How long Git had, each time, in seconds.
     let gitTimes = Mutex<[Double]>([])
 }
@@ -90,7 +93,9 @@ private final class House: Sendable {
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), timing: timing, power: FakePower(),
             opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
             inspectFolder: { await inspector(nil).inspect($0, $1) },
-            findConversation: { $0.agent == .claudeCode ? conversation : .nothing },
+            findConversation: { seen in
+                seen.agent == .claudeCode ? conversation : facts.codexes.withLock { $0[seen.run] } ?? .nothing
+            },
             lookAtLeft: { left in
                 if let home { return ConversationFinder(home: home).ending(of: left) }
                 return left.conversation == nil ? nil : .file(SessionMark(stat()))
@@ -98,7 +103,7 @@ private final class House: Sendable {
         )
         let sources = AgentDoor.Sources(
             peer: { _ in facts.peer.withLock { $0 } },
-            caller: { _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
+            caller: { _, _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
             conversations: { conversations, silent, _, _ in
                 facts.duringSearch.withLock { $0 }?()
                 if let home {
@@ -116,6 +121,9 @@ private final class House: Sendable {
                 facts.gitTimes.withLock { $0.append(deadline.remaining()) }
                 facts.duringGit.withLock { $0 }?()
                 return facts.changes.withLock { $0 }
+            },
+            unfollowed: { passages, deadline, stop in
+                facts.unfollowed.withLock { $0 }?(passages, deadline, stop) ?? .failure(AgentFailure(.conversationUnknown, agent: .codex))
             }
         )
         let real: (any HandoffWriting)? = home == nil ? writer : ConversationWriter()
@@ -708,6 +716,137 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode))
     }
 
+    // MARK: A Codex that nobody followed
+
+    private static let work = "0198a4c2-1111-7000-8000-0123456789ab", otherWork = "0198a4c2-2222-7000-8000-0123456789ab"
+
+    /// A terminal, and a server of Codex that knows when something was asked. The server only tells the seconds, and so each Codex
+    /// here is in seconds of its own.
+    private final class Codexes: Sendable {
+        let house: House
+        private let server: ScriptedServer
+        private let folder = TestFolder.new("codex")
+        private let count = Mutex<Int32>(0)
+
+        init() throws {
+            var timing = ServiceCore.Timing()
+            timing.shortestAgent = .zero
+            house = House(timing: timing)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let path = try #require(CodexHome.realFolder(folder.path)), program = path + "/codex", me = House.codex
+            try Data().write(to: URL(filePath: program))
+            let server = ScriptedServer(home: path)
+            self.server = server
+            server.conversations = [:]
+            var servers = CodexServers(folder: folder)
+            servers.connect = { _ in server.connect() }
+            servers.peer = { _ in getpid() }
+            var link = CodexLink(name: "0123456789abcdef", terminal: house.terminal, interface: me, server: me, hasTitle: true)
+            link.program = CodexHome.Place.program(program)
+            link.home = try CodexHome(program: #require(link.program), folder: path)
+            house.facts.unfollowed.withLock { [servers, link] in
+                $0 = { passages, deadline, stop in
+                    let passages = passages.map { passage in
+                        var passage = passage
+                        passage.later = passage.later.map { var past = $0; past.codex = link; return past }
+                        return passage
+                    }
+                    do throws(AgentFailure) { return .success(try servers.conversations(of: passages, until: deadline, stop: stop)) } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
+        private func newRun() -> ProcessRun {
+            ProcessRun(pid: 999_000 + count.withLock { $0 += 1; return $0 }, seconds: Int64(Date().timeIntervalSince1970), microseconds: 0)
+        }
+
+        /// `codex`, where something is asked in this conversation, if any.
+        func plain(_ id: String?, _ inbox: Inbox) async throws {
+            try await house.bringToFront(.codex, newRun(), inbox)
+            if let id {
+                let now = Int(Date().timeIntervalSince1970)
+                server.conversations[id, default: .init(turns: [], began: now)].turns.append("olá")
+                server.conversations[id]?.times.append(now)
+            }
+        }
+
+        /// `nexo codex resume`, and the conversation. Nothing is asked in it.
+        func resume(_ id: String, _ inbox: Inbox) async throws {
+            try await Task.sleep(for: .milliseconds(2100))
+            let run = newRun()
+            house.facts.codexes.withLock { $0[run] = .found(id: id, folder: "/a", hasStarted: true) }
+            try await house.bringToFront(.codex, run, inbox)
+        }
+
+        /// Claude Code asks for the earlier work.
+        func claude(_ inbox: Inbox) async throws {
+            try await house.bringToFront(.claudeCode, House.codex, inbox)
+            house.recognize(House.codex, .claudeCode)
+        }
+    }
+
+    /// All that the window says to do: leave Claude Code, `nexo codex resume`, choose, leave Codex, and open Claude Code again.
+    @Test func `the conversation of a plain Codex goes to the next agent once the person went back to it`() async throws {
+        let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
+        try await codexes.plain(Self.work, inbox)
+        try await codexes.claude(inbox)
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .codex))
+        try await codexes.resume(Self.work, inbox)
+        try await codexes.claude(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.codex] && question.to == .claudeCode)
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls.map { $0.sources.map(\.id) } == [[Self.work]])
+    }
+
+    @Test func `of two conversations of plain Codexes, the one that nobody went back to is still a refusal`() async throws {
+        let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
+        try await codexes.plain(Self.work, inbox)
+        try await codexes.claude(inbox)
+        try await Task.sleep(for: .milliseconds(2100))
+        try await codexes.plain(Self.otherWork, inbox)
+        try await codexes.claude(inbox)
+        try await codexes.resume(Self.work, inbox)
+        try await codexes.claude(inbox)
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .codex))
+        #expect(house.writer.count == 0)
+        try await codexes.resume(Self.otherWork, inbox)
+        try await codexes.claude(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.codex])
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls.map { $0.sources.map(\.id) } == [[Self.work, Self.otherWork]])
+    }
+
+    /// Claude Code, then `codex`, which the window says to open again with `nexo codex`. That one asks.
+    @Test(arguments: [false, true]) func `a plain Codex between the work and the linked one only holds it when it had work`(hasWork: Bool) async throws {
+        let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
+        try await house.bringToFront(.claudeCode, House.claude, inbox)
+        try await codexes.plain(hasWork ? Self.work : nil, inbox)
+        try await Task.sleep(for: .milliseconds(2100))
+        func ask(in id: String) async throws -> AgentAnswer? {
+            house.facts.codexes.withLock { $0[House.codex] = .found(id: id, folder: "/a", hasStarted: true) }
+            house.factory.created[0].putInFront(SeenAgent(agent: .codex, run: House.codex))
+            house.recognize()
+            return try await house.ask()
+        }
+        if hasWork { #expect(try await ask(in: Self.otherWork) == .refused(.conversationUnknown, agent: .codex)) }
+        // In the one it had before, that work is its own.
+        async let answer = ask(in: hasWork ? Self.work : Self.otherWork)
+        let question = try await house.question(inbox)
+        #expect(question.from == [.claudeCode] && question.to == .codex)
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+    }
+
     @Test func `the first agent of a terminal finds nothing before it`() async throws {
         let house = House()
         _ = try await house.open()
@@ -736,17 +875,31 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     @Test func `connections that say nothing are closed, and only so many fit`() async throws {
         var limits = AgentDoor.Limits()
         limits.connections = 2
-        limits.firstFrame = .milliseconds(800)
+        limits.firstFrame = .seconds(2)
         let house = House(limits: limits)
-        var silent: [Channel] = []
-        // A request may get there before the silent ones, and take the place of one.
-        let isFull = try await waitUntil {
-            silent.append(try house.connect())
-            return try await house.ask() == .refused(.tooMany)
-        }
-        #expect(isFull)
+        let silent = [try house.connect(), try house.connect()]
+        // A request before that would take the place of one of them.
+        try #require(await waitUntil { house.door.placesTaken == silent.count })
+        #expect(try await house.ask() == .refused(.tooMany))
         for channel in silent { #expect(try await channel.next() == nil) }
         #expect(await waitUntil { (try? await house.ask()) == .refused(.unrecognized) })
+    }
+
+    /// `nexo-mcp` and `nexo codex` each read only their own answers.
+    @Test func `with no place left, each one is refused in its own words`() async throws {
+        var limits = AgentDoor.Limits()
+        limits.connections = 2
+        limits.firstFrame = .seconds(60)
+        let house = House(limits: limits)
+        let silent = [try house.connect(), try house.connect()]
+        defer { silent.forEach { $0.close() } }
+        // A request before that would take the place of one of them.
+        try #require(await waitUntil { house.door.placesTaken == silent.count })
+        #expect(try await house.ask() == .refused(.tooMany))
+        let asking = try house.connect()
+        defer { asking.close() }
+        asking.send(try AgentMessage.encode(CodexRequest.open))
+        #expect(try await asking.next().flatMap(AgentMessage.readCodexAnswer) == .refused(.tooMany))
     }
 
     @Test func `an agent that never takes the answer does not keep its place`() async throws {

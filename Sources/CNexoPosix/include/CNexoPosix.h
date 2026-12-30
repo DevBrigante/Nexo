@@ -29,6 +29,9 @@ int nexo_reads_keys(int master);
 int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
                         const int *inherited, int count, pid_t *pid);
 
+/// The same, with 0 and 1 on `standard`, for a program that is talked to by them. 2 stays on /dev/null, and nothing is inherited.
+int nexo_spawn_answering(const char *path, char *const argv[], char *const envp[], int standard, pid_t *pid);
+
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
 int nexo_peer_token(int descriptor, audit_token_t *token);
@@ -66,6 +69,8 @@ int nexo_group_members(pid_t group, pid_t *members, int capacity);
 pid_t nexo_parent(pid_t pid);
 /// With ESRCH the process has exited.
 int nexo_process_folder(pid_t pid, char *folder, size_t size);
+/// The executable that is running, wherever a link to it is.
+int nexo_process_path(pid_t pid, char *path, size_t size);
 int nexo_system_name(pid_t pid, char *name, size_t size);
 /// Copies argc (int) followed by the executable path and the arguments, the way the system stores them.
 /// May contain secrets: the caller must erase `block` right after extracting the name.

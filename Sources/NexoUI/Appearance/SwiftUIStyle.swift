@@ -30,40 +30,82 @@ struct SwiftUIIcon: View {
     }
 }
 
-/// The Nexo brand mark from the design study.
-struct BrandMarkView: View {
-    let tokens: Tokens
+/// Draws one of the full-color agent icons inside SwiftUI, using the active theme without tinting.
+struct AgentIconView: View {
+    let agent: Agent
+    let size: CGFloat
+    let theme: Theme
+    let fallbackColor: ColorValue
+    var store: VectorArtStore = .shared
+    var slugMap: [Agent: String] = AgentArtwork.slugs
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius)
-                .fill(tokens.brandBackground.swiftUI)
-            Path { path in
-                let scale = Metrics.Welcome.brandSize / 65
-                let ox: CGFloat = 13 * scale
-                let oy: CGFloat = 14 * scale
-                func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * scale, y: oy + y * scale) }
-                path.move(to: pt(2, 34))
-                path.addLine(to: pt(2, 4))
-                path.addCurve(to: pt(17, 15), control1: pt(2, -3), control2: pt(10, 2))
-                path.addLine(to: pt(23, 24))
-                path.addQuadCurve(to: pt(37, 32), control: pt(37, 45))
-                path.addLine(to: pt(37, 2))
+        let pixels = VectorDrawing.snapDimension(size * displayScale)
+        Group {
+            if let cgImage = AgentArtwork.cgImage(for: agent, theme: theme, pixelSize: pixels, store: store, map: slugMap) {
+                Image(decorative: cgImage, scale: displayScale)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: size, height: size)
+            } else {
+                SwiftUIIcon(icon: .terminal, size: size, color: fallbackColor)
             }
-            .stroke(
-                tokens.brandStroke.swiftUI,
-                style: StrokeStyle(lineWidth: Metrics.Welcome.brandStroke, lineCap: .round, lineJoin: .round)
-            )
-            Circle()
-                .fill(tokens.brandDot.swiftUI)
-                .frame(width: Metrics.Welcome.brandDot, height: Metrics.Welcome.brandDot)
-                .offset(x: 9, y: 43)
-            Circle()
-                .fill(tokens.brandDot.swiftUI)
-                .frame(width: Metrics.Welcome.brandDot, height: Metrics.Welcome.brandDot)
-                .offset(x: 45, y: 11)
         }
-        .frame(width: Metrics.Welcome.brandSize, height: Metrics.Welcome.brandSize)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Draws either a tinted UI symbol or a full-color agent artwork inside SwiftUI.
+struct DisplayIconView: View {
+    let icon: DisplayIcon
+    let size: CGFloat
+    let color: ColorValue
+    let theme: Theme
+    var fallbackColor: ColorValue? = nil
+    var store: VectorArtStore = .shared
+
+    var body: some View {
+        switch icon {
+        case .symbol(let symbol):
+            SwiftUIIcon(icon: symbol, size: size, color: color)
+        case .agent(let agent):
+            AgentIconView(
+                agent: agent,
+                size: size,
+                theme: theme,
+                fallbackColor: fallbackColor ?? Tokens.of(theme).frameIcons,
+                store: store
+            )
+        }
+    }
+}
+
+/// The Nexo brand mark (João-de-barro) for the active channel.
+struct BrandMarkView: View {
+    let tokens: Tokens
+    var channel: AppChannel = .current
+    var store: VectorArtStore = .shared
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let size = Metrics.Welcome.brandSize
+        let pixels = VectorDrawing.snapDimension(size * displayScale)
+        Group {
+            if let cgImage = BrandArtwork.cgImage(for: channel, pixelSize: pixels, store: store) {
+                Image(decorative: cgImage, scale: displayScale)
+                    .resizable()
+                    .interpolation(.high)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius)
+                        .fill(tokens.frameHeader.swiftUI)
+                    SwiftUIIcon(icon: .terminal, size: size / 2, color: tokens.frameIcons)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius))
         .accessibilityHidden(true)
     }
 }

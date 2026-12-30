@@ -11,13 +11,17 @@ typealias LeftAgentLooking = @Sendable (LeftAgent) async -> AgentTrail.Ending?
 /// Finds the conversations of the agents in the disk, and never looks at what was said in them.
 ///
 /// Claude Code leaves in a file which one it is in. Antigravity tells the service by itself, and here is only where that one is.
-/// Of Codex nothing is known, and a request about it is refused.
+/// Codex is known only when it was opened with `nexo codex`: then its own server is who has the conversation. Of any other Codex
+/// nothing is known, and a request about it is refused.
 struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
+    var codex: CodexServers?
 
-    static func ofAccount() -> ConversationFinder {
-        ConversationFinder(home: URL(filePath: UserShell.fromAccount().environment["HOME"] ?? NSHomeDirectory(), directoryHint: .isDirectory))
+    static func ofAccount(codex: CodexServers? = nil) -> ConversationFinder {
+        ConversationFinder(
+            home: URL(filePath: UserShell.fromAccount().environment["HOME"] ?? NSHomeDirectory(), directoryHint: .isDirectory), codex: codex
+        )
     }
 
     func current() -> ConversationFinding {
@@ -80,6 +84,14 @@ struct ConversationFinder: Sendable {
             try check(silent, isOver)
             var sources: [ConversationSource] = []
             for conversation in conversations {
+                if conversation.agent == .codex, let codex, let link = conversation.codex {
+                    // The server does not answer about one where nothing was said.
+                    guard conversation.hasStarted else { continue }
+                    sources.append(ConversationSource(
+                        agent: .codex, id: conversation.id, content: codex.content(of: conversation.id, in: link), began: conversation.began
+                    ))
+                    continue
+                }
                 guard let file = try part(of: conversation, isOver) else { continue }
                 sources.append(ConversationSource(
                     agent: conversation.agent, id: conversation.id, content: .file(file), began: conversation.began,

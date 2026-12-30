@@ -157,6 +157,20 @@ import Testing
         #expect(await AgentDoorClient(address: nobody, service: own).ask(request, within: .seconds(30)) == .failure(.notRunning))
     }
 
+    /// Getting there and finding out who answered only block a thread, and nothing else ends them.
+    @Test func `the limit is also of the time to get to the service`() async throws {
+        let isOver = DispatchSemaphore(value: 0)
+        defer { isOver.signal() }
+        var door = AgentDoorClient(address: ServiceAddress(base: FileManager.default.temporaryDirectory), service: CodeHash(hex: "ab"))
+        door.connect = {
+            isOver.wait()
+            return -1
+        }
+        let began = SuspendingClock.now
+        #expect(await door.ask(AgentRequest.previousContext(cursor: nil), within: .milliseconds(100)) == .failure(.late))
+        #expect(SuspendingClock.now - began < .seconds(20))
+    }
+
     @Test(.enabled(if: hasSocket, "the system refused the Unix socket"))
     func `a service that does not answer, leaves or says something else does not hold the helper`() async throws {
         let own = try #require(CodeHash.ofSelf()), request = AgentRequest.previousContext(cursor: nil)

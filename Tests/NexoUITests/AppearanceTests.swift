@@ -110,7 +110,6 @@ struct ContrastTests {
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame header", t.frameIcons, t.frameHeader),
             ("shell", t.blue, t.frameHeader),
-            ("claude", t.claude, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
             ("worktree bar", t.blue, t.toolbarBackground),
@@ -130,15 +129,18 @@ struct ContrastTests {
     }
 
     @Test("each agent and the shell have distinct icons")
-    func agentIcons() {
-        let icons: [Icon] = [nil, .claudeCode, .codex, .antigravity].map(Icon.of)
+    func agentIcons() throws {
+        let icons: [DisplayIcon] = [nil, .claudeCode, .codex, .antigravity].map(DisplayIcon.of)
         #expect(Set(icons).count == 4)
-        let box = CGRect(x: 0, y: 0, width: 18, height: 18)
-        let paths = icons.map { $0.path(in: box) }
-        for i in paths.indices {
-            for j in paths.indices where j > i {
-                #expect(paths[i] != paths[j])
+        for theme in Theme.allCases {
+            var images: [Data] = []
+            for agent in [Agent.claudeCode, .codex, .antigravity] {
+                let image = try #require(AgentArtwork.cgImage(for: agent, theme: theme, pixelSize: 36))
+                images.append(try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])))
             }
+            let egg = try #require(AgentArtwork.cgImage(forSlug: AgentArtwork.unknownSlug, theme: theme, pixelSize: 36))
+            images.append(try #require(NSBitmapImageRep(cgImage: egg).representation(using: .png, properties: [:])))
+            #expect(Set(images).count == 4)
         }
     }
 

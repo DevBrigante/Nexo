@@ -50,6 +50,29 @@ public struct ProcessRecord: Equatable, Sendable {
         guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
         return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
+
+    /// The executable it runs. `nil` when the system does not tell.
+    public static func program(of pid: pid_t) -> String? {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard nexo_process_path(pid, &path, path.count) == 0 else { return nil }
+        return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }
+
+    /// Whether the process descends from this one, or is it.
+    public static func descends(_ pid: pid_t, from ancestor: ProcessRun) -> Bool {
+        descends(pid, from: ancestor, read: read)
+    }
+
+    static func descends(_ pid: pid_t, from ancestor: ProcessRun, read: (pid_t) -> ProcessRecord?) -> Bool {
+        var records: [ProcessRecord] = [], next = pid
+        while records.count < AgentCaller.maxDepth, next > 1, let record = read(next) {
+            records.append(record)
+            // As in `AgentCaller`: a number may have changed hands between two readings.
+            if record.run == ancestor { return records.allSatisfy { read($0.run.pid) == $0 } }
+            next = record.parent
+        }
+        return false
+    }
 }
 
 /// An agent in the foreground of a terminal, and the process it is.

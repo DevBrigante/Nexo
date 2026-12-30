@@ -20,6 +20,8 @@ final class AgentDoor: Sendable {
         var refusal = Duration.seconds(1)
         /// To find the files of the conversations.
         var search = Duration.seconds(2)
+        /// For a server of Codex to open and to tell whose the time was that nobody followed.
+        var unfollowed = Duration.seconds(5)
         /// To ask Git, and then to have the whole text.
         var git = Duration.seconds(5)
         var writing = Duration.seconds(15)
@@ -34,17 +36,25 @@ final class AgentDoor: Sendable {
     struct Sources: Sendable {
         /// Who is on the other side.
         var peer: @Sendable (Channel) -> ProcessToken?
-        var caller: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal>
+        var caller: @Sendable (pid_t, [AgentCaller.Shell], [LinkedCodex]) -> Result<AgentCaller, AgentCaller.Refusal>
         var conversations: @Sendable ([PastConversation], [SilentSession], GitCommand.Deadline, GitCommand.Stop)
             -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
+        /// The conversations that each one was in.
+        var unfollowed: @Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> Result<[Set<String>], AgentFailure> = { _, _, _ in
+            .failure(AgentFailure(.conversationUnknown, agent: .codex))
+        }
 
         static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
             Sources(
                 peer: { $0.ownPeer },
-                caller: { pid, shells in
-                    do throws(AgentCaller.Refusal) { return .success(try AgentCaller.find(pid, among: shells)) } catch { return .failure(error) }
+                caller: { pid, shells, linked in
+                    do throws(AgentCaller.Refusal) {
+                        return .success(try AgentCaller.find(pid, among: shells, linked: linked))
+                    } catch {
+                        return .failure(error)
+                    }
                 },
                 conversations: { conversations, silent, deadline, stop in
                     do throws(AgentFailure) {
@@ -59,6 +69,14 @@ final class AgentDoor: Sendable {
                     do throws(AgentFailure) {
                         guard let git = GitCommand() else { throw AgentFailure(.filesUnreadable) }
                         return .success(try ChangedFiles(git: git, stop: stop).list(in: folder, since: start, until: deadline))
+                    } catch {
+                        return .failure(error)
+                    }
+                },
+                unfollowed: { passages, deadline, stop in
+                    do throws(AgentFailure) {
+                        guard let codex = finder.codex else { throw AgentFailure(.conversationUnknown, agent: .codex) }
+                        return .success(try codex.conversations(of: passages, until: deadline, stop: stop))
                     } catch {
                         return .failure(error)
                     }
@@ -79,6 +97,8 @@ final class AgentDoor: Sendable {
     private let looking = DispatchQueue(label: "nexo.agent-caller")
     private let disk = DispatchQueue(label: "nexo.handoff", attributes: .concurrent)
     private let connections = Mutex(0)
+    /// How many have a place now.
+    var placesTaken: Int { connections.withLock { $0 } }
     private let refusals = Mutex(0)
     private let readings = Mutex(0)
 
@@ -118,9 +138,8 @@ final class AgentDoor: Sendable {
         }
         guard hasRoom else { return channel.close() }
         let first = Task { try? await channel.next() }
-        if await Self.wait(for: first, limits.refusal, closing: channel) != nil,
-           let frame = try? AgentMessage.encode(.refused(.tooMany)) {
-            channel.send(frame)
+        if let asked = await Self.wait(for: first, limits.refusal, closing: channel), let answer = Self.tooMany(for: asked) {
+            channel.send(answer)
             let end = Task { _ = try? await channel.next() }
             await Self.wait(for: end, limits.refusal, closing: channel)
         }
@@ -128,19 +147,28 @@ final class AgentDoor: Sendable {
         refusals.withLock { $0 -= 1 }
     }
 
+    /// In the words of whoever asked: the two answers have a refusal, and each side only reads its own.
+    private static func tooMany(for asked: Frame) -> Frame? {
+        if AgentMessage.isOfCodex(asked) { return try? AgentMessage.encode(CodexAnswer.refused(.tooMany)) }
+        return try? AgentMessage.encode(AgentAnswer.refused(.tooMany))
+    }
+
     private func serve(_ channel: Channel) async {
         let first = Task { try? await channel.next() }
         guard let frame = await Self.wait(for: first, limits.firstFrame, closing: channel) else { return channel.close() }
 
-        let work = Task { await self.answer(frame, channel) }
+        let work = Task { () -> Frame? in
+            if AgentMessage.isOfCodex(frame) { return try? AgentMessage.encode(await CodexDoor(core, sources.peer).answer(frame, channel)) }
+            return try? AgentMessage.encode(await self.answer(frame, channel))
+        }
         // The other side left, or sent something else, which it has no reason to.
         let end = Task {
             _ = try? await channel.next()
             work.cancel()
         }
         let answer = await work.value
-        if !work.isCancelled, let frame = try? AgentMessage.encode(answer) {
-            channel.send(frame)
+        if !work.isCancelled, let answer {
+            channel.send(answer)
             // It looks at who answered before it leaves.
             _ = await Self.wait(for: end, limits.farewell, closing: channel)
         }
@@ -216,13 +244,13 @@ final class AgentDoor: Sendable {
         _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting, _ earlier: inout [Agent]
     ) async throws(AgentFailure) -> HandoffPackage? {
         let work = try await core.earlierWork(for: caller, asker)
-        guard !work.conversations.isEmpty || !work.silent.isEmpty else { return nil }
-        earlier = work.conversations.map(\.agent)
+        guard !work.conversations.isEmpty || !work.silent.isEmpty || !work.unfollowed.isEmpty else { return nil }
+        earlier = work.conversations.map(\.agent) + work.unfollowed.map { _ in .codex }
+        let past = try await follow(work)
+        guard !past.isEmpty || !work.silent.isEmpty else { return nil }
         let stop = GitCommand.Stop(), search = GitCommand.Deadline(limits.search, on: clock)
         defer { stop.ask() }
-        let found = await onDisk(within: limits.search) { [sources] in
-            sources.conversations(work.conversations, work.silent, search, stop)
-        }
+        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent, search, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
         earlier = conversations.map(\.agent)
@@ -255,11 +283,22 @@ final class AgentDoor: Sendable {
         return earlier.isEmpty ? nil : package
     }
 
+    /// The conversations of the earlier agents, also since when nobody followed the ones of Codex.
+    private func follow(_ work: ServiceCore.EarlierWork) async throws(AgentFailure) -> [PastConversation] {
+        let passages = work.unfollowed
+        guard !passages.isEmpty else { return work.conversations }
+        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(limits.unfollowed, on: clock)
+        defer { stop.ask() }
+        let found = await onDisk(within: limits.unfollowed) { [sources] in sources.unfollowed(passages, deadline, stop) }
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+        return work.conversations.joining(passages, try (found ?? .failure(AgentFailure(.notGathered))).get())
+    }
+
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {
-        let shells = await core.shells()
+        let shells = await core.shells(), linked = await core.linkedCodexes()
         let found: (ProcessToken, AgentCaller)? = await withCheckedContinuation { answer in
             looking.async { [sources] in
-                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells),
+                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells, linked),
                       // In between, the number was of the same process, with the same program.
                       sources.peer(channel) == peer else { return answer.resume(returning: nil) }
                 answer.resume(returning: (peer, caller))

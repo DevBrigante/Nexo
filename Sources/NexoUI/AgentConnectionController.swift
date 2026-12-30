@@ -45,11 +45,13 @@ final class AgentConnectionController {
     private let canvasView: CanvasView
     private let questions: QuestionBoard
     private let environment: () -> WindowEnvironment
-    private let includesCodex: Bool
 
     private var entries: [AgentEntryState] = []
     private var lastRefusals: [AgentCLIKind: AgentRefusalRecord] = [:]
     private var lastOutcome: [AgentCLIKind: StickyOutcome] = [:]
+    /// Agents that finished installing in this session and should keep "Vale quando abrir de novo."
+    /// across panel reopens until the first refusal, next action, or the plugin stops being `.ready`.
+    private var recentlyInstalled: Set<AgentCLIKind> = []
     private var isDiscovering = false
     private var discoverGeneration = 0
     private var panelSessionID = 0
@@ -60,13 +62,11 @@ final class AgentConnectionController {
     init(
         canvasView: CanvasView,
         questions: QuestionBoard,
-        environment: @escaping () -> WindowEnvironment,
-        includesCodex: Bool = AgentConnectionFeature.includesCodex
+        environment: @escaping () -> WindowEnvironment
     ) {
         self.canvasView = canvasView
         self.questions = questions
         self.environment = environment
-        self.includesCodex = includesCodex
     }
 
     var isOpen: Bool { canvasView.agentConnectionPanel != nil }
@@ -85,7 +85,7 @@ final class AgentConnectionController {
     private func makeService() -> AgentConnectionService {
         let env = environment()
         let runner = env.agentCLIRunner ?? SystemAgentCLIRunner(fixedSearchPaths: env.agentSearchPaths)
-        return AgentConnectionService(paths: channelPaths, runner: runner, includesCodex: includesCodex)
+        return AgentConnectionService(paths: channelPaths, runner: runner)
     }
 
     /// Updates Nexo's own Claude Code plugin folder on launch when already installed and the app moved,
@@ -119,8 +119,12 @@ final class AgentConnectionController {
     func record(_ refusal: HandoffRefusal, at date: Date = .now) {
         let agent = AgentCLIKind(refusal.to), record = AgentRefusalRecord(refusal, at: date)
         lastRefusals[agent] = record
+        recentlyInstalled.remove(agent)
         if let index = entries.firstIndex(where: { $0.agent == agent }) {
             entries[index].lastRefusal = record
+            if entries[index].status == .ready(justInstalled: true) {
+                entries[index].status = .ready(justInstalled: false)
+            }
             syncPanelModel()
         }
     }
@@ -134,8 +138,8 @@ final class AgentConnectionController {
             paths: channelPaths,
             entries: entries,
             isDiscovering: isDiscovering,
-            onAction: { [weak self] action, agent in
-                self?.handle(action, for: agent)
+            onAction: { [weak self] action in
+                self?.handle(action)
             },
             onClose: { [weak self] in
                 self?.close()
@@ -173,13 +177,24 @@ final class AgentConnectionController {
             entry.lastRefusal = lastRefusals[entry.agent]
             if inFlight[entry.agent] != nil || preparing[entry.agent] != nil, let live = preserved[entry.agent] {
                 entry.status = live.status
-            } else if let sticky = lastOutcome[entry.agent] {
-                let currentDisk = AgentDiskInspector.inspect(entry.agent, paths: paths).diskState
+            } else if let host = AgentPluginHost(entry.agent),
+                      let sticky = lastOutcome[entry.agent],
+                      acceptsStickyOutcome(entry.status) {
+                let currentDisk = AgentDiskInspector.inspect(host, paths: paths).diskState
                 if currentDisk == sticky.diskState {
                     entry.status = sticky.status
                 } else {
                     lastOutcome.removeValue(forKey: entry.agent)
                 }
+            }
+            if entry.status == .ready(justInstalled: false) {
+                if recentlyInstalled.contains(entry.agent), entry.lastRefusal == nil {
+                    entry.status = .ready(justInstalled: true)
+                }
+            } else if entry.status != .ready(justInstalled: true),
+                      inFlight[entry.agent] == nil,
+                      preparing[entry.agent] == nil {
+                recentlyInstalled.remove(entry.agent)
             }
             merged.append(entry)
         }
@@ -190,34 +205,50 @@ final class AgentConnectionController {
         entries = merged
     }
 
-    private func handle(_ action: AgentRowAction, for agent: AgentCLIKind) {
+    /// Sticky command outcomes apply only when fresh discovery found the CLI in an accepted version and readable config.
+    private func acceptsStickyOutcome(_ discoveredStatus: AgentInstallStatus) -> Bool {
+        switch discoveredStatus {
+        case .cliMissing, .versionTooOld, .versionUnrecognized, .versionCheckFailed,
+             .configUnreadable, .foreignConflict, .antigravityIncompleteCopy:
+            return false
+        default:
+            return true
+        }
+    }
+
+    private func handle(_ action: AgentRowAction) {
         switch action {
         case .revealInFinder(let folderPath):
             environment().revealFolder(folderPath)
 
-        case .install, .reinstall, .retryInstall, .connectCodex:
-            guard inFlight[agent] == nil, preparing[agent] == nil else { return }
-            lastOutcome.removeValue(forKey: agent)
-            startInstallPreparation(for: agent)
+        case .install(let host), .reinstall(let host), .retryInstall(let host):
+            guard beginAction(for: host.cli) else { return }
+            startInstallPreparation(for: host)
 
-        case .remove, .disconnectCodex:
-            guard inFlight[agent] == nil, preparing[agent] == nil else { return }
-            lastOutcome.removeValue(forKey: agent)
-            askRemovalConfirmation(for: agent)
+        case .remove(let host):
+            guard beginAction(for: host.cli) else { return }
+            askRemovalConfirmation(for: host)
 
-        case .retryRemove:
-            guard inFlight[agent] == nil, preparing[agent] == nil else { return }
-            lastOutcome.removeValue(forKey: agent)
-            startRemoval(for: agent)
+        case .retryRemove(let host):
+            guard beginAction(for: host.cli) else { return }
+            startRemoval(for: host)
 
-        case .retryVersionCheck:
-            guard inFlight[agent] == nil, preparing[agent] == nil else { return }
-            lastOutcome.removeValue(forKey: agent)
+        case .retryVersionCheck(let agent):
+            guard beginAction(for: agent) else { return }
             startVersionRecheck(for: agent)
         }
     }
 
-    private func startInstallPreparation(for agent: AgentCLIKind) {
+    /// Forgets the last outcome of a CLI. False while something of it is still running.
+    private func beginAction(for agent: AgentCLIKind) -> Bool {
+        guard inFlight[agent] == nil, preparing[agent] == nil else { return false }
+        lastOutcome.removeValue(forKey: agent)
+        recentlyInstalled.remove(agent)
+        return true
+    }
+
+    private func startInstallPreparation(for host: AgentPluginHost) {
+        let agent = host.cli
         let previousStatus = entries.first(where: { $0.agent == agent })?.status ?? .notInstalled()
         preparing[agent] = previousStatus
         let session = panelSessionID
@@ -226,7 +257,7 @@ final class AgentConnectionController {
 
         let service = makeService()
         Task { [weak self] in
-            let prepared = await service.prepareInstall(for: agent)
+            let prepared = await service.prepareInstall(for: host)
             guard let self else { return }
             let saved = self.preparing.removeValue(forKey: agent)
             // If the panel was closed, reopened, or another question took over, abandon the prompt quietly.
@@ -243,7 +274,6 @@ final class AgentConnectionController {
             }
             switch prepared {
             case .blocked(let status):
-                self.recordStickyOutcome(status, for: agent)
                 self.updateStatus(status, for: agent)
                 self.announceOutcome(status, for: agent)
             case .confirm(let request):
@@ -267,7 +297,6 @@ final class AgentConnectionController {
             guard let self else { return }
             self.preparing.removeValue(forKey: agent)
             self.discoverGeneration += 1
-            self.recordStickyOutcome(freshStatus, for: agent)
             self.updateStatus(freshStatus, for: agent)
             self.announceOutcome(freshStatus, for: agent)
         }
@@ -275,7 +304,7 @@ final class AgentConnectionController {
 
     private func askInstallConfirmation(_ request: AgentConfirmationRequest) {
         guard questions.canAsk, canvasView.modal == nil else { return }
-        let content = DialogContent.agentConfirmation(request, channel: channelPaths.channel)
+        let content = DialogContent.agentConfirmation(request)
         questions.show(content) { [weak self] answer in
             guard let self else { return }
             guard answer == 1 else {
@@ -283,29 +312,29 @@ final class AgentConnectionController {
                 return
             }
             switch request {
-            case .installClaude(let plan), .installAntigravity(let plan), .connectCodex(let plan):
+            case .installClaude(let plan), .installAntigravity(let plan):
                 self.startInstall(plan: plan)
-            case .remove(let agent):
-                self.startRemoval(for: agent)
+            case .remove(let host):
+                self.startRemoval(for: host)
             }
         }
     }
 
-    private func askRemovalConfirmation(for agent: AgentCLIKind) {
+    private func askRemovalConfirmation(for host: AgentPluginHost) {
         guard questions.canAsk, canvasView.modal == nil else { return }
-        let content = DialogContent.agentConfirmation(.remove(agent), channel: channelPaths.channel)
+        let content = DialogContent.agentConfirmation(.remove(host))
         questions.show(content) { [weak self] answer in
             guard let self else { return }
             guard answer == 1 else {
                 self.reopenPanelIfPossible()
                 return
             }
-            self.startRemoval(for: agent)
+            self.startRemoval(for: host)
         }
     }
 
     private func startInstall(plan: AgentInstallPlan) {
-        let agent = plan.agent
+        let agent = plan.host.cli
         guard inFlight[agent] == nil else { return }
         // Invalidate any earlier discovery so it cannot overwrite the running or finished status.
         discoverGeneration += 1
@@ -327,14 +356,26 @@ final class AgentConnectionController {
                     self.askInstallConfirmation(updatedRequest)
                 }
             case .finished(let finalStatus):
-                self.recordStickyOutcome(finalStatus, for: agent)
+                if finalStatus == .ready(justInstalled: true) {
+                    // Keep "Vale quando abrir de novo." across panel reopens until a refusal, next action,
+                    // or the plugin stops being ready.
+                    self.recentlyInstalled.insert(agent)
+                    self.lastRefusals.removeValue(forKey: agent)
+                    if let index = self.entries.firstIndex(where: { $0.agent == agent }) {
+                        self.entries[index].lastRefusal = nil
+                    }
+                } else {
+                    self.recentlyInstalled.remove(agent)
+                }
+                self.recordStickyOutcome(finalStatus, for: plan.host)
                 self.updateStatus(finalStatus, for: agent)
                 self.announceOutcome(finalStatus, for: agent)
             }
         }
     }
 
-    private func startRemoval(for agent: AgentCLIKind) {
+    private func startRemoval(for host: AgentPluginHost) {
+        let agent = host.cli
         guard inFlight[agent] == nil else { return }
         discoverGeneration += 1
         lastOutcome.removeValue(forKey: agent)
@@ -344,19 +385,23 @@ final class AgentConnectionController {
 
         let service = makeService()
         inFlight[agent] = Task { [weak self] in
-            let finalStatus = await service.executeUninstall(for: agent)
+            let finalStatus = await service.executeUninstall(for: host)
             guard let self else { return }
             self.inFlight.removeValue(forKey: agent)
             self.discoverGeneration += 1
-            self.recordStickyOutcome(finalStatus, for: agent)
+            self.recordStickyOutcome(finalStatus, for: host)
             self.updateStatus(finalStatus, for: agent)
             self.announceOutcome(finalStatus, for: agent)
         }
     }
 
-    private func recordStickyOutcome(_ status: AgentInstallStatus, for agent: AgentCLIKind) {
-        let diskState = AgentDiskInspector.inspect(agent, paths: channelPaths).diskState
-        lastOutcome[agent] = StickyOutcome(status: status, diskState: diskState)
+    private func recordStickyOutcome(_ status: AgentInstallStatus, for host: AgentPluginHost) {
+        guard status.isStickyOutcome else {
+            lastOutcome.removeValue(forKey: host.cli)
+            return
+        }
+        let diskState = AgentDiskInspector.inspect(host, paths: channelPaths).diskState
+        lastOutcome[host.cli] = StickyOutcome(status: status, diskState: diskState)
     }
 
     private func restorePreparingStatuses() {
@@ -404,13 +449,13 @@ final class AgentConnectionController {
             paths: channelPaths
         )
         switch status {
-        case .ready, .notInstalled, .codexDefaultReady, .codexConnected, .disabledByUser:
+        case .ready, .notInstalled, .codexDefaultReady, .disabledByUser:
             let message = presentation.noteText ?? "\(agent.displayName): \(presentation.statusText ?? "atualizado")."
             environment().announce(message)
         case .installFailed, .removeFailed, .claudePartialInstall, .claudePartialRemove,
-             .antigravityPartialInstall, .antigravityPartialRemove, .foreignConflict,
-             .configUnreadable, .versionCheckFailed, .appMoved, .pluginFolderMissing,
-             .cliMissing, .codexConnectFailed, .codexDisconnectFailed:
+             .antigravityPartialInstall, .antigravityPartialRemove, .antigravityIncompleteCopy,
+             .foreignConflict, .configUnreadable, .versionCheckFailed, .appMoved,
+             .pluginFolderMissing, .cliMissing:
             let spoken: String?
             if let note = presentation.noteText, let detail = presentation.fullDetail, !detail.hasPrefix(note) {
                 spoken = "\(note) \(detail)"

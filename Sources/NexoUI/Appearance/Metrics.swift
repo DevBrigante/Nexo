@@ -511,9 +511,7 @@ enum Metrics {
         static let recentRadius: CGFloat = 22
         static let recentShadow: CGFloat = 28
         static let brandSize: CGFloat = 65
-        static let brandRadius: CGFloat = 16
-        static let brandStroke: CGFloat = 4
-        static let brandDot: CGFloat = 9
+        static let brandRadius: CGFloat = 15
         /// From the middle of each card to the middle of the canvas.
         static let firstLaunchAboveMiddle: CGFloat = 9
         static let recentAboveMiddle: CGFloat = 4
@@ -1113,7 +1111,7 @@ enum Metrics {
         static let scrollStep: CGFloat = 44
     }
 
-    /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskCodex`, `cliAskAgy`, `cliRemove`).
+    /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskAgy`, `cliRemove`).
     enum AgentDialog {
         /// Allows `cliAsk-estreita` (461 pt tall) to fit centered in a 640 × 480 window without scrolling.
         static let minMargin: CGFloat = 8

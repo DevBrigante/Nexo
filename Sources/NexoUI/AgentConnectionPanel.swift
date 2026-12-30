@@ -4,9 +4,9 @@ import Observation
 import SwiftUI
 
 extension AgentCLIKind {
-    var icon: Icon {
+    var agent: Agent {
         switch self {
-        case .claudeCode: .claude
+        case .claudeCode: .claudeCode
         case .codex: .codex
         case .antigravity: .antigravity
         }
@@ -40,7 +40,7 @@ final class AgentConnectionPanelModel {
     private(set) var scroll = ScrollRequest()
 
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
-    let onAction: (AgentRowAction, AgentCLIKind) -> Void
+    let onAction: (AgentRowAction) -> Void
     let onClose: () -> Void
 
     init(
@@ -48,7 +48,7 @@ final class AgentConnectionPanelModel {
         paths: AgentChannelPaths,
         entries: [AgentEntryState],
         isDiscovering: Bool = false,
-        onAction: @escaping (AgentRowAction, AgentCLIKind) -> Void,
+        onAction: @escaping (AgentRowAction) -> Void,
         onClose: @escaping () -> Void
     ) {
         self.theme = theme
@@ -105,11 +105,11 @@ final class AgentConnectionPanelModel {
         case .action(let agent):
             guard let row = presentations.first(where: { $0.agent == agent }),
                   let action = row.primaryAction?.action else { return }
-            onAction(action, agent)
+            onAction(action)
         case .secondary(let agent):
             guard let row = presentations.first(where: { $0.agent == agent }),
                   let action = row.secondaryAction?.action else { return }
-            onAction(action, agent)
+            onAction(action)
         }
     }
 
@@ -133,6 +133,7 @@ final class AgentConnectionPanelModel {
     private func syncFocus() {
         let stops = focusOrder
         if !stops.contains(focus) {
+            showsFocusRing = false
             focus = stops.first ?? .close
         }
     }
@@ -346,11 +347,10 @@ private struct AgentConnectionPanelView: View {
     }
 
     private func agentSection(_ row: AgentRowPresentation) -> some View {
-        let iconColor = row.agent == .claudeCode ? tokens.claude : tokens.blue
         let noteSpacing = Fonts.lineSpacing(for: Fonts.agentPanelBody, pitch: P.noteLineHeight)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
-                SwiftUIIcon(icon: row.agent.icon, size: P.iconSize, color: iconColor)
+                AgentIconView(agent: row.agent.agent, size: P.iconSize, theme: model.theme, fallbackColor: tokens.frameIcons)
                     .padding(.trailing, P.iconToText)
                 Text(row.name)
                     .font(Fonts.frameTitle.swiftUI)
@@ -434,7 +434,7 @@ private struct AgentConnectionPanelView: View {
     private func actionLink(_ action: AgentRowPresentation.ActionDisplay, focusStop: AgentConnectionPanelModel.Focus) -> some View {
         Button {
             model.hideFocusRing()
-            model.onAction(action.action, focusAgent(of: focusStop))
+            model.onAction(action.action)
         } label: {
             Text(action.title)
                 .font(Fonts.agentPanelAction.swiftUI)
@@ -450,13 +450,6 @@ private struct AgentConnectionPanelView: View {
         )
         .accessibilityLabel(action.accessibilityLabel)
         .id(focusStop)
-    }
-
-    private func focusAgent(of stop: AgentConnectionPanelModel.Focus) -> AgentCLIKind {
-        switch stop {
-        case .action(let agent), .secondary(let agent): agent
-        case .close: .claudeCode
-        }
     }
 
     private func color(for tone: AgentNoteTone) -> ColorValue {

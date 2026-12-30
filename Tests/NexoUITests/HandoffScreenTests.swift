@@ -841,6 +841,20 @@ struct HandoffScreenTests {
         _ = try await scene.notice("Esta versão do Codex ainda não foi conferida. Nada foi enviado.")
     }
 
+    @Test func `what the service tells about a Codex becomes its notice`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        try await agents.tell(.codex(.canContinue(frameView.id, from: .claudeCode)))
+        _ = try await scene.notice("O Codex pode continuar o trabalho do Claude Code.")
+        try await agents.tell(.codex(.notRecognized(frameView.id, askedBy: .claudeCode, isChecked: true)))
+        _ = try await scene.notice("A conversa do Codex não foi reconhecida. Nada foi enviado.")
+        try await agents.tell(.codex(.notRecognized(frameView.id, askedBy: .antigravity, isChecked: false)))
+        #expect(await waitUntil {
+            scene.announcements.contains { $0.contains("Esta versão do Codex ainda não foi conferida. Nada foi enviado.") }
+        })
+    }
+
     @Test func `the notice about Codex leaves with the terminal, or with who asked`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }

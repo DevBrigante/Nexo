@@ -16,8 +16,10 @@ struct PastConversation: Equatable, Sendable {
     /// Where the agent was.
     let folder: String?
     /// Something was said in it, and there has to be a file.
-    let hasStarted: Bool
-    let began: Date
+    var hasStarted: Bool
+    var began: Date
+    /// Of Codex: how it was opened, which is how to read it.
+    var codex: CodexLink?
     var end = End.open
 }
 
@@ -87,6 +89,8 @@ struct AgentTrail: Sendable {
     static let limit = 32
     /// Whoever leaves before this and never had a conversation only ran a command, as `claude --version`.
     static let shortest = Duration.seconds(5)
+    /// Whoever is there for this long was opened to be used.
+    static let settling = Duration.seconds(2)
     /// Past this, what an agent says is not of someone else for sure.
     private static let maxClaims = 1000
 
@@ -96,7 +100,9 @@ struct AgentTrail: Sendable {
         let began: Date
         let first: ContinuousClock.Instant
         var last: ContinuousClock.Instant
-        /// The first look that found that the process had exited.
+        /// Since when it is not in front, by the first look that did not find it there.
+        var ended: Date?
+        /// The first look that found that the process had exited. It may be a while after the other one.
         var gone: Date?
         /// `nil` until the disk was looked at after that.
         var ending: Ending?
@@ -161,8 +167,9 @@ struct AgentTrail: Sendable {
         _ inFront: ProcessRun?, at date: Date, _ now: ContinuousClock.Instant, isAlive: (ProcessRun) -> Bool = { $0.isAlive }
     ) {
         look(date, now)
-        for i in entries.indices where entries[i].run != inFront && entries[i].gone == nil && !isAlive(entries[i].run) {
-            entries[i].gone = date
+        for i in entries.indices where entries[i].run != inFront {
+            if entries[i].ended == nil { entries[i].ended = date }
+            if entries[i].gone == nil, !isAlive(entries[i].run) { entries[i].gone = date }
         }
     }
 
@@ -216,6 +223,22 @@ struct AgentTrail: Sendable {
 
     mutating func heard(from run: ProcessRun) {
         if let i = entries.firstIndex(where: { $0.run == run }) { entries[i].isTalking = true }
+    }
+
+    /// The conversation that is known is not the one there anymore, and nobody knows yet which one is.
+    mutating func leftConversation(of run: ProcessRun, unless id: (String) -> Bool) {
+        guard let i = entries.firstIndex(where: { $0.run == run }), let known = entries[i].conversation, !id(known.id) else { return }
+        entries[i].isDoubtful = true
+    }
+
+    /// Whose work this one could go on with: the last other agent that did some here. `nil` for one that has just come, which may
+    /// be only a command. An Antigravity that said no conversation did none that could be sent, however long it was here.
+    func work(before run: ProcessRun) -> Agent? {
+        guard let i = entries.firstIndex(where: { $0.run == run }), entries[i].last - entries[i].first >= Self.settling else { return nil }
+        let agent = entries[i].agent
+        return entries[..<i].last {
+            $0.agent != agent && ($0.conversation?.hasStarted ?? ($0.agent != .antigravity && $0.last - $0.first >= Self.shortest))
+        }?.agent
     }
 
     mutating func know(_ reading: Reading, of run: ProcessRun, at date: Date = .now) {
@@ -280,7 +303,7 @@ struct AgentTrail: Sendable {
 
     /// From the oldest to the newest, each conversation once, where it was last used. Without the one of who asks, whose
     /// processes are `chain`, also when it was already open before in this terminal. Throws when it cannot tell all of them:
-    /// what is left out in silence would pass for nothing. The ones of `silent` are not here.
+    /// what is left out in silence would pass for nothing. The ones of `silent` and of `unfollowed` are not here.
     ///
     /// Each one goes up to where it was when its last agent here left. Someone may have gone on with it in another place.
     func conversations(before chain: [ProcessRun], shortest: Duration = shortest) throws(AgentFailure) -> [PastConversation] {
@@ -289,16 +312,14 @@ struct AgentTrail: Sendable {
         for entry in entries.reversed() where !chain.contains(entry.run) {
             guard let conversation = entry.conversation, !entry.isDoubtful else {
                 if isQuiet(entry), entry.agent == .antigravity || entry.last - entry.first < shortest { continue }
+                if unfollowed(entry) != nil { continue }
                 throw AgentFailure(.conversationUnknown, agent: entry.agent)
             }
             if let asking, asking.agent == entry.agent, asking.conversation?.id == conversation.id { continue }
             if let i = found.firstIndex(where: { $0.agent == entry.agent && $0.id == conversation.id }) {
                 // The work in it began with the first of them.
-                let newest = found[i]
-                found[i] = PastConversation(
-                    agent: newest.agent, id: newest.id, folder: newest.folder,
-                    hasStarted: newest.hasStarted || conversation.hasStarted, began: entry.began, end: newest.end
-                )
+                found[i].began = entry.began
+                if conversation.hasStarted { found[i].hasStarted = true }
                 continue
             }
             guard !entry.shared.contains(conversation.id), let past = past(entry) else {
@@ -343,6 +364,31 @@ struct AgentTrail: Sendable {
         }
     }
 
+    /// The ones that only a Codex that was linked after them can tell of.
+    func unfollowed(before chain: [ProcessRun], shortest: Duration = shortest) -> [UnfollowedCodex] {
+        entries.filter { entry in
+            !chain.contains(entry.run) && (entry.conversation == nil || entry.isDoubtful)
+                && !(isQuiet(entry) && entry.last - entry.first < shortest)
+        }.compactMap(unfollowed)
+    }
+
+    /// `nil` when there is none after it, or when the clock was set meanwhile: the time would be of something else.
+    private func unfollowed(_ entry: Entry) -> UnfollowedCodex? {
+        guard entry.agent == .codex, let i = entries.firstIndex(where: { $0.run == entry.run }), i + 1 < entries.count else { return nil }
+        let next = entries[i + 1]
+        guard abs(next.began.timeIntervalSince(entry.began) - (next.first - entry.first) / .seconds(1)) < 2 else { return nil }
+        var later: [PastConversation] = []
+        for one in entries[(i + 1)...].reversed() where one.agent == .codex && !one.isDoubtful {
+            guard let known = one.conversation, !later.contains(where: { $0.id == known.id }) else { continue }
+            later.append(PastConversation(agent: .codex, id: known.id, folder: known.folder, hasStarted: known.hasStarted, began: one.began))
+        }
+        guard !later.isEmpty else { return nil }
+        return UnfollowedCodex(
+            began: min(entry.began, entry.run.start), ended: min(entry.ended ?? next.began, next.began), mayHaveHidden: !isQuiet(entry),
+            later: later
+        )
+    }
+
     private func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }
 
     private func isSilent(_ entry: Entry, _ shortest: Duration) -> Bool {
@@ -356,6 +402,7 @@ private extension AgentTrail.Entry {
 
     /// Whoever is in front did not leave.
     mutating func isBack() {
+        ended = nil
         gone = nil
         ending = nil
         wasLookedAt = false
