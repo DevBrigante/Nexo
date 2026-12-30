@@ -49,6 +49,8 @@ struct HandoffPackage: Sendable {
     var head: HandoffHead?
     /// The sources where nothing was said, by their place. They are not in the text.
     var emptySources: Set<Int> = []
+    /// The text says it, and the question too.
+    var otherCodex: OtherCodex?
     /// The part after a cursor, with at most so many bytes. `nil` when there is no such place. Only from memory, and all of them
     /// together have at most 256 KiB of what was said.
     var page: @Sendable (_ cursor: String?, _ limit: Int) -> HandoffPage?
@@ -61,7 +63,7 @@ protocol HandoffWriting: Sendable {
     /// files that changed. Blocks its thread, maybe for some seconds. No other part of a conversation is asked for past the
     /// deadline, or after the stop, which is `notGathered`. Throws `conversationUnreadable`, with the agent it is of.
     func prepare(
-        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], until deadline: GitCommand.Deadline,
-        stop: GitCommand.Stop
+        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], other: OtherCodex?,
+        until deadline: GitCommand.Deadline, stop: GitCommand.Stop
     ) throws(AgentFailure) -> HandoffPackage
 }

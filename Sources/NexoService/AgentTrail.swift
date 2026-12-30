@@ -219,5 +219,13 @@ struct AgentTrail: Sendable {
         )
     }
 
+    /// While each Codex was here, and its conversation, when that is known.
+    func codexes(until now: Date) -> [(run: ProcessRun, conversation: String?, time: ClosedRange<Date>)] {
+        entries.filter { $0.agent == .codex }.map { entry in
+            let began = min(entry.began, entry.run.start)
+            return (entry.run, entry.isDoubtful ? nil : entry.conversation?.id, began...max(began, entry.ended ?? now))
+        }
+    }
+
     private static func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }
 }

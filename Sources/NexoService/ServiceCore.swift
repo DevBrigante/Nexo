@@ -1417,6 +1417,8 @@ public actor ServiceCore {
         let silent: [SilentSession]
         /// Of these, the Codex that came later can tell.
         let unfollowed: [UnfollowedCodex]
+        /// The conversations of Codex that were in the other terminals, and when.
+        let elsewhere: [String: [ClosedRange<Date>]]
         /// There were others before, and nobody remembers them.
         let hasLostOldest: Bool
         let folder: String
@@ -1430,15 +1432,17 @@ public actor ServiceCore {
         terminal.trail.heard(from: seen.run)
         await findConversation(of: seen, in: terminal)
         guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
+        let unfollowed = terminal.trail.unfollowed(before: caller.chain, shortest: timing.shortestAgent).map { passage in
+            var passage = passage
+            passage.later = passage.later.map { opened($0, in: terminal) }
+            return passage
+        }
         return EarlierWork(
             conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent)
                 .map { opened($0, in: terminal) },
             silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent),
-            unfollowed: terminal.trail.unfollowed(before: caller.chain, shortest: timing.shortestAgent).map { passage in
-                var passage = passage
-                passage.later = passage.later.map { opened($0, in: terminal) }
-                return passage
-            },
+            unfollowed: unfollowed,
+            elsewhere: unfollowed.isEmpty ? [:] : codexConversations(outOf: terminal),
             hasLostOldest: terminal.trail.hasLostOldest,
             folder: terminal.state.folder
         )
@@ -1596,6 +1600,18 @@ public actor ServiceCore {
             return reading
         }
         return .nothing
+    }
+
+    /// The ones that are known of the other terminals, with all that were on the screen of each Codex, and while it was there.
+    private func codexConversations(outOf terminal: LiveTerminal) -> [String: [ClosedRange<Date>]] {
+        var found: [String: [ClosedRange<Date>]] = [:]
+        for other in terminals.values where other !== terminal {
+            for codex in other.trail.codexes(until: now()) {
+                let link = link(of: SeenAgent(agent: .codex, run: codex.run), in: other)
+                for id in (link?.conversations ?? []).union([codex.conversation].compactMap(\.self)) { found[id, default: []].append(codex.time) }
+            }
+        }
+        return found
     }
 
     /// With how to read it, when it is of a Codex.

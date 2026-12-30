@@ -129,10 +129,10 @@ final class CodexConnection {
         }
     }
 
-    /// The conversations that changed from this second on, and since when each one is there. The server also says how each one
-    /// starts, and that goes nowhere.
-    func changed(since: Int64) throws(Failure) -> [(id: String, began: Int64)] {
-        var found: [(String, Int64)] = []
+    /// The conversations that changed from this second on, since when each one is there, and where. The server also says how each
+    /// one starts, and that goes nowhere.
+    func changed(since: Int64) throws(Failure) -> [(id: String, began: Int64, folder: String?)] {
+        var found: [(String, Int64, String?)] = []
         for isArchived in [false, true] {
             var params = Self.changed(isArchived: isArchived), isOver = false
             for _ in 0..<20 where !isOver {
@@ -146,7 +146,7 @@ final class CodexConnection {
                         isOver = true
                         break
                     }
-                    found.append((id, began))
+                    found.append((id, began, thread["cwd"] as? String))
                 }
                 params["cursor"] = page["nextCursor"] as? String
                 if params["cursor"] == nil { isOver = true }

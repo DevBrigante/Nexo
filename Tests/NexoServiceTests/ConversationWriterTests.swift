@@ -8,10 +8,10 @@ import Testing
 
 struct ConversationWriterTests {
     private func prepare(
-        _ sources: [ConversationSource], head: HandoffHead? = nil, files: [HandoffFile] = [],
+        _ sources: [ConversationSource], head: HandoffHead? = nil, files: [HandoffFile] = [], other: OtherCodex? = nil,
         until deadline: GitCommand.Deadline = .init(awakeFor: .seconds(60)), stop: GitCommand.Stop = GitCommand.Stop()
     ) throws(AgentFailure) -> HandoffPackage {
-        try ConversationWriter().prepare(sources: sources, head: head, files: files, until: deadline, stop: stop)
+        try ConversationWriter().prepare(sources: sources, head: head, files: files, other: other, until: deadline, stop: stop)
     }
 
     private func source(_ agent: Agent, _ content: ConversationSource.Content) -> ConversationSource {
@@ -63,6 +63,17 @@ struct ConversationWriterTests {
         #expect(text.contains("Claude Code") && text.contains("feat/one") && text.contains("a.txt"))
         #expect((0..<40).allSatisfy { text.contains("said-\($0)- ") })
         #expect(package.page("nowhere", 24_000) == nil)
+    }
+
+    @Test(arguments: [OtherCodex?.none, .known, .possible]) func `the text says that another conversation stays`(other: OtherCodex?) throws {
+        let file = try conversation(["hi"])
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let package = try prepare([source(.claudeCode, .file(at(file)))], other: other)
+        let text = try #require(package.page(nil, 24_000)).text
+        let known = "Aviso: outra conversa do Codex teve trabalho nesta pasta no mesmo período e ficou de fora. Ela pode ser deste terminal."
+        let possible = "Aviso: pode haver outra conversa do Codex desta pasta, do mesmo período, que ficou de fora."
+        #expect(package.otherCodex == other && text.contains(known) == (other == .known) && text.contains(possible) == (other == .possible))
+        #expect(!package.leftOutBeginning)
     }
 
     @Test func `the text says branch or commit, and nothing outside Git`() throws {

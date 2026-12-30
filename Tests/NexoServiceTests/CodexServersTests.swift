@@ -127,7 +127,7 @@ final class ScriptedServer: @unchecked Sendable {
             let all = conversations.filter { $1.isArchived == params["archived"] as? Bool }.sorted { ($0.value.changed, $0.key) > ($1.value.changed, $1.key) }
             let start = Int(params["cursor"] as? String ?? "0")!
             var page: [String: Any] = ["data": all.dropFirst(start).prefix(2).map { id, one in
-                ["id": id, "preview": one.turns.first ?? "", "createdAt": one.began, "updatedAt": one.changed] as [String: Any]
+                ["id": id, "preview": one.turns.first ?? "", "createdAt": one.began, "updatedAt": one.changed, "cwd": one.folder] as [String: Any]
             }]
             if start + 2 < all.count { page["nextCursor"] = String(start + 2) }
             return page
@@ -643,7 +643,11 @@ private let start = String(first.prefix(29))
     }
 
     private func conversations(_ passages: UnfollowedCodex..., within limit: Duration = .seconds(10)) throws(AgentFailure) -> [Set<String>] {
-        try servers().conversations(of: passages, until: .init(awakeFor: limit), stop: .init())
+        try follow(UnfollowedWork(passages: passages, folder: "/a"), within: limit).conversations
+    }
+
+    private func follow(_ work: UnfollowedWork, within limit: Duration = .seconds(10)) throws(AgentFailure) -> FollowedWork {
+        try servers().follow(work, until: .init(awakeFor: limit), stop: .init())
     }
 
     private static let unknown = AgentFailure(.conversationUnknown, agent: .codex)
@@ -693,6 +697,70 @@ private let start = String(first.prefix(29))
         #expect(try conversations(passage(1000...1010, in: link)) == [[]])
         live.conversations[first] = .init()
         #expect(throws: Self.unknown) { try conversations(passage(1000...1010, in: link)) }
+    }
+
+    @Test(arguments: [true, false]) func `another conversation of that folder with work at that time is told of, and refuses nothing`(isOpen: Bool) async throws {
+        let link = try link(isOpen: isOpen), server = isOpen ? live : disk
+        var work = UnfollowedWork(passages: [passage(1000...1010, in: link)], folder: "/a")
+        func told(_ change: (inout ScriptedServer.Conversation) -> Void = { _ in }) throws -> OtherCodex? {
+            var one = ScriptedServer.Conversation(times: [1005])
+            change(&one)
+            server.conversations = [first: .init(times: [1001]), other: one]
+            let found = try follow(work)
+            #expect(found.conversations == [[first]])
+            return found.other
+        }
+        #expect(try told() == .known && told { $0.isArchived = true } == .known)
+        // Before, after, and in another folder.
+        #expect(try told { $0.times = [999] } == nil && told { $0.times = [1011] } == nil && told { $0.folder = "/b" } == nil)
+        // The terminal is in one folder, and the conversation that the person went back to is of another.
+        work.folder = "/b"
+        work.passages[0].later = [PastConversation(agent: .codex, id: first, folder: "/a", hasStarted: true, began: .now, codex: link)]
+        #expect(try told() == .known && told { $0.folder = "/b" } == .known && told { $0.folder = "/c" } == nil)
+        // It does not say when.
+        #expect(try told { $0.times = [] } == .possible && told { ($0.times, $0.began) = ([], 1011) } == nil)
+        // It goes too.
+        work.going = [other]
+        #expect(try told() == nil)
+        work.going = []
+        work.passages[0].later.append(PastConversation(agent: .codex, id: other, folder: "/a", hasStarted: true, began: .now, codex: link))
+        server.conversations[other]?.times = [5000]
+        #expect(try follow(work) == FollowedWork(conversations: [[first]]))
+        #expect(await areGone(readers))
+    }
+
+    @Test func `the time that a conversation was in another terminal does not count, and the rest of it does`() throws {
+        let link = try link()
+        func seconds(_ time: ClosedRange<Double>) -> ClosedRange<Date> {
+            Date(timeIntervalSince1970: time.lowerBound)...Date(timeIntervalSince1970: time.upperBound)
+        }
+        var work = UnfollowedWork(passages: [passage(1000...1010, in: link)], folder: "/a")
+        live.conversations = [first: .init(times: [1001]), other: .init(turns: ["a", "b"], times: [1004, 1008])]
+        work.elsewhere = [other: [seconds(900...1005.5), seconds(1007.5...2000)]]
+        #expect(try follow(work) == FollowedWork(conversations: [[first]]))
+        work.elsewhere = [other: [seconds(900...1005.5)]]
+        #expect(try follow(work).other == .known)
+        // The same for the one that was open for nothing.
+        live.conversations[first]?.times = [5000]
+        #expect(throws: Self.unknown) { try follow(work) }
+        work.elsewhere = [other: [seconds(900...2000)]]
+        #expect(try follow(work) == FollowedWork(conversations: [[]]))
+        #expect((1...9 as ClosedRange<Int64>).without([3...4, 4...6, 9...12]) == [1...2, 7...8])
+    }
+
+    /// What was asked for is known by then.
+    @Test func `without the list of the others there may be one, and the rest still goes`() throws {
+        let work = UnfollowedWork(passages: [passage(1000...1010, in: try link())], folder: "/a"), live = live
+        live.conversations = [first: .init(times: [1001])]
+        let expected = FollowedWork(conversations: [[first]], other: .possible)
+        live.unknownMethods = ["thread/list"]
+        #expect(try follow(work) == expected)
+        live.unknownMethods = []
+        for manner in [ScriptedServer.Manner.mute, .leaving] {
+            live.manner = .good
+            live.onAsked = { if $0 == "thread/list" { live.manner = manner } }
+            #expect(try follow(work, within: .milliseconds(500)) == expected)
+        }
     }
 
     @Test func `a server that does not tell whose the time was is a refusal`() throws {

@@ -136,7 +136,7 @@ final class Server: @unchecked Sendable {
             let kept: [[String: Any]] = params["archived"] as? Bool == true ? [] : Home.sessions.compactMap { id in
                 guard let one = Home.session(id), let began = one["began"] as? Int else { return nil }
                 let said = one["said"] as? [String] ?? [], changed = (one["times"] as? [Int])?.last ?? began
-                return ["id": id, "preview": said.first ?? "", "createdAt": began, "updatedAt": changed]
+                return ["id": id, "preview": said.first ?? "", "createdAt": began, "updatedAt": changed, "cwd": one["cwd"] ?? ""]
             }
             Home.log("list \(getpid()) \(kept.count)")
             return .success(["data": kept.sorted { $0["updatedAt"] as! Int > $1["updatedAt"] as! Int }, "nextCursor": NSNull()])

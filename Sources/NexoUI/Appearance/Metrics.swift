@@ -262,6 +262,10 @@ enum Metrics {
         static let sendWidth: CGFloat = 150
         /// Of the name of a branch in the middle of a sentence.
         static let branchLetters = 36
+        /// The same, in the question that has the most to say.
+        static let shortBranchLetters = 24
+        /// How far up the texts may go when the window is too short for all of them.
+        static let crowdedLift: CGFloat = 16
         static let locateBackWidth: CGFloat = 94
         static let locateWidth: CGFloat = 171
     }

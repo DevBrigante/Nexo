@@ -485,6 +485,28 @@ final class CodexInTerminalTests {
         window.sendInput(terminal, "\u{03}")
     }
 
+    /// Two of them in the same `codex`, and the person goes back to the first.
+    @Test func `the person hears of another conversation of the same plain Codex that stays`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal, "codex", isLinked: false)
+        for (id, text) in [(first, said), (second, saidLater)] {
+            try await codex("new \(id)", in: terminal)
+            try await codex("say \(text)", in: terminal)
+        }
+        try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
+        try await leaveCodex(terminal)
+        try await startCodex(in: terminal, "nexo codex resume")
+        try await codex("new \(first)", in: terminal)
+        try await knows(first, in: terminal)
+        try await leaveCodex(terminal)
+        try await askAgainAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(question.from == [.codex] && question.to == .claudeCode && question.otherCodex == .known)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        window.sendInput(terminal, "\u{03}")
+    }
+
     /// As the window says when `codex` opens where another agent worked.
     @Test func `a plain Codex that was open for nothing does not hold the work of the one before it`() async throws {
         let terminal = try await open()
