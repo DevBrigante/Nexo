@@ -144,7 +144,8 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
 
 /// A button with a surface behind it, which answers to the pointer.
 struct SurfaceButtonStyle: ButtonStyle {
-    let kind: Surface.Kind
+    /// With `nil` it is a capsule that only shows under the pointer.
+    let kind: Surface.Kind?
     var radius: CGFloat? = nil
     let theme: Theme
 
@@ -154,7 +155,7 @@ struct SurfaceButtonStyle: ButtonStyle {
 
     private struct Face: View {
         let configuration: ButtonStyleConfiguration
-        let kind: Surface.Kind
+        let kind: Surface.Kind?
         let radius: CGFloat?
         let theme: Theme
         @Environment(\.isEnabled) private var isEnabled
@@ -168,7 +169,13 @@ struct SurfaceButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .opacity(isEnabled ? 1 : Surface.disabledOpacity)
-                .surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
+                .background {
+                    if let kind {
+                        Color.clear.surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
+                    } else if let highlight = Surface.pointer(state, theme) {
+                        Capsule().fill(highlight.swiftUI).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .contentShape(Rectangle())
                 .background { if isEnabled { ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true) } }
                 .onHover { isHovered = $0 }

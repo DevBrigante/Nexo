@@ -96,6 +96,9 @@ struct ContrastTests {
             ("cancel in a conversation", t.blue, t.dialogBackground),
             ("problem of a wire", t.warning, t.dialogBackground),
             ("question that was not delivered", t.error, t.dialogBackground),
+            ("on a wire", t.wireText, t.wire),
+            ("on a paused wire", t.wireText, t.wirePaused),
+            ("on a wire that may type", t.wireTypingText, t.wireTyping),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -124,6 +127,10 @@ struct ContrastTests {
             ("box to check", t.checkBoxBorder, t.dialogBackground),
             ("ring of the keyboard", t.accent, t.dialogBackground),
             ("ring of the keyboard on the canvas", t.accent, t.canvas),
+            ("switch that is off", t.trackBorder, t.dialogBackground),
+            ("wire", t.wire, t.canvas),
+            ("paused wire", t.wirePaused, t.canvas),
+            ("wire that may type", t.wireTyping, t.canvas),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
