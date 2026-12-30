@@ -106,7 +106,21 @@ public struct MarkdownText: Equatable, Sendable {
         guard case .each(let old) = ends else { return }
         let count = new.utf8.count { $0 == 0x0A }
         let moved = moved(old, by: edits)
-        ends = Self.shortest(moved?.count == count ? moved ?? [] : compared(old, with: new), or: old.first ?? .lf)
+        let after = moved?.count == count ? moved ?? [] : compared(old, with: new)
+        ends = Self.shortest(Self.apart(after, in: new), or: old.first ?? .lf)
+    }
+
+    /// With nothing left in the line between them, a CR and an LF would be read as a single break, and that line would be gone.
+    private static func apart(_ ends: [End], in text: String) -> [End] {
+        var ends = ends, line = 0, isEmpty = false
+        for byte in text.utf8 {
+            if byte == 0x0A {
+                if isEmpty, ends[line] == .lf, ends[line - 1] == .cr { ends[line - 1] = .crlf }
+                line += 1
+            }
+            isEmpty = byte == 0x0A
+        }
+        return ends
     }
 
     private func moved(_ old: [End], by edits: [Note.Edit]) -> [End]? {
