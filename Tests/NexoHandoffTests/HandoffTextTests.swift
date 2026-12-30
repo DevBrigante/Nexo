@@ -283,6 +283,68 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         #expect(HandoffText.branchName(long + "b").map { $0.utf8.count <= 120 && $0.hasSuffix("…") } == true)
     }
 
+    /// Someone else went on with the file, and may have found it in the middle of a line.
+    @Test func `a file is read up to a place, and only the lines that were whole there`() throws {
+        let fixture = try TempFixture()
+        defer { fixture.cleanUp() }
+        func line(_ step: Int, _ text: String) -> String {
+            #"{"step_index":\#(step),"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\#(text)</USER_REQUEST>"}"#
+        }
+        // Longer than what is read at a time.
+        let lines = [line(0, "FIRST"), line(1, "SECOND"), line(2, "THIRD" + String(repeating: "x", count: 200_000)), line(3, "FOURTH")]
+        let whole = lines.joined(separator: "\n") + "\n", file = try fixture.writeFile("grown", content: whole)
+        let ends = lines.indices.map { lines[...$0].joined(separator: "\n").utf8.count }
+        func said(until: Int, in file: URL = file) throws -> [String] {
+            try ConversationReader.antigravity(OpenedRegularFile({ try opened(file) }, until: Int64(until))).entries.map { String($0.text.prefix(6)) }
+        }
+        #expect(try said(until: ends[1] + 1) == ["FIRST", "SECOND"])
+        // Its newline came with the next one.
+        #expect(try said(until: ends[1]) == ["FIRST", "SECOND"])
+        #expect(try said(until: ends[1] - 1) == ["FIRST"] && said(until: ends[1] + 2) == ["FIRST", "SECOND"])
+        #expect(try said(until: ends[2] - 1) == ["FIRST", "SECOND"])
+        // Not even as a line that was too long to be read.
+        var limits = HandoffLimits()
+        limits.maxLineBytes = 100_000
+        let short = try ConversationReader.antigravity(OpenedRegularFile({ try opened(file) }, until: Int64(ends[2] - 1)), limits: limits)
+        #expect(short.entries.count == 2 && short.skippedOversizedLines == 0)
+        #expect(try said(until: whole.utf8.count).count == 4 && said(until: 0).isEmpty)
+        for until in [ends[0] - 1, whole.utf8.count + 1, -1] {
+            #expect(throws: ConversationFailure.truncated, "\(until)") { try said(until: until) }
+        }
+        // Nobody went on with this one, and it is as it always was.
+        let open = try fixture.writeFile("open", content: lines[0] + "\n" + lines[1])
+        #expect(try said(until: ends[1], in: open) == ["FIRST", "SECOND"])
+
+        let prepared = try HandoffText.prepare(
+            sources: [HandoffSource(agentName: "a", kind: .antigravity(file: file, until: Int64(ends[1])))], branch: nil, files: []
+        )
+        let text = try prepared.page(after: nil, limit: 8_192).text
+        #expect(text.contains("SECOND") && !text.contains("THIRD") && !text.contains("FOURTH"))
+        #expect(throws: HandoffFailure.sourceFailed(agentName: "a", failure: .truncated)) {
+            _ = try HandoffText.prepare(
+                sources: [HandoffSource(agentName: "a", kind: .claude(file: file, until: Int64(whole.utf8.count + 1)))], branch: nil, files: []
+            )
+        }
+    }
+
+    @Test func `a conversation where a turn ended has something to read, or it is a failure`() throws {
+        let fixture = try TempFixture()
+        defer { fixture.cleanUp() }
+        let said = #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>oi</USER_REQUEST>"}"#
+        func prepare(_ content: String, hasSpeech: Bool = true) throws -> PreparedHandoff {
+            let other = HandoffSource(agentName: "other", kind: .antigravity(file: try fixture.writeFile("other", content: said)))
+            let file = try fixture.writeFile("file", content: content)
+            return try HandoffText.prepare(
+                sources: [other, HandoffSource(agentName: "agy", kind: .antigravity(file: file), hasSpeech: hasSpeech)], branch: nil, files: []
+            )
+        }
+        #expect(try prepare(said).emptySources.isEmpty)
+        for content in ["", "\n", #"{"step_index":0,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"x"}"#, #"{"step_index":0,"type":"NEW_KIND"}"#] {
+            #expect(throws: HandoffFailure.sourceFailed(agentName: "agy", failure: .missing)) { _ = try prepare(content) }
+            _ = try prepare(content, hasSpeech: false)
+        }
+    }
+
     @Test func `only reports empty history when truly empty with no notices or omitted sources`() throws {
         let empty = try HandoffText.prepare(sources: [], branch: nil, files: [])
         let emptyPage = try empty.page(after: nil, limit: 1_024)

@@ -51,9 +51,13 @@ final class OpenedRegularFile {
     /// Closes the descriptor once nobody has it.
     private let handle: FileHandle
     private let descriptor: Int32
+    /// Where the part that counts ends.
     let fileSize: Int64
 
-    init(_ open: () throws -> FileHandle, expectedUID: uid_t = geteuid()) throws(ConversationFailure) {
+    /// Past `until` comes what someone else added later, and a line that was only half there by then is of nobody.
+    init(
+        _ open: () throws -> FileHandle, until: Int64? = nil, expectedUID: uid_t = geteuid()
+    ) throws(ConversationFailure) {
         let handle: FileHandle
         do { handle = try open() } catch { throw .missing }
         var info = stat()
@@ -64,7 +68,26 @@ final class OpenedRegularFile {
         else { throw .notRegularFile }
         self.handle = handle
         self.descriptor = handle.fileDescriptor
-        self.fileSize = Int64(info.st_size)
+        let size = Int64(info.st_size)
+        guard let until, until != size else {
+            self.fileSize = size
+            return
+        }
+        guard until >= 0, until < size else { throw .truncated }
+        self.fileSize = try Self.endOfLines(upTo: until, in: handle.fileDescriptor)
+    }
+
+    /// The last line may have been whole without its newline, which then came with the next one.
+    private static func endOfLines(upTo until: Int64, in descriptor: Int32) throws(ConversationFailure) -> Int64 {
+        guard until > 0 else { return 0 }
+        var buffer = [UInt8](repeating: 0, count: chunkSize), end = until + 1
+        while end > 0 {
+            let start = max(0, end - Int64(chunkSize)), count = Int(end - start)
+            guard try preadExact(descriptor, into: &buffer, count: count, offset: start) == count else { throw .truncated }
+            if let i = buffer[..<count].lastIndex(of: 0x0A) { return min(until, start + Int64(i) + 1) }
+            end = start
+        }
+        throw .truncated
     }
 
     func scanBackward(
@@ -191,6 +214,12 @@ final class OpenedRegularFile {
     }
 
     private func preadExact(into buffer: inout [UInt8], count: Int, offset: Int64) throws(ConversationFailure) -> Int {
+        try Self.preadExact(descriptor, into: &buffer, count: count, offset: offset)
+    }
+
+    private static func preadExact(
+        _ descriptor: Int32, into buffer: inout [UInt8], count: Int, offset: Int64
+    ) throws(ConversationFailure) -> Int {
         var total = 0
         while total < count {
             let n = buffer.withUnsafeMutableBytes { raw -> Int in

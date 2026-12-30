@@ -28,7 +28,7 @@ public final class ManualClock: Clock {
 
     private let wakes: Bool
 
-    /// Without `wakes`, who sleeps only stops when it is cancelled, and the time alone goes on.
+    /// Without `wakes`, who sleeps only stops when it is cancelled, also past its deadline, and the time alone goes on.
     public init(wakes: Bool = true) { self.wakes = wakes }
 
     public func advance(by duration: Duration) {
@@ -45,7 +45,7 @@ public final class ManualClock: Clock {
     public func sleep(until deadline: Instant, tolerance: Duration?) async throws {
         let id = UUID(), (sleep, wake) = AsyncStream.makeStream(of: Void.self)
         state.withLock { state in
-            if deadline <= state.now { wake.finish() } else { state.sleepers[id] = (deadline, wake) }
+            if wakes, deadline <= state.now { wake.finish() } else { state.sleepers[id] = (deadline, wake) }
         }
         // Also ends when the task is cancelled.
         for await _ in sleep {}

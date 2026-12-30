@@ -18,7 +18,8 @@ extension Server {
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`, and puts `nexo` in the terminals. The
     /// conversations are the ones in `home`, and of the Codex opened with `nexo codex`. The file `known` in the folder of the service
     /// has the number of the last process that the service found a conversation for, and the terminal already keeps. `codex-known` has
-    /// the last one of Codex, and whether something was said in it.
+    /// the last one of Codex, and whether something was said in it. `heard` has the last conversation that a hook said and the terminal
+    /// kept.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {
@@ -52,12 +53,15 @@ extension Server {
         let core = ServiceCore(
             shell: { [shell] in shell }, store: store, onFinish: { exit(0) }, power: power,
             findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current(),
-            codex: finder?.codex
+            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), codex: finder?.codex
         )
         if let finder {
             guard let address = ServiceAddress.given(),
                   let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
-            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder))
+            let heard = address.folder.appending(path: "heard")
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder), onNotice: { id in
+                try? Data("\(id.uuidString.lowercased())\n".utf8).write(to: heard, options: .atomic)
+            })
             accept(from: listener) { await door.receive($0) }
         }
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))

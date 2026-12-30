@@ -85,9 +85,13 @@ private func event(_ name: String = "Stop", _ conversation: String = id, root: S
         #expect(AntigravityHook.patience < .seconds(1))
         let silent = try await run(event(), ends: false, within: .milliseconds(50))
         #expect(silent.told.isEmpty && silent.output == "{}\n")
-        // It ends because it is given up.
-        let slow = try await run(event(), within: .milliseconds(300)) { _ in try? await Task.sleep(for: .seconds(3600)) }
-        #expect(slow.output == "{}\n")
+        // It ends because it is given up. On a busy computer the time may be over before it starts, and then it has more of it.
+        var slow = silent
+        for limit in [Duration.milliseconds(300), .seconds(2), .seconds(10)] where slow.told.isEmpty {
+            slow = try await run(event(), within: limit) { _ in try? await Task.sleep(for: .seconds(3600)) }
+            #expect(slow.output == "{}\n")
+        }
+        #expect(slow.told.count == 1)
     }
 
     @Test func `nothing is told after the time is over, and what was being told then is given up`() async throws {

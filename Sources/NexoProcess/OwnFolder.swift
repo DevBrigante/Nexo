@@ -15,6 +15,31 @@ public enum SessionFailure: Error, Equatable, Sendable {
     case ambiguous
 }
 
+/// A file as it was at one moment: which one it is, and how far it went. An agent only adds to the end of its conversation, and
+/// what comes after this is of whoever went on with it later.
+public struct SessionMark: Equatable, Sendable {
+    let device: dev_t
+    let number: ino_t
+    public let size: Int64
+    public let changed: Date
+
+    init(_ info: stat) {
+        device = info.st_dev
+        number = info.st_ino
+        size = Int64(info.st_size)
+        changed = Date(info.st_mtimespec)
+    }
+
+    /// Whether it is still the same file, with all that it had.
+    func isIn(_ info: stat) -> Bool { info.st_dev == device && info.st_ino == number && Int64(info.st_size) >= size }
+}
+
+extension Date {
+    init(_ time: timespec) {
+        self.init(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+    }
+}
+
 /// The conversation of a session, below the settings of its agent. It is no open file: the folders on the way are looked at again
 /// each time, and one that became a link in between is not followed.
 public struct SessionFile: Equatable, Sendable {
@@ -22,18 +47,48 @@ public struct SessionFile: Equatable, Sendable {
     let root: String
     /// From there down to the file.
     let names: [String]
+    /// Where the part that counts ends. `nil` for all of it.
+    public private(set) var end: SessionMark?
+
+    init(root: String, names: [String]) {
+        self.root = root
+        self.names = names
+    }
+
+    public func upTo(_ end: SessionMark) -> SessionFile {
+        var file = self
+        file.end = end
+        return file
+    }
 
     public var url: URL { URL(filePath: ([root] + names).joined(separator: "/"), directoryHint: .notDirectory) }
 
-    /// To read, and closed along with what comes. Only a plain file of this user, reached through no link.
+    /// As it is now.
+    public func mark() throws(SessionFailure) -> SessionMark {
+        let (folder, name) = try place()
+        guard let info = try folder.status(of: name) else { throw .missing }
+        return SessionMark(info)
+    }
+
+    /// To read, and closed along with what comes. Only a plain file of this user, reached through no link. One that is not the
+    /// one of `end` anymore, or lost something of it, is not that conversation.
     public func open() throws(SessionFailure) -> FileHandle {
+        let (folder, name) = try place()
+        let file = try folder.openFile(name)
+        guard let end else { return file }
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, end.isIn(info) else { throw .unreadable }
+        return file
+    }
+
+    private func place() throws(SessionFailure) -> (OwnFolder, String) {
         guard let name = names.last else { throw .missing }
         var folder = try OwnFolder(root)
         for name in names.dropLast() {
             guard let next = try folder.folder(name) else { throw .missing }
             folder = next
         }
-        return try folder.openFile(name)
+        return (folder, name)
     }
 }
 
@@ -94,8 +149,9 @@ final class OwnFolder {
         return info
     }
 
-    /// Of all that is here, in no order. More than `limit` is as if it could not be read.
-    func contents(limit: Int) throws(SessionFailure) -> [String] {
+    /// Of all that is here and is no plain file, in no order. More than `limit`, or `isOver` before the end, is as if it could not
+    /// be read.
+    func folders(limit: Int, isOver: () -> Bool = { false }) throws(SessionFailure) -> [String] {
         // One of its own, which starts at the first name.
         let list = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard list >= 0 else { throw .unreadable }
@@ -114,13 +170,14 @@ final class OwnFolder {
             // The system gives only as much of this as the name needs.
             let start = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
             guard let name = String(validatingCString: start.assumingMemoryBound(to: CChar.self)) else { throw .unreadable }
-            if name == "." || name == ".." { continue }
+            guard !isOver() else { throw .unreadable }
+            if name == "." || name == ".." || hasFile(name) { continue }
             guard names.count < limit else { throw .unreadable }
             names.append(name)
         }
     }
 
-    func hasFile(_ name: String) -> Bool { info(of: name).map { $0.st_mode & S_IFMT == S_IFREG } ?? false }
+    private func hasFile(_ name: String) -> Bool { info(of: name).map { $0.st_mode & S_IFMT == S_IFREG } ?? false }
 
     /// Also a link. A name longer than the disk takes is not there.
     private func has(_ name: String) throws(SessionFailure) -> Bool {

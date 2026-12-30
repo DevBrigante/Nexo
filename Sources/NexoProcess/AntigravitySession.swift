@@ -5,10 +5,12 @@ import NexoProtocol
 ///
 /// Nothing of the conversation is read here.
 public enum AntigravitySession {
-    /// When there was something in a conversation. Not which one it is: a time is no way to choose one.
+    /// When there was something in a conversation. A time is no way to choose one: `id` is only to leave out the ones that are known
+    /// to be of someone else.
     public struct Trace: Equatable, Sendable {
+        public let id: String
         let born: Date
-        let changed: Date
+        public let changed: Date
 
         /// Only the last change shows. One that was already there by then may also have changed in that time, and again later.
         public func mayBelong(from start: Date, to end: Date) -> Bool { start > end || (changed >= start && born <= end) }
@@ -30,16 +32,19 @@ public enum AntigravitySession {
         return try folder(["antigravity-cli", "brain", id.uuidString.lowercased()] + logs, in: settings)?.file(file)
     }
 
-    /// Of every conversation where there is something. Throws when one of them cannot be seen, and also when Antigravity left
-    /// nothing at all: then its files are in another place.
-    public static func traces(home: URL, limit: Int? = nil) throws(SessionFailure) -> [Trace] {
+    /// Of every conversation where there is something. Throws when one of them cannot be seen, when `isOver` before the end, and also
+    /// when Antigravity left nothing at all: then its files are in another place.
+    public static func traces(
+        home: URL, limit: Int? = nil, isOver: () -> Bool = { false }
+    ) throws(SessionFailure) -> [Trace] {
         guard let settings = try OwnFolder.settings(".gemini", in: home), let own = try settings.folder("antigravity-cli")
         else { throw .missing }
         guard let brain = try own.folder("brain") else { return [] }
         var traces: [Trace] = []
-        for name in try brain.contents(limit: limit ?? maxConversations) where !brain.hasFile(name) {
+        for name in try brain.folders(limit: limit ?? maxConversations, isOver: isOver) {
+            guard !isOver() else { throw .unreadable }
             guard let info = try folder([name] + logs, in: brain)?.status(of: file), info.st_size > 0 else { continue }
-            traces.append(Trace(born: date(info.st_birthtimespec), changed: date(info.st_mtimespec)))
+            traces.append(Trace(id: name.lowercased(), born: Date(info.st_birthtimespec), changed: Date(info.st_mtimespec)))
         }
         return traces
     }
@@ -52,9 +57,5 @@ public enum AntigravitySession {
             folder = next
         }
         return folder
-    }
-
-    private static func date(_ time: timespec) -> Date {
-        Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
     }
 }

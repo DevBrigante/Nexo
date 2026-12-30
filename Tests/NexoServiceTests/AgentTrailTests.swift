@@ -23,7 +23,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         let seen = SeenAgent(agent: agent, run: run(number)), date = day.addingTimeInterval(Double(second))
         trail.note(seen, at: date, start + .seconds(second))
         if let reading { trail.know(reading, of: seen.run) }
-        trail.note(seen, at: date, start + .seconds(second + seconds))
+        trail.note(seen, at: date.addingTimeInterval(Double(seconds)), start + .seconds(second + seconds))
     }
 
     private func found(_ number: Int, hasStarted: Bool = true) -> AgentTrail.Reading {
@@ -142,7 +142,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
     @Test func `a Codex that nobody followed waits for a later one that can tell, and only for that`() throws {
         var trail = AgentTrail()
         add(.codex, 1, at: 0, nil, to: &trail)
-        trail.see(nil, at: day.addingTimeInterval(61))
+        trail.see(nil, at: day.addingTimeInterval(61), start + .seconds(61)) { _ in true }
         add(.claudeCode, 2, at: 100, found(1), to: &trail)
         let unknown = AgentFailure(.conversationUnknown, agent: .codex)
         let alone = trail
@@ -180,7 +180,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
     @Test func `a terminal tells which conversations of Codex it had, and when`() {
         var trail = AgentTrail()
         add(.codex, 1, at: 0, found(1), to: &trail)
-        trail.see(nil, at: day.addingTimeInterval(61))
+        trail.see(nil, at: day.addingTimeInterval(61), start + .seconds(61)) { _ in false }
         add(.claudeCode, 2, at: 100, found(2), to: &trail)
         add(.codex, 3, at: 200, .doubtful, to: &trail)
         let codexes = trail.codexes(until: day.addingTimeInterval(300))
@@ -257,10 +257,6 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
     @Test func `two that started at the same moment are a doubt, until a later one`() throws {
         var trail = AgentTrail()
         let agent = SeenAgent(agent: .antigravity, run: run(1)), unknown = AgentFailure(.conversationUnknown, agent: .antigravity)
-        func refusal(_ trail: AgentTrail) -> AgentFailure? {
-            do throws(AgentFailure) { _ = try trail.conversations(before: []) } catch { return error }
-            return nil
-        }
         hear(1, by: hook(10), at: 11, from: agent, &trail)
         hear(1, by: hook(10), at: 11, from: agent, &trail)
         #expect(refusal(trail) == nil)
@@ -274,22 +270,79 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
     }
 
-    @Test func `with the clock set back the newest is the one that comes last`() throws {
+    private func refusal(_ trail: AgentTrail) -> AgentFailure? {
+        do throws(AgentFailure) { _ = try trail.conversations(before: []) } catch { return error }
+        return nil
+    }
+
+    /// The clock goes from 100 to 90. Whichever comes first, by their times the one of before would be the last.
+    @Test func `with the clock set back a hook is a doubt, until one that can only be later`() throws {
+        let agent = SeenAgent(agent: .antigravity, run: run(1)), unknown = AgentFailure(.conversationUnknown, agent: .antigravity)
+        func hear(
+            _ number: Int, by hook: ProcessRun, at second: Double, uptime: Double, _ trail: inout AgentTrail
+        ) {
+            trail.hear(id(number), hasStarted: true, by: hook, from: agent, at: day.addingTimeInterval(second), start + .seconds(uptime))
+        }
         var trail = AgentTrail()
-        let agent = SeenAgent(agent: .antigravity, run: run(1))
-        hear(1, by: hook(3600), at: 3601, from: agent, &trail)
-        hear(2, by: hook(60), at: 61, from: agent, &trail)
+        trail.note(agent, at: day.addingTimeInterval(99), start + .seconds(99))
+        hear(2, by: hook(90), at: 90.5, uptime: 101.5, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(1, by: hook(100), at: 102, uptime: 113, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(2, by: hook(103), at: 104, uptime: 115, &trail)
+        #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
+
+        // Nobody looked at the clock before: the first one that comes is of the future.
+        trail = AgentTrail()
+        hear(1, by: hook(100), at: 91, uptime: 102, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(2, by: hook(95), at: 96, uptime: 107, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(2, by: hook(101), at: 102, uptime: 113, &trail)
+        #expect(refusal(trail) == nil)
+
+        // The one that it was already in is no news. One that goes on, or goes ahead, is no trouble.
+        trail = AgentTrail()
+        hear(1, by: hook(100), at: 101, uptime: 101, &trail)
+        hear(1, by: hook(90), at: 91, uptime: 102, &trail)
+        #expect(refusal(trail) == nil)
+        trail = AgentTrail()
+        hear(1, by: hook(100), at: 101, uptime: 101, &trail)
+        hear(2, by: hook(4000), at: 4001, uptime: 102, &trail)
         #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
     }
 
-    @Test func `one that nobody listened to is a doubt, when it is another`() throws {
+    @Test func `one that nobody listened to is a doubt, when it is another, and only a later one ends it`() throws {
+        let agent = SeenAgent(agent: .antigravity, run: run(1)), unknown = AgentFailure(.conversationUnknown, agent: .antigravity)
+        func miss(_ number: Int, by hook: ProcessRun, at second: Double, _ trail: inout AgentTrail) {
+            trail.hear(
+                id(number), hasStarted: true, by: hook, isListening: false, from: agent, at: day.addingTimeInterval(second),
+                start + .seconds(second)
+            )
+        }
         var trail = AgentTrail()
-        hear(1, by: hook(1), at: 1, from: SeenAgent(agent: .antigravity, run: run(1)), &trail)
-        trail.miss(id(1), from: run(1))
+        hear(1, by: hook(1), at: 2, from: agent, &trail)
+        miss(1, by: hook(3), at: 4, &trail)
+        #expect(refusal(trail) == nil)
+        miss(2, by: hook(10), at: 11, &trail)
+        #expect(refusal(trail) == unknown)
+        // The end of a turn of before, which comes late.
+        hear(1, by: hook(5), at: 12, from: agent, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(2, by: hook(13), at: 14, from: agent, &trail)
+        #expect(try trail.conversations(before: []).map(\.id) == [id(2)])
+        // One from before the last one that was heard says nothing.
+        miss(1, by: hook(12), at: 15, &trail)
+        #expect(refusal(trail) == nil)
+
+        // Before anyone saw the agent.
+        trail = AgentTrail()
+        miss(2, by: hook(10), at: 11, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(1, by: hook(5), at: 12, from: agent, &trail)
+        #expect(refusal(trail) == unknown)
+        hear(1, by: hook(13), at: 14, from: agent, &trail)
         #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
-        trail.miss(id(2), from: run(1))
-        let missed = trail
-        #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) { _ = try missed.conversations(before: []) }
     }
 
     @Test func `an Antigravity that says no conversation is for the disk to tell, with the time it was there`() throws {
@@ -300,14 +353,16 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(try trail.conversations(before: []).map(\.id) == [id(1)])
         #expect(trail.silent(before: []) == [SilentSession(agent: .antigravity, run: run(2), began: day, ended: nil)])
         #expect(trail.silent(before: [run(2)]).isEmpty)
-        // The first look without it, and not the ones after that.
-        trail.see(run(2), at: day.addingTimeInterval(165))
-        trail.see(nil, at: day.addingTimeInterval(170))
-        trail.see(run(3), at: day.addingTimeInterval(180))
-        #expect(trail.silent(before: []).map(\.ended) == [day.addingTimeInterval(170)])
-        // It was only suspended.
-        add(.antigravity, 2, at: 200, nil, to: &trail)
+        // The first look that finds it gone, and not one that only finds another in front.
+        func see(_ number: Int?, at second: Int, isAlive: Bool, _ trail: inout AgentTrail) {
+            trail.see(number.map(run), at: day.addingTimeInterval(Double(second)), start + .seconds(second)) { _ in isAlive }
+        }
+        see(2, at: 165, isAlive: false, &trail)
+        see(3, at: 168, isAlive: true, &trail)
         #expect(trail.silent(before: []).map(\.ended) == [nil])
+        see(nil, at: 170, isAlive: false, &trail)
+        see(3, at: 180, isAlive: false, &trail)
+        #expect(trail.silent(before: []).map(\.ended) == [day.addingTimeInterval(170)])
 
         // One that asked for something was in a conversation, one in doubt had it, and as `agy --version` there is none.
         var talking = trail, doubtful = trail, short = AgentTrail()
@@ -319,6 +374,130 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
             #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) { _ = try trail.conversations(before: []) }
         }
         #expect(try short.silent(before: []).isEmpty && short.conversations(before: []).isEmpty)
+    }
+
+    // MARK: What there was when it left
+
+    private func leave(_ trail: inout AgentTrail, at second: Int) {
+        trail.see(nil, at: day.addingTimeInterval(Double(second)), start + .seconds(second)) { _ in false }
+    }
+
+    private func mark(_ size: off_t) -> SessionMark {
+        var info = stat()
+        info.st_size = size
+        return SessionMark(info)
+    }
+
+    @Test func `a conversation goes up to where it was when its agent left, and without that it does not go`() throws {
+        var trail = AgentTrail()
+        add(.claudeCode, 1, at: 0, found(1), to: &trail)
+        #expect(try trail.conversations(before: []).map(\.end) == [.open])
+        #expect(trail.leftAgents().isEmpty)
+        leave(&trail, at: 61)
+        let unreadable = AgentFailure(.conversationUnreadable, agent: .claudeCode)
+        #expect(refusal(trail) == unreadable)
+        // Each one is looked at once, until someone asks.
+        let left = trail.leftAgents()
+        #expect(left.map(\.conversation?.id) == [id(1)] && left.map(\.gone) == [day.addingTimeInterval(61)])
+        #expect(trail.leftAgents().isEmpty && trail.leftAgents(again: true) == left && refusal(trail) == unreadable)
+        trail.settle(left[0], .file(mark(10)))
+        #expect(try trail.conversations(before: []).map(\.end) == [.at(mark(10))])
+        #expect(trail.leftAgents(again: true).isEmpty)
+
+        // In the same terminal again, it goes up to the end of the last time.
+        add(.claudeCode, 2, at: 100, found(1), to: &trail)
+        #expect(try trail.conversations(before: []).map(\.end) == [.open])
+        leave(&trail, at: 161)
+        trail.settle(try #require(trail.leftAgents().first), .file(mark(20)))
+        #expect(try trail.conversations(before: []).map(\.end) == [.at(mark(20))])
+
+        // What was seen of one conversation says nothing of another that its hook said late.
+        let agent = SeenAgent(agent: .antigravity, run: run(3))
+        hear(3, by: hook(200), at: 201, from: agent, &trail)
+        leave(&trail, at: 210)
+        let old = try #require(trail.leftAgents().first)
+        hear(4, by: hook(209), at: 211, from: agent, &trail)
+        trail.settle(old, .file(mark(30)))
+        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .antigravity))
+        #expect(trail.leftAgents().map(\.conversation?.id) == [id(4)])
+    }
+
+    @Test func `the same conversation in two terminals at once does not go from either, and one after the other it does`() {
+        func use(_ from: Int, _ to: Int?) -> ConversationUse {
+            ConversationUse(
+                agent: .claudeCode, id: id(1), from: day.addingTimeInterval(Double(from)),
+                to: to.map { day.addingTimeInterval(Double($0)) }
+            )
+        }
+        func isShared(_ use: ConversationUse, leaving second: Int?) -> Bool {
+            var trail = AgentTrail()
+            add(.claudeCode, 1, at: 0, found(1), to: &trail)
+            if let second {
+                leave(&trail, at: second)
+                for left in trail.leftAgents() { trail.settle(left, .file(mark(10))) }
+            }
+            let isShared = trail.share(use)
+            #expect(refusal(trail) == (isShared ? AgentFailure(.conversationUnreadable, agent: .claudeCode) : nil))
+            return isShared
+        }
+        #expect(isShared(use(50, nil), leaving: nil) && isShared(use(50, 55), leaving: nil))
+        // It was opened before anyone saw that this one had left.
+        #expect(isShared(use(60, nil), leaving: 61) && !isShared(use(62, nil), leaving: 61))
+        // This process started at 0.
+        #expect(!isShared(use(-20, -10), leaving: nil) && isShared(use(-20, 10), leaving: 61))
+        var other = use(50, nil)
+        other = ConversationUse(agent: .antigravity, id: other.id, from: other.from, to: other.to)
+        #expect(!isShared(other, leaving: nil))
+    }
+
+    @Test func `one goes to another conversation after it was last seen in the one before`() {
+        var trail = AgentTrail()
+        add(.claudeCode, 1, at: 0, nil, to: &trail)
+        trail.know(found(1), of: run(1), at: day.addingTimeInterval(10))
+        #expect(trail.use(of: run(1))?.from == day)
+        trail.know(found(1), of: run(1), at: day.addingTimeInterval(20))
+        trail.know(found(2), of: run(1), at: day.addingTimeInterval(30))
+        #expect(trail.use(of: run(1))?.from == day.addingTimeInterval(20))
+        // Antigravity says it as the first thing is sent. If only the end of the turn got here, it began some time before.
+        let agent = SeenAgent(agent: .antigravity, run: run(2))
+        hear(1, hasStarted: false, by: hook(100), at: 101, from: agent, &trail)
+        #expect(trail.use(of: run(2))?.from == day.addingTimeInterval(100))
+        hear(2, by: hook(200), at: 201, from: agent, &trail)
+        #expect(trail.use(of: run(2))?.from == day.addingTimeInterval(100))
+        hear(3, hasStarted: false, by: hook(300), at: 301, from: agent, &trail)
+        #expect(trail.use(of: run(2))?.from == day.addingTimeInterval(300))
+    }
+
+    @Test func `an Antigravity that was seen to have had nothing is not a doubt anymore`() throws {
+        func trace(_ number: Int) -> AntigravitySession.Trace { .init(id: id(number), born: day, changed: day.addingTimeInterval(150)) }
+        var trail = AgentTrail()
+        add(.antigravity, 2, at: 100, nil, to: &trail)
+        leave(&trail, at: 161)
+        let left = try #require(trail.leftAgents().first)
+        #expect(left.conversation == nil && left.began == day && left.gone == day.addingTimeInterval(161))
+        var changed = trail
+        trail.settle(left, .silent([]))
+        #expect(trail.silent(before: []).isEmpty && refusal(trail) == nil)
+        changed.settle(left, .silent([trace(5)]))
+        #expect(changed.silent(before: []).map(\.traces) == [[trace(5)]])
+        // With the clock set back, its times tell nothing.
+        trail = AgentTrail()
+        add(.antigravity, 2, at: 100, nil, to: &trail)
+        trail.see(nil, at: day.addingTimeInterval(20), start + .seconds(161)) { _ in false }
+        #expect(trail.leftAgents().map(\.gone) == [.distantFuture])
+        #expect(trail.silent(before: []).map(\.began) == [.distantPast])
+    }
+
+    @Test func `a hook says which conversations are of its agent, for as long as that one was there`() {
+        let trace = { AntigravitySession.Trace(id: id(1), born: self.day, changed: self.day.addingTimeInterval($0)) }
+        var trail = AgentTrail()
+        hear(1, by: hook(10), at: 11, from: SeenAgent(agent: .antigravity, run: run(1)), &trail)
+        hear(2, by: hook(20), at: 21, from: SeenAgent(agent: .antigravity, run: run(1)), &trail)
+        #expect(trail.claims.count == 1 && trail.claims[0].ids == [id(1), id(2)])
+        #expect(trail.claims[0].explains(trace(5)) && trail.claims[0].explains(trace(500)) && !trail.claims[0].explains(trace(-1)))
+        leave(&trail, at: 100)
+        #expect(trail.claims[0].explains(trace(99)) && !trail.claims[0].explains(trace(101)))
+        #expect(!trail.claims[0].explains(.init(id: id(3), born: day, changed: day.addingTimeInterval(50))))
     }
 
     @Test func `one that speaks from the background does not go to the end`() throws {

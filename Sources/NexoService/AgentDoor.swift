@@ -37,7 +37,8 @@ final class AgentDoor: Sendable {
         /// Who is on the other side.
         var peer: @Sendable (Channel) -> ProcessToken?
         var caller: @Sendable (pid_t, [AgentCaller.Shell], [LinkedCodex]) -> Result<AgentCaller, AgentCaller.Refusal>
-        var conversations: @Sendable ([PastConversation], [SilentSession]) -> Result<[ConversationSource], AgentFailure>
+        var conversations: @Sendable ([PastConversation], [SilentSession], GitCommand.Deadline, GitCommand.Stop)
+            -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
         /// The conversations that each one was in, and whether there may be another.
@@ -55,9 +56,11 @@ final class AgentDoor: Sendable {
                         return .failure(error)
                     }
                 },
-                conversations: { conversations, silent in
+                conversations: { conversations, silent, deadline, stop in
                     do throws(AgentFailure) {
-                        return .success(try finder.sources(of: conversations, silent: silent))
+                        return .success(try finder.sources(of: conversations, silent: silent) {
+                            stop.isAsked || deadline.remaining() <= 0
+                        })
                     } catch {
                         return .failure(error)
                     }
@@ -88,6 +91,8 @@ final class AgentDoor: Sendable {
     private let sources: Sources
     /// For what is read. It stops while the Mac sleeps.
     private let clock: any Clock<Duration>
+    /// A conversation that an agent said and the terminal kept. Only the tests listen.
+    private let onNotice: @Sendable (UUID) -> Void
     /// One look at a time: a flood of requests takes one thread.
     private let looking = DispatchQueue(label: "nexo.agent-caller")
     private let disk = DispatchQueue(label: "nexo.handoff", attributes: .concurrent)
@@ -100,13 +105,14 @@ final class AgentDoor: Sendable {
     /// Without a `writer`, nobody is asked, nothing is read, and every request that is recognized gets `unavailable`.
     init(
         core: ServiceCore, writer: (any HandoffWriting)? = nil, limits: Limits = Limits(), sources: Sources = .local(),
-        clock: any Clock<Duration> = SuspendingClock()
+        clock: any Clock<Duration> = SuspendingClock(), onNotice: @escaping @Sendable (UUID) -> Void = { _ in }
     ) {
         self.core = core
         self.writer = writer
         self.limits = limits
         self.sources = sources
         self.clock = clock
+        self.onNotice = onNotice
     }
 
     /// Takes ownership of the descriptor. Returns when the connection is over.
@@ -189,6 +195,7 @@ final class AgentDoor: Sendable {
             case .previousContext(let asked): cursor = asked
             case .conversation(let id, let hasStarted):
                 try await core.hear(id, hasStarted: hasStarted, from: caller)
+                onNotice(id)
                 return .noted
             }
             guard let writer else { throw AgentFailure(.unavailable) }
@@ -241,14 +248,15 @@ final class AgentDoor: Sendable {
         earlier = work.conversations.map(\.agent) + work.unfollowed.map { _ in .codex }
         let (past, other) = try await follow(work)
         guard !past.isEmpty || !work.silent.isEmpty else { return nil }
-        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent) }
+        let stop = GitCommand.Stop(), search = GitCommand.Deadline(limits.search, on: clock)
+        defer { stop.ask() }
+        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent, search, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
         earlier = conversations.map(\.agent)
         guard let began = conversations.map(\.began).min() else { return nil }
 
-        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(limits.writing, on: clock)
-        defer { stop.ask() }
+        let deadline = GitCommand.Deadline(limits.writing, on: clock)
         let written = await onDisk(within: limits.writing) { [sources, limits, clock] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
                 let changes = try sources.files(work.folder, began, deadline.within(limits.git, on: clock), stop).get()

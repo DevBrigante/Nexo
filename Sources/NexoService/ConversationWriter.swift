@@ -14,7 +14,7 @@ struct ConversationWriter: HandoffWriting {
         var told: [HandoffSource] = []
         for source in sources {
             let kind = try Self.kind(of: source, until: deadline, stop: stop, isLate)
-            told.append(HandoffSource(agentName: source.agent.displayName, kind: kind))
+            told.append(HandoffSource(agentName: source.agent.displayName, kind: kind, hasSpeech: source.hasSpeech))
         }
         var branch: String?, commit: String?
         switch head {
@@ -58,8 +58,8 @@ struct ConversationWriter: HandoffWriting {
         of source: ConversationSource, until deadline: GitCommand.Deadline, stop: GitCommand.Stop, _ late: Late
     ) throws(AgentFailure) -> HandoffSource.Kind {
         switch (source.agent, source.content) {
-        case (.claudeCode, .file(let file)): .claude { try file.open() }
-        case (.antigravity, .file(let file)): .antigravity { try file.open() }
+        case (.claudeCode, .file(let file)): .claude(open: { try file.open() }, until: file.end?.size)
+        case (.antigravity, .file(let file)): .antigravity(open: { try file.open() }, until: file.end?.size)
         case (.codex, .parts(let read)):
             .codex { request in
                 func isOver() -> Bool { stop.isAsked || deadline.remaining() <= 0 }

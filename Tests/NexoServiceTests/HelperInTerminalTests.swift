@@ -107,18 +107,24 @@ struct HelperInTerminalTests {
     }
 
     /// Runs the hook as Antigravity does, for each conversation, and leaves what came out of it in a file at the end. Five times for
-    /// each one, as in a talk of a few turns: on a busy Mac, one of them may not be in time. With `go`, only once that file is there.
+    /// each one, as in a talk of a few turns: on a busy Mac, one of them may not be in time. With `go`, the last conversation is only
+    /// said once that file is there.
     private func hook(_ conversations: String..., marking end: String, after go: String? = nil) throws -> String {
-        let told = conversations.flatMap { Array(repeating: $0, count: 5) }
         let script = "\(home)/\(end).sh", output = "\(home)/\(end).partial"
-        let lines = told.map { id in
+        let lines = conversations.enumerated().flatMap { place, id in
             let event = #"{"hookEventName":"Stop","conversationId":"\#(id)","rootConversationId":"\#(id)","cwd":"/"}"#
-            return "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
+            let line = "printf '%s' '\(event)' | '\(helper.path)' antigravity-hook >> '\(output)' 2>&1; echo $? >> '\(output)'"
+            let wait = place == conversations.count - 1 ? go.map { ["while [ ! -e '\($0)' ]; do sleep 0.1; done"] } ?? [] : []
+            return wait + Array(repeating: line, count: 5)
         }
-        let wait = go.map { ["while [ ! -e '\($0)' ]; do sleep 0.1; done"] } ?? []
-        let whole = ["export NEXO_HOME='\(service.base.path)'"] + wait + lines + ["mv '\(output)' '\(home)/\(end)'"]
+        let whole = ["export NEXO_HOME='\(service.base.path)'"] + lines + ["mv '\(output)' '\(home)/\(end)'"]
         try Data((whole.joined(separator: "\n") + "\n").utf8).write(to: URL(filePath: script))
         return script
+    }
+
+    /// The last conversation that a hook said and a terminal kept. What comes out of the hook is the same when nothing arrived.
+    private var heard: String? {
+        (try? String(contentsOf: service.base.appending(path: "service/heard"), encoding: .utf8))?.trimmingCharacters(in: .newlines)
     }
 
     /// An empty answer each time, no error, and nothing else.
@@ -151,9 +157,13 @@ struct HelperInTerminalTests {
         let before = UUID().uuidString.lowercased(), saidBefore = UUID().uuidString.lowercased()
         try write(saidBefore, as: before)
         try write(Self.said, as: Self.conversation)
-        window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(before, Self.conversation, marking: "told"))'\n")
+        let go = home + "/go", script = try hook(before, Self.conversation, marking: "told", after: go)
+        window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(script)'\n")
         try #require(try await isInFront(.antigravity, of: terminal))
+        try #require(await waitUntil { heard == before }, "the first conversation did not arrive")
+        try Data().write(to: URL(filePath: go))
         try #require(await hasEnded("told", times: 10))
+        try #require(await waitUntil { heard == Self.conversation }, "the second conversation did not arrive")
         window.sendInput(terminal, "\u{03}")
         try #require(try await isInFront(nil, of: terminal))
 
@@ -176,16 +186,21 @@ struct HelperInTerminalTests {
         let state = try await open(terminal)
         let forged = UUID().uuidString.lowercased(), saidThere = UUID().uuidString.lowercased(), neighbor = TerminalID()
         _ = try await open(neighbor)
+        // The other terminal has its own.
+        let theirs = UUID().uuidString.lowercased()
         try write(saidThere, as: forged)
+        try write(saidThere, as: theirs)
         try write(Self.said, as: Self.conversation)
         window.sendInput(terminal, "'\(agents.bin)/agy' --hook '\(try hook(Self.conversation, marking: "told"))'\n")
         try #require(try await isInFront(.antigravity, of: terminal))
         try #require(await hasEnded("told", times: 5))
+        try #require(await waitUntil { heard == Self.conversation }, "the conversation did not arrive")
         // Of the one in another terminal while it runs, from no terminal, from the shell it was in, and then from inside another
         // agent.
-        window.sendInput(neighbor, "'\(agents.bin)/agy' --hook '\(try hook(forged, marking: "neighbor"))'\n")
+        window.sendInput(neighbor, "'\(agents.bin)/agy' --hook '\(try hook(theirs, marking: "neighbor"))'\n")
         try #require(try await isInFront(.antigravity, of: neighbor))
         #expect(await hasEnded("neighbor", times: 5))
+        try #require(await waitUntil { heard == theirs }, "the conversation of the other terminal did not arrive")
         window.sendInput(neighbor, "\u{03}")
         #expect(try await isInFront(nil, of: neighbor))
         _ = try await run("/bin/sh", [hook(forged, marking: "outside")])
@@ -202,6 +217,7 @@ struct HelperInTerminalTests {
         try FileManager.default.removeItem(atPath: file)
         try Data().write(to: URL(filePath: go))
         #expect(await hasEnded("inside", times: 5))
+        #expect(heard == theirs, "one that is not from Antigravity was kept")
         window.sendInput(terminal, "\u{03}")
         try #require(try await isInFront(nil, of: terminal))
 

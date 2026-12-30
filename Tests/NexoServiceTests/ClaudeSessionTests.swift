@@ -160,6 +160,25 @@ private final class Home {
         }
     }
 
+    @Test func `the search in the other folders stops as soon as its time is over`() throws {
+        let home = try Home()
+        try home.addConversation()
+        for number in 0..<20 {
+            try FileManager.default.createDirectory(atPath: "\(home.settings)/projects/\(number)", withIntermediateDirectories: true)
+        }
+        #expect(try ClaudeSession.conversation(Home.id, in: nil, home: home.url) != nil)
+        for limit in [3, 25] {
+            var looks = 0
+            #expect(throws: ClaudeSession.Failure.unreadable) {
+                _ = try ClaudeSession.conversation(Home.id, in: nil, home: home.url) {
+                    looks += 1
+                    return looks > limit
+                }
+            }
+            #expect(looks == limit + 1)
+        }
+    }
+
     @Test func `a folder that became a link after the conversation was found is not followed`() throws {
         for name in ["", "/projects", "/projects/project", "/projects/project/\(Home.id).jsonl"] {
             let home = try Home()
