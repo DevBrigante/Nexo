@@ -849,19 +849,73 @@ struct AgentConnectionLogicTests {
         try FileManager.default.removeItem(at: hooks)
 
         let service = AgentConnectionService(paths: paths, runner: box.runner())
-        #expect(!service.syncInstalledClaudePluginIfNeeded())
+        // The rest of it follows the app, and the hook does not come along.
+        #expect(service.syncInstalledClaudePluginIfNeeded())
         #expect(!FileManager.default.fileExists(atPath: hooks.path(percentEncoded: false)))
-        #expect(AgentDiskInspector.claudePluginVersion(paths: paths) == "1.0.0")
+        #expect(AgentDiskInspector.claudePluginVersion(paths: paths) == "1.1.0")
         let entry = try #require(await service.discover().first)
         #expect(entry.status == .pluginFolderMissing)
         #expect(AgentRowPresentation.make(from: entry, paths: paths).primaryAction?.title == "Reinstalar…")
         // Also with the app in another place.
         let moved = box.paths(helperPath: "/Applications/Nexo2.app/Contents/MacOS/nexo-mcp")
-        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .pluginFolderMissing)
+        let there = AgentConnectionService(paths: moved, runner: box.runner())
+        #expect(try #require(await there.discover().first).status == .pluginFolderMissing)
 
         try AgentPluginWriter.writeClaudePlugin(paths: paths)
         #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .ready)
         #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .appMoved)
+    }
+
+    @Test func `only a Claude Code that a hook wakes takes questions`() {
+        func takes(_ agent: AgentCLIKind, _ patch: Int) -> Bool {
+            AgentVersionPolicy.takesQuestions(agent, AgentCLIVersion(major: 2, minor: 1, patch: patch))
+        }
+        #expect(!takes(.claudeCode, 68) && takes(.claudeCode, 69) && takes(.claudeCode, 358))
+        #expect(takes(.codex, 0) && !takes(.antigravity, 358))
+    }
+
+    /// An older one would not know what `asyncRewake` is, and would hold the end of each turn for the hook.
+    @Test func `an older Claude Code gets the plugin without the hook, and the panel promises no questions`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        func use(_ version: String) throws {
+            try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '\(version)\\n'; exit 0; fi; exit 0")
+        }
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        func receiving() async throws -> (status: AgentInstallStatus, value: String?, others: [String]) {
+            let entry = try #require(await service.discover().first)
+            let values = AgentRowPresentation.make(from: entry, paths: paths).capabilities.map(\.value)
+            return (entry.status, values.last, values.dropLast())
+        }
+        let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks/hooks.json").path(percentEncoded: false)
+        try use("2.1.68")
+        guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+            Issue.record("nothing to confirm")
+            return
+        }
+        #expect(!plan.hasQuestionHook)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        // The files that this program would write are already there, and so it asks again before it does anything.
+        guard case .changedNeedsReconfirmation(.installClaude(let again)) = await service.executeInstall(confirmed: plan) else {
+            Issue.record("went on with another plan")
+            return
+        }
+        #expect(await service.executeInstall(confirmed: again) == .finished(.ready(justInstalled: true)))
+        #expect(!FileManager.default.fileExists(atPath: hooks))
+        var row = try await receiving()
+        #expect(row.status == .ready(justInstalled: false) && row.value == "Não disponível nesta versão")
+        #expect(row.others == ["Disponível", "Disponível"])
+
+        // With a newer one there is something to install again.
+        try use("2.1.69")
+        row = try await receiving()
+        #expect(row.status == .pluginFolderMissing && row.value == "Disponível")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(try await receiving().status == .ready(justInstalled: false))
+
+        // And one that goes back does not stay with a hook that would hold it.
+        try use("2.1.68")
+        #expect(try await receiving().status == .ready(justInstalled: false))
+        #expect(!FileManager.default.fileExists(atPath: hooks))
     }
 
     // MARK: Review Item 12 — Antigravity hooks.json & Shell Quoting
@@ -1436,9 +1490,9 @@ struct AgentConnectionLogicTests {
         #expect(row.accessibilitySummary.contains("continua como é. Continuar entre agentes: ") && !row.accessibilitySummary.contains(".."))
 
         try installCodex(printing: "codex-cli 1.0.0")
-        #expect(await service.recheckAgent(.codex) == .versionUnrecognized(isInstalled: false))
+        #expect(await service.recheckAgent(.codex).status == .versionUnrecognized(isInstalled: false))
         try installCodex(printing: "codex-cli 0.179.0")
-        #expect(await service.recheckAgent(.codex) == .versionTooOld(isInstalled: false))
+        #expect(await service.recheckAgent(.codex).status == .versionTooOld(isInstalled: false))
 
         #expect(box.readLog() == ["--version", "--version", "--version"])
         chmod(configPath, 0o600)
