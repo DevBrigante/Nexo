@@ -16,12 +16,23 @@ permissions:
 
 # The debug tests and the release app share no build output, so each gets its own runner.
 # The tests run one at a time. A runner has 3 processors, and dozens of tests at once failed by chance, a different one each time.
-# To not take longer than needed, the ones of the window have a runner of their own. `checks` runs every other target, new ones too.
+# To not take longer than needed, they are shared among three runners: the window, the worktrees and everything else, new ones too.
+# `checks` passes only when the worktrees and everything else passed.
 # The cache holds the compiled packages. Checkout gives our own sources a new date, so SwiftPM always recompiles them.
 jobs:
-  checks:
+  service:
+    name: ${{ matrix.part }}
     runs-on: macos-26
     timeout-minutes: 40
+    strategy:
+      # Each part tells its own failures.
+      fail-fast: false
+      matrix:
+        include:
+          - part: worktrees
+            tests: --filter ^NexoServiceTests\.Worktree
+          - part: others
+            tests: --skip ^NexoUITests\. --skip ^NexoServiceTests\.Worktree
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -38,7 +49,24 @@ jobs:
       - name: Build
         run: swift build --disable-sandbox --build-tests
       - name: Test
-        run: bash scripts/test.sh --skip-build --no-parallel --skip '^NexoUITests\.'
+        env:
+          TESTS: ${{ matrix.tests }}
+        # Each option is a word of its own.
+        run: bash scripts/test.sh --skip-build --no-parallel $TESTS
+
+  checks:
+    needs: service
+    # Without it, a part that failed would leave this one skipped, which counts as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.service.result }}
+        run: |
+          echo "service: $RESULT"
+          [ "$RESULT" = success ]
 
   window:
     runs-on: macos-26
