@@ -82,6 +82,21 @@ struct ProjectFileSearchTests {
         #expect(answer.unreadable && answer.files.map(\.name) == ["visible.txt"])
     }
 
+    @Test func lateChildIsReapedWithoutHoldingTheCaller() async throws {
+        // Stand in for a child that has not exited yet when its group was signalled.
+        var pid: pid_t = 0
+        var arguments = [strdup("/bin/sleep"), strdup("2"), nil]
+        var environment: [UnsafeMutablePointer<CChar>?] = [nil]
+        defer { arguments.forEach { free($0) } }
+        let code = posix_spawn(&pid, "/bin/sleep", nil, nil, &arguments, &environment)
+        try #require(code == 0 && pid > 0)
+        SystemAgentCLIRunner.reapAfterKill(pid)
+        try #require(kill(pid, 0) == 0)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while kill(pid, 0) == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(kill(pid, 0) != 0 && errno == ESRCH)
+    }
+
     @Test func interruptedGitKeepsOnlyWholeSafeNames() async throws {
         let root = try folder()
         let tool = root + "/git"

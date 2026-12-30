@@ -604,7 +604,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             // Leader is still unreaped, so pgid `pid` strictly belongs to this session.
             // Kill the entire group even if the leader exited during grace, so descendants never linger.
             _ = kill(-pid, SIGKILL)
-            reapChild()
+            Self.reapAfterKill(pid)
         }
 
         func drainReadyBytes() -> AgentCLIRunFailure? {
@@ -700,6 +700,28 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             stdout: String(decoding: stdoutData, as: UTF8.self),
             stderr: String(decoding: stderrData, as: UTF8.self)
         ))
+    }
+
+    /// A child blocked in the kernel may take arbitrarily long to receive SIGKILL. Give the common case a
+    /// short bounded wait, then poll just this child off the calling queue, without occupying a waiting thread.
+    static func reapAfterKill(_ pid: pid_t) {
+        let deadline = ContinuousClock.now + .milliseconds(100)
+        repeat {
+            if reapIfExited(pid) { return }
+            usleep(5_000)
+        } while ContinuousClock.now < deadline
+        reapLater(pid)
+    }
+
+    private static func reapIfExited(_ pid: pid_t) -> Bool {
+        let status = waitpid(pid, nil, WNOHANG)
+        return status == pid || (status < 0 && errno == ECHILD)
+    }
+
+    private static func reapLater(_ pid: pid_t) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(250)) {
+            if !reapIfExited(pid) { reapLater(pid) }
+        }
     }
 
     private static func closeAll(_ fds: [Int32]) {
