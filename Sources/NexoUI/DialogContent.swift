@@ -55,8 +55,16 @@ struct DialogContent {
         case loss(warning: String?)
     }
 
+    enum Block: Equatable, Sendable {
+        case strong(String)
+        case support(String)
+        case mono([String])
+    }
+
     var allowsProjectSwitch = false
     var updateBody: UpdateBody?
+    /// Structured text and monospace command blocks used by CLI confirmation dialogs (`cliAsk`, `cliAskAgy`, `cliRemove`).
+    var blocks: [Block] = []
     var layout = Layout.alert
     var title: String
     /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the other texts.
