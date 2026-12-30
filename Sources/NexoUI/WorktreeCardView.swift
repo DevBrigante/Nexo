@@ -18,10 +18,16 @@ class WorktreeCardView: CardModalView {
 
     func showLetters(of button: ActionButton) { button.label.font = measures.buttonFont(button.style) }
 
-    /// The largest card there is room for.
-    var room: CGSize {
-        let margin = measures.windowMargin * 2
-        return CGSize(width: max(0, bounds.width - margin), height: max(0, bounds.height - margin))
+    /// How wide a card may be.
+    var roomWidth: CGFloat { max(0, bounds.width - measures.windowMargin * 2) }
+
+    /// One that would start beside the buttons of the window stays below them.
+    override func cardTop(width: CGFloat) -> CGFloat { Metrics.Modal.cardTop(width: width, inWindow: bounds.width) }
+
+    /// How tall a card of this width may be. What does not fit in it scrolls, above the buttons of the card.
+    func roomHeight(forWidth width: CGFloat) -> CGFloat {
+        let margin = measures.windowMargin
+        return max(0, bounds.height - max(cardTop(width: width), margin) - margin)
     }
 
     func width(of button: ActionButton) -> CGFloat { button.label.naturalWidth + measures.buttonPadding * 2 }

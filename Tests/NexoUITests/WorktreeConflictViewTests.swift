@@ -773,29 +773,63 @@ struct WorktreeConflictViewTests {
         }
     }
 
-    @Test func `in a small window the title starts beside its buttons, and otherwise where the card has it`() throws {
+    @Test func `a card that would start beside the buttons of the window stays below them, and scrolls what does not fit`() throws {
         let scene = Scene()
         let cards: [CardModalView] = [
             WorktreeCompareView(state: WorktreeCompareState(sourceBranch: "a", targetBranch: "main", content: .loading), theme: .light) { _ in },
             WorktreeConflictView(state: makeState([list]), theme: .light) { _ in },
         ]
-        for (size, isBeside) in [
-            (Metrics.window, false), (Metrics.minWindow, true), (CGSize(width: 1120, height: 480), true),
-            // The card is below them.
-            (CGSize(width: 640, height: 900), false), (CGSize(width: 800, height: 600), false),
-        ] {
+        // Where the card starts, from the top of the window, and how tall it is.
+        for (size, top, height) in [
+            (Metrics.window, 70, 640), (Metrics.minWindow, 48, 420), (CGSize(width: 1120, height: 480), 48, 420),
+            // There is room for all of it below them.
+            (CGSize(width: 640, height: 900), 130, 640), (CGSize(width: 800, height: 600), 48, 528),
+        ] as [(CGSize, CGFloat, CGFloat)] {
             scene.window.setContentSize(size)
             for card in cards {
                 scene.canvas.show(dialog: card)
                 scene.window.layoutIfNeeded()
-                let x = card.convert(card.title.bounds, from: card.title).minX
-                #expect(isBeside ? x == Metrics.Modal.windowButtons.width : card.title.frame.minX == card.measures.margin, "\(size)")
+                let place = card.card.frame
+                #expect(place.minY == top && place.height == height, "\(size): \(place)")
+                #expect(place.minX < Metrics.Modal.besideWindowButtons && place.maxY <= size.height - card.measures.windowMargin)
+                // The title has nothing to go around, and the buttons of the card are in it.
+                #expect(card.title.frame.minX == card.measures.margin, "\(size)")
                 #expect(card.title.naturalWidth <= card.title.frame.width && card.title.frame.maxX <= card.closeButton.frame.minX)
+                #expect(card.card.bounds.contains(card.backButton.frame), "\(size)")
                 for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                     let button = try #require(scene.window.standardWindowButton(kind))
-                    #expect(!button.convert(button.bounds, to: nil).intersects(card.title.convert(card.title.bounds, to: nil)), "\(size)")
+                    #expect(!button.convert(button.bounds, to: nil).intersects(card.card.convert(card.card.bounds, to: nil)), "\(size)")
                 }
             }
+        }
+    }
+
+    @Test func `a narrower card stays in the middle, however low the window is`() {
+        typealias M = Metrics.Modal
+        // In a window of 640, a card of up to 492 starts where the buttons of the window end.
+        #expect(M.cardTop(width: 492, inWindow: 640) == 0 && M.cardTop(width: 493, inWindow: 640) == M.belowWindowButtons)
+        #expect(M.cardTop(width: 1000, inWindow: 1120) == 48 && M.cardTop(width: 558, inWindow: 1120) == 0)
+        let files = LocalFilesView(theme: .light) { _ in }, branches = BranchListView(theme: .light) { _ in }
+        let removal = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: [".env"], theme: .light) { _ in }
+        for (view, width, isWide) in [(files, 523, true), (branches, 443, false), (removal, 491, false)] as [(WorktreeCardView, CGFloat, Bool)] {
+            view.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.roomHeight(forWidth: width) == (isWide ? 420 : 456), "\(width)")
+            let place = view.card.frame
+            #expect(place.width == width && place.minY >= (isWide ? 48 : 12) && place.maxY <= 468, "\(place)")
+            if !isWide { #expect(abs(place.midY - 240) <= 0.5, "\(place)") }
+        }
+    }
+
+    @Test func `the title of a card that still gets to the buttons of the window starts beside them`() {
+        let scene = Scene(), card = MarkdownCompareView(.changed, name: "notas.md", theme: .light) { _ in }
+        for (size, isBeside) in [(Metrics.minWindow, true), (Metrics.window, false)] {
+            scene.window.setContentSize(size)
+            scene.canvas.show(dialog: card)
+            scene.window.layoutIfNeeded()
+            let x = card.convert(card.title.bounds, from: card.title).minX
+            #expect(isBeside ? x == Metrics.Modal.windowButtons.width : card.title.frame.minX == Metrics.MarkdownCompare.titleX, "\(size)")
+            #expect(card.title.frame.maxX <= card.closeButton.frame.minX)
         }
     }
 

@@ -128,7 +128,8 @@ class ComparisonCardView: WorktreeCardView {
     func placeComparison(_ buttons: [ActionButton]) -> CGRect {
         typealias D = Metrics.Diff
         let measures = measures, margin = measures.margin, shape = shape
-        let size = CGSize(width: min(D.size.width, room.width), height: min(D.size.height, room.height))
+        let width = min(D.size.width, roomWidth)
+        let size = CGSize(width: width, height: min(D.size.height, roomHeight(forWidth: width)))
         placeCard(size)
         let buttonsTop = size.height - margin - measures.buttonHeight
         placeButtons(buttons, y: buttonsTop)

@@ -54,6 +54,15 @@ extension Metrics {
         static let startScale: CGFloat = 0.98
         /// Where the buttons of the window end, with room beside them.
         static let windowButtons = CGSize(width: 88, height: 50)
+        /// The buttons of the window show over whatever covers it. A card that would start before the first of these, from the
+        /// left of the window, stays the second one from its top.
+        static let besideWindowButtons: CGFloat = 74
+        static let belowWindowButtons: CGFloat = 48
+
+        /// How far from the top of a window this wide a card of this width has to stay. It is in the middle, from side to side.
+        static func cardTop(width: CGFloat, inWindow window: CGFloat) -> CGFloat {
+            (window - width) / 2 < besideWindowButtons ? belowWindowButtons : 0
+        }
 
         /// Of the cards of the questions, and of the lines that end sooner than the card does, for letters of 14.
         static let closingWidth: CGFloat = 460
