@@ -760,7 +760,24 @@ enum Metrics {
     enum Removal {
         /// In a low window. `Metrics.Modal.scaled` has the one of the others.
         static let width: CGFloat = 491
-        /// From the title to the branch, from it to the folder, and from there to the text.
+        /// Without a list the names have one line each to start with. Extra lines push the buttons down.
+        struct Plain {
+            let inset, branchY, folderGap, textGap, textPitch: CGFloat
+            let buttonGap, bottom, trailing, backWidth, confirmWidth, spacing: CGFloat
+
+            static let regular = Plain(
+                inset: 26, branchY: 78, folderGap: 5, textGap: 22, textPitch: 27,
+                buttonGap: 37, bottom: 19, trailing: 28, backWidth: 116, confirmWidth: 188, spacing: 12
+            )
+            static let compact = Plain(
+                inset: 24, branchY: 71, folderGap: 2, textGap: 17, textPitch: 24,
+                buttonGap: 51, bottom: 23, trailing: 26, backWidth: 105, confirmWidth: 171, spacing: 10
+            )
+            static let line: CGFloat = 21
+            static let pathLine: CGFloat = 19
+        }
+
+        /// With a list, from the title to the branch, from it to the folder, and from there to the text.
         static let branchTop: CGFloat = 8
         static let compactBranchTop: CGFloat = 2
         static let folderTop: CGFloat = 6

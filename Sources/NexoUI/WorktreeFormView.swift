@@ -231,7 +231,7 @@ final class WorktreeFormView: WorktreeCardView {
         needsLayout = true
         // What is wrong may be out of sight in a short window.
         if let problem = state.problem, problem != before.problem { reveal(view(of: problem.field)) }
-        if !before.warnsOfFiles { revealWarning() }
+        if state.files.warning != before.files.warning || !before.warnsOfFiles { revealWarning() }
     }
 
     private func show(_ files: LocalFilesOption) {
@@ -385,6 +385,9 @@ final class WorktreeFormView: WorktreeCardView {
         }
     }
 
+    /// The reason can wrap to a second line in place of the usual file detail.
+    var filesMessage: TextLabel { filesDetail.isHidden ? filesReason : filesDetail }
+
     /// The box of the files with all of its note.
     private var filesArea: CGRect { filesNote.reduce(filesBox.frame) { $0.union($1.frame) } }
 
@@ -407,7 +410,14 @@ final class WorktreeFormView: WorktreeCardView {
         let height = scrollView.contentView.bounds.height
         if state.warnsOfFiles {
             let both = area.union(filesArea)
-            if both.height <= height { area = both }
+            if both.height <= height {
+                area = both
+            } else {
+                // Keep the warning above the fade even when the explanatory note has to scroll out of sight.
+                var warning = area.union(filesBox.frame).union(filesMessage.frame)
+                warning.size.height += Metrics.WorktreeForm.reveal
+                if warning.height <= height { area = warning }
+            }
         }
         let margin = min(Metrics.WorktreeForm.reveal, max(0, (height - area.height) / 2))
         content.scrollToVisible(area.insetBy(dx: 0, dy: -margin))

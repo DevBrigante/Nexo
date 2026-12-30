@@ -1074,20 +1074,20 @@ struct WorkspaceScreensTests {
         scene.key("\r", code: 36)
         for _ in 0..<5 { scene.key("\r", code: 36, isRepeat: true) }
         #expect(opened.isEmpty && model.selectedID == projects[1].id)
-        let color = Tokens.of(.light).selectedRowBackground
-        #expect(try await waitUntilShown(color, in: panel, scene))
+        #expect(try await waitUntilShown(in: panel, scene))
         scene.key("\r", code: 36, isRepeat: true)
         #expect(opened.isEmpty)
         scene.key("\r", code: 36)
         #expect(opened == [projects[1].id])
     }
 
-    /// Almost a whole row of this color.
-    private func waitUntilShown(_ color: ColorValue, in panel: NSView, _ scene: Scene) async throws -> Bool {
+    /// Check the painted row. Merely requesting a scroll already clears the model's out-of-view flag.
+    private func waitUntilShown(in panel: WorkspacePanelHostView, _ scene: Scene) async throws -> Bool {
+        let color = Tokens.of(panel.model.theme).selectedRowBackground
         for _ in 0..<100 {
             scene.window.layoutIfNeeded()
             let row = selection(color, in: panel.frame, try scene.screenshot())
-            if let row, row.height >= 55 { return true }
+            if let row, abs(row.height - panel.model.look.row.height) <= 1 { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
         return false
@@ -1380,7 +1380,12 @@ struct WorkspaceScreensTests {
         for project in projects.suffix(2) { model.folderBadges[project.id] = badge }
         if !query.isEmpty { model.query = query }
         try #require(model.results == projects)
-        let scene = Scene(), host = WorkspacePanelHostView(model: model)
+        let scene = Scene()
+        // Compare the same glyphs on the same backdrop. The menu gradient changes even their antialiased edges by row.
+        let options = DisplayOptions.override
+        defer { DisplayOptions.override = options }
+        DisplayOptions.override = DisplayOptions(reducesTransparency: true)
+        let host = WorkspacePanelHostView(model: model)
         scene.window.scale = CGFloat(scale)
         scene.canvas.addSubview(host)
         host.place(in: scene.canvas.bounds)
@@ -2661,7 +2666,14 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         #expect(panel.frame == CGRect(x: 706, y: 62, width: 398, height: 277))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try selectedRow(in: panel, image, tokens), 716, 72, 378, 60))
+        // At the rounded corners of a dark card, edge pixels can match the row fill. Measure each axis away from the corners.
+        let color = tokens.selectedRowBackground
+        let rows = CGRect(x: 750, y: 66, width: 310, height: 190)
+        let band = try #require(selection(color, in: rows, image))
+        let middle = CGRect(x: panel.frame.minX, y: band.midY - 2, width: panel.frame.width, height: 4)
+        let span = try #require(selection(color, in: middle, image))
+        let selected = CGRect(x: span.minX, y: band.minY, width: span.width, height: band.height)
+        #expect(isAt(selected, 716, 72, 378, 60), "\(selected)")
         // The menu of the second one is open.
         let ends = ([132, 192, 269] as [CGFloat]).map { CGRect(x: 1042, y: $0 + 4, width: 46, height: 52) }
         #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 1050, 145, 34, 34))
