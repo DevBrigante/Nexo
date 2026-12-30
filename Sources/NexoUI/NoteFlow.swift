@@ -353,14 +353,15 @@ final class NoteFlow {
         }
         due.sort { ($0.reminder.next, $0.note.id.uuidString) < ($1.reminder.next, $1.note.id.uuidString) }
         let new = due.filter { !$0.reminder.wasTold }
-        for (project, note, reminder) in new {
-            books[project]?.change(note.id) { $0.reminder?.told() }
+        for (project, note, _) in new { books[project]?.change(note.id) { $0.reminder?.told() } }
+        // Before anything is told: whatever ends the app from here on, another window does not tell of it again. Without a disk
+        // it is told all the same, and once more after the window reopens, which is better than never.
+        if !new.isEmpty { save() }
+        for (_, note, reminder) in new {
             let title = Self.title(of: note)
             environment().announce("Lembrete: \(title)")
             if reminder.alsoOnMac { environment().macNotifications.post(title: title) }
         }
-        // At once: another window must not tell of it again.
-        if !new.isEmpty { save() }
         showCard(due.first, now: now)
         // Today is not today for long.
         if let project = window?.projectOnScreen {

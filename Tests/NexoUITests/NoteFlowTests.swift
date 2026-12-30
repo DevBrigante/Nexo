@@ -16,7 +16,12 @@ private final class FakeMacNotifications: MacNotifications {
         return allows
     }
 
-    func post(title: String) { titles.append(title) }
+    var onPost: (() -> Void)?
+
+    func post(title: String) {
+        titles.append(title)
+        onPost?()
+    }
 }
 
 /// A window with the notes of the app, and with clocks that only the test moves.
@@ -497,6 +502,47 @@ struct NoteFlowTests {
 
         let again = await NoteDesk(after: desk)
         #expect(again.due != nil && !again.scene.announcements.contains { $0.hasPrefix("Lembrete:") })
+    }
+
+    /// With this one on the Mac too.
+    private func postedDesk() async throws -> (NoteDesk, NoteFrameView) {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("Ligar", in: note)
+        try desk.pick(.addReminder, in: note)
+        try #require(desk.reminderDialog).box.onClick?()
+        try #require(await waitUntil { desk.reminderDialog?.confirmButton.isEnabled == true })
+        try desk.remind(in: 10)
+        return (desk, note)
+    }
+
+    @Test func `the disk knows that a reminder was told before anybody hears of it`() async throws {
+        let (desk, note) = try await postedDesk()
+        var known: [Bool?] = []
+        desk.mac.onPost = { [weak desk] in known.append(desk?.onDisk(note.elementID)?.reminder?.wasTold) }
+        desk.pass(minutes: 10)
+        #expect(desk.mac.titles == ["Ligar"] && known == [true])
+        // The clock goes back, and the form is saved with nothing new in it.
+        desk.pass(minutes: -5)
+        note.paper.reminder.onClick?()
+        try #require(desk.reminderDialog).confirmButton.onClick?()
+        try #require(desk.reminderDialog == nil)
+        desk.pass(minutes: 6)
+        #expect(desk.mac.titles == ["Ligar"])
+        let again = await NoteDesk(after: desk)
+        #expect(again.due != nil && again.mac.titles.isEmpty)
+    }
+
+    @Test(.enabled(if: getuid() != 0)) func `without a disk a reminder is told all the same, once in this window`() async throws {
+        let (desk, _) = try await postedDesk()
+        let files = desk.scene.base.appending(path: "notes/\(Scene.project.uuidString.lowercased())").path
+        chmod(files, 0o500)
+        defer { chmod(files, 0o700) }
+        desk.pass(minutes: 10)
+        desk.pass(minutes: 1)
+        #expect(desk.mac.titles == ["Ligar"] && desk.due != nil && !desk.scene.controller.notes.save())
+        // Whoever closes it like this hears of it again.
+        let again = await NoteDesk(after: desk)
+        #expect(again.due != nil && again.scene.announcements.filter { $0.hasPrefix("Lembrete:") }.count == 1)
     }
 
     @Test func `one that came while Nexo was closed shows when it comes back`() async throws {

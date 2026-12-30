@@ -223,6 +223,16 @@ import Testing
         #expect(!later.wasTold && !later.isDue(at: reminder.next))
     }
 
+    @Test func `the same time in the form does not make it new`() {
+        var reminder = NoteReminder(at: wall(1, 4, 9), repeating: .daily)
+        reminder.told()
+        for alsoOnMac in [true, false] {
+            let same = reminder.changed(to: reminder.next, repeating: .daily, alsoOnMac: alsoOnMac)
+            #expect(same.wasTold && same.alsoOnMac == alsoOnMac)
+        }
+        #expect(!reminder.changed(to: reminder.next, repeating: .weekly, alsoOnMac: false).wasTold)
+    }
+
     @Test func `days that are not in the calendar`() {
         #expect(wall(2, 28, 9).isValid && !wall(2, 29, 9).isValid && !wall(1, 4, 24).isValid && !wall(0, 1, 9).isValid)
         #expect(wall(2, 29, 9, year: 2028).isValid && wall(1, 4, 9).weekday == 2)
