@@ -129,7 +129,10 @@ final class SearchPanelModel {
             for item in oldValue where !remaining.contains(item.target) { rowsOutOfView.remove(item.target) }
         }
     }
-    @ObservationIgnored private var canSelectFirstFile = false
+    /// Only the first answer to an edit can reorder surviving matches. A worktree update may restart
+    /// the scan before that answer, without changing what the person chose in the meantime.
+    private enum FileUpdate { case rankAndSelect, rankOnly, refresh }
+    @ObservationIgnored private var fileUpdate: FileUpdate = .refresh
     private(set) var selectedTarget: SearchCandidate.Target?
     var focus: Focus = .field
     var isFieldFocused = false
@@ -250,7 +253,7 @@ final class SearchPanelModel {
         if fileScope == nil { fileItems = [] }
         scanNotice = nil
         results = matches(in: items) + fileItems
-        if reset { canSelectFirstFile = results.isEmpty }
+        if reset { fileUpdate = .rankAndSelect }
         isLoadingFiles = fileScope != nil && isSearching
         if let fileScope, fileScope.report != nil, isSearching {
             fileTask = Task { [weak self, query] in
@@ -260,7 +263,7 @@ final class SearchPanelModel {
                 self?.receiveFiles(answer)
             }
         }
-        syncSelection(reset: reset && !fileItems.contains { $0.target == selectedTarget })
+        syncSelection(reset: reset)
         announceResultCount()
         notifyHeightChange()
     }
@@ -276,14 +279,20 @@ final class SearchPanelModel {
                 action: .file(file.path)
             )
         }
-        let selectsFirst = canSelectFirstFile && results.isEmpty
-        // Refresh labels in place. New matches follow the rows that survived the edit.
-        var byTarget = Dictionary(uniqueKeysWithValues: incoming.map { ($0.target, $0) })
-        let kept = fileItems.compactMap { byTarget.removeValue(forKey: $0.target) }
-        fileItems = kept + incoming.filter { byTarget[$0.target] != nil }
-        results = matches(in: items) + fileItems
-        syncSelection(reset: selectsFirst)
-        if selectsFirst, let selectedTarget { scroll(to: selectedTarget) }
+        let update = fileUpdate
+        fileUpdate = .refresh
+        if update == .refresh {
+            // Refresh labels in place, then append files that were not in the previous answer.
+            var byTarget = Dictionary(uniqueKeysWithValues: incoming.map { ($0.target, $0) })
+            let kept = fileItems.compactMap { byTarget.removeValue(forKey: $0.target) }
+            fileItems = kept + incoming.filter { byTarget[$0.target] != nil }
+        } else {
+            fileItems = incoming
+        }
+        let immediate = matches(in: items)
+        results = immediate + fileItems
+        syncSelection(reset: update == .rankAndSelect && immediate.isEmpty)
+        if update != .refresh, case .file? = selectedTarget { scroll(to: selectedTarget) }
         announceResultCount()
         notifyHeightChange()
     }
@@ -344,11 +353,17 @@ final class SearchPanelModel {
         let index = shown.firstIndex { $0.target == selectedTarget }
         let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
         let isAnother = chosen.target != selectedTarget
-        fileCheck?.cancel()
-        canSelectFirstFile = false
-        selectedTarget = chosen.target
+        choose(chosen.target)
         scroll(to: chosen.target)
         if isAnother || enteredList { onAnnounce(spokenName(of: chosen, in: shown)) }
+    }
+
+    /// Arrow keys, VoiceOver and row clicks take precedence over the automatic first match.
+    func choose(_ target: SearchCandidate.Target) {
+        guard displayedItems.contains(where: { $0.target == target }) else { return }
+        if fileUpdate == .rankAndSelect { fileUpdate = .rankOnly }
+        if selectedTarget != target { fileCheck?.cancel() }
+        selectedTarget = target
     }
 
     /// Opens only what the person sees selected. A selected row scrolled out of view comes back into view first.
@@ -367,6 +382,7 @@ final class SearchPanelModel {
     func open(_ item: SearchItem) {
         fileCheck?.cancel()
         guard case .file(let path) = item.action else { return onOpen(item.action) }
+        choose(item.target)
         fileCheck = Task { [weak self] in
             let exists = await Task.detached {
                 var info = stat()
@@ -415,7 +431,10 @@ final class SearchPanelModel {
 
     private func syncSelection(reset: Bool = false) {
         let shown = displayedItems
-        if !shown.isEmpty { canSelectFirstFile = false }
+        if fileUpdate == .rankAndSelect, let first = shown.first, first.kind != .file {
+            // A disappearing non-file selection must never be replaced by an incoming file.
+            fileUpdate = .rankOnly
+        }
         if !focusOrder.contains(focus) {
             focus = .field
             onFocusField()
@@ -633,6 +652,7 @@ final class SearchPanelHostView: NSView {
 private struct SearchPanelView: View {
     private typealias P = Metrics.SearchPanel
     @Bindable var model: SearchPanelModel
+    @AccessibilityFocusState private var focusedRow: SearchCandidate.Target?
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
     let onTab: (Int) -> Void
@@ -662,6 +682,9 @@ private struct SearchPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedRow) { _, row in
+            if let row { model.choose(row) }
+        }
     }
 
     private var header: some View {
@@ -892,6 +915,7 @@ private struct SearchPanelView: View {
         .buttonStyle(.clickable)
         .accessibilityLabel(model.spokenName(of: item, in: model.displayedItems))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityFocused($focusedRow, equals: item.target)
         .onRowMoved { model.rowMoved(item.target, isInView: $0) }
     }
 

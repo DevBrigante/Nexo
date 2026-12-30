@@ -105,6 +105,42 @@ struct FileSearchPanelTests {
         #expect(!model.isLoadingFiles)
     }
 
+    @Test(arguments: [false, true])
+    func newQueryRanksExactMatchesFirstAndHonorsExplicitSelection(chooseFile: Bool) async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["domain.swift", "main.swift"] { try Data().write(to: folder.appending(path: name)) }
+        var opened: [SearchItem.Action] = []
+        let model = makeModel(folder.path) { opened.append($0) }
+        model.query = "domain.swift"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        model.query = "main.swift"
+        try #require(model.isLoadingFiles && model.results.map(\.title) == ["domain.swift"])
+        if chooseFile { model.moveSelection(delta: 1) }
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.map(\.title) == ["main.swift", "domain.swift"])
+        let expected = folder.appending(path: chooseFile ? "domain.swift" : "main.swift").path
+        #expect(model.selectedTarget == .file(Data(expected.utf8)))
+        model.confirmSelection()
+        try #require(await waitUntil { !opened.isEmpty })
+        #expect(opened == [.file(expected)])
+    }
+
+    @Test func sameQueryKeepsFileOrderEvenWhenABetterMatchAppears() async throws {
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(path: "domain.swift"))
+        let model = makeModel(folder.path)
+        model.query = "main.swift"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        let choice = try #require(model.selectedTarget), scroll = model.scroll
+        try Data().write(to: folder.appending(path: "main.swift"))
+        model.fileScope = .init(folder: folder.path, name: "updated", report: .noRepository)
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.map(\.title) == ["domain.swift", "main.swift"])
+        #expect(model.selectedTarget == choice && model.scroll == scroll)
+    }
+
     @Test func emptyIncompleteSearchUsesOnlyTheTitleAndKeepsMinimumHeight() async throws {
         let model = makeModel(TestFolder.new().path)
         var announcements: [String] = []
