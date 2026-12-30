@@ -896,7 +896,7 @@ struct AgentConnectionLogicTests {
         let silentPres = AgentRowPresentation.make(from: silentEntries[0], paths: paths)
         #expect(silentPres.noteText == "O Claude Code não respondeu.")
         #expect(silentPres.primaryAction?.title == "Tentar de novo")
-        #expect(silentPres.primaryAction?.action == .retryVersionCheck)
+        #expect(silentPres.primaryAction?.action == .retryVersionCheck(.claudeCode))
         #expect(silentPres.noteText?.contains("mudou de versão") != true)
 
         // 4. Plugin disabled by user (`enabledPlugins[spec] = false`) -> `.disabledByUser`, exact Design copy.
@@ -1045,7 +1045,7 @@ struct AgentConnectionLogicTests {
         #expect(try String(contentsOf: decoyFile, encoding: .utf8) == "untouched")
     }
 
-    // MARK: End-to-End Flows (Re-Read, Step 2 Rollback, Antigravity Cleanup & 22, Channels & Codex Gate)
+    // MARK: End-to-End Flows (Re-Read, Step 2 Rollback, Antigravity Cleanup & 22, Channels & Codex)
 
     @Test func `claude re-read detects external settings change before executing`() async throws {
         let box = try TempSandbox()
@@ -1217,7 +1217,7 @@ struct AgentConnectionLogicTests {
                 paths: paths
             )
             #expect(pres22.primaryAction?.title == "Tentar de novo")
-            #expect(pres22.primaryAction?.action == .retryRemove)
+            #expect(pres22.primaryAction?.action == .retryRemove(.antigravity))
             #expect(pres22.secondaryAction?.title == "Mostrar no Finder")
             #expect(pres22.fullDetail == "Erro do agy: import_manifest.json: invalid json")
             #expect(pres22.noteText == "A remoção falhou, e a pasta do Nexo não pôde ser apagada. Ela está em ~/.gemini/config/plugins/nexo/, e o Antigravity ainda pode carregá-la.")
@@ -1281,37 +1281,14 @@ struct AgentConnectionLogicTests {
         #expect(missingPres.primaryAction == nil)
     }
 
-    @Test func `staging and debug channels use isolated names and codex is born ready with its own command`() async throws {
+    @Test func `staging and debug channels use isolated names and version states show what is available`() async throws {
         let box = try TempSandbox()
-        try box.installScript(named: "codex", body: "if [ \"$1\" = \"--version\" ]; then printf 'codex-cli 0.180.0\\n'; exit 0; fi; exit 0")
-
         let prodPaths = box.paths(channel: .production)
         let stagingPaths = box.paths(channel: .staging)
         let debugPaths = box.paths(channel: .debug)
         #expect(prodPaths.channel.claudePluginSpec == "nexo@nexo-local")
         #expect(stagingPaths.channel.claudePluginSpec == "nexo-staging@nexo-staging-local")
         #expect(debugPaths.channel.claudePluginSpec == "nexo-debug@nexo-debug-local")
-
-        // Ready with `nexo codex`, whatever is in the folder of Codex, and with nothing to turn on.
-        try FileManager.default.createDirectory(at: prodPaths.codexConfigFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("[mcp_servers.nexo]\ncommand = \"/elsewhere/nexo-mcp\"\n".utf8).write(to: prodPaths.codexConfigFile)
-        let codexService = AgentConnectionService(paths: prodPaths, runner: box.runner())
-        let entries = await codexService.discover()
-        #expect(entries.count == 1)
-        #expect(entries[0].agent == .codex)
-        #expect(entries[0].status == .codexDefaultReady)
-
-        let readyPres = AgentRowPresentation.make(from: entries[0], paths: prodPaths)
-        #expect(readyPres.statusText == "Pronto")
-        #expect(readyPres.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
-        #expect(readyPres.primaryAction == nil && readyPres.secondaryAction == nil)
-
-        let connectedOne = AgentRowPresentation.make(
-            from: AgentEntryState(agent: .codex, executablePath: nil, status: .codexConnected(openBeforeCount: 1)),
-            paths: prodPaths
-        )
-        #expect(connectedOne.noteText == "Ligado também com “codex”. 1 Codex aberto antes disso não está ligado.")
-        #expect(connectedOne.secondaryAction?.title == "Desligar com “codex”…")
 
         let paused = AgentRowPresentation.make(
             from: AgentEntryState(agent: .antigravity, executablePath: nil, status: .versionUnrecognized(isInstalled: true)),
@@ -1356,6 +1333,68 @@ struct AgentConnectionLogicTests {
         #expect(withRefusal.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
     }
 
+    @Test func `codex row offers nothing that installs, writes, or removes, whatever its state`() throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        #expect(AgentPluginHost(.codex) == nil)
+
+        let statuses: [AgentInstallStatus] = [
+            .notInstalled(), .preparing, .installing, .ready(justInstalled: false), .disabledByUser, .removing, .appMoved,
+            .pluginFolderMissing, .foreignConflict, .configUnreadable(file: "f"), .installFailed(message: "m", detail: nil),
+            .removeFailed(message: "m", detail: nil), .versionUnrecognized(isInstalled: false), .versionUnrecognized(isInstalled: true),
+            .versionTooOld(isInstalled: false), .versionTooOld(isInstalled: true), .cliMissing, .codexDefaultReady,
+        ]
+        for status in statuses {
+            let row = AgentRowPresentation.make(from: AgentEntryState(agent: .codex, executablePath: nil, status: status), paths: paths)
+            #expect(row.primaryAction == nil && row.secondaryAction == nil, "\(status)")
+        }
+
+        // The one button Codex can have only asks for the version again.
+        let silent = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .codex, executablePath: nil, status: .versionCheckFailed),
+            paths: paths
+        )
+        #expect(silent.primaryAction?.action == .retryVersionCheck(.codex))
+        #expect(silent.secondaryAction == nil)
+    }
+
+    @Test func `codex is only asked for its version, and its config is neither read nor written`() async throws {
+        let box = try TempSandbox()
+        let paths = box.paths()
+        let log = AgentTextSanitizer.posixSingleQuoted(box.logFile.path(percentEncoded: false))
+        func installCodex(printing version: String) throws {
+            try box.installScript(named: "codex", body: "printf '%s\\n' \"$*\" >> \(log)\nprintf '\(version)\\n'")
+        }
+
+        // Unreadable, and with an item that is not ours: either would show in the row if the file were looked at.
+        let config = box.home.appending(path: ".codex/config.toml", directoryHint: .notDirectory)
+        let configPath = config.path(percentEncoded: false)
+        let text = "[mcp_servers.nexo]\ncommand = \"/elsewhere/nexo-mcp\"\n"
+        try box.writeFile(config, text: text)
+        chmod(configPath, 0o000)
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        try installCodex(printing: "codex-cli 0.180.0")
+        let entries = await service.discover()
+        #expect(entries.map(\.agent) == [.codex])
+        let entry = try #require(entries.first)
+        #expect(entry.status == .codexDefaultReady)
+        let row = AgentRowPresentation.make(from: entry, paths: paths)
+        #expect(row.statusText == "Pronto")
+        #expect(row.noteText == "Abra com “nexo codex”. O comando “codex” continua como é.")
+
+        try installCodex(printing: "codex-cli 1.0.0")
+        #expect(await service.recheckAgent(.codex) == .versionUnrecognized(isInstalled: false))
+        try installCodex(printing: "codex-cli 0.179.0")
+        #expect(await service.recheckAgent(.codex) == .versionTooOld(isInstalled: false))
+
+        #expect(box.readLog() == ["--version", "--version", "--version"])
+        chmod(configPath, 0o600)
+        #expect(try String(contentsOf: config, encoding: .utf8) == text)
+        let folder = config.deletingLastPathComponent().path(percentEncoded: false)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder) == ["config.toml"])
+    }
+
     // MARK: Round 3 Review — Sticky Classification, Signal Hygiene, Shell Limit & Cleanup, Antigravity Manifest/Copy
 
     @Test func `sticky outcome classification and refusal priority over justInstalled`() throws {
@@ -1369,8 +1408,6 @@ struct AgentConnectionLogicTests {
         #expect(AgentInstallStatus.claudePartialRemove.isStickyOutcome)
         #expect(AgentInstallStatus.antigravityPartialInstall(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
         #expect(AgentInstallStatus.antigravityPartialRemove(folderPath: "/tmp/p", detail: nil).isStickyOutcome)
-        #expect(AgentInstallStatus.codexConnectFailed.isStickyOutcome)
-        #expect(AgentInstallStatus.codexDisconnectFailed.isStickyOutcome)
         #expect(AgentInstallStatus.notInstalled(note: "Removido.").isStickyOutcome)
 
         // Discovery/normal states are NEVER sticky.

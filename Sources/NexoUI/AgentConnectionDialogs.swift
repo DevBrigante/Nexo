@@ -101,19 +101,14 @@ final class DialogBlocksView: DialogListView {
 }
 
 extension DialogContent {
-    static func agentConfirmation(
-        _ request: AgentConfirmationRequest,
-        channel: AgentChannelIdentity
-    ) -> DialogContent {
+    static func agentConfirmation(_ request: AgentConfirmationRequest) -> DialogContent {
         switch request {
         case .installClaude(let plan):
             return cliAskClaude(plan: plan)
         case .installAntigravity(let plan):
             return cliAskAntigravity(plan: plan)
-        case .connectCodex(let plan):
-            return cliAskCodex(plan: plan)
-        case .remove(let agent):
-            return cliRemove(agent: agent, channel: channel)
+        case .remove(let host):
+            return cliRemove(host)
         }
     }
 
@@ -199,32 +194,9 @@ extension DialogContent {
         )
     }
 
-    /// Screen 04 (`cliAskCodex`): ready for 33c when `AgentConnectionFeature.includesCodex` is enabled.
-    static func cliAskCodex(plan: AgentInstallPlan) -> DialogContent {
-        DialogContent(
-            blocks: [
-                .strong("O Nexo roda este comando:"),
-                .mono(plan.displayCommands),
-                .strong("E muda o título das janelas do Codex:"),
-                .support("Ele passa a mostrar um código da conversa em todos os apps de terminal. É assim que o Nexo sabe qual conversa está em cada terminal."),
-                .support("Os dois ficam em ~/.codex/config.toml. Login e credenciais não são tocados."),
-                .support("Na primeira vez, ele pede sua permissão no terminal."),
-                .support("Vale para todos os projetos, quando o Codex abrir de novo. Desligar, no mesmo painel, devolve o título de antes."),
-            ],
-            layout: .alert,
-            title: "Ligar também o Codex aberto com “codex”?",
-            text: "",
-            secondary: "",
-            buttons: [
-                Button(title: "Agora não", width: Metrics.AgentDialog.buttonWidth),
-                Button(title: "Ligar", style: .primary, width: Metrics.AgentDialog.buttonWidth),
-            ]
-        )
-    }
-
-    /// Screen 09 (`cliRemove`): confirm removing an installed CLI helper or disconnecting plain `codex`.
-    static func cliRemove(agent: AgentCLIKind, channel: AgentChannelIdentity) -> DialogContent {
-        switch agent {
+    /// Screen 09 (`cliRemove`): confirm removing an installed CLI helper.
+    static func cliRemove(_ host: AgentPluginHost) -> DialogContent {
+        switch host {
         case .claudeCode:
             return DialogContent(
                 blocks: [
@@ -256,22 +228,6 @@ extension DialogContent {
                 buttons: [
                     Button(title: "Voltar", width: Metrics.AgentDialog.buttonWidth),
                     Button(title: "Remover", style: .destructive, width: Metrics.AgentDialog.buttonWidth),
-                ]
-            )
-
-        case .codex:
-            return DialogContent(
-                blocks: [
-                    .strong("O Codex aberto com “nexo codex” continua ligado."),
-                    .support("Saem o item \(channel.pluginName) e o título das janelas de ~/.codex/config.toml. O título de antes volta."),
-                ],
-                layout: .alert,
-                title: "Desligar o Codex aberto com “codex”?",
-                text: "",
-                secondary: "",
-                buttons: [
-                    Button(title: "Voltar", width: Metrics.AgentDialog.buttonWidth),
-                    Button(title: "Desligar", style: .destructive, width: Metrics.AgentDialog.buttonWidth),
                 ]
             )
         }

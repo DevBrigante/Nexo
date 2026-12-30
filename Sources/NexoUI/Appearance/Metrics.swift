@@ -1111,7 +1111,7 @@ enum Metrics {
         static let scrollStep: CGFloat = 44
     }
 
-    /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskCodex`, `cliAskAgy`, `cliRemove`).
+    /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskAgy`, `cliRemove`).
     enum AgentDialog {
         /// Allows `cliAsk-estreita` (461 pt tall) to fit centered in a 640 × 480 window without scrolling.
         static let minMargin: CGFloat = 8

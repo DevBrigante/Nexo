@@ -5,22 +5,23 @@ import Glibc
 #endif
 import Foundation
 
-/// Single feature gate for the Codex row. `nexo codex` needs no setup, so the row is born ready, and nothing in the panel leads to
-/// screen 04 (`cliAskCodex`) yet.
-enum AgentConnectionFeature {
-    static let includesCodex = true
-}
-
 /// Centralized copy for states whose wording is owned by Design.
 enum AgentConnectionCopy {
-    static func disabledByUserNote(for agent: AgentCLIKind) -> String {
-        switch agent {
+    static func disabledByUserNote(for host: AgentPluginHost) -> String {
+        switch host {
         case .claudeCode:
             "O plugin do Nexo está desativado no Claude Code. Para usar de novo, ative-o lá, em /plugin."
         case .antigravity:
             "O plugin do Nexo está desativado no Antigravity. Para usar de novo, ative-o lá, em Plugins."
-        case .codex:
-            "O auxiliar do Nexo está desativado no Codex."
+        }
+    }
+
+    static func foreignConflictNote(for host: AgentPluginHost, paths: AgentChannelPaths) -> String {
+        switch host {
+        case .claudeCode:
+            "Já existe uma origem \(paths.channel.claudeMarketplaceName) em ~/.claude/settings.json que não é deste app. Nada mudou."
+        case .antigravity:
+            "Já existe um plugin \(paths.channel.pluginName) em \(paths.antigravityDisplayInstalledPath) que não é deste app. Nada mudou."
         }
     }
 
@@ -36,7 +37,7 @@ enum AgentConnectionCopy {
     }
 }
 
-/// The agent CLIs managed by the "Conexão entre agentes" panel.
+/// The agent CLIs shown in the "Conexão entre agentes" panel.
 /// Kept independent of `NexoProtocol` so this logic compiles and runs directly on Linux.
 enum AgentCLIKind: String, CaseIterable, Hashable, Sendable {
     case claudeCode
@@ -61,6 +62,28 @@ enum AgentCLIKind: String, CaseIterable, Hashable, Sendable {
 
     var supportsReceivingWireQuestions: Bool {
         self != .antigravity
+    }
+}
+
+/// The agent CLIs that take a helper from Nexo. Codex connects with `nexo codex` and has nothing to install or remove,
+/// so everything that writes to a CLI takes one of these instead of an `AgentCLIKind`.
+enum AgentPluginHost: Hashable, Sendable {
+    case claudeCode
+    case antigravity
+
+    init?(_ agent: AgentCLIKind) {
+        switch agent {
+        case .claudeCode: self = .claudeCode
+        case .antigravity: self = .antigravity
+        case .codex: return nil
+        }
+    }
+
+    var cli: AgentCLIKind {
+        switch self {
+        case .claudeCode: .claudeCode
+        case .antigravity: .antigravity
+        }
     }
 }
 
@@ -157,12 +180,6 @@ struct AgentChannelPaths: Equatable, Sendable {
 
     var antigravityConfigFile: URL {
         antigravityConfigFolder.appending(path: "config.json", directoryHint: .notDirectory)
-    }
-
-    var codexConfigFile: URL {
-        URL(filePath: cleanHome, directoryHint: .isDirectory)
-            .appending(path: ".codex", directoryHint: .isDirectory)
-            .appending(path: "config.toml", directoryHint: .notDirectory)
     }
 
     var antigravityDisplayInstalledPath: String {
@@ -275,16 +292,16 @@ enum AgentDiskState: Equatable, Sendable {
 
 /// Comparable pre-flight snapshot used to detect external changes between asking and running.
 struct AgentPreFlightSnapshot: Equatable, Sendable {
-    let agent: AgentCLIKind
+    let host: AgentPluginHost
     let executablePath: String
     let diskState: AgentDiskState
     let configFingerprint: String
     let commands: [[String]]
 }
 
-/// Concrete command plan presented in screens 03, 04, and 17 before execution.
+/// Concrete command plan presented in screens 03 and 17 before execution.
 struct AgentInstallPlan: Equatable, Sendable {
-    let agent: AgentCLIKind
+    let host: AgentPluginHost
     let executablePath: String
     let isReinstall: Bool
     /// Each element is one command's argument list (excluding the executable itself).
@@ -300,8 +317,7 @@ struct AgentInstallPlan: Equatable, Sendable {
 enum AgentConfirmationRequest: Equatable, Sendable {
     case installClaude(AgentInstallPlan)
     case installAntigravity(AgentInstallPlan)
-    case connectCodex(AgentInstallPlan)
-    case remove(AgentCLIKind)
+    case remove(AgentPluginHost)
 }
 
 /// Visual tone for status labels and notes in the panel.
@@ -314,15 +330,13 @@ enum AgentNoteTone: Equatable, Sendable {
 
 /// Actions a user can trigger from an agent row in the panel.
 enum AgentRowAction: Equatable, Sendable {
-    case install
-    case reinstall
-    case remove
-    case retryInstall
-    case retryRemove
-    case retryVersionCheck
+    case install(AgentPluginHost)
+    case reinstall(AgentPluginHost)
+    case remove(AgentPluginHost)
+    case retryInstall(AgentPluginHost)
+    case retryRemove(AgentPluginHost)
+    case retryVersionCheck(AgentCLIKind)
     case revealInFinder(String)
-    case connectCodex
-    case disconnectCodex
 }
 
 /// Operational state of one discovered CLI in the panel.
@@ -348,25 +362,22 @@ enum AgentInstallStatus: Equatable, Sendable {
     case versionUnrecognized(isInstalled: Bool)
     case versionTooOld(isInstalled: Bool)
     case cliMissing
-    /// Codex-specific states (hidden behind `AgentConnectionFeature.includesCodex`).
+    /// Codex needs no setup: it is ready with `nexo codex`.
     case codexDefaultReady
-    case codexConnected(openBeforeCount: Int)
-    case codexConnectFailed
-    case codexDisconnectFailed
 
     /// Only failed/partial command outcomes and the "Removido…" leftover note stay sticky across panel reopens.
     /// Discovery states (`cliMissing`, version checks, `ready`, plain `notInstalled`) are never held sticky.
     var isStickyOutcome: Bool {
         switch self {
         case .installFailed, .removeFailed, .claudePartialInstall, .claudePartialRemove,
-             .antigravityPartialInstall, .antigravityPartialRemove, .codexConnectFailed, .codexDisconnectFailed:
+             .antigravityPartialInstall, .antigravityPartialRemove:
             return true
         case .notInstalled(let note):
             return note != nil
         case .preparing, .installing, .removing, .ready, .disabledByUser, .appMoved,
              .pluginFolderMissing, .foreignConflict, .configUnreadable, .versionCheckFailed,
              .antigravityIncompleteCopy, .versionUnrecognized, .versionTooOld, .cliMissing,
-             .codexDefaultReady, .codexConnected:
+             .codexDefaultReady:
             return false
         }
     }
@@ -411,6 +422,7 @@ struct AgentRowPresentation: Equatable, Sendable {
 
     static func make(from entry: AgentEntryState, paths: AgentChannelPaths) -> AgentRowPresentation {
         let agent = entry.agent
+        let host = AgentPluginHost(agent)
         let name = agent.displayName
         var statusText: String?
         var statusTone: AgentNoteTone = .neutral
@@ -428,9 +440,18 @@ struct AgentRowPresentation: Equatable, Sendable {
             return ActionDisplay(title: title, accessibilityLabel: "\(cleanTitle) \(preposition) \(name)", action: action)
         }
 
+        /// No button for a CLI that takes no helper.
+        func hostAction(
+            _ title: String,
+            _ action: (AgentPluginHost) -> AgentRowAction,
+            preposition: String = "no"
+        ) -> ActionDisplay? {
+            host.map { actionDisplay(title, action($0), preposition: preposition) }
+        }
+
         switch entry.status {
         case .notInstalled(let note):
-            primaryAction = actionDisplay("Instalar…", .install)
+            primaryAction = hostAction("Instalar…", AgentRowAction.install)
             noteText = note ?? entry.lastRefusal?.panelNote
             noteTone = .neutral
 
@@ -445,7 +466,7 @@ struct AgentRowPresentation: Equatable, Sendable {
         case .ready(let justInstalled):
             statusText = "Pronto"
             statusTone = .success
-            primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
+            primaryAction = hostAction("Remover…", AgentRowAction.remove, preposition: "do")
             noteText = entry.lastRefusal?.panelNote ?? (justInstalled ? "Vale quando o \(name) abrir de novo." : nil)
             noteTone = .neutral
 
@@ -453,8 +474,8 @@ struct AgentRowPresentation: Equatable, Sendable {
             isPaused = true
             statusText = "Em pausa"
             statusTone = .warning
-            primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
-            noteText = AgentConnectionCopy.disabledByUserNote(for: agent)
+            primaryAction = hostAction("Remover…", AgentRowAction.remove, preposition: "do")
+            noteText = host.map { AgentConnectionCopy.disabledByUserNote(for: $0) }
             noteTone = .neutral
 
         case .removing:
@@ -462,37 +483,30 @@ struct AgentRowPresentation: Equatable, Sendable {
             statusTone = .neutral
 
         case .appMoved:
-            primaryAction = actionDisplay("Reinstalar…", .reinstall)
+            primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
             noteText = "O Nexo mudou de pasta. O auxiliar do \(name) aponta para o lugar antigo."
             noteTone = .failure
 
         case .pluginFolderMissing:
-            primaryAction = actionDisplay("Reinstalar…", .reinstall)
+            primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
             noteText = "Faltam arquivos do auxiliar do \(name). Reinstale para voltar a usar."
             noteTone = .failure
 
         case .foreignConflict:
+            noteText = host.map { AgentConnectionCopy.foreignConflictNote(for: $0, paths: paths) }
             noteTone = .failure
-            switch agent {
-            case .claudeCode:
-                noteText = "Já existe uma origem \(paths.channel.claudeMarketplaceName) em ~/.claude/settings.json que não é deste app. Nada mudou."
-            case .antigravity:
-                noteText = "Já existe um plugin \(paths.channel.pluginName) em \(paths.antigravityDisplayInstalledPath) que não é deste app. Nada mudou."
-            case .codex:
-                noteText = "Já existe um item \(paths.channel.pluginName) em ~/.codex/config.toml que não é deste app. Nada mudou."
-            }
 
         case .configUnreadable(let file, let unchanged):
             noteText = AgentConnectionCopy.unreadableConfigNote(file: file, unchanged: unchanged)
             noteTone = .failure
 
         case .versionCheckFailed:
-            primaryAction = actionDisplay("Tentar de novo", .retryVersionCheck)
+            primaryAction = actionDisplay("Tentar de novo", .retryVersionCheck(agent))
             noteText = AgentConnectionCopy.didNotRespondNote(for: agent)
             noteTone = .failure
 
         case .installFailed(let message, let detail):
-            primaryAction = actionDisplay("Tentar de novo", .retryInstall)
+            primaryAction = hostAction("Tentar de novo", AgentRowAction.retryInstall)
             noteText = message
             noteTone = .failure
             if agent == .antigravity, let detail, !detail.isEmpty {
@@ -501,7 +515,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             }
 
         case .removeFailed(let message, let detail):
-            primaryAction = actionDisplay("Tentar de novo", .retryRemove)
+            primaryAction = hostAction("Tentar de novo", AgentRowAction.retryRemove)
             noteText = message
             noteTone = .failure
             if agent == .antigravity, let detail, !detail.isEmpty {
@@ -510,17 +524,17 @@ struct AgentRowPresentation: Equatable, Sendable {
             }
 
         case .claudePartialInstall:
-            primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
+            primaryAction = hostAction("Remover…", AgentRowAction.remove, preposition: "do")
             noteText = "Ficou pela metade. A origem do Nexo entrou em ~/.claude/settings.json, mas o plugin não foi instalado. Remova e instale de novo."
             noteTone = .failure
 
         case .claudePartialRemove:
-            primaryAction = actionDisplay("Tentar de novo", .retryRemove)
+            primaryAction = hostAction("Tentar de novo", AgentRowAction.retryRemove)
             noteText = "O plugin saiu, mas a origem do Nexo continua em ~/.claude/settings.json."
             noteTone = .failure
 
         case .antigravityPartialInstall(let folderPath, let detail):
-            primaryAction = actionDisplay("Tentar de novo", .retryInstall)
+            primaryAction = hostAction("Tentar de novo", AgentRowAction.retryInstall)
             noteText = "A instalação falhou, e a pasta do Nexo não pôde ser apagada. Ela está em \(paths.antigravityDisplayInstalledPath), e o Antigravity ainda pode carregá-la."
             noteTone = .failure
             if let detail, !detail.isEmpty {
@@ -533,7 +547,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             )
 
         case .antigravityPartialRemove(let folderPath, let detail):
-            primaryAction = actionDisplay("Tentar de novo", .retryRemove)
+            primaryAction = hostAction("Tentar de novo", AgentRowAction.retryRemove)
             noteText = "A remoção falhou, e a pasta do Nexo não pôde ser apagada. Ela está em \(paths.antigravityDisplayInstalledPath), e o Antigravity ainda pode carregá-la."
             noteTone = .failure
             if let detail, !detail.isEmpty {
@@ -559,7 +573,7 @@ struct AgentRowPresentation: Equatable, Sendable {
             statusText = "Em pausa"
             statusTone = .warning
             if isInstalled {
-                primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
+                primaryAction = hostAction("Remover…", AgentRowAction.remove, preposition: "do")
             }
             noteTone = .neutral
             if agent == .codex {
@@ -571,7 +585,7 @@ struct AgentRowPresentation: Equatable, Sendable {
         case .versionTooOld(let isInstalled):
             isTooOld = true
             if isInstalled {
-                primaryAction = actionDisplay("Remover…", .remove, preposition: "do")
+                primaryAction = hostAction("Remover…", AgentRowAction.remove, preposition: "do")
             }
             noteText = "Esta versão do \(name) não tem suporte à conexão."
             noteTone = .neutral
@@ -585,33 +599,6 @@ struct AgentRowPresentation: Equatable, Sendable {
             statusTone = .success
             noteText = "Abra com “nexo codex”. O comando “codex” continua como é."
             noteTone = .neutral
-
-        case .codexConnected(let openBeforeCount):
-            statusText = "Pronto"
-            statusTone = .success
-            if openBeforeCount == 0 {
-                noteText = "Ligado também com “codex”."
-            } else if openBeforeCount == 1 {
-                noteText = "Ligado também com “codex”. 1 Codex aberto antes disso não está ligado."
-            } else {
-                noteText = "Ligado também com “codex”. \(openBeforeCount) Codex abertos antes disso não estão ligados."
-            }
-            noteTone = .neutral
-            secondaryAction = ActionDisplay(
-                title: "Desligar com “codex”…",
-                accessibilityLabel: "Desligar com “codex” no Codex",
-                action: .disconnectCodex
-            )
-
-        case .codexConnectFailed:
-            primaryAction = actionDisplay("Tentar de novo", .connectCodex)
-            noteText = "Não foi ligado. O Codex não conseguiu gravar em ~/.codex/config.toml. “nexo codex” continua funcionando."
-            noteTone = .failure
-
-        case .codexDisconnectFailed:
-            primaryAction = actionDisplay("Tentar de novo", .retryRemove)
-            noteText = "Não foi desligado. O Codex não conseguiu gravar em ~/.codex/config.toml, e a configuração continua como estava."
-            noteTone = .failure
         }
 
         let available: String
@@ -869,14 +856,12 @@ enum AgentDiskInspector {
         case object([String: Any], Data)
     }
 
-    static func inspect(_ agent: AgentCLIKind, paths: AgentChannelPaths) -> Inspection {
-        switch agent {
+    static func inspect(_ host: AgentPluginHost, paths: AgentChannelPaths) -> Inspection {
+        switch host {
         case .claudeCode:
             return inspectClaude(paths: paths)
         case .antigravity:
             return inspectAntigravity(paths: paths)
-        case .codex:
-            return inspectCodex(paths: paths)
         }
     }
 
@@ -1194,35 +1179,6 @@ enum AgentDiskInspector {
         return (sessionStart: startCommand, stop: stopCommand)
     }
 
-    private static func inspectCodex(paths: AgentChannelPaths) -> Inspection {
-        let configRead = readUserRawFile(paths.codexConfigFile)
-        let fingerprint = [
-            rawFingerprint(configRead),
-            paths.normalizedPath(paths.cleanMCPHelperPath),
-        ].joined(separator: "|")
-        switch configRead {
-        case .missing:
-            return Inspection(diskState: .notInstalled, fingerprint: fingerprint)
-        case .unreadable:
-            return Inspection(diskState: .configUnreadable(file: "~/.codex/config.toml"), fingerprint: fingerprint)
-        case .data(let configData):
-            guard let text = String(data: configData, encoding: .utf8) else {
-                return Inspection(diskState: .configUnreadable(file: "~/.codex/config.toml"), fingerprint: fingerprint)
-            }
-            let sectionHeader = "[mcp_servers.\(paths.channel.pluginName)]"
-            guard text.contains(sectionHeader) else {
-                return Inspection(diskState: .notInstalled, fingerprint: fingerprint)
-            }
-            if text.contains(paths.cleanMCPHelperPath) {
-                return Inspection(diskState: .ready, fingerprint: fingerprint)
-            }
-            if text.contains("nexo-mcp") {
-                return Inspection(diskState: .appMoved, fingerprint: fingerprint)
-            }
-            return Inspection(diskState: .foreignConflict, fingerprint: fingerprint)
-        }
-    }
-
     static func claudePluginVersion(paths: AgentChannelPaths) -> String? {
         let pluginFile = paths.claudePluginDirectory
             .appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
@@ -1407,14 +1363,6 @@ enum AgentDiskInspector {
         }
     }
 
-    private static func rawFingerprint(_ read: RawFileRead) -> String {
-        switch read {
-        case .missing: "missing"
-        case .unreadable: "unreadable"
-        case .data(let data): fingerprintPart(data)
-        }
-    }
-
     private static func fingerprintPart(_ data: Data?) -> String {
         guard let data else { return "missing" }
         var hash: UInt64 = 14_695_981_039_346_656_037
@@ -1446,16 +1394,10 @@ struct AgentConnectionService: Sendable {
 
     let paths: AgentChannelPaths
     let runner: any AgentCLIRunning
-    let includesCodex: Bool
 
-    init(
-        paths: AgentChannelPaths,
-        runner: any AgentCLIRunning = SystemAgentCLIRunner(),
-        includesCodex: Bool = AgentConnectionFeature.includesCodex
-    ) {
+    init(paths: AgentChannelPaths, runner: any AgentCLIRunning = SystemAgentCLIRunner()) {
         self.paths = paths
         self.runner = runner
-        self.includesCodex = includesCodex
     }
 
     /// Updates Nexo's own Claude Code plugin folder on app launch when the plugin is already installed and its folder
@@ -1481,12 +1423,9 @@ struct AgentConnectionService: Sendable {
     func discover(previousRefusals: [AgentCLIKind: AgentRefusalRecord] = [:]) async -> [AgentEntryState] {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
-        let candidates: [AgentCLIKind] = includesCodex
-            ? [.claudeCode, .codex, .antigravity]
-            : [.claudeCode, .antigravity]
 
         var entries: [AgentEntryState] = []
-        for agent in candidates {
+        for agent in AgentCLIKind.allCases {
             guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
                 continue
             }
@@ -1513,13 +1452,13 @@ struct AgentConnectionService: Sendable {
 
     /// Read-only preparation: validates CLI, version, and disk state, and builds the confirmation request.
     /// Never writes the plugin folder before the user confirms.
-    func prepareInstall(for agent: AgentCLIKind) async -> PrepareResult {
+    func prepareInstall(for host: AgentPluginHost) async -> PrepareResult {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
-        guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
+        guard let executable = runner.findExecutable(named: host.cli.binaryName, in: searchPaths) else {
             return .blocked(.cliMissing)
         }
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
-        let inspection = AgentDiskInspector.inspect(agent, paths: paths)
+        let inspection = AgentDiskInspector.inspect(host, paths: paths)
 
         if case .configUnreadable(let file) = inspection.diskState {
             return .blocked(.configUnreadable(file: file))
@@ -1534,7 +1473,7 @@ struct AgentConnectionService: Sendable {
             return .blocked(.disabledByUser)
         }
 
-        let versionStatus = await checkVersion(agent, executable: executable, environment: environment)
+        let versionStatus = await checkVersion(host.cli, executable: executable, environment: environment)
         switch versionStatus {
         case .supported:
             break
@@ -1546,14 +1485,12 @@ struct AgentConnectionService: Sendable {
             return .blocked(.versionTooOld(isInstalled: isInstalledState(inspection.diskState)))
         }
 
-        let plan = buildInstallPlan(for: agent, executable: executable, inspection: inspection)
-        switch agent {
+        let plan = buildInstallPlan(for: host, executable: executable, inspection: inspection)
+        switch host {
         case .claudeCode:
             return .confirm(.installClaude(plan))
         case .antigravity:
             return .confirm(.installAntigravity(plan))
-        case .codex:
-            return .confirm(.connectCodex(plan))
         }
     }
 
@@ -1561,11 +1498,11 @@ struct AgentConnectionService: Sendable {
     /// otherwise writes the plugin folder and executes commands, deciding final status from disk.
     func executeInstall(confirmed plan: AgentInstallPlan) async -> ExecuteInstallResult {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
-        guard let executable = runner.findExecutable(named: plan.agent.binaryName, in: searchPaths) else {
+        guard let executable = runner.findExecutable(named: plan.host.cli.binaryName, in: searchPaths) else {
             return .finished(.cliMissing)
         }
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
-        let currentInspection = AgentDiskInspector.inspect(plan.agent, paths: paths)
+        let currentInspection = AgentDiskInspector.inspect(plan.host, paths: paths)
         if case .configUnreadable(let file) = currentInspection.diskState {
             return .finished(.configUnreadable(file: file))
         }
@@ -1579,15 +1516,13 @@ struct AgentConnectionService: Sendable {
             return .finished(.disabledByUser)
         }
 
-        let freshPlan = buildInstallPlan(for: plan.agent, executable: executable, inspection: currentInspection)
+        let freshPlan = buildInstallPlan(for: plan.host, executable: executable, inspection: currentInspection)
         if freshPlan.snapshot != plan.snapshot {
-            switch plan.agent {
+            switch plan.host {
             case .claudeCode:
                 return .changedNeedsReconfirmation(.installClaude(freshPlan))
             case .antigravity:
                 return .changedNeedsReconfirmation(.installAntigravity(freshPlan))
-            case .codex:
-                return .changedNeedsReconfirmation(.connectCodex(freshPlan))
             }
         }
 
@@ -1596,36 +1531,32 @@ struct AgentConnectionService: Sendable {
 
         // Write our own plugin folder ONLY after the user confirmed and pre-flight matched.
         do {
-            switch plan.agent {
+            switch plan.host {
             case .claudeCode:
                 try AgentPluginWriter.writeClaudePlugin(paths: paths)
             case .antigravity:
                 try AgentPluginWriter.writeAntigravityPlugin(paths: paths)
-            case .codex:
-                break
             }
         } catch {
-            return .finished(writePluginFailureStatus(for: plan.agent))
+            return .finished(writePluginFailureStatus(for: plan.host))
         }
 
-        switch plan.agent {
+        switch plan.host {
         case .claudeCode:
             return .finished(await runClaudeInstall(plan: plan, environment: environment))
         case .antigravity:
             return .finished(await runAntigravityInstall(plan: plan, environment: environment))
-        case .codex:
-            return .finished(await runCodexConnect(plan: plan, environment: environment))
         }
     }
 
-    /// Executes removal for the given agent, always re-reading disk afterwards to decide the real resulting state.
-    func executeUninstall(for agent: AgentCLIKind) async -> AgentInstallStatus {
+    /// Executes removal for the given CLI, always re-reading disk afterwards to decide the real resulting state.
+    func executeUninstall(for host: AgentPluginHost) async -> AgentInstallStatus {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
-        guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
+        guard let executable = runner.findExecutable(named: host.cli.binaryName, in: searchPaths) else {
             return .cliMissing
         }
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
-        let currentInspection = AgentDiskInspector.inspect(agent, paths: paths)
+        let currentInspection = AgentDiskInspector.inspect(host, paths: paths)
         if case .configUnreadable(let file) = currentInspection.diskState {
             return .configUnreadable(file: file)
         }
@@ -1641,7 +1572,7 @@ struct AgentConnectionService: Sendable {
 
         AgentDiskInspector.cleanStaleLeavingDirectories(paths: paths)
 
-        switch agent {
+        switch host {
         case .claudeCode:
             return await runClaudeUninstall(
                 executable: executable,
@@ -1650,15 +1581,13 @@ struct AgentConnectionService: Sendable {
             )
         case .antigravity:
             return await runAntigravityUninstall(executable: executable, environment: environment)
-        case .codex:
-            return await runCodexDisconnect(executable: executable, environment: environment)
         }
     }
 
     // MARK: Planning
 
     func buildInstallPlan(
-        for agent: AgentCLIKind,
+        for host: AgentPluginHost,
         executable: String,
         inspection: AgentDiskInspector.Inspection
     ) -> AgentInstallPlan {
@@ -1667,7 +1596,7 @@ struct AgentConnectionService: Sendable {
         let targetFiles: [String]
         let isReinstall: Bool
 
-        switch agent {
+        switch host {
         case .claudeCode:
             let folderPath = paths.claudePluginPath
             let displayFolder = AgentTextSanitizer.shellDisplayPath(folderPath, home: paths.cleanHome)
@@ -1710,29 +1639,17 @@ struct AgentConnectionService: Sendable {
                 paths.antigravityDisplayInstalledPath,
                 "~/.gemini/config/import_manifest.json",
             ]
-
-        case .codex:
-            let displayHelper = AgentTextSanitizer.shellDisplayPath(paths.cleanMCPHelperPath, home: paths.cleanHome)
-            isReinstall = inspection.diskState == .appMoved
-            commands = [
-                ["mcp", "add", paths.channel.pluginName, "--", paths.cleanMCPHelperPath],
-            ]
-            displayCommands = [
-                "codex mcp add \(paths.channel.pluginName) -- \\",
-                "  \(displayHelper)",
-            ]
-            targetFiles = ["~/.codex/config.toml"]
         }
 
         let snapshot = AgentPreFlightSnapshot(
-            agent: agent,
+            host: host,
             executablePath: executable,
             diskState: inspection.diskState,
             configFingerprint: inspection.fingerprint,
             commands: commands
         )
         return AgentInstallPlan(
-            agent: agent,
+            host: host,
             executablePath: executable,
             isReinstall: isReinstall,
             commands: commands,
@@ -2015,27 +1932,6 @@ struct AgentConnectionService: Sendable {
         }
     }
 
-    private func runCodexConnect(plan: AgentInstallPlan, environment: [String: String]) async -> AgentInstallStatus {
-        guard let arguments = plan.commands.first else { return .codexConnectFailed }
-        let outcome = await runCommand(executable: plan.executablePath, arguments: arguments, environment: environment)
-        let afterDisk = AgentDiskInspector.inspect(.codex, paths: paths).diskState
-        if afterDisk == .ready { return .codexConnected(openBeforeCount: 0) }
-        if case .failure(.notFound) = outcome { return .cliMissing }
-        return .codexConnectFailed
-    }
-
-    private func runCodexDisconnect(executable: String, environment: [String: String]) async -> AgentInstallStatus {
-        let outcome = await runCommand(
-            executable: executable,
-            arguments: ["mcp", "remove", paths.channel.pluginName],
-            environment: environment
-        )
-        let afterDisk = AgentDiskInspector.inspect(.codex, paths: paths).diskState
-        if afterDisk == .notInstalled { return .codexDefaultReady }
-        if case .failure(.notFound) = outcome { return .cliMissing }
-        return .codexDisconnectFailed
-    }
-
     // MARK: Inspection & Error Translation
 
     private func inspectEntryStatus(
@@ -2044,8 +1940,8 @@ struct AgentConnectionService: Sendable {
         environment: [String: String]
     ) async -> AgentInstallStatus {
         // Nothing of Nexo is kept in the folder of Codex, so there is nothing to look for there.
-        let diskState = agent == .codex ? .notInstalled : AgentDiskInspector.inspect(agent, paths: paths).diskState
-        if case .configUnreadable(let file) = diskState {
+        let diskState = AgentPluginHost(agent).map { AgentDiskInspector.inspect($0, paths: paths).diskState }
+        if case .configUnreadable(let file)? = diskState {
             return .configUnreadable(file: file)
         }
         if diskState == .foreignConflict {
@@ -2055,43 +1951,43 @@ struct AgentConnectionService: Sendable {
             return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
         }
 
+        let isInstalled = diskState.map(isInstalledState) ?? false
         let versionStatus = await checkVersion(agent, executable: executable, environment: environment)
         switch versionStatus {
         case .didNotRespond:
             return .versionCheckFailed
         case .unrecognized:
-            return .versionUnrecognized(isInstalled: isInstalledState(diskState))
+            return .versionUnrecognized(isInstalled: isInstalled)
         case .tooOld:
-            return .versionTooOld(isInstalled: isInstalledState(diskState))
+            return .versionTooOld(isInstalled: isInstalled)
         case .supported:
             break
         }
 
-        switch (agent, diskState) {
-        case (.codex, .notInstalled):
-            return .codexDefaultReady
-        case (_, .notInstalled):
+        guard let diskState else { return .codexDefaultReady }
+        switch diskState {
+        case .notInstalled:
             return .notInstalled()
-        case (_, .ready):
+        case .ready:
             return .ready(justInstalled: false)
-        case (_, .disabledByUser):
+        case .disabledByUser:
             return .disabledByUser
-        case (_, .appMoved):
+        case .appMoved:
             return .appMoved
-        case (_, .pluginFolderMissing):
+        case .pluginFolderMissing:
             return .pluginFolderMissing
-        case (_, .foreignConflict):
+        case .foreignConflict:
             return .foreignConflict
-        case (_, .configUnreadable(let file)):
+        case .configUnreadable(let file):
             return .configUnreadable(file: file)
-        case (_, .claudeMarketplaceOnly):
+        case .claudeMarketplaceOnly:
             return .claudePartialInstall
-        case (_, .antigravityFolderOnly):
+        case .antigravityFolderOnly:
             return .antigravityPartialInstall(
                 folderPath: paths.antigravityInstalledPluginPath,
                 detail: nil
             )
-        case (_, .antigravityIncompleteCopy):
+        case .antigravityIncompleteCopy:
             return .antigravityIncompleteCopy(folderPath: paths.antigravityInstalledPluginPath)
         }
     }
@@ -2127,8 +2023,8 @@ struct AgentConnectionService: Sendable {
         }
     }
 
-    private func writePluginFailureStatus(for agent: AgentCLIKind) -> AgentInstallStatus {
-        switch agent {
+    private func writePluginFailureStatus(for host: AgentPluginHost) -> AgentInstallStatus {
+        switch host {
         case .claudeCode:
             return .installFailed(
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. O plugin do Nexo não está ligado.",
@@ -2139,8 +2035,6 @@ struct AgentConnectionService: Sendable {
                 message: "Não foi instalado. Nada do Nexo ficou no Antigravity.",
                 detail: "não foi possível preparar a pasta do plugin"
             )
-        case .codex:
-            return .codexConnectFailed
         }
     }
 
