@@ -132,14 +132,14 @@ public struct LayoutFile: Sendable {
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > CanvasDocument.currentVersion { return .newer }
         switch header.version {
-        // Version 2 added optional areas and more kinds of nodes to the same record.
-        case 1, 2: return readPlaces(data, with: decoder)
+        // Version 2 added optional areas and more kinds of nodes to the same record, and version 3, optional wires.
+        case 1, 2, 3: return readPlaces(data, with: decoder)
         default: return .damaged(data)
         }
     }
 
     private func readPlaces(_ data: Data, with decoder: JSONDecoder) -> Contents {
-        /// A bad place, camera or area takes only itself away.
+        /// A bad place, camera, area or wire takes only itself away.
         struct Lenient<Value: Decodable>: Decodable {
             var value: Value?
             init(from decoder: any Decoder) { value = try? Value(from: decoder) }
@@ -150,6 +150,7 @@ public struct LayoutFile: Sendable {
             var camera: Lenient<SavedCamera>?
             var areas: Lenient<[Lenient<CanvasArea>]>?
             var activeArea: Lenient<UUID>?
+            var wires: Lenient<[Lenient<CanvasWire>]>?
         }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
@@ -164,10 +165,17 @@ public struct LayoutFile: Sendable {
         }
         // The terminals of an area that did not come back stay in their place, now in the area of the project.
         for i in nodes.indices where nodes[i].area.map(known.contains) == false { nodes[i].area = nil }
+        // A wire is easy to make again, and none of them is told as lost: that is for the places.
+        let placed = Set(nodes.filter(\.isTerminal).map(\.id))
+        var pairs: Set<Set<UUID>> = [], wireIDs: Set<UUID> = []
+        let wires = (body.wires?.value ?? []).compactMap(\.value).filter { wire in
+            wire.isValid(among: placed) && !wireIDs.contains(wire.id) && pairs.insert(wire.pair).inserted
+                && wireIDs.insert(wire.id).inserted
+        }
         // Whatever version it was, this one is what the next write makes.
         let document = CanvasDocument(
             id: id, nodes: nodes, camera: body.camera?.value, areas: areas,
-            activeArea: body.activeArea?.value.flatMap { known.contains($0) ? $0 : nil }
+            activeArea: body.activeArea?.value.flatMap { known.contains($0) ? $0 : nil }, wires: wires
         )
         return .valid(document, data, lost: body.nodes.count - nodes.count)
     }
@@ -176,6 +184,10 @@ public struct LayoutFile: Sendable {
         guard d.id == id, d.version == CanvasDocument.currentVersion,
               Set(d.nodes.map(\.id)).count == d.nodes.count, d.nodes.allSatisfy({ CanvasMetrics.accepts($0.frame) }),
               Set(d.areas.map(\.key)).count == d.areas.count, d.areas.allSatisfy(\.isValid)
+        else { return false }
+        let terminals = Set(d.nodes.filter(\.isTerminal).map(\.id))
+        guard Set(d.wires.map(\.id)).count == d.wires.count, Set(d.wires.map(\.pair)).count == d.wires.count,
+              d.wires.allSatisfy({ $0.isValid(among: terminals) })
         else { return false }
         let known = Set(d.areas.map(\.id)), used = Set(d.nodes.compactMap(\.area))
         guard known.count == d.areas.count, known.isSuperset(of: used) else { return false }

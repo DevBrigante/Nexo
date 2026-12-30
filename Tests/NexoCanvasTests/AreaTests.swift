@@ -215,7 +215,7 @@ private func model(
             folder: "/wt/timeout", branch: "fix/timeout", identity: "timeout@1", frame: rect(1540, 80)
         )
         let document = CanvasDocument(id: projectID, areas: [withOrigin, withoutOrigin])
-        #expect(document.version == 2)
+        #expect(document.version == 3)
         try file.write(document)
 
         guard case .current(let loaded) = file.read() else {
@@ -246,7 +246,11 @@ private func model(
           "version": 2
         }
         """
-        let decoded = try JSONDecoder().decode(CanvasDocument.self, from: Data(legacyJSON.utf8))
+        try Data(legacyJSON.utf8).write(to: base.appending(path: "projects/\(projectID.uuidString.lowercased()).json"))
+        guard case .current(let decoded) = file.read() else {
+            Issue.record("Expected .current layout")
+            return
+        }
         #expect(decoded.areas.count == 1)
         #expect(decoded.areas[0].origin == nil)
         #expect(decoded.areas[0].branch == "feat/old")
@@ -555,7 +559,7 @@ private func model(
         try file.write(document)
         #expect(file.read() == .current(document))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(json["version"] as? Int == 2 && json["activeArea"] as? String == search.id.uuidString)
+        #expect(json["version"] as? Int == 3 && json["activeArea"] as? String == search.id.uuidString)
         for (path, mode) in [(url.path, 0o600), (url.deletingLastPathComponent().path, 0o700)] {
             #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == mode)
         }

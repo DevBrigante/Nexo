@@ -191,11 +191,57 @@ public final class CanvasModel {
         for i in waiting.indices where waiting[i].above == id { waiting[i].above = below }
         waiting.removeAll { $0.node.id == id }
         document.nodes.removeAll { $0.id == id }
+        document.wires.removeAll { $0.touches(id) }
         leave(saved[place])
         selection.remove(id)
         history.forget(id)
         return true
     }
+
+    // MARK: Wires
+
+    /// The one that joins these two, whichever way it goes.
+    public func wire(between a: UUID, and b: UUID) -> CanvasWire? { document.wires.first { $0.pair == [a, b] } }
+
+    /// `nil` when one of them has no place here, or when they are already joined.
+    public func connect(_ source: UUID, to target: UUID, goesBothWays: Bool = false) -> CanvasWire? {
+        guard source != target, wire(between: source, and: target) == nil,
+              let start = terminalFrame(source), let end = terminalFrame(target)
+        else { return nil }
+        let wire = CanvasWire(
+            source: source, target: target, goesBothWays: goesBothWays, curve: WireCurve(from: start, to: end)
+        )
+        document.wires.append(wire)
+        return wire
+    }
+
+    /// `true` if it was there.
+    @discardableResult
+    public func disconnect(_ wire: UUID) -> Bool {
+        guard let i = document.wires.firstIndex(where: { $0.id == wire }) else { return false }
+        document.wires.remove(at: i)
+        return true
+    }
+
+    /// `true` if it was not so before.
+    @discardableResult
+    public func setGoesBothWays(_ goesBothWays: Bool, on wire: UUID) -> Bool {
+        guard let i = document.wires.firstIndex(where: { $0.id == wire }), document.wires[i].goesBothWays != goesBothWays
+        else { return false }
+        document.wires[i].goesBothWays = goesBothWays
+        return true
+    }
+
+    /// Where it is in the document. `frames` has the places of what the person is still moving. `nil` while one of its
+    /// terminals waits.
+    public func path(of wire: CanvasWire, moving frames: [UUID: CGRect] = [:]) -> WirePath? {
+        guard let start = frames[wire.source] ?? terminalFrame(wire.source),
+              let end = frames[wire.target] ?? terminalFrame(wire.target)
+        else { return nil }
+        return wire.curve.fitted(from: start, to: end).path(from: start, to: end)
+    }
+
+    private func terminalFrame(_ id: UUID) -> CGRect? { document.nodes.first { $0.id == id && $0.isTerminal }?.frame }
 
     // MARK: Areas
 
@@ -498,6 +544,10 @@ public final class CanvasModel {
         for i in document.nodes.indices {
             if let frame = frames[document.nodes[i].id] { document.nodes[i].frame = frame }
         }
+        for (i, wire) in document.wires.enumerated() {
+            guard let start = terminalFrame(wire.source), let end = terminalFrame(wire.target) else { continue }
+            document.wires[i].curve = wire.curve.fitted(from: start, to: end)
+        }
     }
 
     /// The service says which terminals exist; the layout says where they go. A terminal without a place gets one in the
@@ -533,6 +583,8 @@ public final class CanvasModel {
             history.forget(node.id)
             leave(node)
         }
+        let placed = Set(retained.map(\.id))
+        document.wires.removeAll { !placed.isSuperset(of: $0.pair) }
         let reservedPlaces = waiting.filter(\.isSetAside).map { $0.node.frame }
         for (terminal, size) in alive where !document.nodes.contains(where: { $0.id == terminal }) {
             let occupied = document.nodes.map(\.frame) + reservedPlaces

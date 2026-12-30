@@ -142,7 +142,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
     }
 
     /// So that a Nexo from before the areas, which reads up to version 1, leaves the file as it is.
-    @Test func whatWasOfTheFirstVersionBecomesOfTheSecondOnlyWhenWritten() throws {
+    @Test func whatWasOfTheFirstVersionBecomesOfTheCurrentOneOnlyWhenWritten() throws {
         let c = Fixture()
         defer { c.cleanUp() }
         let text = c.json(version: 1, nodes: [node(1), node(2, x: "600")])
@@ -157,7 +157,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(read)
         #expect(c.layoutFile.read() == .current(read))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 2)
+        #expect(json["version"] as? Int == 3)
         // The one of before is still next to it.
         #expect(try String(contentsOf: c.previous, encoding: .utf8) == text)
     }
@@ -294,7 +294,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(d)
         #expect(c.layoutFile.read() == .current(d))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 2)
+        #expect(json["version"] as? Int == 3)
         #expect(json["camera"] as? [String: Double] == ["x": -50.5, "y": 30, "scale": 0.42, "width": 1120, "height": 780])
     }
 
