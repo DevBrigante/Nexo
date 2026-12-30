@@ -39,13 +39,10 @@ struct TempFixture {
         return url
     }
 
-    func createSparseFile(_ name: String, size: Int) throws -> URL {
+    func createFIFO(_ name: String) throws -> URL {
         let url = directory.appendingPathComponent(name)
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
-        precondition(fd >= 0, "Failed to create sparse test file")
-        defer { close(fd) }
-        let status = ftruncate(fd, off_t(size))
-        precondition(status == 0, "Failed to size sparse test file")
+        let rc = mkfifo(url.path, 0o600)
+        precondition(rc == 0, "Failed to create FIFO for test")
         return url
     }
 }
