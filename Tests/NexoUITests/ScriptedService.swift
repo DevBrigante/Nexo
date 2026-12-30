@@ -12,6 +12,11 @@ final class ScriptedService: Sendable {
         /// Go out right before and right behind the answer to `list`.
         var aheadOfList: [Event] = []
         var behindList: [Event] = []
+        /// While true, `list` waits for its answer, and nothing else does.
+        var holdsList = false
+        fileprivate(set) var isListing = false
+        /// The wires that the window cut.
+        fileprivate(set) var cutWires: [UUID] = []
         /// While true, `open` waits for its answer, and nothing else does.
         var holdsOpening = false
         /// The shell exits right behind the answer to `open`.
@@ -49,9 +54,12 @@ final class ScriptedService: Sendable {
                     usleep(200_000)
                 }
             }
-            for event in script.aheadOfList { send(event, channel) }
-            send(Session(terminals: script.terminals, previous: script.previous), call.n, channel)
-            for event in script.behindList { send(event, channel) }
+            guard script.holdsList else { return list(script, call.n, channel) }
+            self.script.withLock { $0.isListing = true }
+            Task {
+                while self.script.withLock({ $0.holdsList }) { try? await Task.sleep(for: .milliseconds(10)) }
+                list(script, call.n, channel)
+            }
         case .open(let id, let project, let folder, _, _, let grid):
             script.withLock { $0.isOpening = true }
             Task {
@@ -65,6 +73,9 @@ final class ScriptedService: Sendable {
                 script.withLock { $0.isOpening = false }
             }
         case .inspectFolder(let folder, _): send(FolderReport.ready(path: folder, git: .notChecked), call.n, channel)
+        case .disconnectWire(let id):
+            script.withLock { $0.cutWires.append(id) }
+            send(WireCut(), call.n, channel)
         case .clock: send(0, call.n, channel)
         case .answerHandoff(let id, let allow):
             script.withLock { $0.handoffAnswers[id] = allow }
@@ -73,6 +84,12 @@ final class ScriptedService: Sendable {
             let refusal = Result<Done, NexoError>.failure(.serviceUnavailable)
             if let frame = try? Message.encode(refusal, n: call.n) { channel.send(frame) }
         }
+    }
+
+    private func list(_ script: Script, _ n: Int, _ channel: Channel) {
+        for event in script.aheadOfList { send(event, channel) }
+        send(Session(terminals: script.terminals, previous: script.previous), n, channel)
+        for event in script.behindList { send(event, channel) }
     }
 
     private func send<Answer: Encodable>(_ answer: Answer, _ n: Int, _ channel: Channel) {

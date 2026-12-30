@@ -91,11 +91,11 @@ final class SearchPanelModel {
         let isWarning: Bool
 
         init?(_ answer: ProjectFileSearch.Results) {
-            switch (answer.unreadable, answer.limited, answer.timedOut) {
-            case (true, false, false): text = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
-            case (false, true, false): text = "A busca atingiu o limite de arquivos. Pode faltar algum."
-            case (false, false, true): text = "A busca de arquivos demorou demais. Pode faltar algum."
-            case (false, false, false):
+            switch (answer.unreadable, answer.limited, answer.timedOut, answer.hasClosedFolders) {
+            case (true, false, false, false): text = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
+            case (false, true, false, false): text = "A busca atingiu o limite de arquivos. Pode faltar algum."
+            case (false, false, true, false): text = "A busca de arquivos demorou demais. Pode faltar algum."
+            case (false, false, false, false):
                 guard answer.hasMoreMatches else { return nil }
                 text = "Mostrando só \(answer.files.count) arquivos. Digite mais para achar os outros."
                 isWarning = false

@@ -52,10 +52,10 @@ final class PauseNotices {
     }
 
     /// What came of what the person did. If this wire or group is in pause, it still is, and its notice comes after this one. If
-    /// not, the pause that was on the canvas does.
-    func tell(_ notice: CanvasNotice, about id: UUID) {
+    /// not, the pause that was on the canvas does. See `NoticeBoard.notifyInTurn` for `asked`.
+    func tell(_ notice: CanvasNotice, about id: UUID, asked: Int) {
         let pause = told[id] ?? told.values.first { notices.has($0) }
-        notices.notifyForAMoment(notice)
+        notices.notifyInTurn(notice, asked: asked)
         guard let pause, !hasPanel else { return }
         hushed.remove(id)
         notices.put(pause, under: notice)

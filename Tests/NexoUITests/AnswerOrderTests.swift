@@ -90,6 +90,26 @@ struct AnswerOrderTests {
         #expect(changes.all == [false, false])
     }
 
+    /// With the list, the service lets go what waited for a window.
+    @Test func `what the person cuts while the list is on its way goes before it`() async throws {
+        service.script.withLock { $0.holdsList = true }
+        let scene = Scene(connect: service.connect)
+        defer { scene.controller.shutDown() }
+        let start = Task { await scene.controller.start() }
+        // Also when something here fails first.
+        defer { service.script.withLock { $0.holdsList = false } }
+        try #require(await waitUntil { service.script.withLock { $0.isListing } })
+        let connection = scene.controller.connection, first = UUID(), second = UUID()
+        #expect(connection.client == nil)
+        #expect(await connection.cut(.wire(first), within: .seconds(60)) == .done)
+        connection.owe(.wire(second))
+        #expect(await waitUntil { service.script.withLock { $0.cutWires } == [first, second] })
+        #expect(connection.client == nil)
+        service.script.withLock { $0.holdsList = false }
+        await start.value
+        #expect(connection.client != nil)
+    }
+
     @Test(arguments: [Session.Previous.ok, .unreadable, .newerVersion], [true, false])
     func `a retry counts only the terminals still alive when the reply arrives`(
         previous: Session.Previous, exits: Bool

@@ -216,5 +216,11 @@ private func problem<T>(_ body: () throws(UserFile.Problem) -> T) -> UserFile.Pr
         #expect(file.leftover(temporary, limit: 10) { $0 == old }?.data == Data("theirs".utf8))
         #expect(file.leftover(temporary, limit: 5) { _ in true } == nil && desk.text(temporary) == "theirs")
         #expect(file.leftover(temporary, limit: 10) { $0 == Data("theirs".utf8) } == nil && desk.names == ["filters.md"])
+        try desk.put("theirs", in: temporary)
+        file.keepLeftover(temporary, as: ".other")
+        #expect(desk.text(".other") == "theirs" && desk.text(temporary) == nil)
+        try desk.put("more", in: temporary)
+        file.keepLeftover(temporary, as: ".other")
+        #expect(desk.text(".other") == "theirs" && desk.text(temporary) == "more")
     }
 }

@@ -203,7 +203,8 @@ struct MarkdownFlowTests {
         let id = UUID(), temporary = ".nexo-\(id.uuidString.lowercased()).tmp"
         let desk = try await FileDesk(["a.md": "mine", temporary: "theirs"], placed: [id: "a.md"])
         let file = try await desk.arrive()[0]
-        try #require(await waitUntil { desk.notice == "a.md foi alterado fora do Nexo." })
+        let kept = ".nexo-\(id.uuidString.lowercased()).other"
+        try #require(await waitUntil { desk.notice == "a.md foi alterado fora do Nexo." && desk.text(kept) == "theirs" })
         // It is not left behind without the person knowing.
         try desk.pick(.takeOff, in: file)
         try #require(await waitUntil { desk.modal is MarkdownCompareView })
@@ -214,7 +215,7 @@ struct MarkdownFlowTests {
         let dialog = try #require(desk.modal as? MarkdownNameDialog)
         dialog.field.text = "other.md"
         dialog.confirmButton.onClick?()
-        try #require(await waitUntil { desk.text("other.md") == "theirs" && desk.text(temporary) == nil })
+        try #require(await waitUntil { desk.text("other.md") == "theirs" && desk.text(kept) == nil })
         #expect(desk.text("a.md") == "mine" && file.text.string == "mine" && desk.notice == "Cópia salva em other.md.")
     }
 

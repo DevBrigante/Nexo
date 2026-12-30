@@ -144,8 +144,10 @@ final class WireFlow {
 
     /// The way back shows only while the two may be connected.
     private func syncApart() {
-        guard let notice = notices.temporary, case .wireApart(let wire, let route, _) = notice else { return }
-        notices.update(notice, to: .wireApart(wire, route, canReconnect: canReconnect(wire)))
+        for notice in notices.passing {
+            guard case .wireApart(let wire, let route, _) = notice else { continue }
+            notices.update(notice, to: .wireApart(wire, route, canReconnect: canReconnect(wire)))
+        }
     }
 
     private func canReconnect(_ wire: CanvasWire) -> Bool {
@@ -214,7 +216,7 @@ final class WireFlow {
             let model = WirePanelModel(theme: canvasView.theme, route: route, page: page) { [weak self] in self?.act($0) }
             model.onAnnounce = { [weak self] in self?.environment().announce($0) }
             // What was said of a wire before this one has nothing to add, and in a short window it takes the room of the panel.
-            notices.dismiss { $0.isPassing }
+            notices.dismissPassing()
             canvasView.show(sidePanel: WirePanelHostView(model: model))
         }
         guard before != page else { return }
@@ -226,7 +228,7 @@ final class WireFlow {
     func dismissPanel() {
         let apart = subject.flatMap { $0.isReconnecting ? $0.wire.id : nil }
         closePanel()
-        if let apart { pauses.tell(.wireStillApart, about: apart) }
+        if let apart { pauses.tell(.wireStillApart, about: apart, asked: notices.offers) }
     }
 
     private func closePanel() {
@@ -357,7 +359,7 @@ final class WireFlow {
             firstAsks: true, secondAsks: form.goesBothWays && form.canGoBothWays
         )
         joining.insert(wire.id)
-        Task { [weak self, form] in
+        Task { [weak self, form, asked = notices.offers] in
             let answer = await service.allow(allowed)
             guard let self else { return }
             joining.remove(wire.id)
@@ -381,14 +383,15 @@ final class WireFlow {
                 closePanel()
                 guard isPlaced else { return await giveUp(wire.id, service) }
                 refresh()
-                if let placed = self.wire(wire.id) { pauses.tell(.wireReady(route(of: placed, canvas)), about: wire.id) }
+                guard let placed = self.wire(wire.id) else { return }
+                pauses.tell(.wireReady(route(of: placed, canvas)), about: wire.id, asked: asked)
                 return
             case .agentChanged: again.reason = WireText.agentChanged
             case .refused(let terminal):
                 let route = currentRoute(of: wire, canvas)
                 again.error = WireText.refused(by: terminal?.value == wire.source ? route.sourceName : route.targetName)
             case .tooMany: again.error = WireText.tooMany
-            case .failed: notices.notifyForAMoment(.wireNotMade)
+            case .failed: notices.notifyInTurn(.wireNotMade, asked: asked)
             }
             model.page = .form(again)
             if let error = again.error ?? (answer == .agentChanged ? again.reason : nil) { environment().announceError(error) }
@@ -421,22 +424,22 @@ final class WireFlow {
     private func disconnect(_ wire: CanvasWire) {
         guard let service, let canvas = window?.canvasOnScreen, leaving.insert(wire.id).inserted else { return }
         let route = route(of: wire, canvas)
-        Task { [weak self] in
+        Task { [weak self, asked = notices.offers] in
             let isDone = await service.disconnect(wire.id)
             guard let self else { return }
             leaving.remove(wire.id)
-            guard isDone else { return pauses.tell(.wireNotRemoved, about: wire.id) }
+            guard isDone else { return pauses.tell(.wireNotRemoved, about: wire.id, asked: asked) }
             if subject?.wire.id == wire.id { closePanel() }
             canvas.disconnect(wire.id)
             guard window?.canvasOnScreen === canvas else { return }
             refresh()
-            pauses.tell(.wireApart(wire, route, canReconnect: canReconnect(wire)), about: wire.id)
+            pauses.tell(.wireApart(wire, route, canReconnect: canReconnect(wire)), about: wire.id, asked: asked)
         }
     }
 
     private func cancel(_ question: UUID, _ subject: Subject) {
         guard let service else { return }
-        Task { [weak self] in
+        Task { [weak self, asked = notices.offers] in
             let result = await service.cancel(question)
             guard let self else { return }
             switch result {
@@ -445,15 +448,15 @@ final class WireFlow {
                 goneAnyway.insert(question)
                 refresh()
                 environment().announce("A pergunta foi entregue antes do cancelamento.")
-            case .failed: notices.notifyForAMoment(.wireNotCancelled)
+            case .failed: notices.notifyInTurn(.wireNotCancelled, asked: asked)
             }
         }
     }
 
     private func goOn(_ wire: UUID) {
         guard let service else { return }
-        Task { [weak self] in
-            if await !service.goOn(wire) { self?.pauses.tell(.wireNotResumed, about: wire) }
+        Task { [weak self, asked = notices.offers] in
+            if await !service.goOn(wire) { self?.pauses.tell(.wireNotResumed, about: wire, asked: asked) }
         }
     }
 

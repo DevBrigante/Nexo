@@ -583,6 +583,41 @@ struct GroupsWithServiceTests {
         try #require(await waitUntil { scene.savedGroups.first?.members.count == 2 })
         try await house.comeBack()
         #expect(await House.heard(asking) == ["Fica."])
+        // The person reads both.
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.showConversation)
+        #expect(await waitUntil { scene.talk?.messages.dropFirst().map(\.text).sorted() == ["Fica.", "Sai."] })
+        let notes = scene.talk?.messages.first { $0.text == "Sai." }?.notes.map(\.text) ?? []
+        #expect(notes.count == 1 && notes.first?.hasPrefix("Não foi entregue ao Claude Code") == true)
+        #expect(scene.talk?.messages.first { $0.text == "Fica." }?.notes.isEmpty == true)
+    }
+
+    @Test func `an answer that the person already read stays when they take out who gave it, and goes nowhere`() async throws {
+        let house = try await House(terminals: 3), scene = house.scene, group = try await scene.groupBoth()
+        let out = house.callers[1].terminal.value
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.showConversation)
+        let asking = house.askAll(group, "Alguém mexeu?")
+        let question = try await house.receive(as: 1), last = try await house.receive(as: 2)
+        try await house.core.answer(house.callers[1], question, "Sai.")
+        try #require(await waitUntil { scene.talk?.messages.map(\.text) == ["Alguém mexeu?", "Sai."] })
+        #expect(scene.talk?.messages.last?.notes.isEmpty == true)
+
+        try scene.actInGroup(.showTerminals)
+        try scene.actInGroup(.remove(out))
+        try #require(await waitUntil { scene.savedGroups.first?.members.count == 2 })
+        try scene.actInGroup(.showConversation)
+        try #require(await waitUntil { scene.talk?.messages.last?.notes.count == 1 })
+        #expect(scene.talk?.messages.map(\.text) == ["Alguém mexeu?", "Sai."])
+        #expect(scene.talk?.messages.last?.notes.first?.text.hasPrefix("Não foi entregue ao Claude Code") == true)
+
+        // Undone, only the terminal is back.
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { scene.canvas.groupPanel?.model.page.title == "Ligar a Grupo 1" })
+        try scene.actInGroup(.join(isOutside: false))
+        try #require(await waitUntil { scene.savedGroups.first?.members.count == 3 })
+        try await house.core.answer(house.callers[2], last, "Fica.")
+        #expect(await House.heard(asking) == ["Fica."])
     }
 
     @Test func `who asked and was taken out meanwhile does not get the answers that waited for the window`() async throws {
