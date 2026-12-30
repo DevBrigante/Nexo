@@ -28,11 +28,10 @@ enum Resources {
             return try? Data(contentsOf: url)
         }
     ) -> [String] {
-        let fonts = ["InterVariable.ttf", "JetBrainsMono-Variable.ttf"]
-        var licenses = ["Inter-LICENSE.txt", "JetBrainsMono-LICENSE.txt"]
+        var licenses = Fonts.licenses
         if isInsideApp { licenses.append("SwiftTerm-LICENSE.txt") }
 
-        var failures = fonts.filter { file in
+        var failures = Fonts.files.filter { file in
             guard let url = url(file),
                   let list = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor]
             else { return true }

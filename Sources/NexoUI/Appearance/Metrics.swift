@@ -27,7 +27,102 @@ enum Metrics {
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
         static let blur: CGFloat = 1 / 2
-        static let drop: CGFloat = 1 / 3
+        static let drop: CGFloat = 2 / 5
+    }
+
+    /// Of the corners of each piece. A button, a field and a bar are capsules: half of their height.
+    enum Radius {
+        static let window: CGFloat = 34
+        static let well: CGFloat = 30
+        static let frame: CGFloat = 26
+        static let menu: CGFloat = 26
+        static let dialog: CGFloat = 32
+        static let card: CGFloat = 24
+        static let checkBox: CGFloat = 8
+    }
+
+    enum Button {
+        static let height: CGFloat = 42
+        /// To each side of the text.
+        static let padding: CGFloat = 19
+        static let smallHeight: CGFloat = 34
+        static let smallPadding: CGFloat = 14
+        static let icon: CGFloat = 18
+        static let iconGap: CGFloat = 9
+        /// Of a round one, only with an icon: on the rail, to create, to send, and in the header of a frame.
+        static let rail: CGFloat = 52
+        static let create: CGFloat = 56
+        static let send: CGFloat = 36
+        static let frame: CGFloat = 28
+        /// From the button to the ring of the keyboard, which is `focus` wide.
+        static let ringGap: CGFloat = 2
+    }
+
+    enum Field {
+        static let height: CGFloat = 46
+        static let padding: CGFloat = 18
+        static let labelGap: CGFloat = 8
+        static let problemGap: CGFloat = 7
+    }
+
+    enum Choice {
+        static let checkBox: CGFloat = 22
+        static let checkBoxBorder: CGFloat = 1.5
+        static let toggle = CGSize(width: 46, height: 28)
+        static let knob: CGFloat = 22
+        static let knobInset: CGFloat = 3
+        /// Of the options side by side, where one is chosen.
+        static let segments: CGFloat = 42
+        static let segmentsPadding: CGFloat = 4
+        static let segmentsGap: CGFloat = 2
+        static let segmentPadding: CGFloat = 16
+    }
+
+    enum Chip {
+        static let height: CGFloat = 32
+        static let leading: CGFloat = 9
+        static let trailing: CGFloat = 13
+        static let icon: CGFloat = 17
+        static let iconGap: CGFloat = 7
+    }
+
+    enum Menu {
+        static let padding: CGFloat = 10
+        static let row: CGFloat = 44
+        static let rowPadding: CGFloat = 16
+        static let icon: CGFloat = 20
+        static let iconGap: CGFloat = 13
+        static let dividerMargin = CGSize(width: 14, height: 8)
+    }
+
+    /// A row of a list inside a card, with an icon and one or two lines.
+    enum CardRow {
+        static let height: CGFloat = 62
+        static let padding: CGFloat = 20
+        static let gap: CGFloat = 14
+        static let disc: CGFloat = 40
+    }
+
+    enum KeyCap {
+        static let side: CGFloat = 26
+        static let padding: CGFloat = 8
+        static let radius: CGFloat = 9
+        static let gap: CGFloat = 6
+    }
+
+    enum Tip {
+        static let height: CGFloat = 30
+        static let padding: CGFloat = 13
+    }
+
+    /// In seconds.
+    enum Motion {
+        static let hover = 0.1
+        static let menu = 0.18
+        static let dialog = 0.16
+        static let notice = 0.18
+        /// With less motion, everything only fades.
+        static let reduced = 0.1
     }
 
     /// Close, minimize and zoom, in line with the middle of the toolbar.

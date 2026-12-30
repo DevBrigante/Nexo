@@ -3,8 +3,21 @@ import CoreText
 
 @MainActor
 enum Fonts {
-    static let interFile = "InterVariable.ttf"
-    static let monoFile = "JetBrainsMono-Variable.ttf"
+    nonisolated static let sansFile = "InterVariable.ttf"
+    nonisolated static let monoFile = "JetBrainsMono-Variable.ttf"
+    nonisolated static let files = [sansFile, monoFile]
+    nonisolated static let licenses = ["Inter-LICENSE.txt", "JetBrainsMono-LICENSE.txt"]
+    /// Of the text of the design, from the largest to the smallest.
+    static var display: NSFont { inter(42, weight: 600) }
+    static var heading: NSFont { inter(23, weight: 600) }
+    static var pieceTitle: NSFont { inter(16, weight: 600) }
+    static var body: NSFont { inter(15, weight: 400) }
+    /// Of a button with a color of its own, of the others and of the rows of a menu, and of the small ones.
+    static var strongControl: NSFont { inter(15, weight: 600) }
+    static var control: NSFont { inter(15, weight: 500) }
+    static var smallControl: NSFont { inter(14, weight: 600) }
+    static var caption: NSFont { inter(13, weight: 400) }
+    static var strongCaption: NSFont { inter(13, weight: 500) }
 
     static var frameTitle: NSFont { inter(14, weight: 600) }
     static var footer: NSFont { mono(11) }
@@ -136,7 +149,7 @@ enum Fonts {
 
     private static var cache: [Key: NSFont] = [:]
 
-    private static let failures: [String] = [interFile, monoFile].filter { file in
+    private static let failures: [String] = files.filter { file in
         guard let url = Resources.url(file) else { return true }
         var error: Unmanaged<CFError>?
         if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) { return false }
@@ -151,7 +164,7 @@ enum Fonts {
     }
 
     static func inter(_ size: CGFloat, weight: CGFloat) -> NSFont {
-        font(Key(file: interFile, size: size, weight: weight)) {
+        font(Key(file: sansFile, size: size, weight: weight)) {
             .systemFont(ofSize: size, weight: systemWeight(weight))
         }
     }
@@ -178,7 +191,7 @@ enum Fonts {
 
         var axes: [NSNumber: NSNumber] = [axis("wght"): NSNumber(value: Double(key.weight))]
         var attributes: [CFString: Any] = [:]
-        if key.file == interFile {
+        if key.file == sansFile {
             // Optical size follows the point size, as in the design study (CoreText clamps it to the axis range).
             axes[axis("opsz")] = NSNumber(value: Double(key.size))
         } else {
