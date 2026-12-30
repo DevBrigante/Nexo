@@ -6,6 +6,8 @@ final class Server: @unchecked Sendable {
     private let lock = NSLock()
     private var loaded: [String] = []
     private var isBusy = false
+    /// What waits for the turn to end.
+    private var line: [(id: String, message: String, thread: String, text: String)] = []
     private let settings: Settings
     private var signals: [any DispatchSourceSignal] = []
 
@@ -118,7 +120,8 @@ final class Server: @unchecked Sendable {
             return .success(["data": lock.withLock { loaded }, "nextCursor": NSNull()])
         case "thread/read":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
-            return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
+            return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": [],
+                                        "status": lock.withLock { isBusy } ? ["type": "active", "activeFlags": []] : ["type": "idle"]]])
         case "thread/turns/list":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
@@ -140,6 +143,37 @@ final class Server: @unchecked Sendable {
             }
             Home.log("list \(getpid()) \(kept.count)")
             return .success(["data": kept.sorted { $0["updatedAt"] as! Int > $1["updatedAt"] as! Int }, "nextCursor": NSNull()])
+        case "thread/queue/list":
+            let waiting = lock.withLock { line.filter { $0.thread == id } }
+            return .success(["data": waiting.map(submission), "nextCursor": NSNull()])
+        case "thread/queue/add":
+            guard Home.session(id) != nil else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let message = params["clientUserMessageId"] as? String,
+                  let text = (params["input"] as? [[String: Any]])?.first?["text"] as? String else {
+                return .failure(Failure(text: "missing field"))
+            }
+            // What would change how the person left the conversation.
+            let others = params.keys.filter { !["threadId", "clientUserMessageId", "input"].contains($0) }.sorted()
+            Home.log("queued \(message) [\(others.joined(separator: ","))]")
+            let one = (id: UUID().uuidString.lowercased(), message: message, thread: id, text: text)
+            lock.withLock { line.append(one) }
+            startNext()
+            return .success(["queuedSubmission": submission(one)])
+        case "thread/queue/start":
+            let item = params["queuedSubmissionId"] as? String
+            guard lock.withLock({ !isBusy && line.contains { $0.id == item } }) else {
+                return .failure(Failure(text: "queued submission cannot start"))
+            }
+            startNext()
+            return .success(["turn": ["id": "t"]])
+        case "thread/queue/delete":
+            let item = params["queuedSubmissionId"] as? String
+            let wasThere = lock.withLock {
+                defer { line.removeAll { $0.id == item } }
+                return line.contains { $0.id == item }
+            }
+            Home.log("taken-back \(wasThere)")
+            return .success(["deleted": wasThere])
         // The rest is between the two parts of the fake one.
         case "fake/open":
             Home.keep(id, in: params["cwd"] as? String ?? "")
@@ -154,13 +188,36 @@ final class Server: @unchecked Sendable {
             guard let pid = start("/bin/sleep", ["300"], [:], standard: nothing) else { return .failure(Failure(text: "no command")) }
             Home.log("command \(pid)")
             return .success([:])
-        case "fake/ask": return .success(["text": askNexo()])
+        case "fake/rest":
+            lock.withLock { isBusy = false }
+            startNext()
+            return .success([:])
+        case "fake/ask": return .success(["text": useNexo("previous_context", [:])])
+        case "fake/use":
+            let given = (params["arguments"] as? String).flatMap { object(Array($0.utf8)) } ?? [:]
+            return .success(["text": useNexo(params["tool"] as? String ?? "", given)])
         default: return nil
         }
     }
 
-    /// Starts the helper of Nexo, as it was told to in its settings and with nothing else of its environment, and calls its tool.
-    private func askNexo() -> String {
+    private func submission(_ one: (id: String, message: String, thread: String, text: String)) -> [String: Any] {
+        ["id": one.id, "clientUserMessageId": one.message, "input": [["type": "text", "text": one.text]]]
+    }
+
+    /// The first in line becomes a turn, which goes on until `fake/rest`.
+    private func startNext() {
+        let next = lock.withLock { () -> (id: String, message: String, thread: String, text: String)? in
+            guard !isBusy, !line.isEmpty else { return nil }
+            isBusy = true
+            return line.removeFirst()
+        }
+        guard let next else { return }
+        _ = Home.say(next.text, in: next.thread)
+        Home.log("began \(next.message)")
+    }
+
+    /// Starts the helper of Nexo, as it was told to in its settings and with nothing else of its environment, and calls a tool.
+    private func useNexo(_ tool: String, _ given: [String: Any]) -> String {
         let name = "mcp_servers.nexo_terminal"
         guard let program = settings.text("\(name).command"), settings["\(name).tool_timeout_sec"] == "180" else { return "no helper" }
         var ends: [Int32] = [0, 0]
@@ -173,7 +230,7 @@ final class Server: @unchecked Sendable {
         guard let pid else { return "no helper" }
         let wire = Wire(input: ends[0], output: ends[0])
         wire.give(bytes([
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "previous_context", "arguments": [:] as [String: Any]],
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": given] as [String: Any],
         ]) + [0x0A])
         Home.log("asked \(pid)")
         let answer = wire.line().flatMap(object)?["result"] as? [String: Any]

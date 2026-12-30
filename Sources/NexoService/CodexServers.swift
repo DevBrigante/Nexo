@@ -301,6 +301,86 @@ struct CodexServers: Sendable {
         }
     }
 
+    // MARK: Questions of other agents
+
+    /// What one of the terminals is doing now.
+    struct Look: Equatable, Sendable {
+        let conversation: String
+        /// Whether something can start there without getting in the way of anything.
+        let isFree: Bool
+    }
+
+    struct Message: Equatable, Sendable {
+        let id: UUID
+        let text: String
+    }
+
+    enum Delivery: Equatable, Sendable {
+        /// It could not be asked, or does not tell which conversation is on the screen.
+        case unreachable
+        /// There was nothing to send.
+        case nothing
+        case delivered
+        /// It did not go, for sure: something else started there first.
+        case returned
+        /// This Codex does not take it, and nothing was left there.
+        case refused
+        /// It may have gone, and the server does not say.
+        case lost
+    }
+
+    /// Looks at the conversation on the screen, and sends what `choose` gives for it, if anything. What it gives is about to go.
+    ///
+    /// Codex keeps the message in line until it starts, and by itself that could be much later. So it is taken back right away: when
+    /// it is not there anymore, it started.
+    func deliver(to link: CodexLink, until deadline: Deadline, _ choose: @Sendable (Look) -> Message?) -> Delivery {
+        let connection: CodexConnection, look: Look
+        do throws(CodexConnection.Failure) {
+            guard let start = link.titleStart else { return .unreachable }
+            connection = try open(link, until: deadline, stop: Stop()).0
+            let ids = try connection.loaded().filter { $0.hasPrefix(start) }
+            guard ids.count == 1, let id = ids.first, CodexLink.start(inTitle: id) == id, try !connection.about(id).isEphemeral else {
+                return .unreachable
+            }
+            look = Look(conversation: id, isFree: try connection.isFree(id))
+        } catch {
+            return error == .refused(.unknown) ? .refused : .unreachable
+        }
+        guard let message = choose(look) else { return .nothing }
+        return send(message, in: look.conversation, link, connection)
+    }
+
+    private func send(_ message: Message, in id: String, _ link: CodexLink, _ connection: CodexConnection) -> Delivery {
+        let name = message.id.uuidString.lowercased()
+        var item: String?
+        do throws(CodexConnection.Failure) {
+            item = try connection.enqueue(message.text, as: name, in: id)
+        } catch .refused(let refusal) {
+            // Either way it is not there. Without the conversation, for one, there is nothing wrong with this Codex.
+            return refusal == .unknown ? .refused : .returned
+        } catch {
+            // It may be there all the same.
+        }
+        if let item {
+            // Usually it has already started, and this fails.
+            try? connection.startQueued(item, in: id)
+            if let wasThere = try? connection.takeBack(item, in: id) { return wasThere ? .returned : .delivered }
+        }
+        for attempt in 0..<3 {
+            if attempt > 0 { usleep(200_000) }
+            guard let again = try? open(link, until: .init(awakeFor: .seconds(3)), stop: Stop()).0 else { continue }
+            do throws(CodexConnection.Failure) {
+                if item == nil { item = try again.queued(in: id).first { $0.message == name }?.item }
+                // It either never got there or already started.
+                guard let item else { return .lost }
+                return try again.takeBack(item, in: id) ? .returned : .delivered
+            } catch {
+                continue
+            }
+        }
+        return .lost
+    }
+
     // MARK: What was said
 
     /// Reads one conversation, part by part. Ends what it started with the last part, and in any case with this content. With `end`,
