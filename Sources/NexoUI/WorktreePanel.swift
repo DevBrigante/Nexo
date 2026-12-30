@@ -784,7 +784,7 @@ struct PanelRow: View {
 
     private var background: Color {
         if isSelected { return tokens.selectedRowBackground.swiftUI }
-        guard isEnabled, isHovered, let highlight = Surface.pointer(.hovered, tokens.theme) else { return .clear }
+        guard isEnabled, isHovered, let highlight = Surface.pointer(.hovered, tokens.theme) else { return .noFill }
         return highlight.swiftUI
     }
 

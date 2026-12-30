@@ -372,3 +372,7 @@ extension View {
         }
     }
 }
+
+/// Only what is behind it shows.
+extension Color { static var noFill: Color { clear } }
+extension NSColor { static var noFill: NSColor { clear } }

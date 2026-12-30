@@ -232,7 +232,7 @@ final class WorktreeCompareView: ComparisonCardView {
     private func placeProblem(_ problem: WorktreeCompareProblem, buttons: [ActionButton]) -> CGRect {
         typealias D = Metrics.Diff
         let width = min(D.problemWidth, room.width), textWidth = width - measures.margin * 2
-        let text = CenteredText.label(Self.problemCopy(for: problem).subtitle, color: .clear)
+        let text = CenteredText.label(Self.problemCopy(for: problem).subtitle, color: .noFill)
         let lines = D.problemTop + D.smallStateIcon + D.smallStateIconToTitle + D.smallStateTitleHeight
             + D.smallStateTitleToSubtitle + CenteredText.height(of: text, width: textWidth)
         let buttonsTop = shape.columnsTop + lines + D.problemToButtons
