@@ -1639,10 +1639,10 @@ final class CanvasController {
         return true
     }
 
-    /// A layout that this session does not touch may have the places of these.
+    /// Nothing that the person wrote stays out of the canvas. A layout that this session does not touch may have the places of
+    /// these: then the ones they get here are not saved, and every window finds others.
     private func addLostElements() -> Bool {
-        guard !keepsLayoutFile, !connection.keepsLayoutFiles,
-              let lost = lostElements?(Set(model.savedDocument.nodes.map(\.id))), !lost.isEmpty else { return false }
+        guard let lost = lostElements?(Set(model.savedDocument.nodes.map(\.id))), !lost.isEmpty else { return false }
         typealias N = Metrics.Note
         let places = model.placesForLost(
             lost.count, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea

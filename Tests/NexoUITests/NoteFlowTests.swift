@@ -362,6 +362,30 @@ struct NoteFlowTests {
         #expect(again.notes.map(\.elementID) == [note.elementID] && again.notes.first?.text.string == "um")
     }
 
+    @Test(.enabled(if: getuid() != 0), arguments: [true, false])
+    func `a layout that stays as it is does not keep a note out of the canvas`(isNewer: Bool) async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), file = desk.scene.json
+        desk.write("um", in: note)
+        desk.scene.controller.shutDown()
+        if isNewer { try Data(#"{"version":999,"places":[]}"#.utf8).write(to: file) }
+        let contents = try Data(contentsOf: file)
+        if !isNewer { chmod(file.path, 0) }
+        defer { chmod(file.path, 0o600) }
+        var last = desk
+        for _ in 0..<2 {
+            last = await NoteDesk(after: last)
+            let found = try #require(last.notes.first)
+            #expect(last.notes.count == 1 && found.elementID == note.elementID && found.text.string.contains("um"))
+            #expect(last.scene.canvas.bounds.intersects(last.scene.canvas.convert(found.bounds, from: found)))
+            // It is there to be used, as any other.
+            last.write(" e dois", in: found)
+            #expect(last.scene.controller.notes.save() && last.onDisk(note.elementID)?.text == found.text.string)
+        }
+        last.scene.controller.shutDown()
+        chmod(file.path, 0o600)
+        #expect(try Data(contentsOf: file) == contents)
+    }
+
     @Test func `a damaged file stays, and its note says so`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID
         desk.write("um", in: note)
