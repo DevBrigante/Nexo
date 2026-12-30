@@ -50,7 +50,6 @@ enum Fonts {
     }
     static var alertText: NSFont { inter(14, weight: 600) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
-    static var loadingTitle: NSFont { inter(19, weight: 600) }
     /// Of the buttons of a question.
     static var button: NSFont { inter(13, weight: 600) }
     /// Of the ones in the panels, in the opening of a project and on the canvas.
@@ -72,7 +71,6 @@ enum Fonts {
     /// Line count next to the area branch label (`+24  −8`).
     static var areaDiff: NSFont { mono(12, weight: 400) }
     static var areaStatus: NSFont { inter(14, weight: 500) }
-    static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
     static var searchPanelTitle: NSFont { inter(18, weight: 400) }
     static var searchField: NSFont { inter(15, weight: 400) }
@@ -95,15 +93,11 @@ enum Fonts {
     static var rowTitle: NSFont { inter(14, weight: 400) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }
-    static var recentHeader: NSFont { inter(14, weight: 400) }
-    static var firstLaunchTitle: NSFont { inter(31, weight: 400) }
-    static var welcomeTitle: NSFont { inter(32, weight: 400) }
-    static var welcomeSubtitle: NSFont { inter(15, weight: 400) }
-    static var openingTitle: NSFont { inter(19, weight: 600) }
-    static var emptyTitle: NSFont { inter(27, weight: 600) }
+    static var emptyTitle: NSFont { inter(30, weight: 600) }
     static var emptyPath: NSFont { mono(14, weight: 400) }
-    static var emptyHint: NSFont { inter(14, weight: 400) }
-    static var emptyFootnote: NSFont { inter(13, weight: 400) }
+    /// The folder below the name of a project with nothing in it.
+    static var projectPath: NSFont { mono(13.5) }
+    static var emptyHint: NSFont { inter(16, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 400) }
     static var noGitTitle: NSFont { inter(14, weight: 400) }
     static var noGitText: NSFont { inter(13, weight: 400) }
@@ -115,8 +109,6 @@ enum Fonts {
     static var conflictPreview: NSFont { mono(14, weight: 400) }
     static var diffStateTitle: NSFont { inter(18, weight: 600) }
     static var agentPanelTitle: NSFont { inter(18, weight: 400) }
-    static var agentPanelBody: NSFont { inter(13, weight: 400) }
-    static var agentPanelAction: NSFont { inter(13, weight: 600) }
     /// Of both ends of a wire, and of who said what in its conversation.
     static var wireAgent: NSFont { inter(14, weight: 600) }
     static var wirePlace: NSFont { inter(13, weight: 400) }

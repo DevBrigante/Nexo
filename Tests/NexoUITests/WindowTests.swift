@@ -971,9 +971,9 @@ struct DrawingTests {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice), end = notice.text.frame.maxX
-            #expect(isClose(notice.frame.midX, 560) && notice.frame.minY == 654 && notice.frame.height == 52, "\(kind)")
-            // The icon has 17 points, and 9 after it.
-            #expect(notice.text.frame.minX == (kind.icon == nil ? 18 : 44), "\(kind)")
+            #expect(isClose(notice.frame.midX, 560) && notice.frame.minY == 694 && notice.frame.height == 52, "\(kind)")
+            // The icon has 19 points, and 12 after it.
+            #expect(notice.text.frame.minX == (kind.icon == nil ? 18 : 49), "\(kind)")
             #expect((kind.icon == nil) == (kind.tone == .neutral), "\(kind)")
             #expect(notice.text.text == kind.text && notice.text.frame.width == notice.text.naturalWidth, "\(kind)")
             #expect((notice.button == nil) == (kind.action == nil))

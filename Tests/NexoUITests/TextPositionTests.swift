@@ -387,10 +387,10 @@ struct TextPositionTests {
         notice.place(in: CGRect(origin: .zero, size: Metrics.window))
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
-        #expect(notice.frame.minY == 654 && notice.frame.height == 52 && notice.text.frame.minX == 44)
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(670, 15)))
-        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 680, 13)))
-        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.noticeAction)
+        #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 49)
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(middle: 720, 15)))
+        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 14)))
+        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.inter(14, weight: 600))
 
         let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: Metrics.window)
