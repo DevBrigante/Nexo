@@ -232,7 +232,7 @@ struct WorktreeIntegrationViewTests {
 
     // MARK: The button
 
-    @Test func `only a comparison with changes can be integrated, and the button is where the design has it`() {
+    @Test func `only a comparison with changes can be integrated, and the button is where the design has it`() throws {
         let single = WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [binary])
         for (content, isShown, isEnabled) in [
             (.loading, true, false), (.identical(header), true, false), (.problem(.noAccess), true, false),
@@ -247,7 +247,8 @@ struct WorktreeIntegrationViewTests {
             ) { _ in }
             #expect(modal.integrateButton.isHidden == !isShown && modal.integrateButton.isEnabled == isEnabled, "\(content)")
             let shown = [modal.integrateButton, modal.revealButton, modal.confirmButton].filter { !$0.isHidden }
-            #expect(shown.count == 1, "\(content)")
+            try #require(shown.count == 1, "\(content)")
+            let action = shown[0]
             for theme in Theme.allCases {
                 modal.apply(theme)
                 let tokens = Tokens.of(theme)
@@ -257,13 +258,12 @@ struct WorktreeIntegrationViewTests {
             for size in [Metrics.window, Metrics.minWindow] {
                 modal.frame = CGRect(origin: .zero, size: size)
                 modal.layout()
-                let button = modal.integrateButton.frame, back = modal.backButton.frame
+                let button = action.frame, back = modal.backButton.frame
                 #expect(modal.card.bounds.contains(button) && modal.card.bounds.contains(back))
-                let measures = modal.measures, label = modal.integrateButton.label
-                #expect(label.font == measures.buttonFont(.primary) && button.height == (size == Metrics.window ? 42 : 34))
+                let measures = modal.measures, label = action.label
+                #expect(measures.margin == (size == Metrics.window ? 28 : 24))
+                #expect(label.font == measures.buttonFont(action.style) && button.height == (size == Metrics.window ? 42 : 34))
                 #expect(button.maxX == modal.card.bounds.width - measures.margin && button.maxY == modal.card.bounds.height - measures.margin)
-                // Of the button that is in its place when it is not there.
-                guard isShown else { continue }
                 #expect(back.maxX + 10 == button.minX && button.width == label.naturalWidth + measures.buttonPadding * 2)
             }
         }

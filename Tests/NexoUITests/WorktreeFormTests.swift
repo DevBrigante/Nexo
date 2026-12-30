@@ -301,6 +301,8 @@ private extension Scene {
         let form = try await openForm()
         try write(branch, in: form.branch)
         try await settle()
+        if !form.isInSight(form.filesBox) { form.takeKeyboard(in: .files) }
+        try #require(form.isInSight(form.filesBox))
         click(form.filesBox)
         let files = try #require(self.files)
         try await settle()
@@ -366,7 +368,11 @@ private extension WorktreeFormView {
         return clip.bounds.contains(clip.convert(view.bounds, from: view))
     }
 
-    var showsWarning: Bool { state.warnsOfFiles && isInSight(filesBox) && isInSight(filesNote[0]) }
+    var showsWarning: Bool {
+        guard state.warnsOfFiles, isInSight(filesBox), isInSight(filesMessage) else { return false }
+        let aboveFade = scrollView.contentView.bounds.maxY - Metrics.WorktreeForm.reveal
+        return !filesMessage.isHidden && filesMessage.text == state.files.warning && filesMessage.frame.maxY <= aboveFade
+    }
 }
 
 /// How each worktree is asked for, from the panel to the area on the canvas.
@@ -1324,7 +1330,7 @@ struct WorktreeFormTests {
         // Whoever has the box sees all that is said of it.
         #expect(form.isInSight(form.filesBox) && form.filesNote.allSatisfy(form.isInSight))
         form.scrollView.contentView.scroll(to: .zero)
-        #expect(!form.isInSight(form.filesNote[0]))
+        #expect(!form.isInSight(form.filesMessage))
         switch change {
         case "name":
             try scene.write("feat/outra", in: form.branch)

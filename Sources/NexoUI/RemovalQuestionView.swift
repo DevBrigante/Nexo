@@ -92,11 +92,15 @@ final class RemovalQuestionView: WorktreeCardView {
         if hasFiles { showNames() }
     }
 
+    private var plain: Metrics.Removal.Plain? {
+        hasFiles ? nil : (measures == .compact ? .compact : .regular)
+    }
+
     override func showLetters() {
         branch.font = measures.strongFont
         folder.font = measures.commandFont
         secondary.font = measures.textFont
-        secondary.linePitch = measures == .compact ? Metrics.Removal.compactTextPitch : Metrics.Removal.textPitch
+        secondary.linePitch = plain?.textPitch ?? (measures == .compact ? Metrics.Removal.compactTextPitch : Metrics.Removal.textPitch)
         headingLabel.font = measures.textFont(weight: 500)
     }
 
@@ -105,25 +109,28 @@ final class RemovalQuestionView: WorktreeCardView {
         typealias R = Metrics.Removal
         typealias L = Metrics.RemovalList
         measureWindow()
-        let measures = measures, isLow = measures == .compact, x = measures.margin
+        let measures = measures, isLow = measures == .compact, plain = plain
+        let x = plain?.inset ?? measures.margin
         let cardWidth = min(measures.scaled(R.width), roomWidth), width = cardWidth - x * 2
-        let textTop = isLow ? R.compactTextTop : R.textTop
+        let folderGap = plain?.folderGap ?? R.folderTop
+        let textTop = plain?.textGap ?? (isLow ? R.compactTextTop : R.textTop)
         let headingTop = isLow ? L.compactHeadingTop : L.headingTop, listTop = isLow ? L.compactListTop : L.listTop
-        let top = measures.header + (isLow ? R.compactBranchTop : R.branchTop)
-        let secondaryHeight = secondary.height(forWidth: width)
+        let top = plain?.branchY ?? (measures.header + (isLow ? R.compactBranchTop : R.branchTop))
+        let secondaryHeight = max(secondary.height(forWidth: width), plain.map { R.Plain.line + $0.textPitch } ?? 0)
         let headingHeight = hasFiles ? headingTop + headingLabel.lineHeight + listTop : 0
-        let toButtons = hasFiles ? (isLow ? L.compactListBottom : L.listBottom) : measures.bodyGap
-        let end = toButtons + measures.buttonHeight + measures.margin
+        let toButtons = plain?.buttonGap ?? (isLow ? L.compactListBottom : L.listBottom)
+        let end = toButtons + measures.buttonHeight + (plain?.bottom ?? measures.margin)
         // What is left in the window for the branch, the folder and the list, which gives way first.
-        let left = roomHeight(forWidth: cardWidth) - (top + R.folderTop + textTop + secondaryHeight + headingHeight + end)
+        let left = roomHeight(forWidth: cardWidth) - (top + folderGap + textTop + secondaryHeight + headingHeight + end)
         let nameRoom = left - (hasFiles ? L.minListHeight : 0)
-        branch.fit(whole.branch, width: width, height: nameRoom - folder.lineHeight)
-        let branchHeight = branch.height(forWidth: width)
+        let pathLine = hasFiles ? folder.lineHeight : max(folder.lineHeight, R.Plain.pathLine)
+        branch.fit(whole.branch, width: width, height: nameRoom - pathLine)
+        let branchHeight = max(branch.height(forWidth: width), hasFiles ? 0 : R.Plain.line)
         folder.fit(whole.folder, width: width, height: nameRoom - branchHeight)
-        let folderHeight = folder.height(forWidth: width)
+        let folderHeight = max(folder.height(forWidth: width), hasFiles ? 0 : pathLine)
 
         branch.frame = CGRect(x: x, y: top, width: width, height: branchHeight)
-        folder.frame = CGRect(x: x, y: branch.frame.maxY + R.folderTop, width: width, height: folderHeight)
+        folder.frame = CGRect(x: x, y: branch.frame.maxY + folderGap, width: width, height: folderHeight)
         secondary.frame = CGRect(x: x, y: folder.frame.maxY + textTop, width: width, height: secondaryHeight)
         var bottom = secondary.frame.maxY
         if hasFiles {
@@ -137,8 +144,19 @@ final class RemovalQuestionView: WorktreeCardView {
             fade.place(height: L.fade, inset: L.listRadius / 2)
             bottom = list.frame.maxY
         }
-        placeCard(CGSize(width: cardWidth, height: bottom + end))
-        placeButtons([backButton, confirmButton], y: bottom + toButtons)
+        placeCard(CGSize(width: cardWidth, height: bottom + end), titleX: plain?.inset)
+        let y = bottom + toButtons
+        if let plain {
+            let right = cardWidth - plain.trailing
+            confirmButton.frame = CGRect(
+                x: right - plain.confirmWidth, y: y, width: plain.confirmWidth, height: measures.buttonHeight
+            )
+            backButton.frame = CGRect(
+                x: confirmButton.frame.minX - plain.spacing - plain.backWidth, y: y, width: plain.backWidth, height: measures.buttonHeight
+            )
+        } else {
+            placeButtons([backButton, confirmButton], y: y)
+        }
     }
 
     // MARK: Keyboard
