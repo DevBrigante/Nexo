@@ -156,13 +156,33 @@ public final class MarkdownDocument {
     /// From a window that did not end well. Something of it may still be in the folder of the file.
     private var leftover: Draft?
     private var temporary: String { ".nexo-\(id.uuidString.lowercased()).tmp" }
+    /// There is something with that name which the person did not see, and something else to be done first.
+    private var isBesideWaiting = false
+    /// What was there, and the person does not want.
+    private var refused: Data?
+
+    /// Whether what a window left halfway has nothing that would be missed. `read` is what the file has.
+    private nonisolated static func isKnown(_ data: Data, _ read: Data, _ draft: Draft?) -> Bool {
+        guard data != read else { return true }
+        guard let draft else { return false }
+        // What the person had seen is one of the two. In the file, the new version never got there, and it is the other, or an
+        // earlier one: they may have gone on writing.
+        if [Draft.Digest(data), Draft.Digest(read)].contains(draft.base) { return true }
+        // With the new version already in the file, this came out of it. Until then it is the start of the new one.
+        return read != draft.data && draft.data.starts(with: data)
+    }
 
     private func readAgain() async {
         isLookAsked = false
         guard !isClosed else { return }
-        let reference = reference, project = project(), leftover = leftover, temporary = temporary
+        let reference = reference, project = project(), leftover = leftover, temporary = temporary, refused = refused
+        let known = self.file
         let tell: @Sendable () -> Void = { [weak self] in Task { @MainActor in self?.mayHaveChanged() } }
-        let (file, watch, result) = await ask { () -> (UserFile?, FileWatch?, Result<UserFile.Version, UserFile.Problem>) in
+        typealias Answer = (
+            file: UserFile?, watch: FileWatch?, result: Result<UserFile.Version, UserFile.Problem>, isAsLeft: Bool,
+            beside: MarkdownNote.Version?
+        )
+        let (file, watch, result, isAsLeft, beside) = await ask { () -> Answer in
             var found: UserFile?, watch: FileWatch?
             do throws(UserFile.Problem) {
                 let file = try reference.file(inProject: project)
@@ -170,23 +190,22 @@ public final class MarkdownDocument {
                 // First, so that no change is left between the two.
                 watch = FileWatch(file, onChange: tell)
                 let read = try file.read(limit: MarkdownText.byteLimit)
-                if let leftover {
-                    // With the new version already in the file, the one before it may still be there.
-                    let isSaved = read.data == leftover.data
-                    file.removeLeftover(temporary, having: [leftover.data, read.data]) {
-                        isSaved && Draft.Digest($0) == leftover.base
-                    }
+                let beside = file.leftover(temporary, limit: MarkdownText.byteLimit) {
+                    $0 == refused || Self.isKnown($0, read.data, leftover)
                 }
-                return (file, watch, .success(read))
+                let isAsLeft = leftover.map { $0.base == Draft.Digest(read.data) } ?? false
+                return (file, watch, .success(read), isAsLeft, beside.flatMap(MarkdownNote.Version.init))
             } catch {
-                return (found, watch, .failure(error))
+                // Not even its project may be there, and then it comes back to where it was.
+                return (found, watch ?? known.flatMap { FileWatch($0, onChange: tell) }, .failure(error), false, nil)
             }
         }
         guard !isClosed, reference == self.reference else { return }
         if case .success = result { self.leftover = nil }
         self.file = file ?? self.file
         self.watch = isResting ? nil : watch
-        note.take(result)
+        note.take(result, isAsDraftLeftIt: isAsLeft, beside: beside)
+        isBesideWaiting = beside != nil && note.conflict != .beside
         saveDraft()
         // One that waits to try again keeps waiting: what it does to the folder brings this here too.
         if note.toSave != nil, pause == nil { saveSoon() }
@@ -252,6 +271,12 @@ public final class MarkdownDocument {
     private func saveNow() async {
         // The person may have decided, or written, something else since it was asked.
         guard let file, let (expected, new) = note.toSave else { return }
+        guard new.data != expected.data else {
+            note.hadNothingToSave()
+            saveDraft()
+            onChange?()
+            return
+        }
         saveDraft()
         isSaving = true
         onChange?()
@@ -273,6 +298,7 @@ public final class MarkdownDocument {
         saveDraft()
         if case .success = result {
             if note.toSave != nil, pause == nil { saveSoon() }
+            if isBesideWaiting { await readAgain() }
         } else {
             if mustRead { await readAgain() }
             if !isClosed, note.toSave != nil {
@@ -310,11 +336,22 @@ public final class MarkdownDocument {
 
     /// See `MarkdownNote.takeOther` and `keepText`.
     public func takeOther(seen: MarkdownText) -> Bool { decide { $0.takeOther(seen: seen) } }
-    public func keepText(seen: MarkdownText) -> Bool { decide { $0.keepText(seen: seen) } }
+    public func keepText(seen: MarkdownText) -> Bool {
+        let isBeside = note.conflict == .beside
+        return decide {
+            guard $0.keepText(seen: seen) else { return false }
+            if isBeside { refused = seen.data }
+            return true
+        }
+    }
 
     private func decide(_ choice: (inout MarkdownNote) -> Bool) -> Bool {
+        let mustRead = isBesideWaiting || note.conflict == .beside
         guard !isHeld, !isClosed, choice(&note) else { return false }
+        if mustRead { isBesideWaiting = true }
         save()
+        // The next thing to decide, or nothing with that name anymore.
+        if mustRead { _ = perform { [weak self] in await self?.readAgain() } }
         onChange?()
         return true
     }

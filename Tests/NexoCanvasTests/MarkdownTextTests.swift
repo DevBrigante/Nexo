@@ -61,6 +61,21 @@ import Testing
         #expect(try change(NSRange(location: 0, length: 23), "x") == "x")
     }
 
+    @Test(arguments: [("a\rb\nc", 2), ("\ra\r\rb\n\nc", 4), ("a\r\nb\rc\nd", 4)])
+    func `no line is lost between two that end in other ways`(whole: String, letter: Int) throws {
+        for withEdits in [true, false] {
+            var read = try text(whole)
+            let range = NSRange(location: letter, length: 1), left = NSMutableString(string: read.text)
+            #expect(left.substring(with: range) != "\n")
+            left.replaceCharacters(in: range, with: "")
+            read.write(left as String, edits: withEdits ? [Note.Edit(range, "")] : [])
+            let again = try #require(MarkdownText(read.data))
+            #expect(again == read && again.text.utf8.elementsEqual((left as String).utf8) && read.byteCount == read.data.count)
+            // The rest of the file is as it was.
+            #expect(read.data.count == whole.utf8.count)
+        }
+    }
+
     @Test func `two lines that say the same are told apart by what was written`() throws {
         var read = try text("a\r\na\n")
         read.write("a\n", edits: [Note.Edit(NSRange(location: 0, length: 2), "")])

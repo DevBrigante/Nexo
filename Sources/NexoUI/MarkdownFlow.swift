@@ -406,8 +406,13 @@ final class MarkdownFlow {
         guard let document = document(id, in: project), let mine = document.note.text,
               let disk = candidate ?? document.note.other?.text else { return }
         weak var shown: MarkdownCompareView?
+        let kind: MarkdownCompareView.Kind = if candidate != nil { .otherFile } else if document.note.conflict == .beside {
+            .beside
+        } else {
+            document.note.isChangedOutside ? .changed : .draft
+        }
         let card = MarkdownCompareView(
-            candidate == nil ? .changed : .otherFile, name: document.reference.name, theme: canvasView.theme
+            kind, name: document.reference.name, theme: canvasView.theme
         ) { [weak self] answer in
             guard let self, let card = shown, canvasView.modal === card else { return }
             let seen = candidate ?? compared
@@ -423,6 +428,10 @@ final class MarkdownFlow {
             case .saveCopy:
                 questions.answer(0, from: card)
                 guard let seen else { return }
+                // This one has no file, and the note does.
+                if kind == .beside {
+                    return askCopy(of: id, in: project, seen) { [weak document] in _ = document?.keepText(seen: seen) }
+                }
                 askCopy(of: id, in: project) { [weak document] in
                     // The draft has a file of its own now, and here the person has what is on the disk.
                     _ = candidate == nil ? document?.takeOther(seen: seen) : document?.takeCandidate(seen: seen)
@@ -442,12 +451,14 @@ final class MarkdownFlow {
 
     private func update(_ card: MarkdownCompareView, with document: MarkdownDocument) {
         guard !isComparingFiles else { return }
-        guard let other = document.note.other, let mine = document.note.text else {
-            // The disk went back to what it had, and there is nothing to choose.
+        guard let other = document.note.other, let mine = document.note.text, document.note.trouble == nil else {
+            // The disk went back to what it had, and there is nothing to choose. Or it has nothing to offer now.
             if document.note.conflict == nil || document.note.trouble != nil { questions.answer(0, from: card) }
             return
         }
         guard compared != other.text else { return }
+        // It is about something else now.
+        guard (document.note.conflict == .beside) == (card.kind == .beside) else { return questions.answer(0, from: card) }
         compared = other.text
         card.show(mine: mine.text, disk: other.text.text, isAgain: true)
     }
@@ -531,12 +542,13 @@ final class MarkdownFlow {
         show(dialog, for: id, of: project)
     }
 
-    private func askCopy(of id: UUID, in project: UUID, onSaved: @escaping () -> Void = {}) {
-        guard let document = document(id, in: project), let text = document.note.text else { return }
+    /// `other` is what the copy has, when it is not what the note has.
+    private func askCopy(of id: UUID, in project: UUID, _ other: MarkdownText? = nil, onSaved: @escaping () -> Void = {}) {
+        guard let document = document(id, in: project), let text = other ?? document.note.text else { return }
         let folder = document.file?.folder ?? window?.folder(ofProject: project) ?? ""
         askCopy(
-            of: text, name: MarkdownName.copy(of: document.reference.name), in: folder, isDraft: document.note.isEdited,
-            onSaved: onSaved
+            of: text, name: MarkdownName.copy(of: document.reference.name), in: folder,
+            isDraft: other == nil && document.note.isEdited, onSaved: onSaved
         )
     }
 
@@ -617,7 +629,7 @@ final class MarkdownFlow {
         shown = card
         questions.show(card) {}
         Task { [weak self] in
-            let found = await environment.markdownDisk.list(in: folder)
+            let found = await environment.markdownDisk.list(in: folder, home: environment.home)
             guard let self, let card = shown, canvasView.modal === card else { return }
             switch found {
             case .success(let list):
@@ -703,11 +715,13 @@ final class MarkdownFlow {
         Task { [weak self] in
             if document.note.isEdited { await document.save().value }
             guard let self, mayAct, window?.projectOnScreen == project else { return }
+            // Only here can the person see what another program wrote.
+            if document.note.conflict == .beside, document.note.trouble == nil { return compare(id, of: project) }
             guard document.note.needsDraft else { return remove(document, of: project) }
             let name = document.reference.name
             // It is only late: the person did not decide anything else.
             if document.note.toSave != nil, document.note.failure == nil { return tell(.notRemoved(name)) }
-            ask(.markdownRemoval(name, isEdited: document.note.isEdited)) { [weak self] in
+            ask(.markdownRemoval(name, isEdited: document.note.isEdited, document.note.trouble)) { [weak self] in
                 switch $0 {
                 case 1: self?.remove(document, of: project)
                 case 2: self?.askCopy(of: id, in: project)

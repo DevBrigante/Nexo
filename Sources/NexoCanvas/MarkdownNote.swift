@@ -19,8 +19,10 @@ public struct MarkdownNote: Equatable, Sendable {
         case outside
         /// Once more, after the first time that they were told.
         case again
-        /// What they had written when the window ended, which nobody looked at since.
+        /// What they had written when the window ended, which nobody looked at since. The file may be just as it was.
         case restored(byAccident: Bool)
+        /// A window ended just as Nexo put a version in the file, and what another program had written there was left beside it.
+        case beside
     }
 
     public struct Version: Equatable, Sendable {
@@ -46,6 +48,8 @@ public struct MarkdownNote: Equatable, Sendable {
     /// What the file has now, when it is for the person to choose.
     public private(set) var other: Version?
     public private(set) var conflict: Conflict?
+    /// The file has what it had when the text of the window that ended was written.
+    private var isAsDraftLeftIt = false
     /// Somebody else changed the file, and this shows it already.
     public private(set) var wasUpdated = false
 
@@ -56,6 +60,15 @@ public struct MarkdownNote: Equatable, Sendable {
     public init(_ text: MarkdownText, byAccident: Bool?) {
         self.text = text
         conflict = byAccident.map { .restored(byAccident: $0) }
+    }
+
+    /// Something else changed the file, and the person did not see it yet.
+    public var isChangedOutside: Bool {
+        switch conflict {
+        case nil: false
+        case .restored: !isAsDraftLeftIt
+        case .outside, .again, .beside: true
+        }
     }
 
     /// The person has something that is not in the file.
@@ -89,8 +102,8 @@ public struct MarkdownNote: Equatable, Sendable {
 
     /// `seen` is what the person was looking at when they chose. False when the file has something else by now.
     public mutating func takeOther(seen: MarkdownText) -> Bool {
-        guard let other, other.text == seen else { return false }
-        base = other
+        guard let other, trouble == nil, other.text == seen else { return false }
+        if conflict != .beside { base = other }
         text = other.text
         settle()
         return true
@@ -98,8 +111,8 @@ public struct MarkdownNote: Equatable, Sendable {
 
     /// What they wrote goes over what they saw, with the next save.
     public mutating func keepText(seen: MarkdownText) -> Bool {
-        guard let other, other.text == seen else { return false }
-        base = other
+        guard let other, trouble == nil, other.text == seen else { return false }
+        if conflict != .beside { base = other }
         settle()
         return true
     }
@@ -109,6 +122,13 @@ public struct MarkdownNote: Equatable, Sendable {
         conflict = nil
         failure = nil
         wasUpdated = false
+        isAsDraftLeftIt = false
+    }
+
+    /// What there is to save would leave the file just as it is.
+    mutating func hadNothingToSave() {
+        if let base { text = base.text }
+        settle()
     }
 
     /// The person found where it is now, and what is there takes the place of all that was here.
@@ -124,11 +144,24 @@ public struct MarkdownNote: Equatable, Sendable {
 
     // MARK: The disk
 
-    public mutating func take(_ result: Result<UserFile.Version, UserFile.Problem>) {
+    /// `isAsDraftLeftIt` is of the file, when this started with the text of another window. See `Conflict.beside` for the other.
+    public mutating func take(
+        _ result: Result<UserFile.Version, UserFile.Problem>, isAsDraftLeftIt: Bool = false, beside: Version? = nil
+    ) {
         switch result {
         case .success(let read):
             guard let version = Version(read) else { return trouble = .notText }
-            take(version)
+            let wasBeside = conflict == .beside
+            if wasBeside {
+                other = nil
+                conflict = nil
+            }
+            take(version, isAsDraftLeftIt)
+            // One thing to decide at a time, and first what is in the file.
+            if let beside, conflict == nil, wasBeside || !isEdited, beside.text != text {
+                other = beside
+                conflict = .beside
+            }
         case .failure(let problem):
             trouble = switch problem {
             case .missing, .badName: .missing
@@ -139,11 +172,12 @@ public struct MarkdownNote: Equatable, Sendable {
         }
     }
 
-    private mutating func take(_ version: Version) {
+    private mutating func take(_ version: Version, _ isAsDraftLeftIt: Bool) {
         trouble = nil
         // The person, or somebody else, let the file be changed again.
         if failure == .readOnly, isReadOnly, version.isWritable { failure = nil }
-        if text == nil || text == version.text {
+        // Also when the same bytes were written in another way.
+        if text.map({ $0 == version.text || $0.data == version.text.data }) ?? true {
             text = version.text
             base = version
             settle(keepingUpdate: true)
@@ -159,6 +193,8 @@ public struct MarkdownNote: Equatable, Sendable {
                 if other.text != version.text { conflict = .again }
             } else if conflict == nil {
                 conflict = .outside
+            } else {
+                self.isAsDraftLeftIt = isAsDraftLeftIt
             }
             other = version
         }
@@ -177,6 +213,7 @@ public struct MarkdownNote: Equatable, Sendable {
         case .success(let written):
             guard let version = Version(written) else { return true }
             base = version
+            if text?.data == version.text.data { text = version.text }
             settle()
             return false
         case .failure(.changed): return true

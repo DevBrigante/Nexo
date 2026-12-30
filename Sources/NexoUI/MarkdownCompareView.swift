@@ -7,6 +7,10 @@ final class MarkdownCompareView: CardModalView {
     enum Kind: Equatable {
         /// The file was changed by something else.
         case changed
+        /// Only the person wrote: it is what they had when a window ended.
+        case draft
+        /// What another program wrote just as Nexo saved, which is not in the file.
+        case beside
         /// The person chose a file that has something else.
         case otherFile
     }
@@ -21,19 +25,27 @@ final class MarkdownCompareView: CardModalView {
     let keepButton: ActionButton
     var diskButton: ActionButton { backButton }
     private(set) var isWarning = false
+    let kind: Kind
+    private let name: String
 
     init(_ kind: Kind, name: String, theme: Theme, onAnswer: @escaping (Answer) -> Void) {
-        let isOther = kind == .otherFile
-        mine = VersionView(isOther ? "Último conteúdo" : "Seu rascunho", isDraft: true, theme: theme)
-        disk = VersionView(isOther ? "Arquivo selecionado" : "Versão em disco", isDraft: false, theme: theme)
+        self.kind = kind
+        self.name = CleanName.clean(name)
+        let (mineName, diskName, useDisk, keepMine) = switch kind {
+        case .changed, .draft: ("Seu rascunho", "Versão em disco", "Usar versão em disco", "Manter rascunho")
+        case .beside: ("Sua versão", "Outra versão", "Usar outra versão", "Manter sua versão")
+        case .otherFile: ("Último conteúdo", "Arquivo selecionado", "Usar este arquivo", "")
+        }
+        mine = VersionView(mineName, isDraft: true, theme: theme)
+        disk = VersionView(diskName, isDraft: false, theme: theme)
         hint = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).secondary.ns)
-        keepButton = ActionButton("Manter rascunho", style: .normal, theme: theme)
+        keepButton = ActionButton(keepMine, style: .normal, theme: theme)
         super.init(
-            title: isOther ? "O arquivo selecionado é diferente" : "\(CleanName.clean(name)) foi alterado fora do Nexo",
-            back: isOther ? "Usar este arquivo" : "Usar versão em disco", confirm: "Salvar como cópia…", theme: theme
+            title: Self.title(kind, self.name), back: useDisk,
+            confirm: kind == .beside ? "Salvar outra como cópia…" : "Salvar como cópia…", theme: theme
         ) { onAnswer(.close) }
         keepButton.label.font = Fonts.panelButton
-        keepButton.isHidden = isOther
+        keepButton.isHidden = kind == .otherFile
         for view in [mine.name, mine, disk.name, disk, hint, keepButton] { card.addSubview(view) }
         // Unlike in the other cards, the first button is an answer, and only the X and Esc give up.
         closeButton.setAccessibilityElement(true)
@@ -46,15 +58,29 @@ final class MarkdownCompareView: CardModalView {
         for view in [mine, disk] { view.text.onKey = { [weak self] in self?.keyDown(with: $0) } }
     }
 
+    private static func title(_ kind: Kind, _ name: String) -> String {
+        switch kind {
+        case .changed, .beside: "\(name) foi alterado fora do Nexo"
+        case .draft: "Rascunho de \(name)"
+        case .otherFile: "O arquivo selecionado é diferente"
+        }
+    }
+
     /// `isAgain` when the file changed once more while the person was deciding.
     func show(mine: String, disk: String, isAgain: Bool) {
         let lines = LineDifference.between(mine, disk)
         self.mine.show(mine, changed: lines.a)
         self.disk.show(disk, changed: lines.b)
         isWarning = isAgain
-        hint.text = isAgain
-            ? "O arquivo mudou novamente. Compare as versões atualizadas."
-            : "Você pode salvar uma cópia antes de substituir a versão em disco."
+        title.text = Self.title(isAgain ? .changed : kind, name)
+        setAccessibilityLabel(title.text)
+        hint.text = if isAgain {
+            "O arquivo mudou novamente. Compare as versões atualizadas."
+        } else if kind == .beside {
+            "Outro programa gravou esta versão enquanto o Nexo salvava a sua."
+        } else {
+            "Você pode salvar uma cópia antes de substituir a versão em disco."
+        }
         hint.color = (isAgain ? tokens.warning : tokens.secondary).ns
     }
 

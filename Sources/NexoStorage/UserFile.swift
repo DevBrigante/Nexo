@@ -243,12 +243,14 @@ public struct UserFile: Equatable, Sendable {
         unlinkat(folder, name, 0)
     }
 
-    /// What a window that ended halfway through `replace` left behind, if it has nothing besides these, or the start of one.
-    /// `isKnown` is for what is only known by its digest.
-    public func removeLeftover(_ temporary: String, having known: [Data], or isKnown: (Data) -> Bool = { _ in false }) {
+    /// What a window that ended halfway through `replace` left beside the file, and is not known: another program may have
+    /// written it just then. What is known goes away.
+    public func leftover(_ temporary: String, limit: Int, removing isKnown: (Data) -> Bool) -> Version? {
         try? inFolder { folder throws(Problem) in
-            let (file, info) = try open(temporary, in: folder), data = try contents(of: file, limit: Int(info.st_size))
-            if known.contains(where: { $0.starts(with: data) }) || isKnown(data) { unlinkat(folder, temporary, 0) }
+            let (file, info) = try open(temporary, in: folder), data = try contents(of: file, limit: limit)
+            guard isKnown(data) else { return Version(data: data, identity: Identity(info), isWritable: false) }
+            unlinkat(folder, temporary, 0)
+            return nil
         }
     }
 

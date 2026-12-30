@@ -55,10 +55,8 @@ final class MarkdownNameDialog: CardModalView {
         folder = ChoiceField(label: "Onde", theme: theme)
         nameProblem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
         folderProblem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
-        help = TextLabel(
-            isCopy ? "Alterações futuras ficam apenas na nota local." : "Os vínculos existentes serão mantidos.",
-            font: isCopy ? Fonts.reminderHelp : Fonts.fieldLabel, color: secondary
-        )
+        help = TextLabel("Alterações futuras ficam apenas na nota local.", font: Fonts.reminderHelp, color: secondary)
+        help.isHidden = !isCopy
         super.init(
             title: isCopy ? "Salvar uma cópia" : "Renomear nota", back: "Cancelar", confirm: isCopy ? "Salvar cópia" : "Renomear",
             theme: theme
@@ -118,8 +116,6 @@ final class MarkdownNameDialog: CardModalView {
         let isNew = !problem.isEmpty && problem != nameProblem.text
         nameProblem.text = problem
         field.isWrong = !problem.isEmpty
-        // Without a copy it is in the same place.
-        help.isHidden = !isCopy && !problem.isEmpty
         if isNew { announce(problem) }
     }
 
@@ -170,7 +166,7 @@ final class MarkdownNameDialog: CardModalView {
         folder.frame = CGRect(x: M.x, y: M.folderTop, width: width, height: M.fieldHeight)
         folderLabel.place(x: M.x, midY: folder.frame.minY - M.labelAbove, width: width)
         folderProblem.place(x: M.x, midY: folder.frame.maxY + M.problemBelow, width: width)
-        help.place(x: M.x, midY: isCopy ? M.copyHelpMiddle : M.renameHelpMiddle, width: width)
+        help.place(x: M.x, midY: M.copyHelpMiddle, width: width)
         let height = Metrics.Dialog.buttonHeight
         let top = size.height - height - (isCopy ? M.copyButtonsBottom : M.renameButtonsBottom)
         let confirmWidth = isCopy ? M.copyWidth : M.renameWidth, backWidth = isCopy ? M.copyCancelWidth : M.renameCancelWidth
