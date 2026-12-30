@@ -1280,7 +1280,7 @@ final class CanvasController {
             return SearchItem(
                 target: .terminal(node.id),
                 kind: .terminal,
-                icon: Icon.of(state.agent),
+                icon: DisplayIcon.of(state.agent),
                 title: title,
                 subtitleLeading: branch,
                 subtitleTrailing: folder,
@@ -1331,7 +1331,7 @@ final class CanvasController {
                 items.append(SearchItem(
                     target: .worktree(Self.worktreeKey(worktree)),
                     kind: .worktree,
-                    icon: .branch,
+                    icon: .symbol(.branch),
                     title: WorktreePresentation.title(of: worktree),
                     subtitleLeading: "Worktree",
                     subtitleTrailing: countText(exists ? shownByArea[mappedID] : nil),
@@ -1347,7 +1347,7 @@ final class CanvasController {
             items.append(SearchItem(
                 target: .area(area.id),
                 kind: .worktree,
-                icon: .branch,
+                icon: .symbol(.branch),
                 title: title,
                 subtitleLeading: "Worktree",
                 subtitleTrailing: countText(shownByArea[area.id]),

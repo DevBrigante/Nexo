@@ -53,10 +53,17 @@ import Testing
     /// should.
     init() throws {
         let files = FileManager.default
-        for path in ["built", "bin", "dist/Nexo.app", "Vendor/SwiftTerm", "Sources/NexoUI/Resources/Fonts"] {
+        for path in [
+            "built", "bin", "dist/Nexo.app", "Vendor/SwiftTerm",
+            "Sources/NexoUI/Resources/Fonts", "Sources/NexoUI/Resources/Icons", "Resources",
+        ] {
             try files.createDirectory(at: folder.appending(path: path), withIntermediateDirectories: true)
         }
         try files.copyItem(at: Self.repository.appending(path: "scripts"), to: folder.appending(path: "scripts"))
+        try files.copyItem(
+            at: Self.repository.appending(path: "Resources/AppIcon"),
+            to: folder.appending(path: "Resources/AppIcon")
+        )
         // The small service listens to nothing. The tests of the signals put the real script back.
         try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
         // This folder is no clone.
@@ -66,6 +73,34 @@ import Testing
         let swift = folder.appending(path: "bin/swift")
         try "#!/bin/sh\necho >> '\(swiftRuns.path)'\necho '\(built.path)'\n".write(to: swift, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swift.path)
+        let xcrun = folder.appending(path: "bin/xcrun")
+        try #"""
+        #!/bin/sh
+        if [ "${1:-}" = actool ]; then
+            shift
+            compile="" app_icon="" partial=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --compile) compile=$2; shift 2 ;;
+                    --app-icon) app_icon=$2; shift 2 ;;
+                    --output-partial-info-plist) partial=$2; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf 'car:%s\n' "$app_icon" > "$compile/Assets.car"
+            printf 'icns:%s\n' "$app_icon" > "$compile/$app_icon.icns"
+            if [ -n "$partial" ]; then
+                printf '%s\n' \
+                    '<?xml version="1.0" encoding="UTF-8"?>' \
+                    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+                    "<plist version=\"1.0\"><dict><key>CFBundleIconName</key><string>$app_icon</string></dict></plist>" \
+                    > "$partial"
+            fi
+            exit 0
+        fi
+        exec /usr/bin/xcrun "$@"
+        """#.write(to: xcrun, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
         try #"""
         #include <stdio.h>
         int main(void) {
@@ -233,15 +268,86 @@ import Testing
         let production = try installed("Nexo"), staging = try installed("Nexo Homologação")
         #expect(production.info["CFBundleIdentifier"] as? String == "local.nexo.app")
         #expect(staging.info["CFBundleIdentifier"] as? String == "local.nexo.staging")
+        #expect(production.info["CFBundleIconName"] as? String == "Nexo")
+        #expect(production.info["CFBundleIconFile"] as? String == "Nexo")
+        #expect(staging.info["CFBundleIconName"] as? String == "NexoStaging")
+        #expect(staging.info["CFBundleIconFile"] as? String == "NexoStaging")
         #expect([production, staging].allSatisfy { $0.info["CFBundleVersion"] as? String == "7" })
         #expect(production.programs == staging.programs)
+        let apps = dist.deletingLastPathComponent()
+        for (appName, iconName) in [("Nexo.app", "Nexo"), ("Nexo Homologação.app", "NexoStaging")] {
+            let resources = apps.appending(path: "\(appName)/Contents/Resources")
+            #expect(FileManager.default.fileExists(atPath: resources.appending(path: "Assets.car").path))
+            #expect(FileManager.default.fileExists(atPath: resources.appending(path: "\(iconName).icns").path))
+        }
     }
 
     @Test func `without a channel it is the one of debug, and the app of production stays`() async throws {
         let result = try await build(channels: [])
         #expect(result.code == 0, "\(result.output)")
-        #expect(try installed("Nexo Debug").info["CFBundleIdentifier"] as? String == "local.nexo.debug")
+        let debug = try installed("Nexo Debug")
+        #expect(debug.info["CFBundleIdentifier"] as? String == "local.nexo.debug")
+        #expect(debug.info["CFBundleIconName"] as? String == "NexoDebug")
+        #expect(debug.info["CFBundleIconFile"] as? String == "NexoDebug")
         #expect(try FileManager.default.contentsOfDirectory(atPath: dist.path) == ["content"])
+    }
+
+    @Test func `missing app icon fails with a clear message before building`() async throws {
+        try FileManager.default.removeItem(at: folder.appending(path: "Resources/AppIcon/Nexo.icon"))
+        let result = try await build(channels: ["production"])
+        #expect(result.code != 0)
+        #expect(result.output.contains("app icon not found for production"), "\(result.output)")
+        #expect(!FileManager.default.fileExists(atPath: swiftRuns.path))
+        try expectPreviousApp()
+    }
+
+    @Test func `wrong channel icon in Info.plist fails with a clear message`() async throws {
+        let script = folder.appending(path: "scripts/info-plist.sh")
+        let modified = try String(contentsOf: script, encoding: .utf8)
+            .replacingOccurrences(of: "icon=\"Nexo\"", with: "icon=\"NexoStaging\"")
+        try modified.write(to: script, atomically: true, encoding: .utf8)
+        let result = try await build(channels: ["production"])
+        #expect(result.code != 0)
+        #expect(result.output.contains("wrong CFBundleIconName for production"), "\(result.output)")
+        try expectPreviousApp()
+    }
+
+    @Test func `actool failure and missing icon outputs stay visible and keep the previous app`() async throws {
+        let xcrun = folder.appending(path: "bin/xcrun")
+        try """
+        #!/bin/sh
+        if [ "${1:-}" = actool ]; then
+            echo "actool diagnostic: invalid icon.json" >&2
+            exit 1
+        fi
+        exec /usr/bin/xcrun "$@"
+        """.write(to: xcrun, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
+        var result = try await build(channels: ["production"])
+        #expect(result.code != 0)
+        #expect(result.output.contains("actool diagnostic: invalid icon.json"), "\(result.output)")
+        #expect(result.output.contains("actool failed for production"), "\(result.output)")
+        try expectPreviousApp()
+
+        // Succeeds with exit 0 but omits .icns.
+        try #"""
+        #!/bin/sh
+        if [ "${1:-}" = actool ]; then
+            shift
+            compile=""
+            while [ $# -gt 0 ]; do
+                if [ "$1" = --compile ]; then compile=$2; shift 2; else shift; fi
+            done
+            printf 'car\n' > "$compile/Assets.car"
+            exit 0
+        fi
+        exec /usr/bin/xcrun "$@"
+        """#.write(to: xcrun, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
+        result = try await build(channels: ["production"])
+        #expect(result.code != 0)
+        #expect(result.output.contains("actool did not produce Nexo.icns for production"), "\(result.output)")
+        try expectPreviousApp()
     }
 
     @Test func `an unknown channel builds nothing`() async throws {

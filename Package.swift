@@ -38,7 +38,7 @@ let package = Package(
         .target(
             name: "NexoUI",
             dependencies: ["NexoStorage", "NexoUpdate", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
-            resources: [.copy("Resources/Fonts")]
+            resources: [.copy("Resources/Fonts"), .copy("Resources/Icons")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),

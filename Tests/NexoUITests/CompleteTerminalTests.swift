@@ -469,19 +469,21 @@ struct FrameContentTests {
         #expect(shellShot.has(tokens.blue, in: iconRect))
         let shellPixels = try captureIcon()
 
-        // Each agent updates name and icon.
+        // Each agent updates name and full-color artwork icon (not tinted blue like the shell).
         var agentPixels: [Data] = [shellPixels]
-        for (agent, expectedName, expectedColor) in [
-            (Agent.claudeCode, "Claude Code", tokens.claude),
-            (.codex, "Codex", tokens.blue),
-            (.antigravity, "Antigravity", tokens.blue),
-        ] as [(Agent, String, ColorValue)] {
+        for (agent, expectedName) in [
+            (Agent.claudeCode, "Claude Code"),
+            (.codex, "Codex"),
+            (.antigravity, "Antigravity"),
+        ] as [(Agent, String)] {
             shell.inForeground = .program(name: agent.displayName, agent: agent)
             shell.emit(" ")
             #expect(await waitUntil { frameView.name.text == expectedName })
             let shot = try scene.screenshot(frameView)
-            #expect(shot.has(expectedColor, in: iconRect))
-            agentPixels.append(try captureIcon())
+            #expect(!shot.has(tokens.blue, in: iconRect))
+            let pixels = try captureIcon()
+            #expect(pixels != shellPixels)
+            agentPixels.append(pixels)
         }
         // All four header icons look distinct.
         #expect(Set(agentPixels).count == 4)

@@ -16,7 +16,7 @@ struct SearchItem: Equatable, Identifiable, Sendable {
 
     let target: SearchCandidate.Target
     let kind: SearchCandidate.Kind
-    let icon: Icon
+    let icon: DisplayIcon
     let title: String
     /// Short leading descriptor that stays whole (e.g. "Worktree", branch name or "Projeto").
     let subtitleLeading: String?
@@ -670,7 +670,12 @@ private struct SearchPanelView: View {
         let isSelected = model.selectedTarget == item.target
         return Button(action: { model.onOpen(item.action) }) {
             HStack(spacing: 0) {
-                SwiftUIIcon(icon: item.icon, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
+                DisplayIconView(
+                    icon: item.icon,
+                    size: P.rowIcon,
+                    color: isSelected ? tokens.blue : tokens.secondary,
+                    theme: model.theme
+                )
                     .padding(.trailing, P.rowIconGap)
                     .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
