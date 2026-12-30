@@ -494,6 +494,28 @@ private let start = String(first.prefix(29))
         #expect(await areGone(readers))
     }
 
+    /// Each one is read in its own way, in the order of the work, and one Antigravity that never spoke is still a doubt.
+    @Test func `the work of a linked Codex and of Antigravity goes together`() throws {
+        let id = "aaaaaaaa-2222-3333-4444-555555555555"
+        let logs = home + "/.gemini/antigravity-cli/brain/\(id)/.system_generated/logs"
+        try FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
+        try Data("{}\n".utf8).write(to: URL(filePath: logs + "/transcript.jsonl"))
+        let finder = ConversationFinder(home: URL(filePath: home, directoryHint: .isDirectory), codex: servers()), now = Date()
+        func past(_ agent: Agent, _ id: String, _ link: CodexLink? = nil) -> PastConversation {
+            PastConversation(agent: agent, id: id, folder: nil, hasStarted: true, began: now.addingTimeInterval(-60), codex: link)
+        }
+        let all = [past(.antigravity, id), past(.codex, first, try link()), past(.antigravity, id)]
+        let sources = try finder.sources(of: all)
+        #expect(sources.map(\.agent) == [.antigravity, .codex, .antigravity] && sources.map(\.id) == [id, first, id])
+        let isFromServer = sources.map { if case .parts = $0.content { true } else { false } }
+        #expect(isFromServer == [false, true, false])
+
+        let silent = SilentSession(agent: .antigravity, run: me, began: now.addingTimeInterval(-30), ended: nil)
+        #expect(throws: AgentFailure(.conversationUnknown, agent: .antigravity)) { try finder.sources(of: all, silent: [silent]) }
+        // Without the link nobody knows which conversation it was.
+        #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try finder.sources(of: [past(.codex, first)]) }
+    }
+
     /// As a command with many paths. What reads the page has the same limit.
     @Test func `a page that fits when it comes also fits when it is read`() throws {
         let paths = String(repeating: "/", count: 5 << 20)
