@@ -109,10 +109,10 @@ final class NoteTextView: NSTextView {
 
     private func showColors() {
         insertionPointColor = tokens.noteText.ns
-        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns]
-        linkTextAttributes = [
-            .foregroundColor: tokens.blue.ns, .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand,
-        ]
+        // Links and tasks that are done have colors that would be hard to read on this one.
+        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns, .foregroundColor: tokens.noteText.ns]
+        // The rest of the look of a link is in the text, or it would go over the one of the selection.
+        linkTextAttributes = [.cursor: NSCursor.pointingHand]
     }
 
     private func attributes(of line: Int, isDone: Bool = false) -> [NSAttributedString.Key: Any] {
@@ -149,7 +149,10 @@ final class NoteTextView: NSTextView {
         for link in NoteLink.all(in: text) {
             var place = NSRange(link.range, in: text)
             place.location += range.location
-            textStorage.addAttributes([.link: link.url, .toolTip: link.url.absoluteString], range: place)
+            textStorage.addAttributes([
+                .link: link.url, .toolTip: link.url.absoluteString, .foregroundColor: tokens.blue.ns,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ], range: place)
         }
         textStorage.endEditing()
         styleTyping()

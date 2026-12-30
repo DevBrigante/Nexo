@@ -197,6 +197,22 @@ struct NoteFlowTests {
         #expect(desk.openedLinks == [url])
     }
 
+    @Test(arguments: Theme.allCases)
+    func `selected text has one color, and a link keeps its line`(theme: Theme) async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), tokens = Tokens.of(theme)
+        desk.write("Ver\nhttps://example.com/a", in: note)
+        note.apply(theme)
+        let selected = note.text.selectedTextAttributes, storage = try #require(note.text.textStorage)
+        #expect(selected[.foregroundColor] as? NSColor == tokens.noteText.ns)
+        #expect(selected[.backgroundColor] as? NSColor == tokens.noteSelection.ns)
+        // These would go over the ones of the selection.
+        #expect(note.text.linkTextAttributes?[.foregroundColor] == nil && selected[.underlineStyle] == nil)
+        let link = storage.attributes(at: 4, effectiveRange: nil)
+        #expect(link[.foregroundColor] as? NSColor == tokens.blue.ns)
+        #expect(link[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
+        #expect(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
+    }
+
     // MARK: Tasks
 
     @Test func `a list counts its tasks, tells when all are done, and may take that back`() async throws {
@@ -263,8 +279,8 @@ struct NoteFlowTests {
 
     @Test func `an empty note has its hint beside the insertion point`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), hint = note.paper.placeholder
-        // Around 68.5 from the top of the note, which puts the letters on this line.
-        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 73.9) <= 0.5)
+        // Around 64.5 from the top of the note, which puts the letters on this line.
+        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 69.9) <= 0.5)
     }
 
     // MARK: Out of the canvas

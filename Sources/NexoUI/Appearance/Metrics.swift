@@ -1235,9 +1235,9 @@ enum Metrics {
         static let textX: CGFloat = 20
         /// From the header to the letters.
         static let textTop: CGFloat = 18.5
-        /// Of what shows before anything is written, beside the insertion point.
+        /// Of what shows before anything is written, beside the insertion point and around the same line.
         static let placeholderX: CGFloat = 29
-        static let placeholderMiddle: CGFloat = 33.5
+        static let placeholderMiddle: CGFloat = 29.5
         /// From the title to what comes after it, and from one line to the next.
         static let titleSpacing: CGFloat = 19
         static let linePitch: CGFloat = 23
