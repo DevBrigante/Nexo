@@ -145,9 +145,10 @@ final class WireInteraction {
         refresh()
     }
 
-    /// On the empty canvas, or on what is over it, it leaves nothing behind.
-    func release() {
-        guard case .pulling(let source, _, let point, let isClick) = gesture else { return }
+    /// On the empty canvas, or on what is over it, it leaves nothing behind. The last movement may have been somewhere else.
+    func release(at point: CGPoint) {
+        drag(to: point)
+        guard case .pulling(let source, _, _, let isClick) = gesture else { return }
         let target = isClick ? source : target(at: point)?.elementID
         gesture = nil
         refresh()

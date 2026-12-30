@@ -1342,7 +1342,7 @@ final class CanvasView: NSView {
         case (.leftMouseUp, .wiring):
             press = .none
             pointer = bounds.contains(point) ? point : nil
-            wiring.release()
+            wiring.release(at: point)
             updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
