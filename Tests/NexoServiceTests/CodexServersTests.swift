@@ -53,6 +53,12 @@ final class ScriptedServer: @unchecked Sendable {
     /// It does these, and leaves without saying so.
     var untoldMethods: Set<String> = []
     private var isActive = false, line: [Queued] = [], begun: [Queued] = []
+    /// Whether something in line starts as soon as nothing else goes on, and not only when it is told to.
+    var startsByItself = true
+    /// Whether what came from the line is in the turns that it tells of.
+    var tellsWhatStarted = true
+    /// Takes all out of the line without starting any, as Codex does with what it cannot read.
+    func discard() { lock.withLock { line = [] } }
     /// Whether a turn goes on. With its end, the first in line starts.
     var isWorking: Bool {
         get { lock.withLock { isActive } }
@@ -185,7 +191,11 @@ final class ScriptedServer: @unchecked Sendable {
         }
         if method.hasPrefix("thread/queue/") { return answerOfLine(method, params, id) }
         let start = Int(params["cursor"] as? String ?? "0")!, limit = params["limit"] as! Int
-        let all = one.turns.enumerated().reversed().map { index, text in
+        let asked = tellsWhatStarted ? started.filter { $0.conversation == id }.reversed().map { one -> [String: Any] in
+            let item: [String: Any] = ["type": "userMessage", "id": "u", "clientId": one.message, "content": [["type": "text", "text": one.text]]]
+            return ["id": "q", "items": [item]]
+        } : []
+        let all = asked + one.turns.enumerated().reversed().map { index, text in
             var turn: [String: Any] = ["text": text]
             if index < one.times.count { turn["startedAt"] = one.times[index] }
             return turn
@@ -207,7 +217,7 @@ final class ScriptedServer: @unchecked Sendable {
                   let text = (params["input"] as? [[String: Any]])?.first?["text"] as? String else { return nil }
             let one = Queued(item: UUID().uuidString, message: message, conversation: id, text: text)
             lock.withLock { line.append(one) }
-            startNext()
+            if startsByItself { startNext() }
             return ["queuedSubmission": shown(one)]
         case "thread/queue/start":
             guard !isWorking, waiting.contains(where: { $0.item == item }) else { return nil }
@@ -1065,8 +1075,30 @@ extension CodexServersTests {
         #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
     }
 
+    @Test func `one that is told to start and does is delivered, with nothing else to ask`() throws {
+        live.startsByItself = false
+        live.tellsWhatStarted = false
+        #expect(try deliver() == .delivered)
+        #expect(live.started.map(\.message) == [name] && asked("thread/queue/delete").isEmpty)
+    }
+
+    /// Not being in line is no proof of a turn.
+    @Test func `one that left the line without a turn is lost, and is not sent again`() throws {
+        live.startsByItself = false
+        live.onAsked = { [live] in if $0 == "thread/queue/start" { live.discard() } }
+        #expect(try deliver() == .lost)
+        #expect(live.started.isEmpty && asked("thread/queue/add").count == 1)
+    }
+
+    @Test func `the answer that falls is found again in the turn with the id of the question`() throws {
+        live.untoldMethods = ["thread/queue/add"]
+        #expect(try deliver() == .delivered)
+        #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
+    }
+
     @Test func `one that nobody can tell about is lost, and is not sent again`() throws {
         live.untoldMethods = ["thread/queue/add"]
+        live.tellsWhatStarted = false
         #expect(try deliver() == .lost)
         #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
     }

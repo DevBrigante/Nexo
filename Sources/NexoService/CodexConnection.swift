@@ -188,6 +188,18 @@ final class CodexConnection {
         return wasThere
     }
 
+    /// Whether one of the last turns has the message that was sent with this id. Nothing else of them is looked at.
+    func hasTurn(with message: String, in id: String) throws(Failure) -> Bool {
+        // It is almost always in the very last one, and the ones before may be large.
+        for limit in [1, 5] {
+            let page = try call("thread/turns/list", Self.turns(of: id, limit: limit), limit: CodexServers.largestPage)
+            guard let turns = page["data"] as? [[String: Any]] else { throw .invalid }
+            let items = turns.flatMap { $0["items"] as? [[String: Any]] ?? [] }
+            if items.contains(where: { $0["type"] as? String == "userMessage" && $0["clientId"] as? String == message }) { return true }
+        }
+        return false
+    }
+
     /// Whether something was said in it, without asking for what.
     func hasStarted(_ id: String) throws(Failure) -> Bool {
         do throws(Failure) {

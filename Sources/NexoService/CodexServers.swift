@@ -331,8 +331,9 @@ struct CodexServers: Sendable {
 
     /// Looks at the conversation on the screen, and sends what `choose` gives for it, if anything. What it gives is about to go.
     ///
-    /// Codex keeps the message in line until it starts, and by itself that could be much later. So it is taken back right away: when
-    /// it is not there anymore, it started.
+    /// Codex keeps the message in line until it starts, and by itself that could be much later. So it is told to start, and when that
+    /// fails the message is taken back right away. One that is not in line anymore may have started by itself, and may also have been
+    /// thrown away: only a turn with it says that it did.
     func deliver(to link: CodexLink, until deadline: Deadline, _ choose: @Sendable (Look) -> Message?) -> Delivery {
         let connection: CodexConnection, look: Look
         do throws(CodexConnection.Failure) {
@@ -361,19 +362,32 @@ struct CodexServers: Sendable {
         } catch {
             // It may be there all the same.
         }
+        // Whether it is known to be in line no more.
+        var isOut = false
         if let item {
-            // Usually it has already started, and this fails.
-            try? connection.startQueued(item, in: id)
-            if let wasThere = try? connection.takeBack(item, in: id) { return wasThere ? .returned : .delivered }
+            do throws(CodexConnection.Failure) {
+                try connection.startQueued(item, in: id)
+                return .delivered
+            } catch {
+                // Usually it has already started by itself.
+            }
+            if let wasThere = try? connection.takeBack(item, in: id) {
+                if wasThere { return .returned }
+                isOut = true
+                if (try? connection.hasTurn(with: name, in: id)) == true { return .delivered }
+            }
         }
         for attempt in 0..<3 {
+            // The turn may still be on its way to what the server tells.
             if attempt > 0 { usleep(200_000) }
             guard let again = try? open(link, until: .init(awakeFor: .seconds(3)), stop: Stop()).0 else { continue }
             do throws(CodexConnection.Failure) {
-                if item == nil { item = try again.queued(in: id).first { $0.message == name }?.item }
-                // It either never got there or already started.
-                guard let item else { return .lost }
-                return try again.takeBack(item, in: id) ? .returned : .delivered
+                if !isOut {
+                    if item == nil { item = try again.queued(in: id).first { $0.message == name }?.item }
+                    if let item, try again.takeBack(item, in: id) { return .returned }
+                    isOut = true
+                }
+                if try again.hasTurn(with: name, in: id) { return .delivered }
             } catch {
                 continue
             }
