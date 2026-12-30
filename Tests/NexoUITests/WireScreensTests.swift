@@ -773,7 +773,7 @@ struct WireScreensTests {
         }
         func list() -> NSScrollView? { pair.canvas.wirePanel.flatMap { Self.list(in: $0) } }
         var height: CGFloat { list()?.documentView?.frame.height ?? 0 }
-        // Some rows only say how tall they are after they show, and so once is not enough.
+        // It may still move after it is there, and so once is not enough.
         func stays(_ isRight: (CGRect) -> Bool) async -> Bool {
             var times = 0
             return await waitUntil {
@@ -783,6 +783,7 @@ struct WireScreensTests {
             }
         }
         func isAtEnd(_ shown: CGRect) -> Bool { shown.maxY >= height - 1 }
+        var place: String { "\(list()?.documentVisibleRect ?? .null) of \(height)" }
 
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
@@ -791,7 +792,7 @@ struct WireScreensTests {
                 for count in 1...9 {
                     pair.wires.change(wire, questions(count), access: access)
                     scene.controller.wires.open(wire)
-                    #expect(await stays(isAtEnd), "\(count) \(size) \(access)")
+                    #expect(await stays(isAtEnd), "\(count) \(size) \(access) \(place)")
                     scene.esc()
                 }
             }
