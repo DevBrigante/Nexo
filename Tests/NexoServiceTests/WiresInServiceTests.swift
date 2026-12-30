@@ -1015,6 +1015,31 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(try await codex.answer("a") == .noted)
     }
 
+    /// The other side of the same look, right before it goes: what was asked is of an agent that is not there anymore.
+    @Test(arguments: [true, false])
+    func `another agent in the terminal of who asked is found before the question goes`(isInGroup: Bool) async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
+        if isInGroup { _ = try await house.form([asker, claude], window.0) } else { _ = try await house.connect(asker, claude, window.0) }
+        async let answer = asker.say(.ask(to: nil, text: "do anterior"))
+        if isInGroup {
+            _ = try await groupQuestion(window.1) { $0 == [.waiting(.notListening)] }
+        } else {
+            _ = try await question(window.1) { $0 == .waiting(.notListening) }
+        }
+        // The one that asked still runs, and says that it is in the same conversation. It is only not the one in front.
+        let run = try house.sleepers.new()
+        house.moments.set(run, isIdle: true)
+        house.factory.created[0].putInFront(SeenAgent(agent: .claudeCode, run: run))
+        let hook = claude.listen()
+        #expect(try await answer == .refused(.questionUnknown))
+        if isInGroup { _ = try await groupQuestion(window.1) { $0 == [.notDelivered(.askerGone)] } }
+        #expect(asker.run.isAlive)
+        #expect(try await claude.received().isEmpty)
+        house.sleepers.end(claude.run)
+        #expect(try await hook.value == nil)
+    }
+
     @Test func `taking one out ends its part at once, and the others go on`() async throws {
         let house = try House(), window = try await house.open()
         let asker = try await house.add(.claudeCode, window), claude = try await house.add(.claudeCode, window)
