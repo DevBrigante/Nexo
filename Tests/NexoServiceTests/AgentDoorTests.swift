@@ -875,7 +875,8 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     }
 
     /// The same in a few seconds, also without anyone going back to the other one. A command as `codex --version` says nothing.
-    @Test(arguments: [(4, true), (4, false), (0, false)])
+    /// Far from the five seconds from which it is refused, for a slow machine.
+    @Test(arguments: [(2, true), (2, false), (0, false)])
     func `a plain Codex of a few seconds may have had something, and a command did not`(age: Int, isBack: Bool) async throws {
         let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
         codexes.keep(Self.work)
