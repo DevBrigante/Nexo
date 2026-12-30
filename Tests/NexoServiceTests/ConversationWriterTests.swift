@@ -2,9 +2,17 @@ import Foundation
 import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
+import Synchronization
 import Testing
 
 struct ConversationWriterTests {
+    private func prepare(
+        _ sources: [ConversationSource], branch: String? = nil, files: [HandoffFile] = [],
+        until deadline: GitCommand.Deadline = .init(awakeFor: .seconds(60)), stop: GitCommand.Stop = GitCommand.Stop()
+    ) throws(AgentFailure) -> HandoffPackage {
+        try ConversationWriter().prepare(sources: sources, branch: branch, files: files, until: deadline, stop: stop)
+    }
+
     private func source(_ agent: Agent, _ content: ConversationSource.Content) -> ConversationSource {
         ConversationSource(agent: agent, id: "one", content: content, began: .now)
     }
@@ -31,8 +39,8 @@ struct ConversationWriterTests {
         let said = (0..<40).map { "said-\($0)- " + String(repeating: "word ", count: 400) }
         let file = try conversation(said)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        let package = try ConversationWriter().prepare(
-            sources: [source(.claudeCode, .file(file))], branch: "feat/one", files: [HandoffFile(path: "a.txt", isCommitted: false)]
+        let package = try prepare(
+            [source(.claudeCode, .file(file))], branch: "feat/one", files: [HandoffFile(path: "a.txt", isCommitted: false)]
         )
         #expect(!package.leftOutBeginning)
 
@@ -54,10 +62,33 @@ struct ConversationWriterTests {
     @Test func `a conversation that cannot be read is a refusal with its agent`() throws {
         let missing = TestFolder.new().appending(path: "none.jsonl")
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .claudeCode)) {
-            _ = try ConversationWriter().prepare(sources: [source(.claudeCode, .file(missing))], branch: nil, files: [])
+            _ = try prepare([source(.claudeCode, .file(missing))])
         }
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
-            _ = try ConversationWriter().prepare(sources: [source(.codex, .parts { _ in throw CocoaError(.fileReadUnknown) })], branch: nil, files: [])
+            _ = try prepare([source(.codex, .parts { _, _, _ in throw CocoaError(.fileReadUnknown) })])
         }
+    }
+
+    /// One part of an agent that answers about itself, with another one after it.
+    private static let part = Data(#"{"data":[],"nextCursor":"more"}"#.utf8)
+
+    @Test func `no part is asked for past the deadline, or once nobody waits`() throws {
+        let asked = Mutex(0), stop = GitCommand.Stop(), deadline = GitCommand.Deadline(awakeFor: .seconds(60))
+        #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
+            _ = try prepare([source(.codex, .parts { cursor, given, givenStop in
+                #expect(givenStop === stop && given.remaining() > 0 && cursor == nil)
+                asked.withLock { $0 += 1 }
+                givenStop.ask()
+                return Self.part
+            })], until: deadline, stop: stop)
+        }
+        #expect(asked.withLock { $0 } == 1)
+        #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
+            _ = try prepare([source(.codex, .parts { _, _, _ in
+                asked.withLock { $0 += 1 }
+                return Self.part
+            })], until: .init(awakeFor: .zero))
+        }
+        #expect(asked.withLock { $0 } == 1)
     }
 }

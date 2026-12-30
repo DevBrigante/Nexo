@@ -221,13 +221,13 @@ final class WorktreeCreator {
             countFiles()
             check()
         case .rename(let name):
-            questions.updates?.edited()
+            questions.edited()
             draft?.rename(to: name)
             if draft?.isNameBlank == true { needsName = true } else if problem == .blankName { problem = nil }
             sync()
             check(after: environment().typingPause)
         case .writeFolder(let folder):
-            questions.updates?.edited()
+            questions.edited()
             draft?.writeFolder(folder)
             sync()
             check(after: environment().typingPause)

@@ -14,16 +14,22 @@ private final class Writer: HandoffWriting {
     private let state = Mutex<(calls: [Call], package: Result<HandoffPackage, AgentFailure>?)>(([], nil))
     /// Happens during the writing.
     let meanwhile = Mutex<(@Sendable () -> Void)?>(nil)
+    /// What the last writing was told about when to end.
+    let time = Mutex<(remaining: Double, stop: GitCommand.Stop)?>(nil)
     var calls: [Call] { state.withLock { $0.calls } }
     var count: Int { calls.count }
     /// In the place of the two pages.
     func answer(_ package: Result<HandoffPackage, AgentFailure>?) { state.withLock { $0.package = package } }
 
-    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage {
+    func prepare(
+        sources: [ConversationSource], branch: String?, files: [HandoffFile], until deadline: GitCommand.Deadline,
+        stop: GitCommand.Stop
+    ) throws(AgentFailure) -> HandoffPackage {
         let (count, package) = state.withLock { state in
             state.calls.append(Call(sources: sources, branch: branch, files: files))
             return (state.calls.count, state.package)
         }
+        time.withLock { $0 = (deadline.remaining(), stop) }
         meanwhile.withLock { $0 }?()
         return try package?.get() ?? Self.pages(count)
     }
@@ -139,6 +145,7 @@ private final class House: Sendable {
 }
 
 private extension Inbox {
+    var refusals: [HandoffRefusal] { events.compactMap { if case .handoffRefused(let refusal) = $0 { refusal } else { nil } } }
     func hasSettled(_ question: HandoffQuestion) -> Bool { events.contains(.handoffSettled(question.id)) }
     var questions: [HandoffQuestion] { events.compactMap { if case .handoffAsked(let question) = $0 { question } else { nil } } }
 }
@@ -424,6 +431,48 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         house.writer.answer(.failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)))
         #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
         #expect(await inbox.questions.isEmpty)
+        // The same thing twice, from the same agent. The files are not about a conversation.
+        #expect(await inbox.refusals == [
+            HandoffRefusal(terminal: house.terminal, from: .claudeCode, to: .codex, reason: .unreadable),
+        ])
+    }
+
+    @Test func `an agent that insists does not make the person hear the same again, and the next one does`() async throws {
+        let house = House(conversation: .doubtful)
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let refusal = HandoffRefusal(terminal: house.terminal, from: .claudeCode, to: .codex, reason: .unknown)
+        for _ in 0..<3 { #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode)) }
+        // Whatever was told is ahead of this answer.
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.refusals == [refusal])
+
+        // The parent of these tests, which is alive too.
+        let next = try #require(ProcessRecord.read(getppid())).run
+        try await house.switchAgents(inbox, to: next)
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode))
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.refusals == [refusal, refusal])
+    }
+
+    @Test func `the writing knows until when it may go on, and that nobody waits for it anymore`() async throws {
+        var limits = AgentDoor.Limits()
+        limits.writing = .milliseconds(200)
+        let house = House(limits: limits)
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let writer = house.writer, isReleased = Mutex(false)
+        // As an agent that does not answer, and whoever waits for it looks at the stop.
+        writer.meanwhile.withLock {
+            $0 = {
+                while writer.time.withLock({ $0?.stop.isAsked }) == false { usleep(1000) }
+                isReleased.withLock { $0 = true }
+            }
+        }
+        #expect(try await house.ask() == .refused(.unavailable))
+        #expect(await waitUntil { isReleased.withLock { $0 } })
+        let remaining = try #require(writer.time.withLock { $0?.remaining })
+        #expect(remaining > 0 && remaining <= 0.2)
     }
 
     @Test func `what stays is said to the person and to the agent`() async throws {

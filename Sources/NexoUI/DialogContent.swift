@@ -55,7 +55,15 @@ struct DialogContent {
         case loss(warning: String?)
     }
 
+    enum Paragraph: Equatable {
+        case support(String)
+        /// To run in a terminal, in a line of its own.
+        case command(String)
+    }
+
     var allowsProjectSwitch = false
+    /// Below `text`, in the place of `secondary` and `note`, when there are more than two or a command among them.
+    var paragraphs: [Paragraph] = []
     var updateBody: UpdateBody?
     var layout = Layout.alert
     var title: String
@@ -66,7 +74,7 @@ struct DialogContent {
     var textLines = Metrics.Dialog.textLines
     /// One row per running program, shown below `text` when non-empty.
     var programs: [ProgramList.Item] = []
-    var secondary: String
+    var secondary = ""
     var secondaryLeadIn: String?
     var spokenSecondary: String?
     /// One more line, below the secondary text.

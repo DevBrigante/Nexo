@@ -70,6 +70,8 @@ enum Fonts {
     static var fieldText: NSFont { inter(14, weight: 400) }
     /// The title of a card with a form.
     static var formTitle: NSFont { inter(18, weight: 400) }
+    /// Of a command to copy, in a question.
+    static var command: NSFont { mono(13, weight: 400) }
     static var branchPath: NSFont { mono(13, weight: 400) }
     /// Of "Arquivos locais" and "Excluídos da cópia".
     static var formSection: NSFont { inter(14, weight: 600) }

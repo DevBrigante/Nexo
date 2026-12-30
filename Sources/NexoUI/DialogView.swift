@@ -27,6 +27,8 @@ final class DialogView: ModalView {
     let busyHint: TextLabel?
     let secondary: TextLabel
     let note: TextLabel?
+    /// See `DialogContent.paragraphs`.
+    let paragraphs: [(label: TextLabel, isCommand: Bool)]
     let buttons: [ActionButton]
     let closeButton: IconButton
     /// Live geometry of the target terminal in this view's coordinates, so a close dialog moves only when it covers all of it.
@@ -80,6 +82,20 @@ final class DialogView: ModalView {
         note = content.note.map(small)
         note?.linePitch = shape.secondaryPitch
         if let noteLeadIn { note?.leadIn = (noteLeadIn, Fonts.alertText, tokens.text.ns) }
+        paragraphs = content.paragraphs.map { paragraph in
+            switch paragraph {
+            case .support(let text):
+                let label = TextLabel(
+                    DialogView.withWholeOptions(text), font: Fonts.secondaryText, color: tokens.secondary.ns,
+                    lines: Metrics.Dialog.explanationLines
+                )
+                label.linePitch = Metrics.Dialog.paragraphPitch
+                label.accessibleText = text
+                return (label, false)
+            case .command(let command): return (TextLabel(command, font: Fonts.command, color: tokens.text.ns), true)
+            }
+        }
+        if !paragraphs.isEmpty { text.linePitch = Metrics.Dialog.paragraphPitch }
         buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
         for button in buttons { button.label.font = content.layout.buttonFont }
         widths = zip(content.buttons, buttons).map { content, button in
@@ -90,6 +106,7 @@ final class DialogView: ModalView {
         super.init(theme: theme)
         let labels: [NSView?] = [title, text, scrollArea, warning, secondary, note, busyHint]
         for case let view? in labels { card.addSubview(view) }
+        for paragraph in paragraphs { card.addSubview(paragraph.label) }
         for button in buttons { card.addSubview(button) }
         card.addSubview(closeButton)
         addSubview(card)
@@ -104,6 +121,9 @@ final class DialogView: ModalView {
         closeButton.setAccessibilityElement(false)
     }
 
+    /// A line may break after a hyphen, and the two halves of `--profile` would not be read as one word.
+    private static func withWholeOptions(_ text: String) -> String { text.replacing("-", with: "-\u{FEFF}") }
+
     override func apply(_ theme: Theme) {
         super.apply(theme)
         card.apply(theme)
@@ -116,6 +136,7 @@ final class DialogView: ModalView {
         if let secondaryLeadIn { secondary.leadIn = (secondaryLeadIn, Fonts.alertText, tokens.text.ns) }
         note?.color = tokens.secondary.ns
         if let noteLeadIn { note?.leadIn = (noteLeadIn, Fonts.alertText, tokens.text.ns) }
+        for (label, isCommand) in paragraphs { label.color = (isCommand ? tokens.text : tokens.secondary).ns }
         buttons.forEach { $0.apply(theme) }
         closeButton.apply(theme)
     }
@@ -139,6 +160,8 @@ final class DialogView: ModalView {
 
         if let updateBody {
             size.height = layoutUpdate(updateBody, width: width, maxHeight: maxHeight)
+        } else if !paragraphs.isEmpty {
+            size.height = max(size.height, (layoutParagraphs(width: width) + bottomChrome).rounded())
         } else if let programList {
             func pitchedHeight(_ label: TextLabel, width: CGFloat) -> CGFloat {
                 if let pitch = shape.secondaryPitch { return CGFloat(label.lineCount(forWidth: width)) * pitch }
@@ -180,7 +203,7 @@ final class DialogView: ModalView {
                 x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         }
-        if updateBody == nil {
+        if updateBody == nil, paragraphs.isEmpty {
             let textEnd = (note ?? secondary).frame.maxY
             size.height = max(size.height, textEnd + bottomChrome)
         }
@@ -209,6 +232,26 @@ final class DialogView: ModalView {
             )
             x += width + (index == buttons.count - 2 ? lastSpacing : shape.buttonSpacing)
         }
+    }
+
+    /// One below the other, from the first line. Returns where the last one ends.
+    private func layoutParagraphs(width: CGFloat) -> CGFloat {
+        typealias D = Metrics.Dialog
+        func height(_ label: TextLabel) -> CGFloat { CGFloat(label.lineCount(forWidth: width)) * D.paragraphPitch }
+        text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: height(text))
+        var y = max(shape.secondaryY, text.frame.maxY + shape.lineSpacing), end = text.frame.maxY
+        for (label, isCommand) in paragraphs {
+            if isCommand {
+                let line = label.font.pointSize * Metrics.Text.lineHeight
+                label.place(x: D.margin, midY: y + line / 2, width: width, isExact: true)
+                end = y + D.commandHeight
+            } else {
+                label.frame = CGRect(x: D.margin, y: y, width: width, height: height(label))
+                end = label.frame.maxY
+            }
+            y = end + shape.lineSpacing
+        }
+        return end
     }
 
     /// Reserve the explanations and buttons first. Only the list can shrink in a short window.

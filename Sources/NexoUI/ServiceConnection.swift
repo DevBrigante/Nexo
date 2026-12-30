@@ -54,6 +54,8 @@ final class ServiceConnection {
     private(set) var stranded: [StrandedFolder] = []
     /// What the agents wait for the person to say, from the oldest to the newest.
     private(set) var handoffs: [HandoffQuestion] = [] { didSet { if handoffs != oldValue { onHandoffsChange?() } } }
+    /// What Nexo last refused to an agent of each kind, and when.
+    private(set) var handoffRefusals: [Agent: (refusal: HandoffRefusal, date: Date)] = [:]
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
     private var seenFolders: [StrandedFolder] = []
     /// The ones that the person dismissed, wherever they are said to be now. One leaves when the service did not take it.
@@ -78,6 +80,8 @@ final class ServiceConnection {
     var onNotice: ((ServiceNotice) -> Void)?
     /// Whenever `handoffs` changes.
     var onHandoffsChange: (() -> Void)?
+    /// An agent asked, and got nothing without a question. Already in `handoffRefusals`.
+    var onHandoffRefused: ((HandoffRefusal) -> Void)?
     /// The service is gone. The terminals come back with the next one.
     var onLost: (() -> Void)?
     /// After `onLost`, there is another one.
@@ -329,6 +333,7 @@ final class ServiceConnection {
     /// The service says it does not have this one.
     func forget(_ id: TerminalID) {
         terminals.removeAll { $0.id == id }
+        handoffs.removeAll { $0.terminal == id }
         onTerminalsChange?()
     }
 
@@ -664,6 +669,9 @@ final class ServiceConnection {
         case .replacementRefused: break
         case .handoffAsked(let question): if !handoffs.contains(where: { $0.id == question.id }) { handoffs.append(question) }
         case .handoffSettled(let id): settle(id)
+        case .handoffRefused(let refusal):
+            handoffRefusals[refusal.to] = (refusal, .now)
+            onHandoffRefused?(refusal)
         }
     }
 

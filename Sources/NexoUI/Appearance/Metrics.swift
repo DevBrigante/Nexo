@@ -255,6 +255,11 @@ enum Metrics {
         static let saveRetryWidth: CGFloat = 139
         static let minButtonWidth: CGFloat = 100
         static let buttonPadding: CGFloat = 18
+        /// From one line to the next, in a question with several paragraphs.
+        static let paragraphPitch: CGFloat = 17.5
+        /// Of the line of a command among them.
+        static let commandHeight: CGFloat = 22
+        static let sendWidth: CGFloat = 150
         static let locateBackWidth: CGFloat = 94
         static let locateWidth: CGFloat = 171
     }

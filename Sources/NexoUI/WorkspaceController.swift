@@ -19,10 +19,14 @@ final class WorkspaceController {
     /// For those that may still be waiting for something when the window is gone.
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
     private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
-    private lazy var questions = QuestionBoard(canvasView: canvasView)
+    private(set) lazy var questions = QuestionBoard(canvasView: canvasView)
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
+    )
+    /// What the agents ask for, and what the person hears of it.
+    private(set) lazy var handoffs = HandoffFlow(
+        connection: connection, questions: questions, notices: notices, clipboard: { [shared] in shared.environment.clipboard }
     )
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
@@ -133,6 +137,7 @@ final class WorkspaceController {
             if case .update(.done) = notice { self?.updates?.updateNoticeDismissed() }
             self?.active.tellFailureLater()
         }
+        handoffs.window = self
         if let updates {
             updates.window = self
             updates.isChoosingRestore = { [weak self] in self?.active.awaitingRestoreChoice == true }
@@ -301,6 +306,8 @@ final class WorkspaceController {
             active.resumeRestoreChoice()
             return
         }
+        // An agent waits for its answer, and an update does not.
+        handoffs.resume()
         updates?.opened()
         resumeUpdates()
     }
@@ -352,6 +359,7 @@ final class WorkspaceController {
         }
         syncWorkspaceUI(syncPanels: !showedTerminals)
         refreshGit(of: workspace.id, readAfter: earlier)
+        handoffs.resume()
         resumeUpdates()
     }
 
@@ -441,6 +449,7 @@ final class WorkspaceController {
         refreshGit(of: id, readAfter: reading)
         syncWorkspaceUI(syncPanels: false)
         saveList()
+        handoffs.resume()
         resumeUpdates()
     }
 
@@ -528,7 +537,7 @@ final class WorkspaceController {
                 self?.active.choose(worktree)
             }
         )
-        model.onEdit = { [weak updates] in updates?.edited() }
+        model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
@@ -593,6 +602,7 @@ final class WorkspaceController {
     /// waits for another reading.
     private func terminalsChanged() {
         active.updateRecoveryNotice()
+        handoffs.terminalsChanged()
         let failed = Set(connection.terminals.filter { $0.situation == .shellFailed }.map(\.id))
         let new = failed.subtracting(failedShells)
         failedShells = failed
@@ -710,7 +720,7 @@ final class WorkspaceController {
                 self?.closeSearchPanel()
             }
         )
-        model.onEdit = { [weak updates] in updates?.edited() }
+        model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         let panel = SearchPanelHostView(model: model)
         panel.clipboard = environment.clipboard
@@ -1699,6 +1709,8 @@ final class WorkspaceController {
         case .merged(let request):
             notices.dismiss(notice)
             active.comparer.open(request)
+        case .handoffWaiting(let question): Task.immediate { await self.handoffs.review(question) }
+        case .codexCanContinue, .codexUnknown: handoffs.explain(notice)
         default: notices.dismiss(notice)
         }
     }
@@ -1708,6 +1720,18 @@ extension TerminalState {
     /// In the folder of this project, or below it. By bytes: an accent after the slash joins it in one character.
     func isInFolder(of workspace: Workspace) -> Bool {
         folder == workspace.folder || folder.utf8.starts(with: (workspace.folder + "/").utf8)
+    }
+}
+
+extension WorkspaceController: HandoffWindow {
+    var projectOnScreen: UUID? { activeWorkspaceID }
+
+    func canAskAboutHandoff(isExpected: Bool) -> Bool {
+        guard dataAccess != nil, isShowingProject, !canvasView.isOpeningData, active.isOnScreen, !active.isLoading,
+              !active.awaitingRestoreChoice, questions.canAsk, !isPicking, !isChoosingLayout, canvasView.modal == nil,
+              canvasView.loading == nil, canvasView.openingView == nil, canvasView.window?.attachedSheet == nil
+        else { return false }
+        return isExpected ? !canvasView.isChangingWorkspace : !canvasView.isBusy && !canvasView.isCovered
     }
 }
 

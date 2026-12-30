@@ -83,6 +83,16 @@ enum CanvasNotice: Equatable, Sendable {
     case removalStopped(StrandedFolder)
     case layout(LayoutMessage)
     case merged(WorktreeCompareRequest)
+    /// An agent asked for the work of others while the person was writing, or in another project.
+    case handoffWaiting(HandoffQuestion)
+    case handoffRefused(HandoffRefusal)
+    /// The Codex of this terminal has to be opened in another way to go on with what the other agent did.
+    case codexCanContinue(TerminalID, from: Agent)
+    /// Another agent asked for what was said to a Codex, and Nexo did not follow that one.
+    case codexUnknown(TerminalID, to: Agent)
+    /// The same, when opening it in another way would not help.
+    case codexUnchecked(TerminalID, to: Agent)
+    case commandCopied
 
     var text: String { text(nameLetters: .max) }
 
@@ -128,6 +138,13 @@ enum CanvasNotice: Equatable, Sendable {
         case .layout(let message): message.text
         case .merged(let request):
             "\(branch(request.sourceBranch)) integrada em \(branch(request.targetBranch))."
+        case .handoffWaiting(let question):
+            "O \(question.to.displayName) pediu o trabalho \(Agent.list(question.from, "do"))."
+        case .handoffRefused(let refusal): refusal.text
+        case .codexCanContinue(_, let agent): "O Codex pode continuar o trabalho do \(agent.displayName)."
+        case .codexUnknown: "A conversa do Codex não foi reconhecida. Nada foi enviado."
+        case .codexUnchecked: "Esta versão do Codex ainda não foi conferida. Nada foi enviado."
+        case .commandCopied: "Copiado."
         }
     }
 
@@ -146,8 +163,9 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(.none), .update(.done): .success
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
-        case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals: .warning
-        case .reconnecting, .layout, .alreadyOpen, .removing: .neutral
+        case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
+             .codexUnchecked: .warning
+        case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
@@ -180,7 +198,9 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
-        case .reconnecting, .textNotSaved, .removing: nil
+        case .reconnecting, .textNotSaved, .removing, .handoffRefused, .codexUnchecked, .commandCopied: nil
+        case .handoffWaiting: "Revisar…"
+        case .codexCanContinue, .codexUnknown: "Ver como…"
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"

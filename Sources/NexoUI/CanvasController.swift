@@ -658,7 +658,7 @@ final class CanvasController {
             if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
-             .event(.handoffSettled), .disconnected: break
+             .event(.handoffSettled), .event(.handoffRefused), .disconnected: break
         }
     }
 
@@ -1639,7 +1639,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
-        frameView.surface.screen.onTyping = { [weak questions] in questions?.updates?.edited() }
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -1753,8 +1753,12 @@ final class CanvasController {
         state.delayTask?.cancel()
         state.limitTask?.cancel()
         loading = nil
-        if state.isShown { canvasView.show(loading: nil) }
+        // Whoever waits for the terminals hears of it either way.
+        if state.isShown { canvasView.show(loading: nil) } else if isActive { tellFailureLater() }
     }
+
+    /// The text of some terminals is still on its way, and the loading view may still come over the canvas.
+    var isLoading: Bool { loading != nil }
 
     // MARK: Terminals without a shell
 
@@ -2302,7 +2306,7 @@ final class CanvasController {
 
     /// The views are in place.
     private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
-        questions.updates?.edited()
+        questions.edited()
         fitGrids(change)
         save()
         showSelection()

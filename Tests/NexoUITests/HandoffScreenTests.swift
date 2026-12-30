@@ -1,0 +1,440 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoUI
+import Testing
+
+/// Stands between a window and the service, and says in its name what the agents ask for.
+private actor Agents {
+    private var near: Channel?
+    private(set) var answers: [UUID: Bool] = [:]
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        self.near = near
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body),
+                   case .answerHandoff(let id, let allow) = call.request { answers[id] = allow }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(frame) }
+            near.close()
+        }
+        return windowSide
+    }
+
+    func tell(_ event: Event) throws { near?.send(try Message.encode(event)) }
+}
+
+/// What the person sees of an agent that goes on with the work of another one.
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct HandoffScreenTests {
+    private let agents = Agents()
+    private let other = Workspace(id: UUID(), folder: "/private")
+    private let title = "Enviar o trabalho ao Codex?"
+    private let waiting = "O Codex pediu o trabalho do Claude Code."
+    private let unknown = "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
+
+    private func start(noticeDuration: Duration = .seconds(5)) async -> Scene {
+        let service = TestService(), agents = agents
+        let scene = Scene(
+            service: service, noticeDuration: noticeDuration,
+            projects: [Workspace(id: Scene.project, folder: Scene.home), other], connect: { try await agents.connect(to: service) }
+        )
+        await scene.controller.start()
+        return scene
+    }
+
+    private func question(
+        _ terminal: TerminalID = TerminalID(), from: [Agent] = [.claudeCode], to: Agent = .codex, isLong: Bool = false
+    ) -> HandoffQuestion {
+        HandoffQuestion(id: UUID(), terminal: terminal, from: from, to: to, leftOutBeginning: isLong)
+    }
+
+    /// Comes back when the window knows of it.
+    private func ask(_ question: HandoffQuestion, _ scene: Scene) async throws {
+        try await agents.tell(.handoffAsked(question))
+        try #require(await waitUntil { scene.controller.connection.handoffs.contains(question) })
+    }
+
+    // MARK: Texts and measures
+
+    private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
+
+    private struct Design {
+        let content: DialogContent
+        /// The top of each text below the title in the design, and how many lines it takes there.
+        let texts: [(top: CGFloat, lines: Int)]
+        let buttonsY: CGFloat
+        let buttons: [String]
+        let height: CGFloat
+    }
+
+    private var designs: [Design] {
+        let send = ["Não enviar", "Enviar ao Codex"], copy = ["Fechar", "Copiar comando"]
+        return [
+            Design(content: .handoff(question()), texts: [(306.5, 2), (349.5, 3), (410, 2), (453, 1)], buttonsY: 494.5, buttons: send, height: 339),
+            Design(
+                content: .handoff(question(isLong: true)), texts: [(285, 2), (328, 2), (371, 3), (431.5, 2), (474.5, 1)],
+                buttonsY: 516, buttons: send, height: 382
+            ),
+            Design(content: .codex(.connect), texts: [(304, 2), (347, 1), (377, 2), (420, 3)], buttonsY: 497, buttons: copy, height: 344),
+            Design(
+                content: .codex(.start(from: .claudeCode)), texts: [(291.5, 2), (334.5, 1), (364.5, 2), (407.5, 1), (433, 3)],
+                buttonsY: 509.5, buttons: copy, height: 369
+            ),
+            Design(
+                content: .codex(.recognize(to: .claudeCode)), texts: [(298, 1), (328, 2), (371, 2), (414, 1), (444, 2)],
+                buttonsY: 503, buttons: copy, height: 356
+            ),
+        ]
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the questions have the places, the lines and the colors of the design`(theme: Theme) throws {
+        let tokens = Tokens.of(theme)
+        for design in designs {
+            // Changed with the question open.
+            let dialog = DialogView(design.content, theme: theme == .light ? .dark : .light) { _ in }
+            dialog.apply(theme)
+            for size in [Metrics.window, Metrics.minWindow] {
+                dialog.frame = CGRect(origin: .zero, size: size)
+                dialog.layoutSubtreeIfNeeded()
+                let card = dialog.card.frame, name = "\(design.content.title) \(size)"
+                #expect(card.size == CGSize(width: 490, height: design.height), "\(name) \(card)")
+                #expect(dialog.bounds.contains(card) && isClose(card.midX, size.width / 2) && isClose(card.midY, size.height / 2))
+                // The design is of the large window.
+                let offset = CGPoint(x: card.minX - 315, y: card.minY - (780 - design.height) / 2)
+                #expect(dialog.title.frame.origin == CGPoint(x: 22, y: 18))
+
+                let labels = [dialog.text] + dialog.paragraphs.map { $0.label }
+                try #require(labels.count == design.texts.count)
+                for (label, expected) in zip(labels, design.texts) {
+                    let isCommand = label.font == Fonts.command
+                    // The box of the design is taller than the letters of a single line.
+                    let top = isCommand ? label.baseline - 13 * (1.25 + 1.02 - 0.3) / 2 : label.frame.minY
+                    #expect(isClose(card.minY + top, expected.top + offset.y), "\(name) \(label.text) \(label.frame)")
+                    #expect(isClose(card.minX + label.frame.minX, 338 + offset.x))
+                    #expect(label.lineCount(forWidth: label.frame.width) == expected.lines, "\(name) \(label.text)")
+                    #expect(label.color == (isCommand || label === dialog.text ? tokens.text : tokens.secondary).ns)
+                }
+                for (label, next) in zip(labels, labels.dropFirst()) { #expect(label.frame.maxY <= next.frame.minY) }
+
+                #expect(dialog.titles == design.buttons)
+                #expect(dialog.buttons.map(\.frame.size) == [CGSize(width: 110, height: 32), CGSize(width: 150, height: 32)])
+                for (button, x) in zip(dialog.buttons, [508, 630] as [CGFloat]) {
+                    #expect(isClose(card.minX + button.frame.minX, x + offset.x))
+                    #expect(isClose(card.minY + button.frame.minY, design.buttonsY + offset.y))
+                }
+            }
+        }
+    }
+
+    @Test func `the question says who receives, and what goes with it`() {
+        let content = DialogContent.handoff(question())
+        #expect(content.title == title)
+        #expect(content.text == "A conversa com o Claude Code vai para a OpenAI, empresa do Codex.")
+        let undone = DialogContent.Paragraph.support(
+            "Um trecho desfeito com /rewind também vai, se nenhuma mensagem foi enviada depois."
+        )
+        let common = [DialogContent.Paragraph.support(
+            "Vão também a branch e a lista de arquivos alterados, com a indicação dos que estão sem commit. "
+                + "Uma senha ou um trecho de arquivo escrito na conversa vai junto."
+        )], last = [DialogContent.Paragraph.support("Vale só para este envio.")]
+        #expect(content.paragraphs == common + [undone] + last)
+
+        // Codex writes down what was undone.
+        let toClaude = DialogContent.handoff(question(from: [.codex], to: .claudeCode))
+        #expect(toClaude.text == "A conversa com o Codex vai para a Anthropic, empresa do Claude Code.")
+        #expect(toClaude.paragraphs == common + last && toClaude.buttons.last?.title == "Enviar ao Claude Code")
+
+        let long = DialogContent.handoff(question(from: [.codex, .antigravity], to: .antigravity, isLong: true))
+        #expect(long.text == "Só a parte mais recente da conversa com o Codex e o Antigravity vai para o Google, empresa do Antigravity.")
+        let beginning = DialogContent.Paragraph.support(
+            "A conversa é longa, e o começo fica de fora. Se algo de lá importar, conte ao Antigravity depois."
+        )
+        #expect(long.paragraphs == [beginning] + common + [undone] + last)
+    }
+
+    @Test func `every agent fits in the smallest window, and an option is never cut in two`() {
+        let all: [Agent] = [.claudeCode, .codex, .antigravity]
+        for agent in all {
+            for content in [DialogContent.handoff(question(from: all, to: agent, isLong: true)), .codex(.recognize(to: agent))] {
+                let dialog = DialogView(content, theme: .light) { _ in }
+                dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+                dialog.layoutSubtreeIfNeeded()
+                #expect(dialog.bounds.contains(dialog.card.frame), "\(content.title) \(dialog.card.frame)")
+                for button in dialog.buttons { #expect(button.label.naturalWidth < button.frame.width) }
+            }
+        }
+        let guide = DialogView(.codex(.start(from: .claudeCode)), theme: .light) { _ in }
+        let options = guide.paragraphs[3].label
+        // VoiceOver gets the text as it is.
+        #expect(options.text.contains("-\u{FEFF}-\u{FEFF}profile"))
+        #expect((options.accessibilityValue() as? String)?.contains("Com --add-dir, --worktree ou --profile, o Codex") == true)
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the notices have the text, the width and the color of the design`(theme: Theme) {
+        let terminal = TerminalID(), tokens = Tokens.of(theme)
+        func refusal(_ reason: HandoffRefusal.Reason) -> CanvasNotice {
+            .handoffRefused(HandoffRefusal(terminal: terminal, from: .claudeCode, to: .codex, reason: reason))
+        }
+        let cases: [(CanvasNotice, String, String?, CGFloat?, ColorValue)] = [
+            (.handoffWaiting(question()), waiting, "Revisar…", 458, tokens.text),
+            (refusal(.unknown), unknown, nil, 465.7, tokens.warning),
+            (refusal(.unreadable), "Não deu para ler a conversa do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
+            (.codexCanContinue(terminal, from: .claudeCode), "O Codex pode continuar o trabalho do Claude Code.", "Ver como…", 534.4, tokens.text),
+            (.codexUnknown(terminal, to: .claudeCode), "A conversa do Codex não foi reconhecida. Nada foi enviado.", "Ver como…", 602.8, tokens.warning),
+            (.codexUnchecked(terminal, to: .claudeCode), "Esta versão do Codex ainda não foi conferida. Nada foi enviado.", nil, nil, tokens.warning),
+            (.commandCopied, "Copiado.", nil, nil, tokens.text),
+        ]
+        for size in [Metrics.window, Metrics.minWindow] {
+            for (notice, text, action, width, color) in cases {
+                let view = NoticeView(notice, theme: theme) {}
+                view.place(in: CGRect(origin: .zero, size: size))
+                view.layoutSubtreeIfNeeded()
+                #expect(view.text.text == text && view.button?.label.text == action && view.text.color == color.ns)
+                if let width { #expect(abs(view.frame.width - width) <= 2, "\(text) \(view.frame)") }
+                #expect(view.frame.height == 46 && view.frame.maxY == size.height - 80 && isClose(view.frame.midX, size.width / 2))
+                #expect(view.text.naturalWidth <= view.text.frame.width + 1, "\(text) \(size)")
+            }
+        }
+    }
+
+    // MARK: The question
+
+    enum Answer: CaseIterable { case button, esc, close, send }
+
+    @Test(arguments: Answer.allCases)
+    func `the question starts at the answer that sends nothing, and gives the keyboard back`(answer: Answer) async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try #require(frameView.isFocused)
+        try await ask(question, scene)
+        let dialog = try await scene.dialog(title)
+        #expect(scene.window.firstResponder === dialog.cancelButton && dialog.accessibilityLabel() == title)
+        #expect(scene.canvas.notice == nil && scene.canvas.highlightedFrame == nil)
+        switch answer {
+        case .button: scene.key(" ", code: 49)
+        case .esc: scene.esc()
+        case .close: scene.click(dialog.closeButton)
+        case .send:
+            scene.key("\t", code: 48)
+            #expect(scene.window.firstResponder === dialog.confirmButton)
+            scene.key(" ", code: 49)
+        }
+        #expect(scene.canvas.dialog == nil && frameView.isFocused)
+        #expect(await waitUntil { await agents.answers == [question.id: answer == .send] })
+        #expect(scene.service.shells[0].typed.isEmpty && scene.canvas.notice == nil)
+    }
+
+    @Test func `two agents ask one after the other, and each one gets its answer`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let first = question(a.id), second = question(b.id, from: [.codex], to: .claudeCode)
+        try await ask(first, scene)
+        try await ask(second, scene)
+        scene.click(try await scene.dialog(title).confirmButton)
+        scene.click(try await scene.dialog("Enviar o trabalho ao Claude Code?").cancelButton)
+        #expect(await waitUntil { await agents.answers == [first.id: true, second.id: false] })
+        #expect(scene.canvas.dialog == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func `the question leaves with who asked it, and the next one comes`(isClosed: Bool) async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        let first = question(a.id), second = question(b.id, from: [.codex], to: .claudeCode)
+        try await ask(first, scene)
+        try await ask(second, scene)
+        _ = try await scene.dialog(title)
+        try await agents.tell(isClosed ? .ended(a.id) : .handoffSettled(first.id))
+        _ = try await scene.dialog("Enviar o trabalho ao Claude Code?")
+        try await agents.tell(.handoffSettled(second.id))
+        #expect(await waitUntil { scene.canvas.dialog == nil })
+        #expect(await agents.answers.isEmpty)
+    }
+
+    @Test func `the question leaves with the service, and the terminals come back without it`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        try await ask(question(frameView.id), scene)
+        _ = try await scene.dialog(title)
+        scene.service.crash()
+        #expect(await waitUntil { scene.canvas.dialog == nil })
+        try #require(await waitUntil { scene.canvas.frameViews.first.map { $0 !== frameView } == true })
+        #expect(scene.controller.connection.handoffs.isEmpty && scene.canvas.dialog == nil)
+        #expect(await agents.answers.isEmpty)
+    }
+
+    @Test func `it does not take the place of another question, and comes after it`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        scene.window.closeTerminal(nil)
+        _ = try await scene.dialog("Fechar este terminal?")
+        let question = question(frameView.id)
+        try await ask(question, scene)
+        #expect(scene.canvas.dialog?.title.text == "Fechar este terminal?")
+        scene.esc()
+        _ = try await scene.dialog(title)
+        scene.esc()
+        #expect(await waitUntil { await agents.answers == [question.id: false] })
+        #expect(frameView.isFocused)
+    }
+
+    // MARK: The notice that waits
+
+    @Test func `whoever is writing gets a notice, and answers when they want to`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        var now = ContinuousClock.now
+        scene.controller.questions.now = { now }
+        scene.key("a")
+        now += .milliseconds(2900)
+        try await ask(question, scene)
+        let notice = try await scene.notice(waiting)
+        #expect(scene.canvas.dialog == nil && frameView.isFocused && scene.announcements.contains(waiting))
+        // It does not turn into the question by itself.
+        now += .seconds(60)
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice === notice)
+
+        scene.key("b")
+        scene.click(try #require(notice.button))
+        let dialog = try await scene.dialog(title)
+        #expect(scene.canvas.notice == nil && scene.window.firstResponder === dialog.cancelButton)
+        scene.click(dialog.confirmButton)
+        #expect(await waitUntil { await agents.answers == [question.id: true] })
+        #expect(await waitUntil { scene.service.shells[0].typed == "ab" })
+    }
+
+    @Test func `the notice leaves with who asked`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        scene.key("a")
+        let now = ContinuousClock.now
+        scene.controller.questions.now = { now }
+        scene.controller.questions.edited()
+        try await ask(question, scene)
+        _ = try await scene.notice(waiting)
+        try await agents.tell(.handoffSettled(question.id))
+        #expect(await waitUntil { scene.canvas.notice == nil })
+        #expect(scene.canvas.dialog == nil)
+    }
+
+    @Test func `an agent of another project waits in a notice, which goes to it`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        try await ask(question, scene)
+        let notice = try await scene.notice(waiting)
+        #expect(scene.canvas.dialog == nil)
+        scene.click(try #require(notice.button))
+        _ = try await scene.dialog(title)
+        #expect(scene.controller.document.id == Scene.project && scene.canvas.notice == nil)
+        #expect(scene.canvas.frameView(frameView.id) != nil)
+    }
+
+    // MARK: What was refused
+
+    @Test func `a refusal is told once, without the keyboard, and leaves by itself`() async throws {
+        let scene = await start(noticeDuration: .seconds(1))
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        let refusal = HandoffRefusal(terminal: frameView.id, from: .claudeCode, to: .codex, reason: .unknown)
+        try await agents.tell(.handoffRefused(refusal))
+        #expect(await waitUntil { scene.announcements.contains(unknown) })
+        #expect(frameView.isFocused && scene.canvas.dialog == nil)
+        #expect(await waitUntil { scene.canvas.notice == nil })
+        #expect(scene.controller.connection.handoffRefusals[.codex]?.refusal == refusal)
+        #expect(scene.announced.filter { $0.text == unknown }.map(\.priority) == [.medium])
+    }
+
+    @Test func `refusals behind a question do not make a line of notices`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try await ask(question, scene)
+        _ = try await scene.dialog(title)
+        for reason in [HandoffRefusal.Reason.unknown, .unreadable] {
+            let refusal = HandoffRefusal(terminal: frameView.id, from: .claudeCode, to: .antigravity, reason: reason)
+            try await agents.tell(.handoffRefused(refusal))
+            try #require(await waitUntil { scene.controller.connection.handoffRefusals[.antigravity]?.refusal == refusal })
+        }
+        #expect(scene.canvas.notice == nil)
+        scene.esc()
+        _ = try await scene.notice("Não deu para ler a conversa do Claude Code. Nada foi enviado.")
+        #expect(!scene.announcements.contains(unknown))
+    }
+
+    // MARK: Codex
+
+    @Test func `the way to open Codex is shown by the notice, and only copied`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), handoffs = scene.controller.handoffs
+        handoffs.offerCodex(in: frameView.id, from: .claudeCode)
+        let offer = try await scene.notice("O Codex pode continuar o trabalho do Claude Code.")
+        scene.click(try #require(offer.button))
+        let start = try await scene.dialog("Continuar no Codex")
+        #expect(scene.window.firstResponder === start.cancelButton && scene.canvas.notice == nil)
+        scene.click(start.confirmButton)
+        #expect(scene.clipboard.text == "nexo codex")
+        _ = try await scene.notice("Copiado.")
+
+        scene.clipboard.text = nil
+        handoffs.codexNotRecognized(in: frameView.id, askedBy: .claudeCode)
+        let notice = try await scene.notice("A conversa do Codex não foi reconhecida. Nada foi enviado.")
+        scene.click(try #require(notice.button))
+        let guide = try await scene.dialog("A conversa do Codex não foi reconhecida")
+        #expect(guide.text.text == "Nada foi enviado ao Claude Code.")
+        scene.esc()
+        #expect(scene.canvas.dialog == nil && scene.clipboard.text == nil)
+
+        handoffs.show(.connect)
+        scene.click(try await scene.dialog("Este Codex não está ligado ao Nexo").confirmButton)
+        #expect(scene.clipboard.text == "nexo codex resume")
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `the notice about Codex leaves with the terminal, or with who asked`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), handoffs = scene.controller.handoffs
+        handoffs.offerCodex(in: frameView.id, from: .claudeCode)
+        _ = try await scene.notice("O Codex pode continuar o trabalho do Claude Code.")
+
+        // Whoever asked may still not be known there.
+        handoffs.codexNotRecognized(in: frameView.id, askedBy: .claudeCode)
+        var state = frameView.state
+        for agent in [nil, Agent.claudeCode] {
+            state.agent = agent
+            try await agents.tell(.changed(state))
+            try #require(await waitUntil { scene.controller.connection.terminals.first?.agent == agent })
+            _ = try await scene.notice("A conversa do Codex não foi reconhecida. Nada foi enviado.")
+        }
+        state.agent = nil
+        try await agents.tell(.changed(state))
+        _ = try await scene.notice("O Codex pode continuar o trabalho do Claude Code.")
+        try await agents.tell(.ended(frameView.id))
+        #expect(await waitUntil { scene.canvas.notice == nil })
+    }
+}

@@ -1413,6 +1413,13 @@ public actor ServiceCore {
         resume(place, .failure(AgentFailure(.noAnswer)))
     }
 
+    /// With no text there is no question, and only this tells the person that an agent asked.
+    func tellRefusal(_ failure: AgentFailure, of asker: HandoffAsker, to agent: Agent) {
+        guard hasWindowToAsk, (try? live(asker)) != nil,
+              let refusal = desk.refusal(failure, of: asker, to: agent, at: .now) else { return }
+        for window in windows.values where window.hasList { send(.handoffRefused(refusal), window) }
+    }
+
     private func resume(_ place: UUID, _ result: Result<Void, AgentFailure>) {
         guard let (answer, limit) = waiters.removeValue(forKey: place) else { return }
         limit.cancel()
@@ -1430,7 +1437,8 @@ public actor ServiceCore {
         guard packageEnd == nil else { return }
         packageEnd = Task {
             while let end = desk.nextEnd {
-                try? await Task.sleep(until: end, clock: .continuous)
+                // Only the end of the service cancels it, and by then nothing is left here.
+                do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
                 settle(desk.expire(at: .now), as: .unavailable)
             }
             packageEnd = nil
@@ -1798,6 +1806,8 @@ public actor ServiceCore {
     private func closeShells() {
         phase = .ending
         endHandoffs(as: .serviceEnding) { _ in true }
+        packageEnd?.cancel()
+        packageEnd = nil
         maker.stop()
         comparer.stop()
         integrator.stop()

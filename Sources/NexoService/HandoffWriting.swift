@@ -6,8 +6,9 @@ struct ConversationSource: Sendable {
     enum Content: Sendable {
         case file(URL)
         /// Of an agent that has no file to read, and answers about itself. Each part comes as the agent gives it, from the most
-        /// recent, and the cursor comes in the one before. Blocks its thread.
-        case parts(@Sendable (_ cursor: String?) throws -> Data)
+        /// recent, and the cursor comes in the one before. Blocks its thread, and has to end by the deadline and as soon as the
+        /// stop is asked for: an agent that does not answer would keep the place of others.
+        case parts(@Sendable (_ cursor: String?, GitCommand.Deadline, GitCommand.Stop) throws -> Data)
     }
 
     let agent: Agent
@@ -43,6 +44,10 @@ struct HandoffPackage: Sendable {
 /// that cannot be read is a refusal, and never a gap.
 protocol HandoffWriting: Sendable {
     /// All that goes in the text: what was said, from the oldest to the newest, the branch and the names of the files that
-    /// changed. Blocks its thread, maybe for some seconds. Throws `conversationUnreadable`, with the agent it is of.
-    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage
+    /// changed. Blocks its thread, maybe for some seconds. No other part of a conversation is asked for past the
+    /// deadline, or after the stop. Throws `conversationUnreadable`, with the agent it is of.
+    func prepare(
+        sources: [ConversationSource], branch: String?, files: [HandoffFile], until deadline: GitCommand.Deadline,
+        stop: GitCommand.Stop
+    ) throws(AgentFailure) -> HandoffPackage
 }

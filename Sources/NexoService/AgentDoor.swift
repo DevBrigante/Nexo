@@ -181,6 +181,7 @@ final class AgentDoor: Sendable {
             return true
         } catch {
             await core.leaveHandoff(place)
+            await core.tellRefusal(error, of: asker, to: caller.agent)
             throw error
         }
     }
@@ -194,12 +195,14 @@ final class AgentDoor: Sendable {
         let conversations = try (found ?? .failure(AgentFailure(.unavailable))).get()
         guard let began = conversations.map(\.began).min() else { return nil }
 
-        let stop = GitCommand.Stop()
+        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(awakeFor: limits.writing)
         defer { stop.ask() }
         let written = await onDisk(within: limits.writing) { [sources, limits] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
                 let changed = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
-                var package = try writer.prepare(sources: conversations, branch: work.branch, files: changed.files)
+                var package = try writer.prepare(
+                    sources: conversations, branch: work.branch, files: changed.files, until: deadline, stop: stop
+                )
                 package.leftOutBeginning = package.leftOutBeginning || work.hasLostOldest
                 if !changed.isWhole {
                     package.page = { [page = package.page] cursor, limit in

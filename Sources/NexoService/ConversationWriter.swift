@@ -4,9 +4,14 @@ import NexoProtocol
 
 /// Hands the conversations that were found to `NexoHandoff`, and what it wrote to the door.
 struct ConversationWriter: HandoffWriting {
-    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage {
+    func prepare(
+        sources: [ConversationSource], branch: String?, files: [HandoffFile], until deadline: GitCommand.Deadline,
+        stop: GitCommand.Stop
+    ) throws(AgentFailure) -> HandoffPackage {
         var told: [HandoffSource] = []
-        for source in sources { told.append(HandoffSource(agentName: source.agent.displayName, kind: try Self.kind(of: source))) }
+        for source in sources {
+            told.append(HandoffSource(agentName: source.agent.displayName, kind: try Self.kind(of: source, until: deadline, stop: stop)))
+        }
         let prepared: PreparedHandoff
         do throws(HandoffFailure) {
             prepared = try HandoffText.prepare(
@@ -22,11 +27,17 @@ struct ConversationWriter: HandoffWriting {
         }
     }
 
-    private static func kind(of source: ConversationSource) throws(AgentFailure) -> HandoffSource.Kind {
+    private static func kind(
+        of source: ConversationSource, until deadline: GitCommand.Deadline, stop: GitCommand.Stop
+    ) throws(AgentFailure) -> HandoffSource.Kind {
         switch (source.agent, source.content) {
         case (.claudeCode, .file(let file)): .claude(file: file)
         case (.antigravity, .file(let file)): .antigravity(file: file)
-        case (.codex, .parts(let read)): .codex { try read($0.cursor) }
+        case (.codex, .parts(let read)):
+            .codex { request in
+                guard !stop.isAsked, deadline.remaining() > 0 else { throw CancellationError() }
+                return try read(request.cursor, deadline, stop)
+            }
         case (.codex, .file), (.claudeCode, .parts), (.antigravity, .parts):
             throw AgentFailure(.conversationUnreadable, agent: source.agent)
         }

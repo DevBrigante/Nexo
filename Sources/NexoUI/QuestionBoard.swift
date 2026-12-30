@@ -13,11 +13,22 @@ final class QuestionBoard {
     /// The window is closing, and there is nobody to ask anymore.
     var isClosed = false
     var canAsk: Bool { !isLeaving && !isClosed }
+    var now: () -> ContinuousClock.Instant = { .now }
+    private var lastEdit: ContinuousClock.Instant?
+    /// This recently, a question that came by itself could get an answer that was meant for what the person was writing.
+    static let writingPause = Duration.seconds(3)
+    var isWriting: Bool { lastEdit.map { now() - $0 < Self.writingPause } ?? false }
     private let canvasView: CanvasView
     private var onAnswer: ((Int?) -> Void)?
 
     init(canvasView: CanvasView) {
         self.canvasView = canvasView
+    }
+
+    /// The person wrote something, in a terminal or anywhere else in the window, or changed the canvas.
+    func edited() {
+        lastEdit = now()
+        updates?.edited()
     }
 
     /// `onAnswer` gets the position of the button, or `nil` when the question went away or could not be asked.

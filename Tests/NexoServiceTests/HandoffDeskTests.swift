@@ -106,6 +106,28 @@ import Testing
         #expect(desk.ask(waiter, about: package(), from: [.claudeCode], to: .codex, at: now) == nil)
     }
 
+    @Test func `the person hears of a refusal once, and again from another process or much later`() {
+        let desk = HandoffDesk()
+        func told(_ failure: AgentFailure, _ asker: HandoffAsker, at second: Int = 0) -> HandoffRefusal? {
+            desk.refusal(failure, of: asker, to: .codex, at: now + .seconds(second))
+        }
+        let unknown = AgentFailure(.conversationUnknown, agent: .claudeCode)
+        let unreadable = AgentFailure(.conversationUnreadable, agent: .claudeCode)
+        let expected = HandoffRefusal(terminal: terminal, from: .claudeCode, to: .codex, reason: .unknown)
+        #expect(told(unknown, asker()) == expected)
+        #expect(told(unknown, asker(), at: 599) == nil)
+        // Another reason is something else to know.
+        #expect(told(unreadable, asker())?.reason == .unreadable && told(unreadable, asker()) == nil)
+        #expect(told(unknown, asker(), at: 600) == expected)
+        #expect(told(unknown, asker(2)) == expected)
+        #expect(desk.end { $0 == asker() }.isEmpty)
+        #expect(told(unknown, asker()) == expected && told(unknown, asker(2)) == nil)
+        // The rest is between Nexo and the agent, or the person already knows.
+        for reason in AgentRefusal.allCases where ![.conversationUnknown, .conversationUnreadable].contains(reason) {
+            #expect(told(AgentFailure(reason, agent: .claudeCode), asker(3)) == nil)
+        }
+    }
+
     @Test func `nobody is asked without a window`() {
         let desk = HandoffDesk()
         #expect(desk.start(asker(), hasWindow: false, waiter: UUID(), at: now).start == .refused(.noWindow))

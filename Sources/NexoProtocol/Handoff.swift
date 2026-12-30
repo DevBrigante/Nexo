@@ -22,6 +22,30 @@ public struct HandoffQuestion: Codable, Equatable, Sendable {
     }
 }
 
+/// Nothing of what was said in a terminal went to the agent that asked for it, because Nexo cannot vouch for the text. The
+/// person was asked nothing, and hears of it here.
+public struct HandoffRefusal: Codable, Hashable, Sendable {
+    public enum Reason: String, Codable, CaseIterable, Sendable {
+        /// Nobody can tell which conversation was of this terminal.
+        case unknown
+        case unreadable
+    }
+
+    public var terminal: TerminalID
+    /// The earlier agent that it is about. `nil` when that is not known.
+    public var from: Agent?
+    /// Who asked.
+    public var to: Agent
+    public var reason: Reason
+
+    public init(terminal: TerminalID, from: Agent?, to: Agent, reason: Reason) {
+        self.terminal = terminal
+        self.from = from
+        self.to = to
+        self.reason = reason
+    }
+}
+
 /// All that an agent may ask for, in the socket of the agents. It has nothing in common with `Request`, which is of the window:
 /// whoever comes in through there cannot even name a terminal.
 public enum AgentRequest: Equatable, Sendable {
