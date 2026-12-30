@@ -85,16 +85,35 @@ func differingPixelFraction(_ a: [UInt8], _ b: [UInt8], threshold: Int = 8) -> D
 }
 
 let args = CommandLine.arguments
-guard args.count == 5 else { fail("expected <out-dir> <prod-icns> <staging-icns> <debug-icns>") }
+guard args.count == 6 else { fail("expected <out-dir> <prod-icns> <staging-icns> <debug-icns> <catalog-dir>") }
 let outDir = URL(filePath: args[1], directoryHint: .isDirectory)
 let entries: [(channel: String, name: String, path: String)] = [
     ("production", "Nexo", args[2]),
     ("staging", "NexoStaging", args[3]),
     ("debug", "NexoDebug", args[4]),
 ]
+let catalogDir = URL(filePath: args[5], directoryHint: .isDirectory)
+
+/// macOS draws the icon from Assets.car: it needs the largest size and the light, dark and tinted versions.
+func checkCatalog(_ name: String) {
+    let url = catalogDir.appending(path: "\(name).json")
+    guard let data = try? Data(contentsOf: url),
+          let assets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+    else { fail("unreadable description of Assets.car for \(name)") }
+    let own = assets.filter { $0["Name"] as? String == name }
+    let largest = own.filter { $0["AssetType"] as? String == "Icon Image" }
+        .compactMap { $0["PixelWidth"] as? Int }.max() ?? 0
+    guard largest >= 1024 else { fail("the largest \(name) image in Assets.car has \(largest) px, expected 1024") }
+    let stacks = own.filter { $0["AssetType"] as? String == "IconImageStack" }
+    let appearances = Set(stacks.compactMap { $0["Appearance"] as? String })
+    let missing = Set(["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua", "ISAppearanceTintable"])
+        .subtracting(appearances).sorted()
+    guard missing.isEmpty else { fail("\(name) in Assets.car is missing appearances: \(missing)") }
+}
 
 let compareSide = 256
-let expectedSides: Set<Int> = [16, 32, 128, 256, 512]
+// actool stops the .icns at 128@2x. The larger sizes are in Assets.car, checked above.
+let expectedSides: Set<Int> = [16, 32, 128, 256]
 
 var genericRect = CGRect(x: 0, y: 0, width: compareSide, height: compareSide)
 let genericNSImage = NSWorkspace.shared.icon(for: UTType.applicationBundle)
@@ -106,6 +125,7 @@ let genericPixels = renderRGBA(genericCGImage, side: compareSide)
 var renderedByChannel: [(channel: String, pixels: [UInt8])] = []
 
 for entry in entries {
+    checkCatalog(entry.name)
     let url = URL(filePath: entry.path)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
         fail("could not open \(entry.name).icns")
@@ -183,11 +203,21 @@ for i in renderedByChannel.indices {
 print("app-icons: ok")
 SWIFT
 
+describe_catalog() {
+    xcrun assetutil --info "$1/Contents/Resources/Assets.car" >"$work/$2.json" ||
+        fail "could not read Assets.car in $1"
+}
+
+describe_catalog "dist/Nexo.app" Nexo
+describe_catalog "dist/Nexo Homologação.app" NexoStaging
+describe_catalog "dist/Nexo Debug.app" NexoDebug
+
 swift "$work/check.swift" \
     "$out_dir" \
     "dist/Nexo.app/Contents/Resources/Nexo.icns" \
     "dist/Nexo Homologação.app/Contents/Resources/NexoStaging.icns" \
-    "dist/Nexo Debug.app/Contents/Resources/NexoDebug.icns"
+    "dist/Nexo Debug.app/Contents/Resources/NexoDebug.icns" \
+    "$work"
 
 for png in Nexo.png NexoStaging.png NexoDebug.png; do
     [ -s "$out_dir/$png" ] || fail "expected PNG preview not written: $out_dir/$png"
