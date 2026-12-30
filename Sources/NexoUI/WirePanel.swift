@@ -224,6 +224,7 @@ private struct WirePanelView: View {
                     page
                     Spacer(minLength: 0).frame(height: W.contentTop).id(End())
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, P.contentLeading)
                 .padding(.trailing, P.contentTrailing)
             }
