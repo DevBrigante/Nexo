@@ -357,7 +357,6 @@ struct CodexServers: Sendable {
                 } catch {
                     // The rest of the answer is still on its way, and nothing else fits there.
                     end()
-                    if error == .refused(.notWritten) { return Data(#"{"data":[]}"#.utf8) }
                     guard error == .tooLarge, attempt + 1 < CodexServers.turnsInPage.count else { throw error }
                 }
             }

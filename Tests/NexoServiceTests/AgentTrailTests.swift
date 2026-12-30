@@ -177,18 +177,6 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(trail.unfollowed(before: [run(9)]).isEmpty)
     }
 
-    @Test func `a terminal tells which conversations of Codex it had, and when`() {
-        var trail = AgentTrail()
-        add(.codex, 1, at: 0, found(1), to: &trail)
-        trail.see(nil, at: day.addingTimeInterval(61), start + .seconds(61)) { _ in false }
-        add(.claudeCode, 2, at: 100, found(2), to: &trail)
-        add(.codex, 3, at: 200, .doubtful, to: &trail)
-        let codexes = trail.codexes(until: day.addingTimeInterval(300))
-        #expect(codexes.map(\.run) == [run(1), run(3)] && codexes.map(\.conversation) == [id(1), nil])
-        #expect(codexes.map(\.time.upperBound) == [day.addingTimeInterval(61), day.addingTimeInterval(300)])
-        #expect(codexes.allSatisfy { $0.time.lowerBound == $0.run.start })
-    }
-
     @Test func `the work in a conversation began with the first Codex that was in it`() {
         func past(_ number: Int, _ second: Int, _ agent: Agent = .codex) -> PastConversation {
             PastConversation(agent: agent, id: id(number), folder: nil, hasStarted: false, began: day.addingTimeInterval(Double(second)))
@@ -431,6 +419,11 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(try !trail.share(neighbor(70, &later)))
         #expect(refusal(trail) == nil)
         #expect(try trail.share(neighbor(50, &next)))
+        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+        // Alone in it again: what was said meanwhile is still of the two.
+        add(.codex, 2, at: 100, found(1), to: &trail)
+        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+        leave(&trail, at: 161)
         #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
     }
 

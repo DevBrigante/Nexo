@@ -93,12 +93,10 @@ import Testing
             == #"{"body":{"event":{"handoffSettled":{"_0":"11111111-2222-3333-4444-555555555555"}}},"n":0}"#)
         var question = HandoffQuestion(id: id, terminal: TerminalID(id), from: [.codex], to: .antigravity, head: .branch("a"), leftOutBeginning: false)
         #expect(try text(Message.encode(.handoffAsked(question)))
-            == #"{"body":{"event":{"handoffAsked":{"_0":{"from":["codex"],"head":{"branch":{"_0":"a"}},"id":"11111111-2222-3333-4444-555555555555","leftOutBeginning":false,"terminal":"11111111-2222-3333-4444-555555555555","to":"antigravity"}}}},"n":0}"#)
-        for (other, name) in [(OtherCodex.known, "known"), (.possible, "possible")] {
-            question.otherCodex = other
-            #expect(try text(Message.encode(.handoffAsked(question))).contains(#""leftOutBeginning":false,"otherCodex":"\#(name)","terminal""#))
-            #expect(try Message.readEvent(Message.encode(.handoffAsked(question)).body) == .handoffAsked(question))
-        }
+            == #"{"body":{"event":{"handoffAsked":{"_0":{"from":["codex"],"head":{"branch":{"_0":"a"}},"id":"11111111-2222-3333-4444-555555555555","leftOutBeginning":false,"mayMiss":[],"terminal":"11111111-2222-3333-4444-555555555555","to":"antigravity"}}}},"n":0}"#)
+        question.mayMiss = [.codex, .antigravity]
+        #expect(try text(Message.encode(.handoffAsked(question))).contains(#""leftOutBeginning":false,"mayMiss":["codex","antigravity"],"terminal""#))
+        #expect(try Message.readEvent(Message.encode(.handoffAsked(question)).body) == .handoffAsked(question))
         let refusal = HandoffRefusal(terminal: TerminalID(id), from: [.claudeCode], to: .codex, reason: .unknown)
         #expect(try text(Message.encode(.handoffRefused(refusal)))
             == #"{"body":{"event":{"handoffRefused":{"_0":{"from":["claudeCode"],"reason":"unknown","terminal":"11111111-2222-3333-4444-555555555555","to":"codex"}}}},"n":0}"#)

@@ -56,13 +56,6 @@ public struct HandoffSource: Sendable {
     }
 }
 
-/// A conversation that is not in the text, of the same folder and of the same time as one that is.
-public enum OtherConversation: Equatable, Sendable {
-    case known(agentName: String)
-    /// Nobody could tell whether there was one.
-    case possible(agentName: String)
-}
-
 public struct ChangedFile: Equatable, Sendable {
     public let path: String
     public let isCommitted: Bool

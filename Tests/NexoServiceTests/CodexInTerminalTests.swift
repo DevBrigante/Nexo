@@ -503,7 +503,7 @@ final class CodexInTerminalTests {
         try await leaveCodex(terminal)
         try await askAgainAsClaude(in: terminal)
         let question = try await question(in: terminal)
-        #expect(question.from == [.codex] && question.to == .claudeCode && question.otherCodex == .known)
+        #expect(question.from == [.codex] && question.to == .claudeCode && question.mayMiss == [.codex])
         #expect(try await window.client.answer(question, allow: true))
         #expect(await window.saw(terminal, "Feito."))
         window.sendInput(terminal, "\u{03}")
@@ -527,7 +527,7 @@ final class CodexInTerminalTests {
         try await leaveCodex(terminal)
         try await askAgainAsClaude(in: terminal)
         let question = try await question(in: terminal)
-        #expect(question.from == [.codex] && question.to == .claudeCode && question.otherCodex == .possible)
+        #expect(question.from == [.codex] && question.to == .claudeCode && question.mayMiss == [.codex])
         #expect(try await window.client.answer(question, allow: true))
         #expect(await window.saw(terminal, "Feito."))
         // What was typed for the fake one is on the screen too.

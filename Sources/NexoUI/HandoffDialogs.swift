@@ -58,9 +58,15 @@ extension DialogContent {
                     + "Se algo de lá importar, conte ao \(agent) depois."
             ))
         }
-        if let other = question.otherCodex { paragraphs.append(.support(whatStays(other, agent))) }
+        if !question.mayMiss.isEmpty {
+            let owners = question.mayMiss.map { "do \($0.displayName)" }.joined(separator: " ou ")
+            paragraphs.append(.support(
+                "Pode haver outra conversa \(owners) desta pasta, do mesmo período, que fica de fora. "
+                    + "Se ela for deste terminal, conte ao \(agent) o que importar."
+            ))
+        }
         paragraphs.append(whatElseGoes(
-            question.head, letters: question.otherCodex == nil ? Metrics.Dialog.branchLetters : Metrics.Dialog.shortBranchLetters
+            question.head, letters: question.mayMiss.isEmpty ? Metrics.Dialog.branchLetters : Metrics.Dialog.shortBranchLetters
         ))
         if question.from.contains(where: \.mayKeepUndone) {
             paragraphs.append(.support("Um trecho desfeito com /rewind também vai, se nenhuma mensagem foi enviada depois."))
@@ -76,14 +82,6 @@ extension DialogContent {
             ],
             sends: true
         )
-    }
-
-    private static func whatStays(_ other: OtherCodex, _ agent: String) -> String {
-        let what = switch other {
-        case .known: "Outra conversa do Codex teve trabalho nesta pasta no mesmo período e fica de fora."
-        case .possible: "Pode haver outra conversa do Codex desta pasta, do mesmo período, que fica de fora."
-        }
-        return "\(what) Se ela for deste terminal, conte ao \(agent) o que importar."
     }
 
     /// Outside Git there is no place nor files to tell of.

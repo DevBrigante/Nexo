@@ -6,7 +6,7 @@ import Synchronization
 /// Hands the conversations that were found to `NexoHandoff`, and what it wrote to the door.
 struct ConversationWriter: HandoffWriting {
     func prepare(
-        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], other: OtherCodex?,
+        sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], mayMiss: [Agent],
         until deadline: GitCommand.Deadline, stop: GitCommand.Stop
     ) throws(AgentFailure) -> HandoffPackage {
         // `NexoHandoff` only says that a conversation could not be read.
@@ -22,17 +22,12 @@ struct ConversationWriter: HandoffWriting {
         case .commit(let start): commit = start
         case nil: break
         }
-        let name = Agent.codex.displayName
-        let stays: OtherConversation? = switch other {
-        case .known: .known(agentName: name)
-        case .possible: .possible(agentName: name)
-        case nil: nil
-        }
         let prepared: PreparedHandoff
         do throws(HandoffFailure) {
             prepared = try HandoffText.prepare(
                 sources: told, branch: branch, commit: commit,
-                files: files.map { ChangedFile(path: $0.path, isCommitted: $0.isCommitted) }, other: stays
+                files: files.map { ChangedFile(path: $0.path, isCommitted: $0.isCommitted) },
+                mayMiss: mayMiss.map(\.displayName)
             )
         } catch {
             guard !isLate.isSet else { throw AgentFailure(.notGathered) }
@@ -40,7 +35,7 @@ struct ConversationWriter: HandoffWriting {
             throw AgentFailure(.conversationUnreadable, agent: sources.first { $0.agent.displayName == name }?.agent)
         }
         return HandoffPackage(
-            leftOutBeginning: prepared.leftOutBeginning, head: head, emptySources: prepared.emptySources, otherCodex: other
+            leftOutBeginning: prepared.leftOutBeginning, head: head, emptySources: prepared.emptySources, mayMiss: mayMiss
         ) { cursor, limit in
             guard let page = try? prepared.page(after: cursor, limit: limit) else { return nil }
             return HandoffPage(text: page.text, next: page.next, wasCut: page.wasCut)

@@ -57,9 +57,9 @@ struct HandoffScreenTests {
 
     private func question(
         _ terminal: TerminalID = TerminalID(), from: [Agent] = [.claudeCode], to: Agent = .codex, isLong: Bool = false,
-        head: HandoffHead? = .branch("feat/filtros"), other: OtherCodex? = nil
+        head: HandoffHead? = .branch("feat/filtros"), mayMiss: [Agent] = []
     ) -> HandoffQuestion {
-        HandoffQuestion(id: UUID(), terminal: terminal, from: from, to: to, head: head, leftOutBeginning: isLong, otherCodex: other)
+        HandoffQuestion(id: UUID(), terminal: terminal, from: from, to: to, head: head, leftOutBeginning: isLong, mayMiss: mayMiss)
     }
 
     private func toResume(_ terminal: TerminalID) -> HandoffRefusal {
@@ -94,11 +94,11 @@ struct HandoffScreenTests {
                 buttonsY: 516, buttons: send, height: 382
             ),
             Design(
-                content: .handoff(question(other: .known)), texts: [(276, 2), (319, 3), (379.5, 3), (440, 2), (483, 1)],
+                content: .handoff(question(mayMiss: [.codex])), texts: [(276, 2), (319, 3), (379.5, 3), (440, 2), (483, 1)],
                 buttonsY: 525, buttons: send, height: 400
             ),
             Design(
-                content: .handoff(question(isLong: true, other: .possible)),
+                content: .handoff(question(isLong: true, mayMiss: [.codex, .antigravity])),
                 texts: [(254.5, 2), (297.5, 2), (340.5, 3), (401, 3), (461.5, 2), (504.5, 1)], buttonsY: 546.5, buttons: send, height: 443
             ),
             Design(content: .codex(.connect), texts: [(304, 2), (347, 1), (377, 2), (420, 3)], buttonsY: 497, buttons: copy, height: 344),
@@ -185,16 +185,17 @@ struct HandoffScreenTests {
     }
 
     /// Between the beginning that stays and what else goes.
-    @Test func `the question says that another conversation of Codex stays`() {
-        let known = "Outra conversa do Codex teve trabalho nesta pasta no mesmo período e fica de fora. "
-            + "Se ela for deste terminal, conte ao Claude Code o que importar."
-        let possible = "Pode haver outra conversa do Codex desta pasta, do mesmo período, que fica de fora. "
-            + "Se ela for deste terminal, conte ao Antigravity o que importar."
-        let cases: [(OtherCodex, Agent, String)] = [(.known, .claudeCode, known), (.possible, .antigravity, possible)]
-        for (other, agent, text) in cases {
+    @Test func `the question says of which agents there may be another conversation that stays`() {
+        let cases: [([Agent], String, Agent, String)] = [
+            ([.codex], "do Codex", .claudeCode, "Claude Code"), ([.antigravity], "do Antigravity", .codex, "Codex"),
+            ([.codex, .antigravity], "do Codex ou do Antigravity", .claudeCode, "Claude Code"),
+        ]
+        for (missed, owners, agent, name) in cases {
+            let text = "Pode haver outra conversa \(owners) desta pasta, do mesmo período, que fica de fora. "
+                + "Se ela for deste terminal, conte ao \(name) o que importar."
             for isLong in [false, true] {
                 let without = DialogContent.handoff(question(from: [.codex], to: agent, isLong: isLong))
-                let content = DialogContent.handoff(question(from: [.codex], to: agent, isLong: isLong, other: other))
+                let content = DialogContent.handoff(question(from: [.codex], to: agent, isLong: isLong, mayMiss: missed))
                 var expected = without.paragraphs
                 expected.insert(.support(text), at: isLong ? 1 : 0)
                 #expect(content.paragraphs == expected && content.text == without.text)
@@ -216,9 +217,8 @@ struct HandoffScreenTests {
     @Test func `every agent fits in the smallest window, and an option is never cut in two`() {
         let all: [Agent] = [.claudeCode, .codex, .antigravity], long = HandoffHead.branch(String(repeating: "m", count: 200))
         for agent in all {
-            let others: [OtherCodex?] = [nil, .known, .possible]
-            let questions = others.map { other in
-                DialogContent.handoff(question(from: all, to: agent, isLong: true, head: long, other: other))
+            let questions = [[], [.codex], [.codex, .antigravity]].map { (mayMiss: [Agent]) in
+                DialogContent.handoff(question(from: all, to: agent, isLong: true, head: long, mayMiss: mayMiss))
             }
             for content in questions + [.codex(.recognize(to: agent))] {
                 let dialog = DialogView(content, theme: .light) { _ in }

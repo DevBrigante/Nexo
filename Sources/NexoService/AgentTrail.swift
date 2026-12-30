@@ -352,15 +352,15 @@ struct AgentTrail: Sendable {
                 throw AgentFailure(.conversationUnknown, agent: entry.agent)
             }
             if let asking, asking.agent == entry.agent, asking.conversation?.id == conversation.id { continue }
+            // Also of one that came back later, which has all of it.
+            guard !entry.shared.contains(conversation.id) else { throw AgentFailure(.conversationUnreadable, agent: entry.agent) }
             if let i = found.firstIndex(where: { $0.agent == entry.agent && $0.id == conversation.id }) {
                 // The work in it began with the first of them.
                 found[i].began = entry.began
                 if conversation.hasStarted { found[i].hasStarted = true }
                 continue
             }
-            guard !entry.shared.contains(conversation.id), let past = past(entry) else {
-                throw AgentFailure(.conversationUnreadable, agent: entry.agent)
-            }
+            guard let past = past(entry) else { throw AgentFailure(.conversationUnreadable, agent: entry.agent) }
             found.append(past)
         }
         return found.reversed()
@@ -435,14 +435,6 @@ struct AgentTrail: Sendable {
             began: min(entry.began, entry.run.start), ended: min(entry.ended ?? next.began, next.began), mayHaveHidden: !isQuiet(entry),
             home: entry.home, later: later
         )
-    }
-
-    /// While each Codex was here, and its conversation, when that is known.
-    func codexes(until now: Date) -> [(run: ProcessRun, conversation: String?, time: ClosedRange<Date>)] {
-        entries.filter { $0.agent == .codex }.map { entry in
-            let began = min(entry.began, entry.run.start)
-            return (entry.run, entry.isDoubtful ? nil : entry.conversation?.id, began...max(began, entry.ended ?? now))
-        }
     }
 
     private func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }

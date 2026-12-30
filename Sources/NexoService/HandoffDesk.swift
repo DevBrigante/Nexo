@@ -128,7 +128,7 @@ final class HandoffDesk {
               now < entry.end else { return nil }
         let question = HandoffQuestion(
             id: UUID(), terminal: terminal, from: Self.once(agents), to: agent, head: package.head,
-            leftOutBeginning: package.leftOutBeginning, otherCodex: package.otherCodex
+            leftOutBeginning: package.leftOutBeginning, mayMiss: package.mayMiss
         )
         asked[terminal] = Self.recent(asked[terminal], limits.questionPeriod, now) + [now]
         entries[terminal]?.step = .asking(question, package, waiter: waiter)

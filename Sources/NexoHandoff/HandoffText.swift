@@ -296,15 +296,16 @@ public enum HandoffText {
     }
 
     /// Reads sources from newest to oldest within the internal 256 KiB package budget and freezes an immutable handoff.
-    /// `commit` is for a folder that is on no branch.
+    /// `commit` is for a folder that is on no branch, and `mayMiss` names the agents of which there may be a conversation that
+    /// is not among the sources.
     public static func prepare(
         sources: [HandoffSource],
         branch: String?,
         commit: String? = nil,
         files: [ChangedFile],
-        other: OtherConversation? = nil
+        mayMiss: [String] = []
     ) throws(HandoffFailure) -> PreparedHandoff {
-        try prepare(sources: sources, branch: branch, commit: commit, files: files, other: other, limits: .standard)
+        try prepare(sources: sources, branch: branch, commit: commit, files: files, mayMiss: mayMiss, limits: .standard)
     }
 
     static func prepare(
@@ -312,16 +313,13 @@ public enum HandoffText {
         branch: String?,
         commit: String? = nil,
         files: [ChangedFile],
-        other: OtherConversation? = nil,
+        mayMiss: [String] = [],
         limits: HandoffLimits
     ) throws(HandoffFailure) -> PreparedHandoff {
         var notices: [String] = []
-        switch other {
-        case .known(let name):
-            notices.append("Aviso: outra conversa do \(name) teve trabalho nesta pasta no mesmo período e ficou de fora. Ela pode ser deste terminal.")
-        case .possible(let name):
-            notices.append("Aviso: pode haver outra conversa do \(name) desta pasta, do mesmo período, que ficou de fora.")
-        case nil: break
+        if !mayMiss.isEmpty {
+            let owners = mayMiss.map { "do \($0)" }.joined(separator: " ou ")
+            notices.append("Aviso: pode haver outra conversa \(owners) desta pasta, do mesmo período, que ficou de fora.")
         }
         var branchLine: String?
         if let branch {
