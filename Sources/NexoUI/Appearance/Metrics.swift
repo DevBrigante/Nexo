@@ -1089,14 +1089,15 @@ enum Metrics {
         static let contentTop: CGFloat = 19
         static let introLineHeight: CGFloat = 18
         static let introToDivider: CGFloat = 14
-        static let dividerToRow: CGFloat = 18
+        /// Below the 1 pt divider, so divider top to CLI name top is `1 + 17 = 18`.
+        static let dividerToRow: CGFloat = 17
         static let rowBottom: CGFloat = 10
         static let iconSize: CGFloat = 18
         static let iconToText: CGFloat = 10
         /// Indentation of notes, secondary actions, and capability rows below the CLI name.
         static let textIndent: CGFloat = iconSize + iconToText
-        static let rowHeaderHeight: CGFloat = 18
-        static let headerToBody: CGFloat = 8
+        /// Full advance from the CLI name line to the note or first capability (`258 - 232 = 26`).
+        static let rowHeaderHeight: CGFloat = 26
         static let statusToAction: CGFloat = 14
         static let noteLineHeight: CGFloat = 18
         static let noteBottom: CGFloat = 4

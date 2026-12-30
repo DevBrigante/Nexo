@@ -261,6 +261,7 @@ final class WorkspaceController {
         canvasView.isOpeningData = true
         guard await openData(clock: environment.silenceClock) else { return }
         connection.openings.read()
+        agentConnection.syncInstalledPluginsOnLaunch()
         canvasView.isOpeningData = false
         defer {
             questions.onAvailable = { [weak self] in self?.resumeOpeningOrUpdates() }

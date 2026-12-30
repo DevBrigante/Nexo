@@ -175,7 +175,7 @@ final class DialogView: ModalView {
             let blocksHeight = min(blocksView.naturalHeight, availableBlocks)
             blocksView.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: blocksHeight)
             blocksView.layoutSubtreeIfNeeded()
-            size.height = max(shape.size.height, (shape.textY + blocksHeight + bottomChrome).rounded())
+            size.height = max(shape.size.height, (shape.textY + blocksHeight + bottomChrome).rounded(.toNearestOrEven))
         } else if let programList {
             func pitchedHeight(_ label: TextLabel, width: CGFloat) -> CGFloat {
                 if let pitch = shape.secondaryPitch { return CGFloat(label.lineCount(forWidth: width)) * pitch }

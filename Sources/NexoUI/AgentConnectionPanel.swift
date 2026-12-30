@@ -97,9 +97,11 @@ final class AgentConnectionPanelModel {
     }
 
     func activateFocused() {
+        // Space and Return act only after keyboard navigation has visibly placed the focus ring, matching `WorktreePanel`.
+        guard showsFocusRing else { return }
         switch focus {
         case .close:
-            if showsFocusRing { onClose() }
+            onClose()
         case .action(let agent):
             guard let row = presentations.first(where: { $0.agent == agent }),
                   let action = row.primaryAction?.action else { return }
@@ -266,7 +268,7 @@ private struct AgentConnectionPanelView: View {
             Text("Instale o Claude Code, o Codex ou o Antigravity. Depois, abra este painel de novo.")
                 .font(Fonts.secondaryText.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
-                .lineSpacing(P.emptyBodyLineHeight - Fonts.secondaryText.pointSize * Metrics.Text.lineHeight)
+                .lineSpacing(Fonts.lineSpacing(for: Fonts.secondaryText, pitch: P.emptyBodyLineHeight))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.leading, P.contentLeading)
@@ -276,16 +278,17 @@ private struct AgentConnectionPanelView: View {
     }
 
     private func listSection(_ rows: [AgentRowPresentation]) -> some View {
-        ScrollViewReader { proxy in
+        let introSpacing = Fonts.lineSpacing(for: Fonts.agentPanelBody, pitch: P.introLineHeight)
+        return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("O Nexo instala um auxiliar nos agentes que precisam dele, se você quiser, para todos os projetos deste Mac. Login e credenciais não são tocados.")
                             .font(Fonts.agentPanelBody.swiftUI)
                             .foregroundStyle(tokens.secondary.swiftUI)
-                            .lineSpacing(P.introLineHeight - Fonts.agentPanelBody.pointSize * Metrics.Text.lineHeight)
+                            .lineSpacing(introSpacing)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, P.introToDivider)
+                            .padding(.bottom, P.introToDivider + introSpacing)
 
                         if rows.isEmpty {
                             PanelDivider(color: tokens.frameBorder)
@@ -314,7 +317,7 @@ private struct AgentConnectionPanelView: View {
                 }
                 .onChange(of: model.scroll) { _, request in
                     if let target = request.target {
-                        proxy.scrollTo(target)
+                        proxy.scrollTo(target, anchor: .center)
                     }
                 }
 
@@ -344,8 +347,9 @@ private struct AgentConnectionPanelView: View {
 
     private func agentSection(_ row: AgentRowPresentation) -> some View {
         let iconColor = row.agent == .claudeCode ? tokens.claude : tokens.blue
+        let noteSpacing = Fonts.lineSpacing(for: Fonts.agentPanelBody, pitch: P.noteLineHeight)
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 SwiftUIIcon(icon: row.agent.icon, size: P.iconSize, color: iconColor)
                     .padding(.trailing, P.iconToText)
                 Text(row.name)
@@ -364,13 +368,12 @@ private struct AgentConnectionPanelView: View {
                     actionLink(action, focusStop: .action(row.agent))
                 }
             }
-            .frame(minHeight: P.rowHeaderHeight)
-            .padding(.bottom, P.headerToBody)
+            .frame(minHeight: P.rowHeaderHeight, alignment: .top)
 
             VStack(alignment: .leading, spacing: 0) {
                 if let noteText = row.noteText {
-                    noteBlock(row: row, noteText: noteText)
-                        .padding(.bottom, P.noteBottom)
+                    noteBlock(row: row, noteText: noteText, spacing: noteSpacing)
+                        .padding(.bottom, P.noteBottom + noteSpacing)
                 }
                 if let secondary = row.secondaryAction {
                     actionLink(secondary, focusStop: .secondary(row.agent))
@@ -399,9 +402,8 @@ private struct AgentConnectionPanelView: View {
     }
 
     @ViewBuilder
-    private func noteBlock(row: AgentRowPresentation, noteText: String) -> some View {
+    private func noteBlock(row: AgentRowPresentation, noteText: String, spacing: CGFloat) -> some View {
         let noteColor = color(for: row.noteTone).swiftUI
-        let spacing = P.noteLineHeight - Fonts.agentPanelBody.pointSize * Metrics.Text.lineHeight
         if let cliError = row.cliErrorSuffix {
             VStack(alignment: .leading, spacing: spacing) {
                 Text(noteText)

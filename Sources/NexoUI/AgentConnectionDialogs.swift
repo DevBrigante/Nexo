@@ -117,9 +117,27 @@ extension DialogContent {
         }
     }
 
-    /// Screen 03 (`cliAsk`): confirm installing the Claude Code plugin with the real commands and files.
+    /// Screen 03 (`cliAsk`) and reinstall variant: confirm installing or reinstalling the Claude Code plugin.
     static func cliAskClaude(plan: AgentInstallPlan) -> DialogContent {
         let heading = plan.commands.count == 1 ? "O Nexo roda este comando:" : "O Nexo roda estes comandos:"
+        if plan.isReinstall {
+            return DialogContent(
+                blocks: [
+                    .strong(heading),
+                    .mono(plan.displayCommands),
+                    .support("Eles gravam nos mesmos lugares da instalação: ~/.claude/settings.json e ~/.claude/plugins/. Login e credenciais não são tocados."),
+                    .support("Vale para todos os projetos, quando o Claude Code abrir de novo."),
+                ],
+                layout: .alert,
+                title: "Reinstalar o auxiliar no Claude Code?",
+                text: "",
+                secondary: "",
+                buttons: [
+                    Button(title: "Agora não", width: Metrics.AgentDialog.buttonWidth),
+                    Button(title: "Reinstalar", style: .primary, width: Metrics.AgentDialog.buttonWidth),
+                ]
+            )
+        }
         return DialogContent(
             blocks: [
                 .strong(heading),
@@ -140,15 +158,33 @@ extension DialogContent {
         )
     }
 
-    /// Screen 17 (`cliAskAgy`): confirm installing the Antigravity plugin with the real command and files.
+    /// Screen 17 (`cliAskAgy`) and reinstall variant: confirm installing or reinstalling the Antigravity plugin (helper + hook).
     static func cliAskAntigravity(plan: AgentInstallPlan) -> DialogContent {
-        DialogContent(
+        if plan.isReinstall {
+            return DialogContent(
+                blocks: [
+                    .strong("O Nexo roda este comando:"),
+                    .mono(plan.displayCommands),
+                    .support("Ele grava nos mesmos lugares da instalação: \(plan.targetFiles.joined(separator: " e ")). Login e credenciais não são tocados."),
+                    .support("Vale para todos os projetos, quando o Antigravity abrir de novo."),
+                ],
+                layout: .alert,
+                title: "Reinstalar o auxiliar no Antigravity?",
+                text: "",
+                secondary: "",
+                buttons: [
+                    Button(title: "Agora não", width: Metrics.AgentDialog.buttonWidth),
+                    Button(title: "Reinstalar", style: .primary, width: Metrics.AgentDialog.buttonWidth),
+                ]
+            )
+        }
+        return DialogContent(
             blocks: [
                 .strong("O Nexo roda este comando:"),
                 .mono(plan.displayCommands),
                 .support("Ele grava em dois lugares:"),
                 .mono(plan.targetFiles),
-                .support("O primeiro é a pasta do plugin do Nexo. No segundo, entra só uma linha. Login e credenciais não são tocados."),
+                .support("O primeiro é a pasta do plugin do Nexo, com o auxiliar e o gancho. No segundo, entra só uma linha. Login e credenciais não são tocados."),
                 .support("Na primeira vez, ele pede sua permissão no terminal."),
                 .support("Vale para todos os projetos, quando o Antigravity abrir de novo. Dá para remover no mesmo painel."),
             ],

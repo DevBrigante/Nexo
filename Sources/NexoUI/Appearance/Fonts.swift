@@ -104,6 +104,16 @@ enum Fonts {
     static var agentPanelAction: NSFont { inter(13, weight: 600) }
     static var agentDialogMono: NSFont { mono(13, weight: 400) }
 
+    /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
+    static func naturalLineHeight(of font: NSFont) -> CGFloat {
+        font.ascender - font.descender + font.leading
+    }
+
+    /// SwiftUI `lineSpacing` so consecutive lines advance by exactly `pitch`.
+    static func lineSpacing(for font: NSFont, pitch: CGFloat) -> CGFloat {
+        max(0, pitch - naturalLineHeight(of: font))
+    }
+
     private struct Key: Hashable {
         let file: String
         let size: CGFloat
