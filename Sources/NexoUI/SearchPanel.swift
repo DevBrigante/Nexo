@@ -206,8 +206,8 @@ final class SearchPanelModel {
         partialTitle = nil
         results = matchedItems
         if reset { canSelectFirstFile = results.isEmpty }
-        if let fileScope, isSearching {
-            isLoadingFiles = true
+        isLoadingFiles = fileScope != nil && isSearching
+        if let fileScope, fileScope.report != nil, isSearching {
             fileTask = Task { [weak self, query] in
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 let answer = await ProjectFileSearch().search(query, in: fileScope)
@@ -223,7 +223,9 @@ final class SearchPanelModel {
     private func receiveFiles(_ answer: ProjectFileSearch.Results) {
         isLoadingFiles = false
         fileTask = nil
-        if answer.unreadable && answer.limited {
+        if answer.timedOut {
+            partialTitle = "A busca de arquivos demorou demais"
+        } else if answer.unreadable && answer.limited {
             partialTitle = "Parte dos arquivos ficou fora da busca"
         } else if answer.unreadable {
             partialTitle = "Uma pasta não pôde ser lida"

@@ -63,10 +63,23 @@ struct ProjectFileSearchTests {
         search.limits.entries = 1
         #expect(await search.search("absent", in: scope).limited)
         search.limits.timeout = .zero
-        #expect(await search.search("item", in: scope).limited)
+        #expect(await search.search("item", in: scope).timedOut)
         try manager.removeItem(atPath: root)
         let missing = await self.search(in: root).search("item", in: scope)
         #expect(missing.files.isEmpty && missing.unreadable)
+    }
+
+    @Test func unreadableDirectoryKeepsSiblings() async throws {
+        let root = try folder(), denied = root + "/denied"
+        try manager.createDirectory(atPath: denied, withIntermediateDirectories: true)
+        try write(root + "/visible.txt")
+        try write(denied + "/hidden.txt")
+        try #require(chmod(denied, 0) == 0)
+        defer { chmod(denied, 0o700) }
+        guard access(denied, R_OK) != 0 else { return }
+        let scope = Search.Scope(folder: root, name: "app", report: .noRepository)
+        let answer = await search(in: root).search("txt", in: scope)
+        #expect(answer.unreadable && answer.files.map(\.name) == ["visible.txt"])
     }
 
     @Test func interruptedGitKeepsOnlyWholeSafeNames() async throws {
@@ -88,8 +101,9 @@ struct ProjectFileSearchTests {
 
         try write(tool, """
         #!/bin/sh
-        touch "$HOME/started"
-        while :; do :; done
+        echo $$ > "$HOME/pid"
+        mv "$HOME/pid" "$HOME/started"
+        exec /bin/sleep 30
         """)
         try #require(chmod(tool, 0o700) == 0)
         let task = Task { await search.search("file", in: scope) }
@@ -99,9 +113,14 @@ struct ProjectFileSearchTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(manager.fileExists(atPath: root + "/started"))
+        let pidText = try String(contentsOfFile: root + "/started", encoding: .utf8)
+        let pid = try #require(pid_t(pidText.trimmingCharacters(in: .whitespacesAndNewlines)))
         task.cancel()
         let cancelled = await task.value
-        #expect(!cancelled.limited && cancelled.files.isEmpty)
+        #expect(!cancelled.limited && !cancelled.timedOut && cancelled.files.isEmpty)
+        let end = ContinuousClock.now + .seconds(5)
+        while kill(pid, 0) == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(kill(pid, 0) != 0 && errno == ESRCH)
     }
 
     @Test func gitNamesOnly() async throws {

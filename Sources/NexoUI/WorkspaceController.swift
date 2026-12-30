@@ -777,9 +777,11 @@ final class WorkspaceController {
     }
 
     private var fileSearchScope: ProjectFileSearch.Scope {
-        ProjectFileSearch.Scope(
-            folder: active.workspace.folder, name: active.workspace.name, report: active.worktrees.report ?? .unreadable,
-            readFailed: active.lastWorktreeReadFailed && active.worktrees.report != .unreadable
+        let report = active.worktrees.report
+        return ProjectFileSearch.Scope(
+            folder: active.workspace.folder, name: active.workspace.name,
+            report: report == nil && active.worktrees.isReading ? nil : report ?? .unreadable,
+            readFailed: active.lastWorktreeReadFailed && report != .unreadable
         )
     }
 

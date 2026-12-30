@@ -8,7 +8,8 @@ struct ProjectFileSearch: Sendable {
     struct Scope: Equatable, Sendable {
         let folder: String
         let name: String
-        let report: WorktreeReport
+        /// Nil only while waiting for the first list.
+        let report: WorktreeReport?
         var readFailed = false
     }
 
@@ -23,11 +24,13 @@ struct ProjectFileSearch: Sendable {
         var files: [File] = []
         var unreadable = false
         var limited = false
+        var timedOut = false
     }
 
     struct Limits: Sendable {
         var entries = 250_000
         var bytes = 32 << 20
+        // At most 256 KiB of UTF-8 in hits: four strings of at most pathLimit bytes for each.
         var results = 64
         var depth = 64
         var timeout: Duration = .seconds(8)
@@ -45,16 +48,25 @@ struct ProjectFileSearch: Sendable {
 
     func search(_ query: String, in scope: Scope) async -> Results {
         let stop = Mutex(false)
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                Self.queue.async {
-                    let scan = Scan(self, query: query, cancelled: { stop.withLock { $0 } })
-                    continuation.resume(returning: scan.search(scope))
-                }
-            }
-        } onCancel: {
-            stop.withLock { $0 = true }
+        let (answers, reply) = AsyncStream.makeStream(of: Results.self)
+        let deadline = ContinuousClock.now + limits.timeout
+        // The normal deadline lets the scan return partial matches. A blocked system call may never return.
+        let watchdog = Task {
+            do { try await Task.sleep(until: deadline + .seconds(1), clock: .continuous) } catch { return }
+            reply.yield(Results(timedOut: true))
         }
+        defer {
+            stop.withLock { $0 = true }
+            watchdog.cancel()
+            reply.finish()
+        }
+        Self.queue.async {
+            guard !stop.withLock({ $0 }) else { return }
+            let scan = Scan(self, query: query, deadline: deadline, cancelled: { stop.withLock { $0 } })
+            reply.yield(scan.search(scope))
+        }
+        for await answer in answers { return answer }
+        return Results()
     }
 
     /// Confined to the disk queue. Only the best matches, one partial Git record and the directory stack are kept.
@@ -69,18 +81,22 @@ struct ProjectFileSearch: Sendable {
         var matches: [(rank: ProjectSearch.Rank, file: File)] = []
         static let pathLimit = 1024
 
-        init(_ settings: ProjectFileSearch, query: String, cancelled: @escaping () -> Bool) {
+        init(_ settings: ProjectFileSearch, query: String, deadline: ContinuousClock.Instant, cancelled: @escaping () -> Bool) {
             self.settings = settings
             self.query = ProjectSearch.Query(query)
             self.cancelled = cancelled
-            deadline = .now + settings.limits.timeout
+            self.deadline = deadline
             entriesLeft = settings.limits.entries
             bytesLeft = settings.limits.bytes
         }
 
         var stopped: Bool {
             if cancelled() { return true }
-            if entriesLeft < 0 || bytesLeft < 0 || ContinuousClock.now >= deadline {
+            if ContinuousClock.now >= deadline {
+                result.timedOut = true
+                return true
+            }
+            if entriesLeft < 0 || bytesLeft < 0 {
                 result.limited = true
                 return true
             }
@@ -91,6 +107,7 @@ struct ProjectFileSearch: Sendable {
             guard !query.isEmpty, !stopped else { return result }
             result.unreadable = scope.readFailed
             switch scope.report {
+            case nil: return Results(unreadable: true)
             case .repository(let trees, let extent):
                 guard let git = SystemAgentCLIRunner(baseEnvironment: [:]).findExecutable(named: "git", in: settings.gitPaths) else {
                     return Results(unreadable: true)
@@ -134,13 +151,19 @@ struct ProjectFileSearch: Sendable {
             entriesLeft -= 1
             guard !stopped else { return }
             let path = (root == "/" ? "/" : root + "/") + relative
-            guard path.utf8.count <= Self.pathLimit else { result.limited = true; return }
+            guard path.utf8.count <= Self.pathLimit, title.utf8.count <= Self.pathLimit else { result.limited = true; return }
             let clean = relative.utf8.allSatisfy { (32...126).contains($0) } ? relative : CleanName.withoutControls(relative)
             let bytes = clean.utf8
             let name = bytes.lastIndex(of: UInt8(ascii: "/")).map {
                 String(decoding: bytes[bytes.index(after: $0)...], as: UTF8.self)
             } ?? clean
-            guard let rank = query.rank(name: name, context: clean) else { return }
+            // Foundation matching can create temporary Objective-C strings on macOS.
+            #if canImport(ObjectiveC)
+            let rank = autoreleasepool { query.rank(name: name, context: clean) }
+            #else
+            let rank = query.rank(name: name, context: clean)
+            #endif
+            guard let rank else { return }
             if matches.count == settings.limits.results, let last = matches.last, rank >= last.rank {
                 result.limited = true
                 return
@@ -252,7 +275,7 @@ struct ProjectFileSearch: Sendable {
             case .failed(.outputLimitExceeded, _):
                 bytesLeft = -1
                 result.limited = true
-            case .failed(.timedOut, _): result.limited = true
+            case .failed(.timedOut, _): result.timedOut = true
             case .failed: if !stopped { result.unreadable = true }
             }
         }

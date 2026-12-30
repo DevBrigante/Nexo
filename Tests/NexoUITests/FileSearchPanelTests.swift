@@ -29,9 +29,11 @@ struct FileSearchPanelTests {
         try Data().write(to: file)
         var opened: [SearchItem.Action] = []
         let model = makeModel(folder.path) { opened.append($0) }
+        model.fileScope = .init(folder: folder.path, name: "app", report: nil)
         model.query = "main"
         #expect(model.isLoadingFiles && model.results.map(\.title) == ["main", "main-extra"])
         model.moveSelection(delta: 1)
+        model.fileScope = .init(folder: folder.path, name: "app", report: .noRepository)
         try #require(await waitUntil { !model.isLoadingFiles })
         #expect(model.results.map(\.title) == ["main", "main-extra", "main.md"])
         #expect(model.selectedTarget == .worktree("main-extra") && model.confirmTitle == "Abrir")
