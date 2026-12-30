@@ -169,6 +169,9 @@ final class NoteTextView: NSTextView {
 
     // MARK: Lines
 
+    /// False in the middle of a change, when AppKit may already scroll or resize this, and the lines are still the ones of before.
+    var hasLinesOfText: Bool { lines.range(of: 0...lines.count - 1).length == textStorage?.length }
+
     /// The one with the insertion point.
     var currentLine: Int { lines.line(at: selectedRange().location) }
 
@@ -283,8 +286,7 @@ final class NoteTextView: NSTextView {
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        // In the middle of a change the lines are still the ones of before.
-        guard !stillSelecting, !hasMarkedText(), lines.range(of: 0...lines.count - 1).length == textStorage?.length else { return }
+        guard !stillSelecting, !hasMarkedText(), hasLinesOfText else { return }
         styleTyping()
         onSelect?()
     }
