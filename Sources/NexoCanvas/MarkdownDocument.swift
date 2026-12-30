@@ -8,6 +8,8 @@ public struct MarkdownDisk: Sendable {
 
     /// The tests may hold it.
     public var run: @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> Void = { $0.async(execute: $1) }
+    /// Another answer from the disk to who writes, in the tests.
+    var writer: @Sendable (UserFile) -> UserFile = { $0 }
 
     public init() {}
 
@@ -168,7 +170,13 @@ public final class MarkdownDocument {
                 // First, so that no change is left between the two.
                 watch = FileWatch(file, onChange: tell)
                 let read = try file.read(limit: MarkdownText.byteLimit)
-                if let leftover { file.removeLeftover(temporary, having: [leftover.data, read.data]) }
+                if let leftover {
+                    // With the new version already in the file, the one before it may still be there.
+                    let isSaved = read.data == leftover.data
+                    file.removeLeftover(temporary, having: [leftover.data, read.data]) {
+                        isSaved && Draft.Digest($0) == leftover.base
+                    }
+                }
                 return (file, watch, .success(read))
             } catch {
                 return (found, watch, .failure(error))
@@ -180,7 +188,8 @@ public final class MarkdownDocument {
         self.watch = isResting ? nil : watch
         note.take(result)
         saveDraft()
-        if note.toSave != nil { saveSoon() }
+        // One that waits to try again keeps waiting: what it does to the folder brings this here too.
+        if note.toSave != nil, pause == nil { saveSoon() }
         onChange?()
     }
 
@@ -246,13 +255,18 @@ public final class MarkdownDocument {
         saveDraft()
         isSaving = true
         onChange?()
-        let temporary = temporary
+        let temporary = temporary, writer = disk.writer(file)
         let result = await ask { () -> Result<UserFile.Version, UserFile.Problem> in
-            do throws(UserFile.Problem) {
-                return .success(try file.replace(expected.data, with: new.data, temporary: temporary))
-            } catch {
-                return .failure(error)
+            func replace(through temporary: String) -> Result<UserFile.Version, UserFile.Problem> {
+                do throws(UserFile.Problem) {
+                    return .success(try writer.replace(expected.data, with: new.data, temporary: temporary))
+                } catch {
+                    return .failure(error)
+                }
             }
+            let result = replace(through: temporary)
+            // Something that is not ours to take away has that name.
+            return result == .failure(.taken) ? replace(through: ".nexo-\(UUID().uuidString.lowercased()).tmp") : result
         }
         isSaving = false
         let mustRead = note.saved(result)

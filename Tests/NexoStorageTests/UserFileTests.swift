@@ -115,6 +115,8 @@ private func problem<T>(_ body: () throws(UserFile.Problem) -> T) -> UserFile.Pr
         } == .noSpace)
         file = desk.file()
         file.disk.copyAttributes = { _, _ in false }
+        // With the permissions that a new one of ours has, only the answer tells.
+        chmod(file.path, 0o600)
         #expect(problem { () throws(UserFile.Problem) in try file.replace(old, with: new, temporary: temporary) } == .failed)
         #expect(desk.text() == "old" && desk.names == ["filters.md"])
     }
@@ -217,5 +219,7 @@ private func problem<T>(_ body: () throws(UserFile.Problem) -> T) -> UserFile.Pr
         try desk.put("theirs", in: temporary)
         file.removeLeftover(temporary, having: [old, new])
         #expect(desk.text(temporary) == "theirs")
+        file.removeLeftover(temporary, having: [old, new]) { $0 == Data("theirs".utf8) }
+        #expect(desk.names == ["filters.md"])
     }
 }

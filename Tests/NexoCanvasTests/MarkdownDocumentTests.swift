@@ -38,6 +38,8 @@ private final class Desk {
     let base = TestFolder.new("nexo"), folder: String, project = UUID(), id = UUID()
     let clock = ManualClock(), held = HeldDisk()
     var moves: [String] = []
+    /// See `MarkdownDisk.writer`.
+    var writer: @Sendable (UserFile) -> UserFile = { $0 }
     var drafts: DraftsFolder { DraftsFolder(base: base, project: project) }
     var draft: Draft? { drafts.read()?.drafts[id] }
 
@@ -54,9 +56,11 @@ private final class Desk {
     var names: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: url("docs").path)) ?? []).sorted() }
 
     func document(_ draft: Draft? = nil) throws -> MarkdownDocument {
+        var disk = held.disk
+        disk.writer = writer
         let document = MarkdownDocument(
             id: id, try #require(FileReference("docs/filters.md")), project: { [folder] in folder }, draft: draft, drafts: drafts,
-            disk: held.disk, clock: clock
+            disk: disk, clock: clock
         )
         document.onMove = { [weak self] in self?.moves.append($0.path) }
         return document
@@ -240,6 +244,34 @@ private final class Desk {
         #expect(await desk.until { desk.draft == nil && document.mayWrite })
     }
 
+    @Test func `with the disk full it tries again, and the draft waits`() async throws {
+        let desk = try Desk(), isFull = Mutex(true), tries = Mutex(0)
+        defer { desk.cleanUp() }
+        desk.writer = { file in
+            guard isFull.withLock({ $0 }) else { return file }
+            tries.withLock { $0 += 1 }
+            var full = file
+            full.disk.write = { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+            return full
+        }
+        let document = try await desk.opened()
+        document.write("mine")
+        await document.save().value
+        #expect(document.note.failure == .noSpace && desk.text() == "a\r\nb" && desk.draft?.data == Data("mine".utf8))
+        #expect(desk.names == ["filters.md"] && document.mayWrite)
+        // What it left in the folder for a moment does not make it try again sooner.
+        var reads = 0
+        document.onChange = { reads += 1 }
+        document.look()
+        #expect(await desk.until { reads > 0 })
+        desk.clock.advance(by: .seconds(2))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(tries.withLock { $0 } == 1)
+        isFull.withLock { $0 = false }
+        desk.clock.advance(by: .seconds(10))
+        #expect(await desk.until { desk.text() == "mine" && desk.draft == nil && document.note.failure == nil })
+    }
+
     @Test func `the draft of a window that ended waits for the person`() async throws {
         let desk = try Desk()
         defer { desk.cleanUp() }
@@ -263,6 +295,44 @@ private final class Desk {
         #expect(other.keepText(seen: try #require(other.note.other?.text)))
         await other.save().value
         #expect(desk.text() == "mine" && desk.draft == nil)
+    }
+
+    @Test func `a window that ended just after the save leaves the version before it nowhere`() async throws {
+        let desk = try Desk("mine")
+        defer { desk.cleanUp() }
+        let temporary = "docs/.nexo-\(desk.id.uuidString.lowercased()).tmp", file = try #require(FileReference("docs/filters.md"))
+        try desk.put("old", in: temporary)
+        let draft = Draft(id: desk.id, file: file, data: Data("mine".utf8), base: .init(Data("old".utf8)))
+        try desk.drafts.write(draft)
+        let document = try await desk.opened(draft)
+        #expect(await desk.until { desk.names == ["filters.md"] && desk.draft == nil })
+        #expect(document.note.conflict == nil && document.note.text?.text == "mine")
+    }
+
+    @Test func `what somebody has with the name of the new version stays, and the file is saved all the same`() async throws {
+        let desk = try Desk()
+        defer { desk.cleanUp() }
+        let document = try await desk.opened(), temporary = ".nexo-\(desk.id.uuidString.lowercased()).tmp"
+        try desk.put("theirs", in: "docs/" + temporary)
+        document.write("mine")
+        await document.save().value
+        #expect(desk.text() == "mine" && desk.text("docs/" + temporary) == "theirs" && desk.names == [temporary, "filters.md"])
+        #expect(desk.draft == nil && document.note.failure == nil)
+    }
+
+    @Test func `what was being read when the person left the project is not watched`() async throws {
+        let desk = try Desk()
+        defer { desk.cleanUp() }
+        let document = try desk.document()
+        desk.held.hold()
+        document.look()
+        #expect(await desk.until { desk.held.waiting == 1 })
+        document.rest()
+        desk.held.letGo()
+        #expect(await desk.until { document.note.text != nil })
+        try desk.put("theirs")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(desk.clock.waits.isEmpty && document.note.text?.text == "a\nb")
     }
 
     @Test func `one that the person left on purpose is told apart, and stays so until they choose`() async throws {
