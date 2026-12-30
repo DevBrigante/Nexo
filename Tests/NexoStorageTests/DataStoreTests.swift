@@ -95,6 +95,7 @@ private struct DataFixture {
         "workspaces.json", "workspaces.json.previous", "projects/a.json", "projects/a.json.previous",
         "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
         "notes/00000000-0000-4000-8000-000000000001/a.json", "notes/00000000-0000-4000-8000-000000000001/a.json.previous",
+        "drafts/00000000-0000-4000-8000-000000000001/a.json",
     ], [true, false])
     func inspectHeaders(_ path: String, damagedMarker: Bool) throws {
         let f = DataFixture()
