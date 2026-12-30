@@ -1447,6 +1447,8 @@ enum AgentDiskInspector {
 
 /// Plans install/uninstall commands and executes them with re-read checks, disk truth after every step, rollback, and error translation.
 struct AgentConnectionService: Sendable {
+    private static let antigravityManifestLeftover =
+        "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json."
     static let commandTimeout = Duration.seconds(30)
     static let versionTimeout = Duration.seconds(5)
     static let commandOutputLimit = 64 << 10
@@ -1984,7 +1986,7 @@ struct AgentConnectionService: Sendable {
                 }
                 if AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
                     return .installFailed(
-                        message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
+                        message: Self.antigravityManifestLeftover,
                         detail: detail
                     )
                 }
@@ -2127,6 +2129,9 @@ struct AgentConnectionService: Sendable {
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. O plugin do Nexo não está ligado.",
                 detail: nil
             )
+        case .antigravity where AgentDiskInspector.hasAntigravityManifestEntry(paths: paths):
+            // Of an earlier installation, whose folder is gone.
+            return .installFailed(message: Self.antigravityManifestLeftover, detail: nil)
         case .antigravity:
             return .installFailed(
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.",

@@ -1323,6 +1323,30 @@ struct AgentConnectionLogicTests {
         #expect(presentation.primaryAction?.title == "Tentar de novo")
     }
 
+    /// The folder of the plugin was deleted by hand, and its line in the file of the Antigravity was not.
+    @Test func `without its own folder for the plugin nexo does not say that nothing is left where a line of it is`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let manifest = "{\"imports\":[{\"name\":\"\(paths.channel.pluginName)\"}]}"
+        try box.writeFile(paths.antigravityImportManifestFile, text: manifest)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        #expect(!plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.", detail: nil
+        )))
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        #expect(try String(contentsOf: paths.antigravityImportManifestFile, encoding: .utf8) == manifest)
+    }
+
     @Test func `without its own folder for the plugin, installing again says that the one from before stays`() async throws {
         let box = try TempSandbox(), paths = box.paths()
         try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
