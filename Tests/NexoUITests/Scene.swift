@@ -27,6 +27,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var _agentInFront: SeenAgent?
     private var _job = Foreground.shell
     private var _folder: String
     private var _answerToTyping: String?
@@ -44,6 +45,14 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var inForeground: Foreground {
         get { lock.withLock { _inForeground } }
         set { lock.withLock { _inForeground = newValue } }
+    }
+    /// The same, when the service has to know which process the agent is. It looks with the next output.
+    func putInFront(_ seen: SeenAgent?) {
+        lock.withLock {
+            _agentInFront = seen
+            _inForeground = seen.map { .program(name: $0.agent.displayName, agent: $0.agent) } ?? .shell
+        }
+        emit("x")
     }
     /// What the shell has in the background or suspended.
     var job: Foreground {
@@ -78,6 +87,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var resizes: Int { lock.withLock { _resizes } }
     func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
+    func look() -> (foreground: Foreground, agent: SeenAgent?) { lock.withLock { (_inForeground, _agentInFront) } }
     func currentFolder() -> String? { folder }
     /// As a program that asks for a password. The service looks at it with the next output.
     var hidingInput: Bool {
@@ -111,7 +121,7 @@ final class TestService: @unchecked Sendable {
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
     private var _holdsOpening = false
-    private var core: ServiceCore!
+    private(set) var core: ServiceCore!
 
     /// With a folder, the terminals come back in the next service that uses it.
     /// Each one with its own process ids.
@@ -120,11 +130,12 @@ final class TestService: @unchecked Sendable {
     /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
     /// more time to answer, and the list waits for it. `inspectFolder` and `readWorktrees` stand for it and for `git`. The
     /// worktrees of the second one are not on the disk, and every one is what it says unless `checkWorktree` knows better.
+    /// `claude` is what every Claude Code is doing. The conversations of whoever runs the tests are never read.
     init(
         folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
         timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil,
         readWorktrees: WorktreeReading? = nil, checkWorktree: WorktreeChecking? = nil,
-        comparer: WorktreeComparer? = nil
+        comparer: WorktreeComparer? = nil, claude: ClaudeSession.Moment? = nil
     ) {
         var timing = timing
         timing.listLimit = .seconds(60)
@@ -152,7 +163,8 @@ final class TestService: @unchecked Sendable {
             readWorktrees: readWorktrees ?? { await reader.read($0) },
             checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
             maker: WorktreeMaker(git: git),
-            comparer: comparer ?? WorktreeComparer(git: git)
+            comparer: comparer ?? WorktreeComparer(git: git),
+            findConversation: { _ in .nothing }, lookAtLeft: { _ in nil }, lookAtClaude: { _ in claude }
         )
     }
 
