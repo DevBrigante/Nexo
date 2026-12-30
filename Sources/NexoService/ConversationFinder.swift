@@ -5,6 +5,8 @@ import NexoProtocol
 
 /// Which conversation an agent that is running is in. Asked away from the queue of the terminals.
 typealias ConversationFinding = @Sendable (SeenAgent) async -> AgentTrail.Reading
+/// What a Claude Code is doing. `nil` when it cannot be told.
+typealias ClaudeWatching = @Sendable (ProcessRun) async -> ClaudeSession.Moment?
 /// What there is in the disk right after an agent left. `nil` when it could not be seen.
 typealias LeftAgentLooking = @Sendable (LeftAgent) async -> AgentTrail.Ending?
 
@@ -40,6 +42,15 @@ struct ConversationFinder: Sendable {
         return { seen in
             await readings.read(seen.run, within: .seconds(1)) { conversation(of: seen, in: ProcessRecord.folder(of: seen.run.pid)) }
                 ?? .nothing
+        }
+    }
+
+    func claudeMoments() -> ClaudeWatching {
+        let readings = FreshReadings<ProcessRun, ClaudeSession.Moment?>(queue: DispatchQueue(label: "nexo.claude-moment", attributes: .concurrent))
+        return { run in
+            await readings.read(run, within: .seconds(1)) { [home] in
+                ProcessRecord.folder(of: run.pid).flatMap { try? ClaudeSession.moment(of: run, in: $0, home: home) }
+            } ?? nil
         }
     }
 

@@ -19,6 +19,18 @@ public enum ClaudeSession {
 
     public typealias Failure = SessionFailure
 
+    /// What it says of itself between one thing and the next.
+    public struct Moment: Equatable, Sendable {
+        public let id: String
+        /// Nothing goes on, and nothing waits for the person.
+        public let isIdle: Bool
+
+        public init(id: String, isIdle: Bool) {
+            self.id = id
+            self.isIdle = isIdle
+        }
+    }
+
     static let limit = 256 << 10
     private static let maxProjects = 20_000
 
@@ -28,6 +40,9 @@ public enum ClaudeSession {
         var cwd: String
         var procStart: Start
     }
+
+    /// Apart from the rest, which is worth the same without it.
+    private struct Activity: Decodable { var status: String? }
 
     /// A text or a number, by the version and the system.
     struct Start: Decodable {
@@ -48,6 +63,17 @@ public enum ClaudeSession {
     /// `folder` is where the process is, as the system tells. `home` is the one of the account: a variable of the process could
     /// say another, and then its file is not found.
     public static func find(_ run: ProcessRun, in folder: String, home: URL) throws(Failure) -> Found {
+        let (record, id, _) = try record(of: run, in: folder, home: home)
+        return Found(id: id, conversation: try conversation(id, in: record.cwd, home: home))
+    }
+
+    /// The same, without looking for the conversation. One that does not say what it is doing counts as busy.
+    public static func moment(of run: ProcessRun, in folder: String, home: URL) throws(Failure) -> Moment {
+        let (_, id, data) = try record(of: run, in: folder, home: home)
+        return Moment(id: id, isIdle: (try? JSONDecoder().decode(Activity.self, from: data))?.status == "idle")
+    }
+
+    private static func record(of run: ProcessRun, in folder: String, home: URL) throws(Failure) -> (Record, id: String, Data) {
         guard let sessions = try OwnFolder.settings(".claude", in: home)?.folder("sessions") else { throw .missing }
         let data = try sessions.contents(of: "\(run.pid).json", limit: limit)
         guard let record = try? JSONDecoder().decode(Record.self, from: data) else {
@@ -61,7 +87,7 @@ public enum ClaudeSession {
         guard isSame else { throw .otherProcess }
         guard let said = OwnFolder.realPath(record.cwd), let real = OwnFolder.realPath(folder), said == real
         else { throw .otherFolder }
-        return Found(id: id, conversation: try conversation(id, in: record.cwd, home: home))
+        return (record, id, data)
     }
 
     /// `nil` when there is none with this name, and never when there may be one that cannot be read. `folder` is where it most

@@ -818,6 +818,52 @@ struct AgentConnectionLogicTests {
         #expect(missingPres.statusText != "Pronto")
     }
 
+    // MARK: Claude hooks/hooks.json
+
+    @Test func `claude plugin waits for questions in a Stop hook that runs beside the agent`() throws {
+        let box = try TempSandbox()
+        let paths = box.paths(helperPath: "/Applications/It's Nexo.app/Contents/MacOS/nexo-mcp")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        let file = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks/hooks.json")
+        var info = stat()
+        #expect(lstat(file.path(percentEncoded: false), &info) == 0 && info.st_mode & 0o777 == 0o600)
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let events = try #require(root["hooks"] as? [String: Any])
+        // One at the start of a session would hold the first message of the person.
+        #expect(Array(events.keys) == ["Stop"])
+        let handler = try #require(((events["Stop"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
+        #expect(handler["type"] as? String == "command" && handler["asyncRewake"] as? Bool == true)
+        #expect(handler["command"] as? String == #"'/Applications/It'\''s Nexo.app/Contents/MacOS/nexo-mcp' claude-hook"#)
+        // Without one of its own, the hook would end after ten minutes.
+        #expect(try #require(handler["timeout"] as? Int) > 24 * 60 * 60)
+    }
+
+    /// A hook runs in the agent of the person, and only gets there with their yes.
+    @Test func `a claude plugin from before the hook asks to be reinstalled, and is not changed silently`() async throws {
+        let box = try TempSandbox()
+        let old = box.paths(appVersion: "1.0.0"), paths = box.paths(appVersion: "1.1.0")
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 0")
+        try AgentPluginWriter.writeClaudePlugin(paths: old)
+        try box.writeClaudeInstalledFiles(paths: old)
+        let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks", directoryHint: .isDirectory)
+        try FileManager.default.removeItem(at: hooks)
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        #expect(!service.syncInstalledClaudePluginIfNeeded())
+        #expect(!FileManager.default.fileExists(atPath: hooks.path(percentEncoded: false)))
+        #expect(AgentDiskInspector.claudePluginVersion(paths: paths) == "1.0.0")
+        let entry = try #require(await service.discover().first)
+        #expect(entry.status == .pluginFolderMissing)
+        #expect(AgentRowPresentation.make(from: entry, paths: paths).primaryAction?.title == "Reinstalar…")
+        // Also with the app in another place.
+        let moved = box.paths(helperPath: "/Applications/Nexo2.app/Contents/MacOS/nexo-mcp")
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .pluginFolderMissing)
+
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .ready)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .appMoved)
+    }
+
     // MARK: Review Item 12 — Antigravity hooks.json & Shell Quoting
 
     @Test func `antigravity writes hooks.json with SessionStart, Stop, timeout 5, and single-quote shell escaping`() async throws {

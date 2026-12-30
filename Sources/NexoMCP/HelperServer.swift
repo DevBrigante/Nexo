@@ -1,13 +1,13 @@
 import Foundation
 import NexoProtocol
 
-/// The Model Context Protocol, over the lines of the standard input and output: one tool, and nothing that this side starts.
+/// The Model Context Protocol, over the lines of the standard input and output: a few tools, and nothing that this side starts.
 ///
 /// Whatever comes in, it answers or ignores, and goes on.
 public actor HelperServer {
     public typealias Ask = @Sendable (AgentRequest) async -> Result<AgentAnswer, AgentDoorClient.Failure>
 
-    /// The ones it knows, from the newest. All of them are the same for a single tool that answers with text.
+    /// The ones it knows, from the newest. All of them are the same for tools that answer with text.
     static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static let toolName = "previous_context"
     private static let callLimit = 30
@@ -22,6 +22,12 @@ public actor HelperServer {
     /// Was cancelled, and may still be letting go of the service.
     private var leaving: Task<Void, Never>?
     private var calls: [ContinuousClock.Instant] = []
+    /// The ones about other agents, by their numbers. They do not wait for each other: while one waits for an answer, the agent
+    /// may be asked something.
+    private var exchanges: [Int: (id: JSONValue, task: Task<Void, Never>)] = [:]
+    private var exchangeCalls: [ContinuousClock.Instant] = []
+    private static let exchangeLimit = 8
+    private static let exchangeCallLimit = 60
 
     public init(appVersion: String, write: @escaping @Sendable (Data) -> Void, ask: @escaping Ask) {
         self.appVersion = appVersion
@@ -39,7 +45,10 @@ public actor HelperServer {
     }
 
     /// Until the last call ends, also a cancelled one. For the tests.
-    func settle() async { await (running?.task ?? leaving)?.value }
+    func settle() async {
+        await (running?.task ?? leaving)?.value
+        for exchange in exchanges.values { await exchange.task.value }
+    }
 
     private func receive(line: Data) {
         guard line.contains(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") && $0 != UInt8(ascii: "\r") }) else { return }
@@ -57,7 +66,7 @@ public actor HelperServer {
         switch method {
         case "initialize": answer(id, greeting(message["params"]))
         case "ping": answer(id, [:])
-        case "tools/list": answer(id, ["tools": [Self.tool]])
+        case "tools/list": answer(id, ["tools": .array([Self.tool] + WireTool.allCases.map(\.description))])
         case "tools/call": call(id, message["params"])
         default: fail(id, -32601, "Method not found")
         }
@@ -73,7 +82,12 @@ public actor HelperServer {
     }
 
     private func notice(_ method: String, _ parameters: JSONValue?) {
-        guard method == "notifications/cancelled", let running, parameters?["requestId"] == running.id else { return }
+        guard method == "notifications/cancelled", let asked = parameters?["requestId"] else { return }
+        for (number, exchange) in exchanges where exchange.id == asked {
+            exchange.task.cancel()
+            exchanges[number] = nil
+        }
+        guard let running, asked == running.id else { return }
         running.task.cancel()
         leaving = running.task
         self.running = nil
@@ -102,7 +116,9 @@ public actor HelperServer {
     ]
 
     private func call(_ id: JSONValue, _ parameters: JSONValue?) {
-        guard parameters?["name"]?.text == Self.toolName else { return fail(id, -32602, "Unknown tool") }
+        let name = parameters?["name"]?.text
+        if let tool = name.flatMap(WireTool.init) { return call(id, tool, parameters?["arguments"]) }
+        guard name == Self.toolName else { return fail(id, -32602, "Unknown tool") }
         let cursor: String?
         switch parameters?["arguments"] {
         case nil, .null: cursor = nil
@@ -133,6 +149,24 @@ public actor HelperServer {
         })
     }
 
+    private func call(_ id: JSONValue, _ tool: WireTool, _ arguments: JSONValue?) {
+        guard let request = tool.request(arguments) else { return fail(id, -32602, "Invalid arguments") }
+        let now = ContinuousClock.now
+        exchangeCalls.removeAll { now - $0 >= Self.callPeriod }
+        guard exchanges.count < Self.exchangeLimit, exchangeCalls.count < Self.exchangeCallLimit else {
+            return answer(id, Self.result(Texts.tooManyCalls, isError: true))
+        }
+        exchangeCalls.append(now)
+        lastNumber += 1
+        exchanges[lastNumber] = (id, Task { [number = lastNumber] in
+            let found = await ask(request)
+            exchanges[number] = nil
+            guard !Task.isCancelled else { return }
+            let (texts, isError) = tool.texts(found)
+            answer(id, Self.result(texts, isError: isError))
+        })
+    }
+
     private static func result(_ found: Result<AgentAnswer, AgentDoorClient.Failure>) -> JSONValue {
         switch found {
         case .success(.page(let text, let next, let wasCut)):
@@ -140,8 +174,8 @@ public actor HelperServer {
             let notices = (wasCut ? [Texts.wasCut] : []) + (next.map { [Texts.next($0)] } ?? [])
             return result([text] + notices, isError: false)
         case .success(.nothingEarlier): return result(Texts.nothingEarlier, isError: false)
-        // Of another request, that this one never makes.
-        case .success(.noted): return result(Texts.failure(.lost), isError: true)
+        // Of other requests, that this one never makes.
+        case .success(.noted), .success(.agents), .success(.asked), .success(.woken): return result(Texts.failure(.lost), isError: true)
         case .success(.refused(let reason, let agent)): return result(Texts.refusal(reason, agent), isError: true)
         case .failure(let failure): return result(Texts.failure(failure), isError: true)
         }

@@ -191,6 +191,11 @@ struct AgentChannelPaths: Equatable, Sendable {
         AgentTextSanitizer.posixSingleQuoted(cleanMCPHelperPath) + " antigravity-hook"
     }
 
+    /// Shell command placed in Claude Code `hooks/hooks.json` (`Stop`).
+    var claudeHookCommand: String {
+        AgentTextSanitizer.posixSingleQuoted(cleanMCPHelperPath) + " claude-hook"
+    }
+
     func normalizedPath(_ raw: String) -> String {
         let stripped = AgentTextSanitizer.stripTrailingSlash(raw)
         let resolved = URL(filePath: stripped).standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
@@ -657,6 +662,9 @@ enum AgentPluginWriter {
         case ioError
     }
 
+    /// How long the hook of a turn of Claude Code may wait for a question, in seconds. The next turn starts another wait.
+    private static let claudeHookTimeout = 7 * 24 * 60 * 60
+
     static func writeClaudePlugin(paths: AgentChannelPaths) throws(WriteFailure) {
         let root = paths.claudePluginDirectory
         let marketplaceFolder = root.appending(path: ".claude-plugin", directoryHint: .isDirectory)
@@ -665,6 +673,8 @@ enum AgentPluginWriter {
 
         try ensurePrivateDirectoryChain(from: paths.dataBase, to: marketplaceFolder)
         try ensurePrivateDirectoryChain(from: paths.dataBase, to: pluginManifestFolder)
+        let hooksFolder = pluginFolder.appending(path: "hooks", directoryHint: .isDirectory)
+        try ensurePrivateDirectoryChain(from: paths.dataBase, to: hooksFolder)
 
         let marketplaceObject: [String: Any] = [
             "name": paths.channel.claudeMarketplaceName,
@@ -689,9 +699,19 @@ enum AgentPluginWriter {
             ],
         ]
 
+        // It runs beside the agent, which waits for nothing, and wakes it only for a question of a connected agent.
+        let hookHandler: [String: Any] = [
+            "type": "command",
+            "command": paths.claudeHookCommand,
+            "asyncRewake": true,
+            "timeout": claudeHookTimeout,
+        ]
+        let hooksObject: [String: Any] = ["hooks": ["Stop": [["hooks": [hookHandler]]]]]
+
         try writeJSONAtomically(marketplaceObject, to: marketplaceFolder.appending(path: "marketplace.json"))
         try writeJSONAtomically(pluginObject, to: pluginManifestFolder.appending(path: "plugin.json"))
         try writeJSONAtomically(mcpObject, to: pluginFolder.appending(path: ".mcp.json"))
+        try writeJSONAtomically(hooksObject, to: hooksFolder.appending(path: "hooks.json"))
     }
 
     static func writeAntigravityPlugin(paths: AgentChannelPaths) throws(WriteFailure) {
@@ -884,6 +904,12 @@ enum AgentDiskInspector {
                 .appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
                 .appending(path: ".mcp.json", directoryHint: .notDirectory)
         )
+        let localHooksData = readPrivateRegularFile(
+            paths.claudePluginDirectory
+                .appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
+                .appending(path: "hooks", directoryHint: .isDirectory)
+                .appending(path: "hooks.json", directoryHint: .notDirectory)
+        )
 
         let fingerprint = [
             jsonFingerprint(settingsRead),
@@ -891,6 +917,7 @@ enum AgentDiskInspector {
             fingerprintPart(localMarketplaceData),
             fingerprintPart(localPluginData),
             fingerprintPart(localMCPData),
+            fingerprintPart(localHooksData),
             paths.normalizedPath(paths.cleanMCPHelperPath),
         ].joined(separator: "|")
 
@@ -938,12 +965,14 @@ enum AgentDiskInspector {
             guard localMarketplaceData != nil,
                   localPluginData != nil,
                   let localMCPData,
-                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName)
+                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName),
+                  // A folder from before the hook. The person reinstalls: a new hook does not enter an agent by itself.
+                  let localHook = localHooksData.flatMap(extractClaudeHookCommand)
             else {
                 return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
             }
             let expectedHelper = paths.normalizedPath(paths.cleanMCPHelperPath)
-            if paths.normalizedPath(localCommand) != expectedHelper {
+            if paths.normalizedPath(localCommand) != expectedHelper || localHook != paths.claudeHookCommand {
                 return Inspection(diskState: .appMoved, fingerprint: fingerprint)
             }
             return Inspection(diskState: .ready, fingerprint: fingerprint)
@@ -1163,6 +1192,15 @@ enum AgentDiskInspector {
             }
         }
         return false
+    }
+
+    private static func extractClaudeHookCommand(from data: Data) -> String? {
+        guard let root = parseJSONObject(data),
+              let hooks = root["hooks"] as? [String: Any],
+              let groups = hooks["Stop"] as? [[String: Any]],
+              let handlers = groups.first?["hooks"] as? [[String: Any]]
+        else { return nil }
+        return handlers.first?["command"] as? String
     }
 
     private static func extractAntigravityHookCommands(

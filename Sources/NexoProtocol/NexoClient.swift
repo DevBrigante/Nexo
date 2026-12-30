@@ -117,8 +117,23 @@ public actor NexoClient {
 
     /// What the person said. False when it came too late, and nothing goes out because of it.
     public func answer(_ question: HandoffQuestion, allow: Bool) async throws -> Bool {
+        try await isInTime(.answerHandoff(question.id, allow: allow))
+    }
+
+    /// What the person allowed between two terminals. With the `id` of a wire that is there, changes it.
+    public func connect(_ wire: Wire) async throws -> WireOutcome { try await request(.connectWire(wire), as: WireOutcome.self) }
+
+    public func disconnect(wire id: UUID) async throws -> WireCut { try await request(.disconnectWire(id), as: WireCut.self) }
+
+    /// False when it had already gone.
+    public func cancel(question id: UUID) async throws -> Bool { try await isInTime(.cancelQuestion(id)) }
+
+    /// Lets the agents go on after a pause. False when the wire is gone.
+    public func goOn(wire id: UUID) async throws -> Bool { try await isInTime(.continueWire(id)) }
+
+    private func isInTime(_ call: Request) async throws -> Bool {
         do {
-            _ = try await request(.answerHandoff(question.id, allow: allow), as: Done.self)
+            _ = try await request(call, as: Done.self)
             return true
         } catch NexoError.tooLate {
             return false

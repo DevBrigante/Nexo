@@ -141,6 +141,53 @@ final class CodexConnection {
         return (folder, isEphemeral)
     }
 
+    // MARK: Questions of other agents
+
+    /// Whether the agent is doing nothing there, and waits for nothing: neither its turn, nor a permission, nor what the person left
+    /// in line for it.
+    func isFree(_ id: String) throws(Failure) -> Bool {
+        let answer = try call("thread/read", ["threadId": id])
+        guard let thread = answer["thread"] as? [String: Any], thread["id"] as? String == id,
+              let status = (thread["status"] as? [String: Any])?["type"] as? String else { throw .invalid }
+        guard status == "idle" else { return false }
+        return try queued(in: id).isEmpty
+    }
+
+    /// What waits in line there, by its own id and by the one that whoever sent it gave.
+    func queued(in id: String) throws(Failure) -> [(item: String, message: String)] {
+        guard let all = try call("thread/queue/list", ["threadId": id], limit: CodexServers.largestPage)["data"] as? [[String: Any]] else {
+            throw .invalid
+        }
+        return try all.map { one throws(Failure) in
+            guard let item = one["id"] as? String, let message = one["clientUserMessageId"] as? String else { throw .invalid }
+            return (item, message)
+        }
+    }
+
+    /// Puts this at the end of the line, where it only starts with nothing else going on. Nothing is said of the model, of what is
+    /// allowed or of the folder, and so they stay as the person left them. A turn asked for directly could get into the middle of
+    /// another one.
+    func enqueue(_ text: String, as message: String, in id: String) throws(Failure) -> String {
+        let answer = try call("thread/queue/add", [
+            "threadId": id, "clientUserMessageId": message, "input": [["type": "text", "text": text, "text_elements": [Any]()] as [String: Any]],
+        ])
+        guard let item = (answer["queuedSubmission"] as? [String: Any])?["id"] as? String else { throw .invalid }
+        return item
+    }
+
+    /// Fails with a turn going on, and also when this one already started by itself.
+    func startQueued(_ item: String, in id: String) throws(Failure) {
+        _ = try call("thread/queue/start", ["threadId": id, "queuedSubmissionId": item])
+    }
+
+    /// True when it was still in line, and now is nowhere. False when it already started.
+    func takeBack(_ item: String, in id: String) throws(Failure) -> Bool {
+        guard let wasThere = try call("thread/queue/delete", ["threadId": id, "queuedSubmissionId": item])["deleted"] as? Bool else {
+            throw .invalid
+        }
+        return wasThere
+    }
+
     /// Whether something was said in it, without asking for what.
     func hasStarted(_ id: String) throws(Failure) -> Bool {
         do throws(Failure) {

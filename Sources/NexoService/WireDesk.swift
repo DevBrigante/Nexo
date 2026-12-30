@@ -1,0 +1,399 @@
+import Foundation
+import NexoProcess
+import NexoProtocol
+
+/// Who is on one side of a wire: one process of one agent, in one opening of its terminal.
+struct WireParty: Hashable, Sendable {
+    let who: HandoffAsker
+    let agent: Agent
+
+    var end: WireEnd { WireEnd(terminal: who.terminal, agent: agent) }
+    /// Whether there is a way to tell it that something waits for it.
+    var receives: Bool { agent != .antigravity }
+}
+
+/// The wires and what goes by in them. It only decides: who waits, and how a question gets to an agent, is up to `ServiceCore`.
+///
+/// Everything here is of two processes that the person connected, and is gone with either of them. Nothing is ever sent again by
+/// itself, and nothing is written anywhere.
+final class WireDesk {
+    struct Limits: Sendable {
+        var wires = 32
+        /// Of the questions that wait for the same agent.
+        var waiting = 5
+        /// Messages in a wire, questions and answers, without the person.
+        var row = 10
+        /// Of a question, since it was asked, until its answer.
+        var time = Duration.seconds(30 * 60)
+        /// What is kept of the ones that are over, in each wire.
+        var kept = 50
+        var keptBytes = 1 << 20
+        /// For each terminal, so that an agent that does not stop leaves the others alone.
+        var requests = 60
+        var requestPeriod = Duration.seconds(60)
+    }
+
+    /// What changed, for the windows and for who waits.
+    enum News: Equatable, Sendable {
+        case wire(LiveWire)
+        case ended(UUID, WireEnding, questions: [UUID])
+        case question(AgentQuestion)
+    }
+
+    /// Someone on the other side, as seen from one of the two.
+    struct Other: Equatable, Sendable {
+        let wire: UUID
+        let party: WireParty
+        let mayAsk: Bool, mayBeAsked: Bool
+    }
+
+    private struct Line {
+        var wire: Wire
+        let first: WireParty, second: WireParty
+        /// Since the person last did something.
+        var row = 0
+        /// In the order they were asked.
+        var questions: [UUID] = []
+        var lastNumber = 0
+
+        func has(_ who: HandoffAsker) -> Bool { first.who == who || second.who == who }
+        func isAllowed(_ asker: HandoffAsker) -> Bool { first.who == asker && wire.firstAsks || second.who == asker && wire.secondAsks }
+        func other(than who: HandoffAsker) -> WireParty { first.who == who ? second : first }
+    }
+
+    private struct Entry {
+        var question: AgentQuestion
+        let from: WireParty, to: WireParty
+        /// Of all the ones that were asked.
+        let number: Int
+        let end: ContinuousClock.Instant
+        /// The one that the other agent was in when this question was first about to go.
+        var conversation: String?
+        /// It is on its way, and nobody can tell yet whether it got there.
+        var isLeaving = false
+
+        var isWaiting: Bool { if case .waiting = question.state { true } else { false } }
+        var isOpen: Bool { question.state.isOpen }
+        var isAnswered: Bool { if case .answered = question.state { true } else { false } }
+        var bytes: Int {
+            if case .answered(let text, _, _) = question.state { question.text.utf8.count + text.utf8.count } else { question.text.utf8.count }
+        }
+    }
+
+    let limits: Limits
+    private var lines: [Line] = []
+    private var entries: [UUID: Entry] = [:]
+    private var lastNumber = 0
+    private var requests: [TerminalID: [ContinuousClock.Instant]] = [:]
+    private var news: [News] = []
+
+    init(limits: Limits = Limits()) { self.limits = limits }
+
+    /// What changed since the last time.
+    func takeNews() -> [News] {
+        defer { news = [] }
+        return news
+    }
+
+    // MARK: Wires
+
+    var wires: [LiveWire] { lines.map(state) }
+    /// Of all the wires, in the order they were asked.
+    var questions: [AgentQuestion] { inOrder.map(\.question) }
+    private var inOrder: [Entry] { entries.values.sorted { $0.number < $1.number } }
+
+    private func state(_ line: Line) -> LiveWire { LiveWire(wire: line.wire, isPaused: line.row >= limits.row) }
+
+    /// The two are the ones of `wire`, as the service found them now.
+    func connect(_ wire: Wire, _ first: WireParty, _ second: WireParty) -> WireOutcome {
+        guard first.who.terminal != second.who.terminal else { return .refused(.sameTerminal, terminal: first.who.terminal) }
+        guard wire.firstAsks || wire.secondAsks else { return .refused(.nothingAllowed, terminal: nil) }
+        for (isAsked, party) in [(wire.firstAsks, second), (wire.secondAsks, first)] where isAsked && !party.receives {
+            return .refused(.cannotReceive, terminal: party.who.terminal)
+        }
+        if let index = lines.firstIndex(where: { $0.wire.id == wire.id }) {
+            if lines[index].first == first, lines[index].second == second {
+                lines[index].wire = wire
+                for id in lines[index].questions { dropIfNotAllowed(id) }
+                news.append(.wire(state(lines[index])))
+                return .connected(state(lines[index]))
+            }
+            // It was of others, and nobody looked since they left.
+            end(at: index, as: .agentChanged)
+        }
+        let terminals: Set = [first.who.terminal, second.who.terminal]
+        if let same = lines.first(where: { [$0.first.who.terminal, $0.second.who.terminal] as Set == terminals }) { return .exists(same.wire.id) }
+        guard lines.count < limits.wires else { return .refused(.tooMany, terminal: nil) }
+        let line = Line(wire: wire, first: first, second: second)
+        lines.append(line)
+        news.append(.wire(state(line)))
+        return .connected(state(line))
+    }
+
+    func disconnect(_ id: UUID) -> WireCut {
+        guard let index = lines.firstIndex(where: { $0.wire.id == id }) else { return WireCut() }
+        let gone = lines[index].questions.filter { id in
+            guard let entry = entries[id] else { return false }
+            return entry.isLeaving || !entry.isWaiting && !entry.isAnswered && entry.question.deliveredAt != nil
+        }
+        end(at: index, as: .disconnected)
+        return WireCut(alreadyGone: gone)
+    }
+
+    /// The wires of these are gone, with all that was in them.
+    func end(as reason: WireEnding, where isOver: (WireParty) -> Bool) {
+        for index in lines.indices.reversed() where isOver(lines[index].first) || isOver(lines[index].second) { end(at: index, as: reason) }
+    }
+
+    private func end(at index: Int, as reason: WireEnding) {
+        let line = lines.remove(at: index)
+        for id in line.questions { entries[id] = nil }
+        news.append(.ended(line.wire.id, reason, questions: line.questions))
+    }
+
+    func forget(_ terminal: TerminalID) { requests[terminal] = nil }
+
+    /// The person did something in this terminal, and so knows what goes on there.
+    func personActed(in terminal: TerminalID) {
+        for index in lines.indices where [lines[index].first, lines[index].second].contains(where: { $0.who.terminal == terminal }) {
+            restart(index)
+        }
+    }
+
+    /// False when the wire is gone.
+    func goOn(_ id: UUID) -> Bool {
+        guard let index = lines.firstIndex(where: { $0.wire.id == id }) else { return false }
+        restart(index)
+        return true
+    }
+
+    private func restart(_ index: Int) {
+        let wasPaused = state(lines[index]).isPaused
+        lines[index].row = 0
+        if wasPaused { news.append(.wire(state(lines[index]))) }
+    }
+
+    private func countMessage(in wire: UUID) {
+        guard let index = lines.firstIndex(where: { $0.wire.id == wire }) else { return }
+        let wasPaused = state(lines[index]).isPaused
+        lines[index].row += 1
+        if state(lines[index]).isPaused != wasPaused { news.append(.wire(state(lines[index]))) }
+    }
+
+    // MARK: What the agents ask for
+
+    /// Before anything is looked at for a request. False when there were too many.
+    func admit(_ terminal: TerminalID, at now: ContinuousClock.Instant) -> Bool {
+        let recent = (requests[terminal] ?? []).filter { now - $0 < limits.requestPeriod }
+        requests[terminal] = recent.count < limits.requests ? recent + [now] : recent
+        return recent.count < limits.requests
+    }
+
+    func others(than who: HandoffAsker) -> [Other] {
+        lines.filter { $0.has(who) }.map { line in
+            let other = line.other(than: who)
+            return Other(wire: line.wire.id, party: other, mayAsk: line.isAllowed(who), mayBeAsked: line.isAllowed(other.who))
+        }
+    }
+
+    /// The questions that got to this one and that it did not answer.
+    func received(by who: HandoffAsker) -> [(question: AgentQuestion, from: Other)] {
+        inOrder.filter { $0.to.who == who && !$0.isWaiting && !$0.isAnswered && $0.question.deliveredAt != nil }.compactMap { entry in
+            others(than: who).first { $0.wire == entry.question.wire }.map { (entry.question, $0) }
+        }
+    }
+
+    /// A question that this one asked.
+    func asked(_ id: UUID, by who: HandoffAsker) -> (question: AgentQuestion, to: Other)? {
+        guard let entry = entries[id], entry.from.who == who, let other = others(than: who).first(where: { $0.wire == entry.question.wire })
+        else { return nil }
+        return (entry.question, other)
+    }
+
+    /// `text` has nothing to clean anymore. Returns the question, which waits.
+    func ask(
+        _ who: HandoffAsker, wire: UUID?, text: String, on date: Date, at now: ContinuousClock.Instant
+    ) throws(AgentFailure) -> UUID {
+        let allowed = lines.filter { $0.isAllowed(who) && (wire == nil || $0.wire.id == wire) }
+        guard let line = allowed.first else { throw AgentFailure(.notConnected) }
+        guard allowed.count == 1 else { throw AgentFailure(.severalConnected) }
+        let other = line.other(than: who)
+        guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
+        guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
+        guard !state(line).isPaused else {
+            // The person has to see it once, and an agent that insists does not push the rest out.
+            if line.questions.last.flatMap({ entries[$0]?.question.state }) != .notDelivered(.tooMany) {
+                settle(add(text, from: who, to: other, in: line.wire.id, on: date, at: now), .notDelivered(.tooMany))
+            }
+            throw AgentFailure(.wirePaused)
+        }
+        guard !waits(other.who, for: who) else { throw AgentFailure(.wouldGoAround, agent: other.agent) }
+        guard entries.values.count(where: { $0.to.who == other.who && $0.isWaiting }) < limits.waiting else {
+            throw AgentFailure(.queueFull, agent: other.agent)
+        }
+        let id = add(text, from: who, to: other, in: line.wire.id, on: date, at: now)
+        if let entry = entries[id] { news.append(.question(entry.question)) }
+        countMessage(in: line.wire.id)
+        return id
+    }
+
+    private func add(
+        _ text: String, from who: HandoffAsker, to other: WireParty, in wire: UUID, on date: Date, at now: ContinuousClock.Instant
+    ) -> UUID {
+        let id = UUID()
+        guard let index = lines.firstIndex(where: { $0.wire.id == wire }) else { return id }
+        lastNumber += 1
+        lines[index].lastNumber += 1
+        lines[index].questions.append(id)
+        let question = AgentQuestion(
+            id: id, wire: wire, number: lines[index].lastNumber, from: who.terminal, text: text, askedAt: date
+        )
+        entries[id] = Entry(
+            question: question, from: lines[index].first.who == who ? lines[index].first : lines[index].second, to: other,
+            number: lastNumber, end: now + limits.time
+        )
+        return id
+    }
+
+    /// Whether `one` expects an answer that only comes after `other` does something, also through the ones in between.
+    private func waits(_ one: HandoffAsker, for other: HandoffAsker) -> Bool {
+        var seen: Set<HandoffAsker> = [], next = [one]
+        while let who = next.popLast() {
+            if who == other { return true }
+            if seen.insert(who).inserted { next += entries.values.filter { $0.from.who == who && $0.isOpen }.map(\.to.who) }
+        }
+        return false
+    }
+
+    /// Also after the time, and after the turn: whatever comes is of that question, and nothing is asked again.
+    func answer(_ id: UUID, by who: HandoffAsker, text: String, on date: Date, at now: ContinuousClock.Instant) throws(AgentFailure) {
+        guard let entry = entries[id], entry.to.who == who, entry.isLeaving || entry.question.deliveredAt != nil else {
+            throw AgentFailure(.questionUnknown)
+        }
+        guard !entry.isAnswered else { throw AgentFailure(.alreadyAnswered) }
+        guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
+        guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
+        if entry.question.deliveredAt == nil { entries[id]?.question.deliveredAt = date }
+        entries[id]?.isLeaving = false
+        settle(id, .answered(text, at: date, isLate: now >= entry.end))
+        countMessage(in: entry.question.wire)
+    }
+
+    /// Only while it waits. False when it went, or is on its way.
+    func cancel(_ id: UUID) -> Bool {
+        guard let entry = entries[id], entry.isWaiting, !entry.isLeaving else { return false }
+        settle(id, .notDelivered(.canceled))
+        return true
+    }
+
+    // MARK: On the way
+
+    /// The ones that have a question to get, or one to answer.
+    var expected: Set<WireParty> { Set(entries.values.filter(\.isOpen).map(\.to)) }
+
+    /// Whether this one has a question and may still answer it in the same turn.
+    func isAnswering(_ who: HandoffAsker) -> Bool { entries.values.contains { $0.to.who == who && $0.question.state == .delivered } }
+
+    /// What goes to this one now: one question at a time, in the order they were asked.
+    func next(for who: HandoffAsker) -> (question: AgentQuestion, from: WireParty)? {
+        guard !isAnswering(who), !entries.values.contains(where: { $0.to.who == who && $0.isLeaving }) else { return nil }
+        return inOrder.first { $0.to.who == who && $0.isWaiting }.map { ($0.question, $0.from) }
+    }
+
+    /// Why nothing gets to this one now.
+    func hold(for who: HandoffAsker, _ reason: AgentQuestion.Waiting) {
+        for (id, entry) in entries where entry.to.who == who && entry.isWaiting && !entry.isLeaving && entry.question.state != .waiting(reason) {
+            settle(id, .waiting(reason))
+        }
+    }
+
+    /// Right before it leaves. False when it is not to be sent anymore.
+    func begin(_ id: UUID) -> Bool {
+        guard let entry = entries[id], entry.isWaiting, next(for: entry.to.who)?.question.id == id else { return false }
+        entries[id]?.isLeaving = true
+        return true
+    }
+
+    /// The one that is on its way there.
+    func leaving(to who: HandoffAsker) -> UUID? { entries.values.first { $0.to.who == who && $0.isLeaving }?.question.id }
+
+    func isLeaving(_ id: UUID) -> Bool { entries[id]?.isLeaving == true }
+
+    func arrived(_ id: UUID, on date: Date) { finish(id, .delivered, date) }
+    /// It may have got there, and nobody can tell.
+    func lost(_ id: UUID, on date: Date) { finish(id, .unanswered(.notConfirmed), date) }
+
+    /// Nothing gets to this one, also of what waits for it.
+    func refused(by who: HandoffAsker) {
+        for entry in inOrder where entry.to.who == who && entry.isWaiting {
+            entries[entry.question.id]?.isLeaving = false
+            settle(entry.question.id, .notDelivered(.refused))
+        }
+    }
+
+    private func finish(_ id: UUID, _ state: AgentQuestion.State, _ date: Date?) {
+        guard entries[id]?.isLeaving == true else { return }
+        entries[id]?.isLeaving = false
+        entries[id]?.question.deliveredAt = date
+        settle(id, state)
+    }
+
+    /// It did not go, for sure, and waits again.
+    func returned(_ id: UUID) {
+        guard entries[id]?.isLeaving == true else { return }
+        entries[id]?.isLeaving = false
+        dropIfNotAllowed(id)
+    }
+
+    /// The conversation that this agent is in now. What waited for another one does not go to it.
+    func isIn(_ conversation: String, _ who: HandoffAsker) {
+        for (id, entry) in entries where entry.to.who == who && entry.isOpen && !entry.isLeaving {
+            guard let before = entry.conversation else {
+                entries[id]?.conversation = conversation
+                continue
+            }
+            guard before != conversation else { continue }
+            settle(id, entry.isWaiting ? .notDelivered(.conversationChanged) : .unanswered(.conversationChanged))
+        }
+    }
+
+    /// This one is not doing anything anymore, and what it got has no answer.
+    func endedTurn(_ who: HandoffAsker) {
+        for (id, entry) in entries where entry.to.who == who && entry.question.state == .delivered { settle(id, .unanswered(.turnEnded)) }
+    }
+
+    /// The ones that took too long.
+    func expire(at now: ContinuousClock.Instant) {
+        for entry in inOrder where entry.isOpen && !entry.isLeaving && entry.end <= now {
+            settle(entry.question.id, entry.isWaiting ? .notDelivered(.timedOut) : .unanswered(.timedOut))
+        }
+    }
+
+    private func dropIfNotAllowed(_ id: UUID) {
+        guard let entry = entries[id], entry.isWaiting, !entry.isLeaving,
+              lines.first(where: { $0.wire.id == entry.question.wire })?.isAllowed(entry.from.who) != true else { return }
+        settle(id, .notDelivered(.notAllowed))
+    }
+
+    private func settle(_ id: UUID, _ state: AgentQuestion.State) {
+        guard entries[id] != nil else { return }
+        entries[id]?.question.state = state
+        if let entry = entries[id] {
+            news.append(.question(entry.question))
+            trim(entry.question.wire)
+        }
+    }
+
+    /// The oldest ones that are over go first.
+    private func trim(_ wire: UUID) {
+        guard let index = lines.firstIndex(where: { $0.wire.id == wire }) else { return }
+        while true {
+            let all = lines[index].questions.compactMap { entries[$0] }
+            guard all.count > limits.kept || all.reduce(0, { $0 + $1.bytes }) > limits.keptBytes,
+                  // The last one just got here, and nobody read it yet.
+                  let oldest = all.dropLast().first(where: { !$0.isOpen && !$0.isLeaving }) else { return }
+            entries[oldest.question.id] = nil
+            lines[index].questions.removeAll { $0 == oldest.question.id }
+        }
+    }
+}

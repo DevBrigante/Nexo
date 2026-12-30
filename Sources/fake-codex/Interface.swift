@@ -2,8 +2,9 @@ import Foundation
 
 /// What the person sees of the fake Codex. Each line is something to do:
 ///
-/// `new <id>` goes to another conversation, `say <text>` says something in it, `turn` leaves a command running, `ask` calls the
-/// tool of Nexo, `title <id>` only writes the title, and `exit <code>` leaves. Without a server it keeps the conversations by itself.
+/// `new <id>` goes to another conversation, `say <text>` says something in it, `turn` leaves a command running, `rest` ends
+/// the turn, `ask` calls the tool of Nexo that continues a conversation, `use <tool> <json>` calls another one, `title <id>` only
+/// writes the title, and `exit <code>` leaves. Without a server it keeps the conversations by itself.
 final class Interface {
     private let settings = Settings(arguments)
     private let address: String?
@@ -39,6 +40,11 @@ final class Interface {
                 }
             case "turn": _ = call("fake/turn")
             case "ask": print("=ANSWER= \(call("fake/ask")?["text"] as? String ?? "none")")
+            case "rest": _ = call("fake/rest")
+            case "use":
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let answer = call("fake/use", ["tool": parts.first ?? "", "arguments": parts.count > 1 ? parts[1] : "{}"])
+                print("=ANSWER= \(answer?["text"] as? String ?? "none")")
             case "title": writeTitle(rest)
             case "exit": exit(Int32(rest) ?? 0)
             default: continue

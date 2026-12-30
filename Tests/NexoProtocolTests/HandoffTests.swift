@@ -10,33 +10,33 @@ import Testing
 
     /// A helper stays alive through an update, and talks to a service of another version.
     @Test func `the request says its version first of all`() throws {
-        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":28}"#)
+        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":29}"#)
         for cursor in [nil, "v1:3:ab"] {
             let frame = try AgentMessage.encode(.previousContext(cursor: cursor))
             #expect(AgentMessage.readRequest(frame) == .success(.previousContext(cursor: cursor)))
         }
-        #expect(request(#"{"version":27,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
-        #expect(request(#"{"version":29}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":28,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":30}"#) == .failure(AgentFailure(.versionMismatch)))
     }
 
     @Test func `an agent says which conversation it is in with its id alone`() throws {
         let id = try #require(UUID(uuidString: "ABCDEFAB-2222-3333-4444-555555555555"))
         let frame = try AgentMessage.encode(.conversation(id: id, hasStarted: true))
-        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":28}"#)
+        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":29}"#)
         for hasStarted in [true, false] {
             let request = AgentRequest.conversation(id: id, hasStarted: hasStarted)
             #expect(AgentMessage.readRequest(try AgentMessage.encode(request)) == .success(request))
         }
-        #expect(AgentMessage.readRequest(try AgentMessage.encode(.conversation(id: id, hasStarted: true), version: 27))
+        #expect(AgentMessage.readRequest(try AgentMessage.encode(.conversation(id: id, hasStarted: true), version: 28))
             == .failure(AgentFailure(.versionMismatch)))
         for id in [
             "", "..", "../abcdefab-2222-3333-4444-5555555555", "abcdefab-2222-3333-4444-55555555555/", "abcdefab-2222-3333-4444-5555555555555",
             "{abcdefab-2222-3333-4444-555555555555}", "abcdefab-2222-3333-4444-555555555555/../..", "abcdefab222233334444555555555555",
         ] {
-            #expect(request(#"{"version":28,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":29,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
         }
         for told in [#"{}"#, #"{"id":7,"hasStarted":true}"#, #"{"id":"abcdefab-2222-3333-4444-555555555555"}"#, "[]", "null"] {
-            #expect(request(#"{"version":28,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":29,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
         }
     }
 
@@ -60,8 +60,8 @@ import Testing
     @Test func `nothing else is a request`() throws {
         let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
         for json in [
-            "", "{", "[]", "{}", #"{"version":"28"}"#, #"{"version":28}"#, #"{"version":28,"previousContext":{"cursor":7}}"#,
-            #"{"version":28,"previousContext":{"cursor":""}}"#, #"{"version":28,"previousContext":{"cursor":"\#(long)"}}"#,
+            "", "{", "[]", "{}", #"{"version":"29"}"#, #"{"version":29}"#, #"{"version":29,"previousContext":{"cursor":7}}"#,
+            #"{"version":29,"previousContext":{"cursor":""}}"#, #"{"version":29,"previousContext":{"cursor":"\#(long)"}}"#,
             #"{"n":1,"body":{"list":{}}}"#,
         ] {
             #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
@@ -73,11 +73,38 @@ import Testing
         #expect(largest.body.count <= AgentMessage.requestLimit)
     }
 
+    @Test func `what goes between two agents comes back equal, also at its largest`() throws {
+        let id = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        // Each one of these takes six bytes on the way.
+        let largest = String(repeating: "\u{1}", count: AgentRequest.maxText)
+        for request in [
+            AgentRequest.connectedAgents, .ask(wire: nil, text: "a"), .ask(wire: id, text: largest), .readAnswer(id), .answer(id, text: ""),
+            .answer(id, text: largest), .listen,
+        ] {
+            let frame = try AgentMessage.encode(request)
+            #expect(AgentMessage.readRequest(frame) == .success(request) && frame.body.count <= AgentMessage.requestLimit)
+            #expect(AgentMessage.isListening(frame) == (request == .listen) && !AgentMessage.isOfCodex(frame))
+        }
+        for json in [
+            #"{"version":29,"ask":{}}"#, #"{"version":29,"ask":{"id":"x","text":"a"}}"#, #"{"version":29,"readAnswer":{}}"#,
+            #"{"version":29,"answer":{"text":"a"}}"#, #"{"version":29,"answer":{"id":"\#(id)"}}"#,
+        ] {
+            #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
+        }
+        #expect(!AgentMessage.isListening(AgentMessage.taken) && !AgentMessage.isListening(Frame(kind: .input, body: Data())))
+    }
+
     @Test func `every answer comes back equal, and one of a later version is still a refusal`() throws {
         var answers: [AgentAnswer] = AgentRefusal.allCases.map { .refused($0) }
         answers += [
             .refused(.conversationUnreadable, agent: .claudeCode), .nothingEarlier, .noted, .page(text: "", next: nil, wasCut: false),
             .page(text: "olá\n\"\\\u{1}", next: "p", wasCut: true),
+        ]
+        let other = ConnectedAgent(id: UUID(), agent: .codex, folder: "loja", branch: "feat/a", mayAsk: true, mayBeAsked: false)
+        answers += [
+            .agents([], questions: []), .agents([other], questions: [ReceivedQuestion(id: UUID(), from: other, text: "?")]), .woken("a\nb"),
+            .asked(AskedQuestion(id: UUID(), to: other, state: .waiting(.notListening))),
+            .asked(AskedQuestion(id: UUID(), to: other, state: .answered("sim", at: Date(timeIntervalSince1970: 1), isLate: false))),
         ]
         for answer in answers { #expect(AgentMessage.readAnswer(try AgentMessage.encode(answer)) == answer) }
         func read(_ json: String) -> AgentAnswer? { AgentMessage.readAnswer(Frame(kind: .control, body: Data(json.utf8))) }
@@ -158,6 +185,36 @@ import Testing
         #expect(await AgentDoorClient(address: address, service: nil).ask(request, within: .seconds(30)) == .failure(.notRunning))
         let nobody = ServiceAddress(base: address.base.appending(path: "nobody"))
         #expect(await AgentDoorClient(address: nobody, service: own).ask(request, within: .seconds(30)) == .failure(.notRunning))
+    }
+
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"))
+    func `whoever waits for a question says that it came, and ends with the service`() async throws {
+        let own = try #require(CodeHash.ofSelf())
+        let (receipts, receipt) = AsyncStream.makeStream(of: Frame?.self)
+        let (address, listener) = try service { channel in
+            let asked = (try? await channel.next()).flatMap { try? AgentMessage.readRequest($0).get() }
+            if asked == .listen, let frame = try? AgentMessage.encode(.woken("de quem?")) { channel.send(frame) }
+            receipt.yield((try? await channel.next()) ?? nil)
+            channel.close()
+        }
+        defer { end(address, listener) }
+        #expect(await AgentDoorClient(address: address, service: own).listen() == "de quem?")
+        for await one in receipts {
+            #expect(one == AgentMessage.taken)
+            break
+        }
+
+        for answer in [nil, AgentAnswer.noted, .refused(.unrecognized)] {
+            let (address, listener) = try service { channel in
+                _ = try? await channel.next()
+                if let answer, let frame = try? AgentMessage.encode(answer) { channel.send(frame) }
+                channel.close()
+            }
+            defer { end(address, listener) }
+            #expect(await AgentDoorClient(address: address, service: own).listen() == nil)
+        }
+        let nobody = ServiceAddress(base: address.base.appending(path: "nobody"))
+        #expect(await AgentDoorClient(address: nobody, service: own).listen() == nil)
     }
 
     /// Getting there and finding out who answered only block a thread, and nothing else ends them.

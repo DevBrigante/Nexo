@@ -295,6 +295,12 @@ public enum HandoffText {
         return clean.isEmpty ? nil : TextSanitizer.fit(clean, maxBytes: HandoffLimits.standard.maxBranchBytes).text
     }
 
+    /// What one agent says to another, as it is safe to show and to hand over: nothing that a terminal obeys, nothing that is not
+    /// seen, and none of the marks that an agent takes for its own system.
+    public static func speech(_ text: String) -> String {
+        TextSanitizer.cleanAndNeutralizeSpeech(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Reads sources from newest to oldest within the internal 256 KiB package budget and freezes an immutable handoff.
     /// `commit` is for a folder that is on no branch, and `mayMiss` names the agents of which there may be a conversation that
     /// is not among the sources.
