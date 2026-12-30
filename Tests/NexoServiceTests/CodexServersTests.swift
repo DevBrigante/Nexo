@@ -119,6 +119,8 @@ final class ScriptedServer: @unchecked Sendable {
                 say(["id": id, "error": ["code": -32600, "message": isOpen
                         ? "thread \(asked) is not materialized yet; thread/turns/list is unavailable before first user message"
                         : "thread not loaded: \(asked)"]])
+            } else if method == "thread/read", let asked = (asked["params"] as? [String: Any])?["threadId"] as? String, conversations[asked] == nil {
+                say(["id": id, "error": ["code": -32600, "message": "thread not loaded: \(asked)"]])
             } else if let result = answer(method, asked["params"] as? [String: Any] ?? [:]) {
                 say(["id": id, "result": result], inPieces: true)
             } else {
@@ -632,6 +634,34 @@ private let start = String(first.prefix(29))
         #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try finder.sources(of: [past(.codex, first)]) }
     }
 
+    /// The first thing is said, and Codex leaves before anyone looks again.
+    @Test(arguments: [true, false]) func `one where nothing was seen yet is asked about when it goes`(isOpen: Bool) async throws {
+        let server = isOpen ? live : disk, link = try link(isOpen: isOpen)
+        let finder = ConversationFinder(home: URL(filePath: home, directoryHint: .isDirectory), codex: servers())
+        func said(_ conversation: ScriptedServer.Conversation?) throws -> [String?] {
+            server.conversations[first] = conversation
+            var past = PastConversation(agent: .codex, id: first, folder: nil, hasStarted: false, began: .now, codex: link)
+            past.end = .before(Date(timeIntervalSince1970: 150))
+            let sources = try finder.sources(of: [past])
+            guard case .parts(let part) = try #require(sources.first).content else { return [] }
+            let page = try JSONSerialization.jsonObject(with: part(nil, .init(awakeFor: .seconds(10)), .init())) as? [String: Any]
+            let said = try #require(page?["data"] as? [[String: Any]]).map { $0["text"] as? String }
+            if said.isEmpty {
+                let package = try ConversationWriter().prepare(
+                    sources: sources, head: nil, files: [], mayMiss: [], until: .init(awakeFor: .seconds(10)), stop: .init()
+                )
+                #expect(package.emptySources == [0])
+            }
+            return said
+        }
+        #expect(try said(.init(turns: ["um", "dois"], times: [100, 200])) == ["um"])
+        // It is written nowhere, had nothing, or all of it came from another place.
+        #expect(try said(.init(isUnwritten: true)).isEmpty && said(nil).isEmpty && said(.init(turns: [])).isEmpty && said(.init(times: [200])).isEmpty)
+        server.brokenMethods = ["thread/turns/list"]
+        #expect(throws: CodexConnection.Failure.refused(.other)) { try said(.init(times: [100])) }
+        #expect(await areGone(readers))
+    }
+
     /// As a command with many paths. What reads the page has the same limit.
     @Test func `a page that fits when it comes also fits when it is read`() throws {
         let paths = String(repeating: "/", count: 5 << 20)
@@ -669,7 +699,7 @@ private let start = String(first.prefix(29))
             server.conversations[first]?.answersAs = other
             #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link(isOpen: isOpen)) }
             server.conversations[first] = nil
-            #expect(throws: CodexConnection.Failure.refused(.other)) { try pages(of: link(isOpen: isOpen)) }
+            #expect(throws: CodexConnection.Failure.refused(.missing)) { try pages(of: link(isOpen: isOpen)) }
             #expect(!server.methods.contains("thread/turns/list"))
         }
         #expect(await areGone(readers))

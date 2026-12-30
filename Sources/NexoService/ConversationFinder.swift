@@ -118,7 +118,8 @@ struct ConversationFinder: Sendable {
         return found
     }
 
-    /// In the same order, and up to where each one goes. One where nothing was said has no file, and is left out.
+    /// In the same order, and up to where each one goes. One where nothing was said has no file, and is left out. Only the
+    /// server says that of one of Codex, when it is read: something may have been said after the last look at it.
     func sources(
         of conversations: [PastConversation], isOver: () -> Bool = { false }
     ) throws(AgentFailure) -> [ConversationSource] {
@@ -126,11 +127,9 @@ struct ConversationFinder: Sendable {
             var sources: [ConversationSource] = []
             for conversation in conversations {
                 if conversation.agent == .codex, let codex, let link = conversation.codex {
-                    // The server does not answer about one where nothing was said.
-                    guard conversation.hasStarted else { continue }
                     var end: Date?
                     if case .before(let date) = conversation.end { end = date }
-                    let content = codex.content(of: conversation.id, in: link, until: end)
+                    let content = codex.content(of: conversation.id, in: link, until: end, hasStarted: conversation.hasStarted)
                     sources.append(ConversationSource(agent: .codex, id: conversation.id, content: content, began: conversation.began))
                     continue
                 }

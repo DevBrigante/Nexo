@@ -112,22 +112,52 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
     }
 
     @Test func `an agent whose conversation is unknown or doubtful is a refusal, and not a gap`() {
-        func refusal(_ reading: AgentTrail.Reading?, for seconds: Int = 60) -> AgentFailure? {
+        func trail(_ agent: Agent, _ reading: AgentTrail.Reading?, for seconds: Int) -> AgentTrail {
             var trail = AgentTrail()
-            add(.claudeCode, 1, at: 0, found(1), to: &trail)
-            add(.codex, 2, at: 100, for: seconds, reading, to: &trail)
-            do throws(AgentFailure) {
-                _ = try trail.conversations(before: [])
-                return nil
-            } catch {
-                return error
-            }
+            add(.claudeCode, 1, at: -100, found(1), to: &trail)
+            add(agent, 2, at: 0, for: seconds, reading, to: &trail)
+            return trail
+        }
+        func refusal(_ reading: AgentTrail.Reading?, for seconds: Int = 60) -> AgentFailure? {
+            self.refusal(trail(.codex, reading, for: seconds))
         }
         let unknown = AgentFailure(.conversationUnknown, agent: .codex)
         #expect(refusal(nil) == unknown && refusal(.nothing) == unknown && refusal(.doubtful) == unknown)
-        // As `codex --version`. A doubt is one, however short.
+        // A doubt is one, however short.
         #expect(refusal(nil, for: 4) == nil && refusal(nil, for: 5) == unknown && refusal(.doubtful, for: 1) == unknown)
         #expect(refusal(found(2)) == nil)
+        // As `codex --version`, and then as one where there was time to say something. Claude Code tells of its own.
+        #expect(trail(.codex, nil, for: 1).unfollowed(before: []).isEmpty)
+        for seconds in [2, 4] { #expect(trail(.codex, nil, for: seconds).unfollowed(before: []).map(\.later) == [[]]) }
+        #expect(trail(.claudeCode, nil, for: 4).unfollowed(before: []).isEmpty && self.refusal(trail(.claudeCode, nil, for: 4)) == nil)
+    }
+
+    /// Nobody looks right when it starts, and it may leave right after someone did.
+    @Test func `how long a plain Codex was there counts from the start of its process`() {
+        func isCommand(since second: Int64) -> Bool {
+            var trail = AgentTrail()
+            let seen = SeenAgent(agent: .codex, run: ProcessRun(pid: 2, seconds: 1_800_000_000 + second, microseconds: 0))
+            trail.note(seen, at: day, start)
+            return trail.unfollowed(before: []).isEmpty && refusal(trail) == nil
+        }
+        #expect(isCommand(since: 0) && isCommand(since: -1) && !isCommand(since: -2) && !isCommand(since: -6))
+        // The clock was set back in between.
+        #expect(!isCommand(since: 600))
+    }
+
+    /// Claude Code is suspended, and `fg` brings it back after the plain Codex.
+    @Test func `the time of a plain Codex ends when it left, whoever comes after it`() throws {
+        var trail = AgentTrail()
+        func at(_ second: Int) -> Date { day.addingTimeInterval(Double(second)) }
+        let plain = SeenAgent(agent: .codex, run: ProcessRun(pid: 2, seconds: 1_800_000_030, microseconds: 0))
+        add(.claudeCode, 1, at: 10, for: 10, found(1), to: &trail)
+        trail.see(nil, at: at(20), start + .seconds(20)) { _ in true }
+        for second in [30, 40] { trail.note(plain, at: at(second), start + .seconds(second)) }
+        leave(&trail, at: 40)
+        add(.claudeCode, 1, at: 50, for: 10, nil, to: &trail)
+        add(.codex, 3, at: 70, found(2), to: &trail)
+        let passage = try #require(trail.unfollowed(before: [run(9)]).first)
+        #expect(passage.began == at(30) && passage.ended == at(40) && passage.later.map(\.id) == [id(2)])
     }
 
     @Test func `an agent that asked for the earlier work had a conversation, however short`() throws {
@@ -170,6 +200,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         let seen = SeenAgent(agent: .codex, run: run(1))
         trail.note(seen, at: day, start)
         trail.note(seen, at: day, start + .seconds(60))
+        trail.see(nil, at: day, start + .seconds(60)) { _ in true }
         trail.note(SeenAgent(agent: .codex, run: run(2)), at: day.addingTimeInterval(-600), start + .seconds(100))
         trail.know(found(1), of: run(2))
         #expect(try trail.conversations(before: [run(9)]).map(\.id) == [id(1)])
@@ -472,6 +503,25 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
         leave(&trail, at: 161)
         #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+    }
+
+    /// Its agent goes to another one, or nobody knows where it is, and the person goes back to it alone.
+    @Test(arguments: [Agent.antigravity, .codex], [true, false])
+    func `a conversation that two terminals had at once does not go anymore, wherever its agent went`(agent: Agent, isDoubt: Bool) {
+        var trail = AgentTrail()
+        add(agent, 1, at: 0, found(1), to: &trail)
+        let isShared = trail.share(ConversationUse(agent: agent, id: id(1), from: day.addingTimeInterval(30), to: nil))
+        trail.know(isDoubt ? .doubtful : found(2), of: run(1))
+        add(agent, 2, at: 100, found(1), to: &trail)
+        let shared = trail
+        #expect(isShared)
+        #expect(throws: AgentFailure(.conversationUnreadable, agent: agent)) { try shared.conversations(before: []) }
+        // The same id in another agent is another conversation.
+        var other = AgentTrail()
+        add(.claudeCode, 3, at: 0, found(1), to: &other)
+        other.share(id(1), of: run(3))
+        add(agent, 4, at: 100, found(1), to: &other)
+        #expect(refusal(other) == AgentFailure(.conversationUnreadable, agent: .claudeCode))
     }
 
     @Test func `where Codex keeps its conversations is asked once, and goes with the time that nobody followed`() {

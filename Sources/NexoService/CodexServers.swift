@@ -304,9 +304,9 @@ struct CodexServers: Sendable {
     // MARK: What was said
 
     /// Reads one conversation, part by part. Ends what it started with the last part, and in any case with this content. With `end`,
-    /// only what had begun by then: someone may have gone on with it in another place.
-    func content(of id: String, in link: CodexLink, until end: Date? = nil) -> ConversationSource.Content {
-        let reading = Reading(servers: self, id: id, link: link, last: end?.second)
+    /// only what had begun by then: someone may have gone on with it in another place. Without `hasStarted` there may be nothing.
+    func content(of id: String, in link: CodexLink, until end: Date? = nil, hasStarted: Bool = true) -> ConversationSource.Content {
+        let reading = Reading(servers: self, id: id, link: link, last: end?.second, hasStarted: hasStarted)
         return .parts { cursor, deadline, stop in try reading.page(after: cursor, until: deadline, stop: stop) }
     }
 
@@ -323,15 +323,18 @@ struct CodexServers: Sendable {
         private let link: CodexLink
         /// The second when the agent left.
         private let last: Int64?
+        /// Something was seen in it.
+        private let hasStarted: Bool
         private let current = Mutex<Open?>(nil)
         /// What the parts until now had.
         private let seen = Mutex((hasTurns: false, leftOut: false))
 
-        init(servers: CodexServers, id: String, link: CodexLink, last: Int64?) {
+        init(servers: CodexServers, id: String, link: CodexLink, last: Int64?, hasStarted: Bool) {
             self.servers = servers
             self.id = id
             self.link = link
             self.last = last
+            self.hasStarted = hasStarted
         }
 
         deinit { end() }
@@ -352,11 +355,15 @@ struct CodexServers: Sendable {
                     guard part.isLast else { return part.page }
                     end()
                     // Something was said here, and all that is there came later.
-                    guard all.hasTurns || !all.leftOut else { throw .invalid }
+                    guard all.hasTurns || !all.leftOut || !hasStarted else { throw .invalid }
                     return part.page
                 } catch {
                     // The rest of the answer is still on its way, and nothing else fits there.
                     end()
+                    // It is written nowhere, and only the server that has it open knows of it.
+                    if !hasStarted, cursor == nil, error == .refused(.notWritten) || error == .refused(.missing) {
+                        return Data(#"{"data":[]}"#.utf8)
+                    }
                     guard error == .tooLarge, attempt + 1 < CodexServers.turnsInPage.count else { throw error }
                 }
             }
