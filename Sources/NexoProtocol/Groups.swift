@@ -166,11 +166,15 @@ public struct GroupReceipt: Codable, Equatable, Sendable {
     public var deliveredAt: Date?
     /// The same as in a wire. Each one goes on by itself: one that fails does not stop the others.
     public var state: AgentQuestion.State
+    /// The person cut it before who asked got the answer, which then only the person can read. For good, also when both are together
+    /// again. Only with an answer, and `nil` means false.
+    public var isWithheld: Bool?
 
-    public init(to: GroupSpeaker, deliveredAt: Date? = nil, state: AgentQuestion.State = .waiting(.busy)) {
+    public init(to: GroupSpeaker, deliveredAt: Date? = nil, state: AgentQuestion.State = .waiting(.busy), isWithheld: Bool? = nil) {
         self.to = to
         self.deliveredAt = deliveredAt
         self.state = state
+        self.isWithheld = isWithheld
     }
 }
 
