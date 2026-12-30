@@ -519,6 +519,8 @@ struct NoteFlowTests {
         scrollToEnd()
         try #require(note.text.visibleRect.minY > 0)
         note.paper.show(Note(id: note.note.id, kind: .tasks, text: short), problem: nil)
+        // The window lays it out before it draws.
+        note.paper.layoutSubtreeIfNeeded()
         #expect(note.text.string == short && note.paper.boxes.count == 2)
     }
 
