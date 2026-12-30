@@ -154,6 +154,11 @@ struct NoteFlowTests {
         scene.click(at: CGPoint(x: 400, y: 400))
         #expect(desk.notes.isEmpty)
         if scene.canvas.isToolActive { scene.click(desk.tool) }
+        // The one of the terminal is beside it.
+        for isOn in [true, false] {
+            scene.pickTool()
+            #expect(scene.canvas.toolbar.terminalButton.isActive == isOn && !desk.tool.isActive)
+        }
 
         let note = try desk.draw()
         #expect(desk.notes.count == 1 && note.isFocused && scene.window.firstResponder === note.text)
