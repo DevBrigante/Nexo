@@ -255,10 +255,13 @@ private final class Desk {
             return full
         }
         let document = try await desk.opened()
+        // Nobody tells of the folder.
+        document.rest()
         document.write("mine")
         await document.save().value
         #expect(document.note.failure == .noSpace && desk.text() == "a\r\nb" && desk.draft?.data == Data("mine".utf8))
         #expect(desk.names == ["filters.md"] && document.mayWrite)
+        #expect(await desk.until { desk.clock.waits == [.seconds(10)] })
         // What it left in the folder for a moment does not make it try again sooner.
         var reads = 0
         document.onChange = { reads += 1 }
