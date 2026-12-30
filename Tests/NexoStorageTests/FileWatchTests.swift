@@ -61,6 +61,21 @@ import Testing
         try FileManager.default.removeItem(atPath: file.path)
         #expect(await other.grows() && count.value == 0)
         withExtendedLifetime(later) {}
-        #expect(FileWatch(UserFile(folder: file.path, name: "x.md")) {} == nil)
+    }
+
+    @Test func `without the folder it tells when it may be back, from the nearest one that is there`() async throws {
+        let root = try folder(), file = UserFile(folder: root + "/docs/deep", name: "filters.md"), manager = FileManager.default
+        defer { try? manager.removeItem(atPath: root) }
+        for missing in ["/docs", "/docs/deep"] {
+            let count = Count(), watch = FileWatch(file) { count.add() }
+            #expect(watch != nil && count.value == 0)
+            try manager.createDirectory(atPath: root + missing, withIntermediateDirectories: false)
+            #expect(await count.grows())
+            withExtendedLifetime(watch) {}
+        }
+        let count = Count(), watch = FileWatch(file) { count.add() }
+        try Data("a".utf8).write(to: URL(filePath: file.path))
+        #expect(await count.grows())
+        withExtendedLifetime(watch) {}
     }
 }
