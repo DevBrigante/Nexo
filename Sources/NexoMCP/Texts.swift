@@ -210,6 +210,7 @@ enum Texts {
             case .refused: "a versão dele não aceita perguntas do Nexo"
             case .receiverGone: "ele não está mais aberto"
             case .askerGone: "você não está mais no grupo"
+            case .groupOver: "o grupo foi desfeito, porque um dos terminais dele fechou"
             case .wouldGoAround: "ele já espera uma resposta que depende de você"
             case .queueFull: "há perguntas demais esperando por ele"
             }

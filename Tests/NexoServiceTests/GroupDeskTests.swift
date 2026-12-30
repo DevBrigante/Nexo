@@ -441,12 +441,15 @@ import Testing
         let outside = try ask(gemini, to: claude, in: id)
         desk.close(third.who.terminal, on: date)
         #expect(desk.group(id)?.members.count == 3 && states(said) == [answered("eu"), .notDelivered(.receiverGone)])
+        let both = try ask(gemini, in: id)
         _ = desk.takeNews()
         desk.close(codex.who.terminal, on: date)
         let ended = EndedGroup(id: id, project: project, name: "Filtros", reason: .terminalClosed, endedAt: date, hasConversation: true)
         #expect(desk.groups.isEmpty && desk.endedGroups == [ended] && desk.expected.isEmpty)
-        #expect(desk.takeNews().last == .groupEnded(ended, questions: [said, outside]))
-        #expect(desk.questions(ofGroup: id).map(\.id) == [said, outside] && states(outside) == [.notDelivered(.notAllowed)])
+        #expect(desk.takeNews().last == .groupEnded(ended, questions: [said, outside, both]))
+        // Nobody took anything from who asked: what was asked of the ones that stayed has nowhere to go by.
+        #expect(desk.questions(ofGroup: id).map(\.id) == [said, outside, both] && states(outside) == [.notDelivered(.groupOver)])
+        #expect(states(both) == [.notDelivered(.groupOver), .notDelivered(.receiverGone)])
         // Who asked reads what came of it, and nobody asks there anymore.
         #expect(desk.askedGroup(said, by: claude.who, in: "a")?.to.map(\.mayAsk) == [false, false])
         #expect(desk.askedGroup(said, by: next(after: claude).who, in: "a") == nil)

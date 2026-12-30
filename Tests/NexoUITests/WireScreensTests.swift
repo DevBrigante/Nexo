@@ -876,8 +876,9 @@ struct WireScreensTests {
             (.notDelivered(.notAllowed), "Não entregue. O Claude Code não tem mais permissão para perguntar.", .failure),
             (.notDelivered(.refused), "Não entregue. O Codex recusou a pergunta. Confira se ele está atualizado.", .failure),
             (.unanswered(.cut), "Entregue às 14:36. Sem resposta.", .neutral),
-            (.notDelivered(.receiverGone), "Não entregue. O Codex não está mais aberto.", .failure),
-            (.notDelivered(.askerGone), "Não entregue. O Claude Code não está mais aberto.", .failure),
+            (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure),
+            (.notDelivered(.askerGone), "Não entregue. O Claude Code foi fechado antes da entrega.", .failure),
+            (.notDelivered(.groupOver), "Não entregue. O grupo foi desfeito antes da entrega.", .failure),
             (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta do Claude Code.", .failure),
             (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure),
         ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
