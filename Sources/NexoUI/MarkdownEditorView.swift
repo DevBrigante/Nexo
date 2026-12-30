@@ -105,9 +105,9 @@ final class MarkdownEditorView: WorktreeCardView {
         super.layout()
         typealias E = Metrics.MarkdownEditor
         measureWindow()
-        let measures = measures, room = room
+        let measures = measures, cardWidth = min(E.size.width, roomWidth)
         // The text gives way in a small window, and not what is around it.
-        let size = CGSize(width: min(E.size.width, room.width), height: min(E.size.height, room.height))
+        let size = CGSize(width: cardWidth, height: min(E.size.height, roomHeight(forWidth: cardWidth)))
         placeCard(size)
         let x = measures.margin, width = size.width - x * 2
         let pathHeight = Fonts.naturalLineHeight(of: path.font).rounded(.up)

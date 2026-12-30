@@ -165,7 +165,7 @@ final class MarkdownNameDialog: WorktreeCardView {
         typealias F = Metrics.NoteForm
         measureWindow()
         let measures = measures, x = measures.margin
-        let width = min(isCopy ? M.copyWidth : M.renameWidth, room.width) - x * 2
+        let width = min(isCopy ? M.copyWidth : M.renameWidth, roomWidth) - x * 2
         // Each field is below its name, and what is wrong with it is said below the field.
         func place(_ label: TextLabel, _ field: NSView, _ problem: TextLabel, top: CGFloat) -> CGFloat {
             label.place(x: x, midY: top + label.lineHeight / 2, width: width)

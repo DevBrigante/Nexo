@@ -83,8 +83,8 @@ final class MarkdownListView: WorktreeCardView {
         super.layout()
         typealias L = Metrics.MarkdownList
         measureWindow()
-        let measures = measures, room = room
-        let size = CGSize(width: min(L.size.width, room.width), height: min(L.size.height, room.height))
+        let measures = measures, cardWidth = min(L.size.width, roomWidth)
+        let size = CGSize(width: cardWidth, height: min(L.size.height, roomHeight(forWidth: cardWidth)))
         placeCard(size)
         let x = measures.margin, width = size.width - x * 2
         folder.place(x: x, midY: measures.header + folder.lineHeight / 2, width: width)

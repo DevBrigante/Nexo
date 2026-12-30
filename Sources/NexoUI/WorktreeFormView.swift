@@ -301,7 +301,7 @@ final class WorktreeFormView: WorktreeCardView {
         // Everything has its place below a title of the regular size.
         let start = regular.header
         let whole = F.size.height - (start - measures.header) - (regular.buttonHeight - measures.buttonHeight)
-        let size = CGSize(width: F.size.width, height: min(whole, room.height))
+        let size = CGSize(width: F.size.width, height: min(whole, roomHeight(forWidth: F.size.width)))
         placeCard(size)
         // In a short window the empty spaces give way first, and then the fields scroll.
         var missing = whole - size.height

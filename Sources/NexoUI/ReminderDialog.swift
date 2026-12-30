@@ -236,7 +236,7 @@ final class ReminderDialog: WorktreeCardView {
         typealias N = Metrics.NoteForm
         measureWindow()
         let measures = measures, x = measures.margin
-        let width = min(R.width, room.width) - x * 2, half = ((width - R.columnGap) / 2).rounded(.down)
+        let width = min(R.width, roomWidth) - x * 2, half = ((width - R.columnGap) / 2).rounded(.down)
         func place(_ index: Int, _ field: NSView, x: CGFloat, width: CGFloat, top: CGFloat) {
             labels[index].place(x: x, midY: top + labels[index].lineHeight / 2, width: width)
             field.frame = CGRect(x: x, y: top + N.labelToField, width: width, height: N.field)

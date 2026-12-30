@@ -141,7 +141,7 @@ struct ProjectFileSearch: Sendable {
                         result.unreadable = true
                         continue
                     }
-                    readGit(git, root: tree.path, title: CleanName.withoutControls(tree.title))
+                    readGit(git, root: tree.path, project: scope.folder, title: CleanName.withoutControls(tree.title))
                 }
             case .noRepository, .unreadable:
                 // A Mac without Git also reports an unreadable list. Never fall back to walking a repository.
@@ -255,20 +255,30 @@ struct ProjectFileSearch: Sendable {
             }
         }
 
-        private func readGit(_ git: String, root: String, title: String) {
+        private func readGit(_ git: String, root: String, project: String, title: String) {
             // Let Git discover the repository so its ownership and bare-repository checks apply.
             // A linked worktree has a file here, and either may be a link. Never let discovery continue into a parent repository.
             var info = stat()
             guard stat(root + "/.git", &info) == 0,
                   info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFREG
             else { result.unreadable = true; return }
-            let parent = URL(filePath: root, directoryHint: .isDirectory).resolvingSymlinksInPath().deletingLastPathComponent()
             closed = HomeFolder.closedFolders(from: root, home: settings.home).filter {
                 var info = stat()
                 return lstat(root + "/" + $0, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
             }
-            if !closed.isEmpty { result.hasClosedFolders = true }
-            let closedPrefixes = closed.map { Array(($0 + "/").utf8) }
+            // The person chose this one, whatever it is in. Of the folder around it, nothing else is listed.
+            let chosen = HomeFolder.path(of: project, from: root).flatMap { path in
+                closed.contains { path == $0 || path.hasPrefix($0 + "/") } ? path : nil
+            }
+            if closed.contains(where: { $0 != chosen }) { result.hasClosedFolders = true }
+            if let chosen { list(git, root: root, title: title, only: chosen) }
+            if !stopped { list(git, root: root, title: title) }
+        }
+
+        /// All that is not closed, or `only` what is in this folder, also inside a closed one.
+        private func list(_ git: String, root: String, title: String, only folder: String? = nil) {
+            let parent = URL(filePath: root, directoryHint: .isDirectory).resolvingSymlinksInPath().deletingLastPathComponent()
+            let closed = folder == nil ? closed.sorted() : [], closedPrefixes = closed.map { Array(($0 + "/").utf8) }
             var record: [UInt8] = []
             var warning = Data()
             // Match GitCommand's read-only protections. Listing names needs no filters, content or user-supplied arguments.
@@ -280,10 +290,12 @@ struct ProjectFileSearch: Sendable {
                 "diff.suppressBlankEmpty=false", "commit.gpgSign=false", "gpg.program=false",
                 "gpg.ssh.program=false", "gpg.x509.program=false",
             ]
-            let arguments = ["-C", root, "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
-                + ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z"]
-                // Git does not open these, whatever the rules of the repository say. It still lists what the index has of them.
-                + closed.sorted().map { "--exclude=/\($0)/" } + ["--"]
+            var arguments = ["--literal-pathspecs", "-C", root, "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
+            arguments += ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z"]
+            // Git does not open these, whatever the rules of the repository say. It still lists what the index has of them.
+            arguments += closed.map { "--exclude=/\($0)/" } + ["--"]
+            // With the slash it goes straight to this one, without opening the ones on the way.
+            if let folder { arguments.append(folder + "/") }
             let outcome = SystemAgentCLIRunner.runSynchronously(
                 executable: git, arguments: arguments, environment: [
                     "GIT_CEILING_DIRECTORIES": parent.path,

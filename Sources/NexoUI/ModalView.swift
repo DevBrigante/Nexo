@@ -125,6 +125,9 @@ class CardModalView: ModalView {
         for button in [backButton, confirmButton] { button.label.font = measures.buttonFont(button.style) }
     }
 
+    /// How far from the top of the window a card of this width has to stay.
+    func cardTop(width: CGFloat) -> CGFloat { 0 }
+
     /// The title and the X go to the places of `measures`, and so do the letters of the two buttons. What is below the title
     /// starts at `measures.header`. Without a `titleX` the title is in line with the rest.
     func placeCard(_ size: CGSize, aboveMiddle: CGFloat = 0, titleX: CGFloat? = nil) {
@@ -134,11 +137,12 @@ class CardModalView: ModalView {
         card.radius = measures.radius
         let y = ((bounds.height - size.height) / 2 - aboveMiddle).rounded()
         card.frame = CGRect(
-            x: ((bounds.width - size.width) / 2).rounded(), y: max(0, min(y, bounds.height - size.height)),
+            x: ((bounds.width - size.width) / 2).rounded(), y: max(cardTop(width: size.width), min(y, bounds.height - size.height)),
             width: size.width, height: size.height
         )
         closeButton.frame = closeFrame(inWidth: size.width)
-        // In a small window the card gets to the buttons of the window, and the title starts beside them.
+        // In a small window a card that does not stay below the buttons of the window gets to them, and its title starts
+        // beside them.
         let isBesideButtons = card.frame.minY + measures.margin < M.windowButtons.height
         let left = titleX ?? measures.margin, x = isBesideButtons ? max(left, M.windowButtons.width - card.frame.minX) : left
         title.place(x: x, midY: measures.margin + measures.titleHeight / 2, width: closeButton.frame.minX - x)

@@ -217,7 +217,7 @@ final class LocalFilesView: WorktreeCardView {
         typealias L = Metrics.LocalFiles
         measureWindow()
         let measures = measures, isCompact = measures == .compact
-        let width = min(measures.scaled(L.width), room.width), textWidth = width - L.x * 2
+        let width = min(measures.scaled(L.width), roomWidth), textWidth = width - L.x * 2
         let listTop = measures.header + (isCompact ? L.compactListTop : L.listTop)
         let toLine = isCompact ? L.compactListToLine : L.listToLine
         let toTitle = isCompact ? L.compactLineToTitle : L.lineToTitle
@@ -227,7 +227,7 @@ final class LocalFilesView: WorktreeCardView {
         let toButtons = isCompact ? L.compactFooterToButtons : L.footerToButtons
         let texts = state.excluded.isEmpty ? 0 : toLine + toTitle + toText + CGFloat(state.excluded.count - 1) * pitch
         let below = texts + toFooter + toButtons + measures.buttonHeight + measures.margin
-        let list = max(0, min(listHeight, room.height - listTop - below))
+        let list = max(0, min(listHeight, roomHeight(forWidth: width) - listTop - below))
         placeCard(CGSize(width: width, height: listTop + list + below))
 
         route.text = fittedRoute(width: textWidth)

@@ -100,9 +100,9 @@ final class MarkdownCompareView: WorktreeCardView {
         super.layout()
         typealias C = Metrics.MarkdownCompare
         measureWindow()
-        let measures = measures, room = room, x = measures.margin
+        let measures = measures, x = measures.margin, cardWidth = min(C.size.width, roomWidth)
         // In a low window the two texts are what gives way.
-        let size = CGSize(width: min(C.size.width, room.width), height: min(C.size.height, room.height))
+        let size = CGSize(width: cardWidth, height: min(C.size.height, roomHeight(forWidth: cardWidth)))
         placeCard(size)
         let width = size.width - x * 2, column = ((width - C.columnGap) / 2).rounded(.down)
         let buttonsTop = size.height - measures.margin - measures.buttonHeight

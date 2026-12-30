@@ -132,9 +132,10 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
 private struct ContentEnd: Hashable {}
 
 extension View {
-    /// From the top of this text to the top of what comes next.
+    /// From the top of this text to the top of what comes next. SwiftUI makes a text as tall as whole points, and with a fraction
+    /// left in each one, what is below several of them would be a point too low.
     func advance(_ distance: CGFloat, _ font: NSFont) -> some View {
-        padding(.bottom, max(0, distance - Fonts.naturalLineHeight(of: font)))
+        padding(.bottom, max(0, distance - Fonts.naturalLineHeight(of: font).rounded(.up)))
     }
 
     func text(_ font: NSFont, _ color: ColorValue, pitch: CGFloat? = nil) -> some View {

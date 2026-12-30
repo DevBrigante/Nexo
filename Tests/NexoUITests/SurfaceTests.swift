@@ -252,12 +252,12 @@ struct SurfacePaintingTests {
         let first = try #require(Glow.image(glow, radius: 16)), second = try #require(Glow.image(glow, radius: 16))
         #expect(first === second && Glow.image(glow, radius: 21) !== first)
         let narrow = view(.primary, CGSize(width: 100, height: 32)), wide = view(.primary, CGSize(width: 260, height: 32))
-        let pictures = try [narrow, wide].map { try #require($0.layer?.sublayers?.first?.contents) as AnyObject }
-        #expect(pictures[0] === pictures[1])
+        let pictures = try [narrow, wide].map { try ObjectIdentifier(#require($0.layer?.sublayers?.first?.contents) as AnyObject) }
+        #expect(pictures[0] == pictures[1])
         // The pointer adds one more picture, still and shared, and takes it away.
         for piece in [narrow, wide] { piece.state = .hovered }
-        let added = try [narrow, wide].map { try #require($0.layer?.sublayers?.last?.contents) as AnyObject }
-        #expect(narrow.layer?.sublayers?.count == 2 && added[0] === added[1] && added[0] !== pictures[0])
+        let added = try [narrow, wide].map { try ObjectIdentifier(#require($0.layer?.sublayers?.last?.contents) as AnyObject) }
+        #expect(narrow.layer?.sublayers?.count == 2 && added[0] == added[1] && added[0] != pictures[0])
         #expect(narrow.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
         for piece in [narrow, wide] { piece.state = .normal }
         #expect(narrow.layer?.sublayers?.count == 1)

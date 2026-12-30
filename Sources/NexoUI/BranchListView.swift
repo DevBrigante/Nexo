@@ -124,13 +124,13 @@ final class BranchListView: WorktreeCardView {
         super.layout()
         typealias L = Metrics.BranchList
         measureWindow()
-        let measures = measures, isLow = measures == .compact, width = min(measures.scaled(L.width), room.width)
+        let measures = measures, isLow = measures == .compact, width = min(measures.scaled(L.width), roomWidth)
         // Without a branch to tell about, there is no line for it.
         let hasFooter = state.footer != nil || !state.rows.isEmpty
         let toFooter = hasFooter ? (isLow ? L.compactToFooter : L.toFooter) : 0
         let toButtons = isLow ? L.compactFooterToButtons : L.footerToButtons
         let below = toFooter + toButtons + measures.buttonHeight + measures.margin
-        let left = max(0, room.height - measures.header - below)
+        let left = max(0, roomHeight(forWidth: width) - measures.header - below)
         let list = listHeight > left && !state.rows.isEmpty
             ? ListMove.height(in: left, rows: state.rows.count, of: rowHeight) : min(listHeight, left)
         placeCard(CGSize(width: width, height: measures.header + list + below))

@@ -48,15 +48,18 @@ struct WireViewTests {
                     count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(color) }
                 }
             }
-            let whole = painted(active, tokens.wire)
+            // The dashes are measured by the whole line of the same color, which comes before them.
+            var whole = painted(active, tokens.wire)
             // Dashes of 2 with 7 in between and round ends, after the circle where the wire starts, which is always whole.
             for (look, color, isDashed) in [
-                (.draft, tokens.wire, true), (.idle, tokens.wirePaused, true), (.paused, tokens.wirePaused, false),
+                (.draft, tokens.wire, true), (.paused, tokens.wirePaused, false), (.idle, tokens.wirePaused, true),
             ] as [(WireDisplay.Look, ColorValue, Bool)] {
                 try scene.showWire(from: frames[0], to: frames[1], look: look)
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
-                #expect(image.color(2 * 571, 2 * 281).isClose(color), "\(look)")
-                #expect(isDashed ? count < whole * 9 / 10 && count > whole * 3 / 10 : count > whole * 9 / 10, "\(look)")
+                let middle = image.color(2 * 571, 2 * 281), measured = "\(look) \(theme.rawValue): \(count) of \(whole), sign \(middle)"
+                #expect(middle.isClose(color), "\(measured)")
+                #expect(isDashed ? count < whole * 9 / 10 && count > whole * 3 / 10 : count > whole * 9 / 10, "\(measured)")
+                if !isDashed { whole = count }
             }
         }
     }
