@@ -16,6 +16,7 @@ struct IconsTests {
         func increment() { lock.withLock { count += 1 } }
         var value: Int { lock.withLock { count } }
     }
+
     private func rgbaPixels(of image: CGImage) -> [UInt8] {
         let width = image.width, height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -95,6 +96,94 @@ struct IconsTests {
             }
         }
         return data
+    }
+
+    /// Renders `image` composited over a solid sRGB `background` and returns RGB bytes (`3 * w * h`).
+    private func compositeRGB(_ image: CGImage, over background: ColorValue) throws -> [UInt8] {
+        let w = image.width, h = image.height
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let context = try #require(CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: VectorDrawing.srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let bg = CGColor(
+            colorSpace: VectorDrawing.srgb,
+            components: [CGFloat(background.r) / 255, CGFloat(background.g) / 255, CGFloat(background.b) / 255, 1]
+        )!
+        context.setFillColor(bg)
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var rgb: [UInt8] = []
+        rgb.reserveCapacity(w * h * 3)
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            rgb.append(rgba[i])
+            rgb.append(rgba[i + 1])
+            rgb.append(rgba[i + 2])
+        }
+        return rgb
+    }
+
+    /// Sum of squared RGB differences between horizontally and vertically adjacent pixels inside `rect`.
+    private func edgeContrast(in rep: NSBitmapImageRep, rect: CGRect) -> Double {
+        let minX = max(0, Int(rect.minX)), maxX = min(rep.pixelsWide, Int(rect.maxX))
+        let minY = max(0, Int(rect.minY)), maxY = min(rep.pixelsHigh, Int(rect.maxY))
+        guard maxX - minX >= 2, maxY - minY >= 2 else { return 0 }
+        var sum = 0.0
+        func sqDiff(_ a: ColorValue, _ b: ColorValue) -> Double {
+            let dr = Double(Int(a.r) - Int(b.r))
+            let dg = Double(Int(a.g) - Int(b.g))
+            let db = Double(Int(a.b) - Int(b.b))
+            return dr * dr + dg * dg + db * db
+        }
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let c = rep.color(x, y)
+                if x + 1 < maxX { sum += sqDiff(c, rep.color(x + 1, y)) }
+                if y + 1 < maxY { sum += sqDiff(c, rep.color(x, y + 1)) }
+            }
+        }
+        return sum
+    }
+
+    @MainActor
+    private func renderDirectReference(
+        drawing: VectorDrawing,
+        side: Int,
+        pad: Int,
+        background: ColorValue
+    ) throws -> NSBitmapImageRep {
+        let total = side + pad * 2
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: total,
+            pixelsHigh: total,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )?.retagging(with: .sRGB))
+        rep.size = CGSize(width: total, height: total)
+        let graphics = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let context = graphics.cgContext
+        context.setFillColor(background.ns.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: total, height: total))
+        drawing.drawDirect(
+            in: CGRect(x: pad, y: pad, width: side, height: side),
+            context: context,
+            isFlipped: graphics.isFlipped
+        )
+        return rep
     }
 
     // MARK: Agent artwork and themes
@@ -212,6 +301,90 @@ struct IconsTests {
         #expect(sample.a >= 115 && sample.a <= 140)
     }
 
+    @Test("strict SVG parser rejects unsupported elements, attributes, gradient modes, and path commands with reasons")
+    func strictSVGParserRejectsUnsupportedFeatures() {
+        let cases: [(String, VectorDrawing.ParseError)] = [
+            (
+                "<svg viewBox='0 0 20 20'><circle cx='10' cy='10' r='5' fill='#000'/></svg>",
+                .unsupportedElement("circle")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><g transform='scale(2)'><path d='M0 0L10 10Z' fill='#000'/></g></svg>",
+                .unsupportedElement("g")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0L10 10Z' fill='#000' stroke='#fff'/></svg>",
+                .unsupportedAttribute(element: "path", attribute: "stroke")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0L10 10Z' fill='#000' opacity='0.5'/></svg>",
+                .unsupportedAttribute(element: "path", attribute: "opacity")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0L10 10Z' fill='#000' fill-rule='evenodd'/></svg>",
+                .unsupportedAttribute(element: "path", attribute: "fill-rule")
+            ),
+            (
+                """
+                <svg viewBox='0 0 20 20'><defs>
+                  <linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='20' y2='0' gradientTransform='rotate(45)'>
+                    <stop offset='0' stop-color='#000'/>
+                  </linearGradient>
+                </defs><path d='M0 0L10 10Z' fill='url(#g)'/></svg>
+                """,
+                .unsupportedAttribute(element: "linearGradient", attribute: "gradientTransform")
+            ),
+            (
+                """
+                <svg viewBox='0 0 20 20'><defs>
+                  <linearGradient id='g' gradientUnits='objectBoundingBox' x1='0' y1='0' x2='1' y2='0'>
+                    <stop offset='0' stop-color='#000'/>
+                  </linearGradient>
+                </defs><path d='M0 0L10 10Z' fill='url(#g)'/></svg>
+                """,
+                .unsupportedGradientUnits("objectBoundingBox")
+            ),
+            (
+                """
+                <svg viewBox='0 0 20 20'><defs>
+                  <radialGradient id='g' gradientUnits='userSpaceOnUse' cx='10' cy='10' r='5' fx='8'>
+                    <stop offset='0' stop-color='#000'/>
+                  </radialGradient>
+                </defs><path d='M0 0L10 10Z' fill='url(#g)'/></svg>
+                """,
+                .unsupportedAttribute(element: "radialGradient", attribute: "fx")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='m0 0L10 10Z' fill='#000'/></svg>",
+                .unsupportedPathCommand("m")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0H10Z' fill='#000'/></svg>",
+                .unsupportedPathCommand("H")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0Q5 5 10 10Z' fill='#000'/></svg>",
+                .unsupportedPathCommand("Q")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0A5 5 0 0 1 10 10Z' fill='#000'/></svg>",
+                .unsupportedPathCommand("A")
+            ),
+            (
+                "<svg viewBox='0 0 20 20'><path d='M0 0L10 10Z' fill='#11223344'/></svg>",
+                .invalidAttribute(element: "path", attribute: "fill", detail: "must be #RGB, #RRGGBB, or url(#id)")
+            ),
+        ]
+        for (svg, expected) in cases {
+            switch VectorDrawing.parseResult(Data(svg.utf8)) {
+            case .failure(let actual):
+                #expect(actual == expected, "Expected \(expected) for \(svg), got \(actual)")
+            case .success:
+                Issue.record("Expected \(expected) for \(svg), but parsing succeeded")
+            }
+        }
+    }
+
     @MainActor
     @Test("rendered artwork stays upright in both CGImage and flipped AppKit views")
     func uprightOrientation() throws {
@@ -250,29 +423,65 @@ struct IconsTests {
         #expect(rep.color(10, 17).b > 220 && rep.color(10, 17).r < 30)
     }
 
-    // MARK: Sizes and cache
+    // MARK: Pixel snapping, sizes, and cache
+
+    @Test("device pixel alignment absorbs floating-point noise and never shifts center more than half a pixel")
+    func devicePixelAlignmentBoundsAndStability() throws {
+        // Floating-point noise just above or below an integer never bumps 36 px to 37 px.
+        #expect(VectorDrawing.snapDimension(36.0000001) == 36)
+        #expect(VectorDrawing.snapDimension(35.9999999) == 36)
+        #expect(VectorDrawing.snapDimension(18 * 0.42) == 8)
+        #expect(VectorDrawing.snapDimension(18 * 0.42 * 2) == 15)
+        #expect(VectorDrawing.snapDimension(18 * 1.56) == 28)
+        #expect(VectorDrawing.snapDimension(18 * 1.56 * 2) == 56)
+        // Noise around a half-pixel boundary stays stable instead of jittering.
+        #expect(VectorDrawing.snapCoordinate(10.5 - 1e-7) == VectorDrawing.snapCoordinate(10.5 + 1e-7))
+
+        for displayScale in [1.0, 2.0] as [CGFloat] {
+            for zoom in [0.42, 0.55, 0.73, 1.0, 1.25, 1.56] as [CGFloat] {
+                for offset in [0.0, 0.3, 0.7] as [CGFloat] {
+                    let ctx = try #require(CGContext(
+                        data: nil, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: VectorDrawing.srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    ))
+                    ctx.scaleBy(x: displayScale * zoom, y: displayScale * zoom)
+                    let rect = CGRect(x: 13 + offset, y: 8 + offset, width: 18, height: 18)
+                    let rawDevice = ctx.convertToDeviceSpace(rect).standardized
+                    let target = VectorDrawing.deviceAlignedTarget(for: rect, in: ctx)
+
+                    #expect(target.deviceRect.minX == target.deviceRect.minX.rounded())
+                    #expect(target.deviceRect.minY == target.deviceRect.minY.rounded())
+                    #expect(target.deviceRect.width == CGFloat(target.pixelWidth))
+                    #expect(target.deviceRect.height == CGFloat(target.pixelHeight))
+                    #expect(abs(target.deviceRect.midX - rawDevice.midX) <= 0.5 + 1e-5)
+                    #expect(abs(target.deviceRect.midY - rawDevice.midY) <= 0.5 + 1e-5)
+                    #expect(abs(target.deviceRect.width - rawDevice.width) <= 0.5 + 1e-5)
+                }
+            }
+        }
+    }
 
     @Test("icons render sharply across zoom levels and 1x/2x pixel sizes")
     func pixelSizesAcrossZoomAndScale() throws {
         // 42%..156% of 18 pt at 1x and 2x, plus 21 pt search row and 65 pt brand mark.
-        let sizes = [8, 16, 18, 21, 29, 36, 42, 57]
+        let sizes = [8, 15, 18, 21, 28, 36, 42, 56]
         for size in sizes {
             for agent in [Agent.claudeCode, .codex, .antigravity] {
                 let image = try #require(AgentArtwork.cgImage(for: agent, theme: .light, pixelSize: size))
                 #expect(image.width == size && image.height == size)
-                #expect(opaqueCount(in: rgbaPixels(of: image)) > 0)
+                #expect(VectorDrawing.hasVisiblePixel(image))
             }
         }
         for size in [65, 130] {
             for channel in AppChannel.allCases {
                 let image = try #require(BrandArtwork.cgImage(for: channel, pixelSize: size))
                 #expect(image.width == size && image.height == size)
-                #expect(opaqueCount(in: rgbaPixels(of: image)) > 0)
+                #expect(VectorDrawing.hasVisiblePixel(image))
             }
         }
     }
 
-    @Test("vector store reads disk once per file and enforces the bitmap cache limit")
+    @Test("vector store reads disk once, returns identical CGImage instances on cache hit, and enforces LRU limit")
     func cacheReadsOnceAndEnforcesLimit() throws {
         let reads = ReadCounter()
         let sampleSVG = try Data(contentsOf: #require(Resources.iconURL("claude-code-light.svg")))
@@ -281,21 +490,24 @@ struct IconsTests {
             return sampleSVG
         }
 
-        // Repeated draws at the same size reuse the cached bitmap without reading or reparsing.
+        // Repeated draws at the same size reuse the exact same CGImage instance without reading or re-rendering.
+        let first = try #require(store.image(named: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18))
         for _ in 0..<10 {
-            #expect(store.image(named: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18) != nil)
+            let cached = try #require(store.image(named: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18))
+            #expect(cached === first)
         }
         #expect(reads.value == 1)
         #expect(store.cachedDrawingCount == 1)
         #expect(store.cachedBitmapCount == 1)
 
         // Requesting more distinct pixel sizes than the limit evicts the least recently used entries.
-        #expect(store.image(named: "claude-code-light.svg", pixelWidth: 21, pixelHeight: 21) != nil)
+        let size21 = try #require(store.image(named: "claude-code-light.svg", pixelWidth: 21, pixelHeight: 21))
         #expect(store.image(named: "claude-code-light.svg", pixelWidth: 36, pixelHeight: 36) != nil)
         // Touch 18x18 so 21x21 becomes the oldest.
-        #expect(store.image(named: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18) != nil)
+        let touched = try #require(store.image(named: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18))
+        #expect(touched === first)
         #expect(store.image(named: "claude-code-light.svg", pixelWidth: 42, pixelHeight: 42) != nil)
-        #expect(store.image(named: "claude-code-light.svg", pixelWidth: 57, pixelHeight: 57) != nil)
+        #expect(store.image(named: "claude-code-light.svg", pixelWidth: 56, pixelHeight: 56) != nil)
 
         #expect(reads.value == 1)
         #expect(store.cachedBitmapCount == 3)
@@ -303,13 +515,18 @@ struct IconsTests {
         #expect(!store.containsBitmap(file: "claude-code-light.svg", pixelWidth: 36, pixelHeight: 36))
         #expect(store.containsBitmap(file: "claude-code-light.svg", pixelWidth: 18, pixelHeight: 18))
         #expect(store.containsBitmap(file: "claude-code-light.svg", pixelWidth: 42, pixelHeight: 42))
-        #expect(store.containsBitmap(file: "claude-code-light.svg", pixelWidth: 57, pixelHeight: 57))
+        #expect(store.containsBitmap(file: "claude-code-light.svg", pixelWidth: 56, pixelHeight: 56))
+
+        // Re-requesting an evicted size re-renders a new CGImage without re-reading disk.
+        let recreated = try #require(store.image(named: "claude-code-light.svg", pixelWidth: 21, pixelHeight: 21))
+        #expect(recreated !== size21)
+        #expect(reads.value == 1)
     }
 
     // MARK: Live UI integration
 
     @MainActor
-    @Test("terminal frame updates agent icon on live theme switch, keeps shell unchanged, and never tints by focus")
+    @Test("terminal frame switches to the expected dark artwork on live theme change, keeps shell unchanged, and never tints by focus")
     func terminalFrameThemeFocusAndShell() async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -318,6 +535,7 @@ struct IconsTests {
 
         typealias M = Metrics.TerminalFrame
         let iconRect = CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon)
+        let iconSide = Int(M.icon)
 
         // Plain shell keeps the blue stroke terminal icon.
         let lightTokens = Tokens.of(.light)
@@ -338,24 +556,90 @@ struct IconsTests {
         #expect(unfocusedPixels == focusedPixels)
         #expect(unfocusedPixels == selectedPixels)
 
-        // Live theme switch from light to dark redraws the dark variant of the agent icon.
+        // Live theme switch from light to dark must draw the dark SVG artwork, not merely change header background.
         scene.window.appearance = NSAppearance(named: .darkAqua)
         scene.canvas.viewDidChangeEffectiveAppearance()
-        let darkPixels = captureRect(iconRect, from: try scene.screenshot(frameView))
-        #expect(darkPixels != unfocusedPixels)
+        let darkShot = try scene.screenshot(frameView)
+        let actualDark = Array(captureRect(iconRect, from: darkShot))
+
+        let darkHeader = Tokens.of(.dark).frameHeader
+        let expectedDarkImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .dark, pixelSize: iconSide))
+        let wrongLightImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .light, pixelSize: iconSide))
+        let expectedDark = try compositeRGB(expectedDarkImage, over: darkHeader)
+        let wrongLightOnDark = try compositeRGB(wrongLightImage, over: darkHeader)
+
+        #expect(actualDark.count == expectedDark.count)
+        let maxDiffFromDark = zip(actualDark, expectedDark).map { abs(Int($0) - Int($1)) }.max() ?? 255
+        let strongDiffsFromLight = zip(actualDark, wrongLightOnDark).filter { abs(Int($0) - Int($1)) > 20 }.count
+        #expect(maxDiffFromDark <= 2, "expected frame icon to match dark artwork (max channel diff: \(maxDiffFromDark))")
+        #expect(strongDiffsFromLight > 30, "frame icon in dark theme was too close to the light artwork")
 
         // An agent without dedicated artwork renders the egg instead of the dedicated animal.
         frameView.agentSlugMap = [:]
-        let eggPixels = captureRect(iconRect, from: try scene.screenshot(frameView))
-        #expect(eggPixels != darkPixels)
+        let eggShot = try scene.screenshot(frameView)
+        let actualEgg = Array(captureRect(iconRect, from: eggShot))
+        let expectedEggImage = try #require(AgentArtwork.cgImage(forSlug: AgentArtwork.unknownSlug, theme: .dark, pixelSize: iconSide))
+        let expectedEgg = try compositeRGB(expectedEggImage, over: darkHeader)
+        let maxDiffFromEgg = zip(actualEgg, expectedEgg).map { abs(Int($0) - Int($1)) }.max() ?? 255
+        #expect(maxDiffFromEgg <= 2, "expected unmapped agent to render dark egg (max channel diff: \(maxDiffFromEgg))")
         frameView.agentSlugMap = AgentArtwork.slugs
+    }
 
-        // Renders cleanly across 42%, 100%, 156% zoom and 1x / 2x screenshots.
-        for scale in [0.42, 1.0, 1.56] as [CGFloat] {
+    @MainActor
+    @Test("canvas zoom at 42% and 156% in 1x and 2x preserves edge sharpness compared to direct vector drawing")
+    func zoomedFrameIconSharpnessMatchesDirectDrawing() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 200)
+        frameView.isFocused = false
+        let shell = try #require(scene.service.shells.first)
+        shell.inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        shell.emit(" ")
+        try #require(await waitUntil { frameView.state.agent == .claudeCode })
+
+        typealias M = Metrics.TerminalFrame
+        let iconRect = CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon)
+        let drawing = try #require(VectorArtStore.shared.drawing(named: AgentArtwork.fileName(for: .claudeCode, theme: .light)))
+        let headerBg = Tokens.of(.light).frameHeader
+
+        for scale in [0.42, 1.56] as [CGFloat] {
             scene.canvas.show(Camera(origin: .zero, scale: scale))
-            let shot1x = try scene.screenshot(frameView, pixelsPerPoint: 1)
-            let shot2x = try scene.screenshot(frameView, pixelsPerPoint: 2)
-            #expect(shot1x.pixelsWide > 0 && shot2x.pixelsWide == shot1x.pixelsWide * 2)
+            for pixelsPerPoint in [1, 2] {
+                let canvasShot = try scene.screenshot(scene.canvas, pixelsPerPoint: pixelsPerPoint)
+                let iconInCanvas = scene.canvas.convert(iconRect, from: frameView)
+                let pixelScale = CGFloat(pixelsPerPoint)
+                let expectedSide = VectorDrawing.snapDimension(M.icon * scale * pixelScale)
+                let pad = pixelsPerPoint + 1
+                let rawPixelRect = CGRect(
+                    x: iconInCanvas.minX * pixelScale,
+                    y: iconInCanvas.minY * pixelScale,
+                    width: iconInCanvas.width * pixelScale,
+                    height: iconInCanvas.height * pixelScale
+                )
+                let snappedMinX = VectorDrawing.snapCoordinate(rawPixelRect.midX - CGFloat(expectedSide) / 2)
+                let snappedMinY = VectorDrawing.snapCoordinate(rawPixelRect.midY - CGFloat(expectedSide) / 2)
+                let sampleRegion = CGRect(
+                    x: snappedMinX - CGFloat(pad),
+                    y: snappedMinY - CGFloat(pad),
+                    width: CGFloat(expectedSide + pad * 2),
+                    height: CGFloat(expectedSide + pad * 2)
+                )
+
+                let directRef = try renderDirectReference(
+                    drawing: drawing, side: expectedSide, pad: pad, background: headerBg
+                )
+                let directContrast = edgeContrast(
+                    in: directRef,
+                    rect: CGRect(x: 0, y: 0, width: directRef.pixelsWide, height: directRef.pixelsHigh)
+                )
+                let canvasContrast = edgeContrast(in: canvasShot, rect: sampleRegion)
+                #expect(directContrast > 0)
+                let ratio = canvasContrast / directContrast
+                #expect(
+                    ratio >= 0.94 && ratio <= 1.06,
+                    "sharpness mismatch at \(Int(scale * 100))% \(pixelsPerPoint)x: ratio \(ratio)"
+                )
+            }
         }
     }
 
