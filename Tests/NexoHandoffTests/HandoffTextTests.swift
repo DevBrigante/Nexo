@@ -272,6 +272,17 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         }
     }
 
+    /// By itself, whoever asks for it.
+    @Test func `the name of a branch has nothing that the window would take out of it`() {
+        #expect(HandoffText.branchName("👩\u{200D}💻/a\u{200C}b\u{070F}c")?.utf8.elementsEqual("👩💻/abc".utf8) == true)
+        #expect(HandoffText.branchName(" \u{200D} a \u{200D}") == "a")
+        for name in ["\u{200D}", "\u{200C}", "\u{200D}\u{00A0}\u{200C}", "\u{2028}", "\u{1B}[31m", ""] { #expect(HandoffText.branchName(name) == nil) }
+        // What is taken out does not count for the size.
+        let long = String(repeating: "a", count: 120)
+        #expect(HandoffText.branchName(long + String(repeating: "\u{200D}", count: 40)) == long)
+        #expect(HandoffText.branchName(long + "b").map { $0.utf8.count <= 120 && $0.hasSuffix("…") } == true)
+    }
+
     @Test func `only reports empty history when truly empty with no notices or omitted sources`() throws {
         let empty = try HandoffText.prepare(sources: [], branch: nil, files: [])
         let emptyPage = try empty.page(after: nil, limit: 1_024)
@@ -291,5 +302,26 @@ private func invokeWithTypedPool<T, E: Error>(_ body: () throws(E) -> T) throws(
         let page = try prepared.page(after: nil, limit: 1_024)
         #expect(!page.text.contains("Sem mensagens anteriores registradas."))
         #expect(page.text.contains("renamed_user_v9"))
+        #expect(prepared.emptySources.isEmpty)
+    }
+
+    @Test func `the sources where nothing was said are told apart from the ones where something was lost`() throws {
+        let fixture = try TempFixture()
+        defer { fixture.cleanUp() }
+        func agy(_ name: String, _ lines: String...) throws -> HandoffSource {
+            HandoffSource(agentName: name, kind: .antigravity(file: try fixture.writeJSONLines(name, lines: lines)))
+        }
+        let said = #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>oi</USER_REQUEST>"}"#
+        let sources = [
+            HandoffSource(agentName: "none", kind: .antigravity(file: try fixture.writeFile("none", content: ""))),
+            try agy("said", said),
+            try agy("tools", #"{"step_index":0,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"x"}"#),
+            // Each of these lost something, and the text says so.
+            try agy("uncertain", said.replacingOccurrences(of: "USER_EXPLICIT", with: "SYSTEM")),
+            try agy("incomplete", said.replacingOccurrences(of: "DONE", with: "RUNNING")),
+            try agy("unknown", #"{"step_index":0,"type":"NEW_KIND"}"#),
+            HandoffSource(agentName: "codex", kind: .codex { _ in Data(#"{"data":[],"nextCursor":null}"#.utf8) }),
+        ]
+        #expect(try HandoffText.prepare(sources: sources, branch: "a", files: []).emptySources == [0, 2, 6])
     }
 }

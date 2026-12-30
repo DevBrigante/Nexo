@@ -38,8 +38,9 @@ public struct CodexTurnsRequest: Equatable, Sendable {
 /// One conversation source in chronological order of agent switches (oldest first, most recent last).
 public struct HandoffSource: Sendable {
     public enum Kind: Sendable {
-        case claude(file: URL)
-        case antigravity(file: URL)
+        /// `open` gives the file to read, and is called once.
+        case claude(open: @Sendable () throws -> FileHandle)
+        case antigravity(open: @Sendable () throws -> FileHandle)
         case codex(fetchPage: @Sendable (CodexTurnsRequest) throws -> Data)
     }
 
@@ -114,6 +115,12 @@ struct Conversation: Equatable, Sendable {
     let skippedOversizedLines: Int
     let hasOlderUnread: Bool
     let hitReadByteLimit: Bool
+
+    /// Nothing was said, as far as all of it could be read.
+    var isEmpty: Bool {
+        entries.isEmpty && ignoredKinds.isEmpty && omittedUncertainCount == 0 && incompleteStatusCount == 0
+            && skippedOversizedLines == 0 && !hasOlderUnread && !hitReadByteLimit
+    }
 
     init(
         entries: [ConversationEntry],

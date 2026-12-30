@@ -88,8 +88,6 @@ import Testing
         #expect(!partial.entries.map(\.text).joined().contains("IMPERSONATED"))
 
         // File safety checks
-        let link = try fixture.createSymlink("link.jsonl", to: longFile)
-        #expect(throws: ConversationFailure.notRegularFile) { try ConversationReader.antigravity(link) }
         #expect(throws: ConversationFailure.notRegularFile) { try ConversationReader.antigravity(longFile, expectedUID: geteuid() &+ 1) }
     }
 }

@@ -17,6 +17,8 @@ public struct PreparedHandoff: Equatable, Sendable {
     }
 
     public let leftOutBeginning: Bool
+    /// The sources where nothing was said, and of which nothing was lost, by their place.
+    public let emptySources: Set<Int>
 
     let notices: [String]
     let packageID: String
@@ -29,12 +31,14 @@ public struct PreparedHandoff: Equatable, Sendable {
         formattedBranchLine: String?,
         formattedFileLines: [String],
         leftOutBeginning: Bool,
-        notices: [String]
+        notices: [String],
+        emptySources: Set<Int> = []
     ) {
         self.entries = entries
         self.formattedBranchLine = formattedBranchLine
         self.formattedFileLines = formattedFileLines
         self.leftOutBeginning = leftOutBeginning
+        self.emptySources = emptySources
         self.notices = notices
         self.packageID = Self.computePackageID(
             entries: entries, branch: formattedBranchLine, files: formattedFileLines,
@@ -279,9 +283,15 @@ public struct PreparedHandoff: Equatable, Sendable {
 
 public enum HandoffText {
     /// A branch as the text says it, for whoever also says it somewhere else: `prepare` leaves this name as it is. `nil` when
-    /// there is nothing to see in it.
+    /// there is nothing to see in it. The window takes every control and format out of what it shows, and here they go too, even
+    /// the ones that join two emojis in what was said.
     public static func branchName(_ name: String) -> String? {
-        let clean = TextSanitizer.sanitizeSingleLine(name)
+        let clean = String(TextSanitizer.sanitizeSingleLine(name).unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: true
+            }
+        }).trimmingCharacters(in: .whitespaces)
         return clean.isEmpty ? nil : TextSanitizer.fit(clean, maxBytes: HandoffLimits.standard.maxBranchBytes).text
     }
 
@@ -348,7 +358,8 @@ public enum HandoffText {
             return total
         }
 
-        for source in sources.reversed() {
+        var emptySources: Set<Int> = []
+        for (place, source) in sources.enumerated().reversed() {
             let cleanAgent = TextSanitizer.sanitizeSingleLine(source.agentName)
             let displayAgent = cleanAgent.isEmpty ? "Agente" : (
                 cleanAgent.utf8.count > limits.maxAgentNameBytes
@@ -367,14 +378,17 @@ public enum HandoffText {
             let conv: Conversation
             do {
                 switch source.kind {
-                case .claude(let file): conv = try ConversationReader.claude(file, speechBudget: remaining, limits: limits)
-                case .antigravity(let file): conv = try ConversationReader.antigravity(file, speechBudget: remaining, limits: limits)
+                case .claude(let open):
+                    conv = try ConversationReader.claude(OpenedRegularFile(open), speechBudget: remaining, limits: limits)
+                case .antigravity(let open):
+                    conv = try ConversationReader.antigravity(OpenedRegularFile(open), speechBudget: remaining, limits: limits)
                 case .codex(let fetchPage): conv = try ConversationReader.codex(fetchPage: fetchPage, speechBudget: remaining, limits: limits)
                 }
             } catch let failure {
                 throw .sourceFailed(agentName: displayAgent, failure: failure)
             }
 
+            if conv.isEmpty { emptySources.insert(place) }
             if conv.hitReadByteLimit {
                 leftOutBeginning = true; budgetExhausted = true
                 notices.append("Aviso: limite de leitura de arquivo atingido em \(quotedAgent); parte mais antiga ficou de fora.")
@@ -437,7 +451,7 @@ public enum HandoffText {
 
         return PreparedHandoff(
             entries: entriesNewestFirst, formattedBranchLine: branchLine,
-            formattedFileLines: fileLines, leftOutBeginning: leftOutBeginning, notices: notices
+            formattedFileLines: fileLines, leftOutBeginning: leftOutBeginning, notices: notices, emptySources: emptySources
         )
     }
 

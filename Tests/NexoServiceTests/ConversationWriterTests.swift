@@ -1,4 +1,5 @@
 import Foundation
+@testable import NexoProcess
 import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
@@ -15,6 +16,11 @@ struct ConversationWriterTests {
 
     private func source(_ agent: Agent, _ content: ConversationSource.Content) -> ConversationSource {
         ConversationSource(agent: agent, id: "one", content: content, began: .now)
+    }
+
+    private func at(_ file: URL) -> SessionFile {
+        let folder = file.deletingLastPathComponent().path
+        return SessionFile(root: OwnFolder.realPath(folder) ?? folder, names: [file.lastPathComponent])
     }
 
     private func conversation(_ texts: [String]) throws -> URL {
@@ -40,7 +46,7 @@ struct ConversationWriterTests {
         let file = try conversation(said)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         let package = try prepare(
-            [source(.claudeCode, .file(file))], head: .branch("feat/one"), files: [HandoffFile(path: "a.txt", isCommitted: false)]
+            [source(.claudeCode, .file(at(file)))], head: .branch("feat/one"), files: [HandoffFile(path: "a.txt", isCommitted: false)]
         )
         #expect(!package.leftOutBeginning && package.head == .branch("feat/one"))
 
@@ -63,7 +69,7 @@ struct ConversationWriterTests {
         let file = try conversation(["hi"])
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         for (head, line) in [(HandoffHead.branch("feat/one"), "Branch: \"feat/one\""), (.commit("4c1e9ab"), "Commit: \"4c1e9ab\""), (nil, nil)] {
-            let package = try prepare([source(.claudeCode, .file(file))], head: head)
+            let package = try prepare([source(.claudeCode, .file(at(file)))], head: head)
             let lines = try #require(package.page(nil, 24_000)).text.split(separator: "\n")
             #expect(package.head == head)
             #expect(lines.filter { $0.hasPrefix("Branch:") || $0.hasPrefix("Commit:") }.map(String.init) == [line].compactMap(\.self))
@@ -81,7 +87,7 @@ struct ConversationWriterTests {
                 Issue.record("no branch in \(name)")
                 continue
             }
-            let text = try #require(try prepare([source(.claudeCode, .file(file))], head: head).page(nil, 24_000)).text
+            let text = try #require(try prepare([source(.claudeCode, .file(at(file)))], head: head).page(nil, 24_000)).text
             #expect(text.split(separator: "\n").contains { $0.utf8.elementsEqual("Branch: \"\(said)\"".utf8) }, "\(said)")
             // The window takes the controls out of whatever it shows, and here there are none.
             #expect(CleanName.withoutControls(said).utf8.elementsEqual(said.utf8))
@@ -92,7 +98,7 @@ struct ConversationWriterTests {
     @Test func `a conversation that cannot be read is a refusal with its agent`() throws {
         let missing = TestFolder.new().appending(path: "none.jsonl")
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .claudeCode)) {
-            _ = try prepare([source(.claudeCode, .file(missing))])
+            _ = try prepare([source(.claudeCode, .file(at(missing)))])
         }
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .codex)) {
             _ = try prepare([source(.codex, .parts { _, _, _ in throw CocoaError(.fileReadUnknown) })])
@@ -134,5 +140,14 @@ struct ConversationWriterTests {
                 throw CocoaError(.fileReadUnknown)
             })], until: .init(.seconds(15), on: clock))
         }
+    }
+
+    @Test func `one where nothing was said is told apart, and has no part in the text`() throws {
+        let file = try conversation(["hi"]), empty = file.deletingLastPathComponent().appending(path: "empty.jsonl")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try Data().write(to: empty)
+        let package = try prepare([source(.antigravity, .file(at(empty))), source(.claudeCode, .file(at(file)))])
+        let text = try #require(package.page(nil, 24_000)).text
+        #expect(package.emptySources == [0] && text.contains("Claude Code") && !text.contains("Antigravity"))
     }
 }

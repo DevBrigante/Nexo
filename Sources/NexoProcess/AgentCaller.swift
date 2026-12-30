@@ -38,16 +38,19 @@ public struct AgentCaller: Equatable, Sendable {
     public let run: ProcessRun
     /// From who asked up to the shell.
     public let chain: [ProcessRun]
+    /// No other agent is between who asked and this one, not even of the same kind.
+    public let isDirect: Bool
 
     /// Nobody goes further up than this.
     static let maxDepth = 64
 
-    public init(terminal: TerminalID, shell: ProcessRun, agent: Agent, run: ProcessRun, chain: [ProcessRun]) {
+    public init(terminal: TerminalID, shell: ProcessRun, agent: Agent, run: ProcessRun, chain: [ProcessRun], isDirect: Bool = true) {
         self.terminal = terminal
         self.shell = shell
         self.agent = agent
         self.run = run
         self.chain = chain
+        self.isDirect = isDirect
     }
 
     /// `shells` are of this very process, which started them and has not let go of their numbers.
@@ -74,7 +77,8 @@ public struct AgentCaller: Equatable, Sendable {
             guard read(record.run.pid) == record else { throw .changed }
         }
         return AgentCaller(
-            terminal: terminal, shell: shell.run, agent: found.agent, run: found.record.run, chain: records.map(\.run)
+            terminal: terminal, shell: shell.run, agent: found.agent, run: found.record.run, chain: records.map(\.run),
+            isDirect: agents.count == 1
         )
     }
 

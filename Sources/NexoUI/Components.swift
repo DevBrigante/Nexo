@@ -280,6 +280,8 @@ class Clickable: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Its press ends with it: the release may come after it is back.
+        if window == nil { isPressed = false }
         // A view that leaves the window is not told that the pointer left.
         if window == nil, !isMovingLayer { pointerMoved(to: nil) }
         if window != nil, isMovingLayer {

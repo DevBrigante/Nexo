@@ -19,6 +19,9 @@ final class HandoffDesk {
         /// For each terminal, so that an agent that does not stop leaves the others alone.
         var requests = 30
         var requestPeriod = Duration.seconds(60)
+        /// Of an agent that says which conversation it is in, at the end of each turn. Apart from the requests.
+        var notices = 120
+        var noticePeriod = Duration.seconds(60)
         /// The person gets no more than these from one terminal, whoever asks.
         var questions = 5
         var questionPeriod = Duration.seconds(10 * 60)
@@ -67,6 +70,7 @@ final class HandoffDesk {
     private var noes: [HandoffAsker: (count: Int, last: ContinuousClock.Instant)] = [:]
     private var told: [TerminalID: [HandoffRefusal: ContinuousClock.Instant]] = [:]
     private var requests: [TerminalID: [ContinuousClock.Instant]] = [:]
+    private var notices: [TerminalID: [ContinuousClock.Instant]] = [:]
     private var asked: [TerminalID: [ContinuousClock.Instant]] = [:]
     /// In the order they were asked.
     private(set) var questions: [HandoffQuestion] = []
@@ -78,6 +82,13 @@ final class HandoffDesk {
         let recent = Self.recent(requests[terminal], limits.requestPeriod, now)
         requests[terminal] = recent.count < limits.requests ? recent + [now] : recent
         return recent.count < limits.requests
+    }
+
+    /// The same, for what an agent says of itself.
+    func admitNotice(_ terminal: TerminalID, at now: ContinuousClock.Instant) -> Bool {
+        let recent = Self.recent(notices[terminal], limits.noticePeriod, now)
+        notices[terminal] = recent.count < limits.notices ? recent + [now] : recent
+        return recent.count < limits.notices
     }
 
     /// What this process may have now. Each use keeps it for longer.
@@ -188,6 +199,7 @@ final class HandoffDesk {
 
     func forget(_ terminal: TerminalID) {
         requests[terminal] = nil
+        notices[terminal] = nil
         asked[terminal] = nil
         told[terminal] = nil
     }

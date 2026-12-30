@@ -8,8 +8,9 @@ typealias ConversationFinding = @Sendable (SeenAgent) async -> AgentTrail.Readin
 
 /// Finds the conversations of the agents in the disk, and never looks at what was said in them.
 ///
-/// Claude Code tells which one it is in, and Codex only when it was opened with `nexo codex`: then its own server is who has the
-/// conversation. Of the others nothing is known, and a request about them is refused.
+/// Claude Code leaves in a file which one it is in. Antigravity tells the service by itself, and here is only where that one is.
+/// Codex is known only when it was opened with `nexo codex`: then its own server is who has the conversation. Of any other Codex
+/// nothing is known, and a request about it is refused.
 struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
@@ -45,8 +46,12 @@ struct ConversationFinder: Sendable {
         }
     }
 
-    /// Where these are now, in the same order. One where nothing was said has no file, and is left out. Blocks its thread.
-    func sources(of conversations: [PastConversation]) throws(AgentFailure) -> [ConversationSource] {
+    /// Where these are now, in the same order. One where nothing was said has no file, and is left out. Throws when one of the
+    /// `silent` may have had a conversation. Blocks its thread.
+    func sources(
+        of conversations: [PastConversation], silent: [SilentSession] = []
+    ) throws(AgentFailure) -> [ConversationSource] {
+        try check(silent)
         var sources: [ConversationSource] = []
         for conversation in conversations {
             if conversation.agent == .codex, let codex, let link = conversation.codex {
@@ -57,14 +62,7 @@ struct ConversationFinder: Sendable {
                 ))
                 continue
             }
-            guard conversation.agent == .claudeCode else { throw AgentFailure(.conversationUnknown, agent: conversation.agent) }
-            let file: URL?
-            do throws(ClaudeSession.Failure) {
-                file = try ClaudeSession.conversation(conversation.id, in: conversation.folder, home: home)
-            } catch {
-                throw AgentFailure(.conversationUnreadable, agent: conversation.agent)
-            }
-            if let file {
+            if let file = try file(of: conversation) {
                 sources.append(ConversationSource(
                     agent: conversation.agent, id: conversation.id, content: .file(file), began: conversation.began
                 ))
@@ -73,5 +71,35 @@ struct ConversationFinder: Sendable {
             }
         }
         return sources
+    }
+
+    /// With no conversation that changed meanwhile, these had none. The times say only that, and never which one it was.
+    private func check(_ silent: [SilentSession]) throws(AgentFailure) {
+        guard let first = silent.first else { return }
+        let traces: [AntigravitySession.Trace]
+        do throws(SessionFailure) { traces = try AntigravitySession.traces(home: home) } catch {
+            throw AgentFailure(.conversationUnknown, agent: first.agent)
+        }
+        for session in silent {
+            // One that is still there, out of sight, is not over.
+            let end = session.run.isAlive ? .distantFuture : session.ended ?? .distantFuture
+            guard !traces.contains(where: { $0.mayBelong(from: session.began, to: end) }) else {
+                throw AgentFailure(.conversationUnknown, agent: session.agent)
+            }
+        }
+    }
+
+    /// `nil` when there is none.
+    private func file(of conversation: PastConversation) throws(AgentFailure) -> SessionFile? {
+        do throws(SessionFailure) {
+            switch conversation.agent {
+            case .claudeCode: return try ClaudeSession.conversation(conversation.id, in: conversation.folder, home: home)
+            case .antigravity: return try AntigravitySession.conversation(conversation.id, home: home)
+            case .codex: break
+            }
+        } catch {
+            throw AgentFailure(.conversationUnreadable, agent: conversation.agent)
+        }
+        throw AgentFailure(.conversationUnknown, agent: conversation.agent)
     }
 }

@@ -4,8 +4,8 @@ import NexoProcess
 import NexoProtocol
 import Synchronization
 
-/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and nothing else. Nothing here
-/// gets to the requests of the window.
+/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and which conversation that
+/// agent is in. Nothing here gets to the requests of the window.
 ///
 /// One request in each connection. The service finds out by itself which terminal it came from, writes the text, asks the person,
 /// and only then lets it go. All the reading happens away from the queue of the terminals.
@@ -35,7 +35,7 @@ final class AgentDoor: Sendable {
         /// Who is on the other side.
         var peer: @Sendable (Channel) -> ProcessToken?
         var caller: @Sendable (pid_t, [AgentCaller.Shell], [LinkedCodex]) -> Result<AgentCaller, AgentCaller.Refusal>
-        var conversations: @Sendable ([PastConversation]) -> Result<[ConversationSource], AgentFailure>
+        var conversations: @Sendable ([PastConversation], [SilentSession]) -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
 
@@ -49,8 +49,12 @@ final class AgentDoor: Sendable {
                         return .failure(error)
                     }
                 },
-                conversations: { conversations in
-                    do throws(AgentFailure) { return .success(try finder.sources(of: conversations)) } catch { return .failure(error) }
+                conversations: { conversations, silent in
+                    do throws(AgentFailure) {
+                        return .success(try finder.sources(of: conversations, silent: silent))
+                    } catch {
+                        return .failure(error)
+                    }
                 },
                 files: { folder, start, deadline, stop in
                     do throws(AgentFailure) {
@@ -159,7 +163,13 @@ final class AgentDoor: Sendable {
         do throws(AgentFailure) {
             let (peer, caller) = try await recognize(channel)
             // Only now is what it says looked at. Whoever is not recognized hears nothing else.
-            let cursor = switch try AgentMessage.readRequest(frame).get() { case .previousContext(let cursor): cursor }
+            let cursor: String?
+            switch try AgentMessage.readRequest(frame).get() {
+            case .previousContext(let asked): cursor = asked
+            case .conversation(let id, let hasStarted):
+                try await core.hear(id, hasStarted: hasStarted, from: caller)
+                return .noted
+            }
             guard let writer else { throw AgentFailure(.unavailable) }
             let asker = try await core.admit(caller)
             if cursor == nil, try await !allow(asker, caller, writer) { return .nothingEarlier }
@@ -206,9 +216,9 @@ final class AgentDoor: Sendable {
         _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting, _ earlier: inout [Agent]
     ) async throws(AgentFailure) -> HandoffPackage? {
         let work = try await core.earlierWork(for: caller, asker)
-        guard !work.conversations.isEmpty else { return nil }
+        guard !work.conversations.isEmpty || !work.silent.isEmpty else { return nil }
         earlier = work.conversations.map(\.agent)
-        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(work.conversations) }
+        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(work.conversations, work.silent) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
         earlier = conversations.map(\.agent)
@@ -236,7 +246,10 @@ final class AgentDoor: Sendable {
             }
         }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
-        return try (written ?? .failure(AgentFailure(.notGathered))).get()
+        let package = try (written ?? .failure(AgentFailure(.notGathered))).get()
+        // One where nothing was said is no work of anyone.
+        earlier = conversations.indices.filter { !package.emptySources.contains($0) }.map { conversations[$0].agent }
+        return earlier.isEmpty ? nil : package
     }
 
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {

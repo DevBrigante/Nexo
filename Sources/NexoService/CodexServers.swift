@@ -27,7 +27,7 @@ struct CodexLink: Equatable, Sendable {
 
     struct Conversation: Equatable, Sendable {
         let id: String
-        let folder: String
+        let folder: String?
         var hasStarted: Bool
     }
 

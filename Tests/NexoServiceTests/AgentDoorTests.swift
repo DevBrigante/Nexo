@@ -71,14 +71,17 @@ private final class House: Sendable {
     let writer = Writer()
     let terminal = TerminalID()
     let facts = Facts()
+    private let hooks = Mutex<Int64>(1000)
 
     static let conversation = "11111111-2222-3333-4444-555555555555"
     /// It is alive, which is all that is looked at.
     static let codex = ProcessRecord.read(getpid())!.run
     static let claude = ProcessRun(pid: 999_999, seconds: 1, microseconds: 0)
+    static let antigravity = ProcessRun(pid: 999_997, seconds: 1, microseconds: 0)
 
+    /// With a `home`, the conversations are found and read there, as the service does.
     init(
-        limits: AgentDoor.Limits = AgentDoor.Limits(), timing: ServiceCore.Timing = ServiceCore.Timing(), hasWriter: Bool = true,
+        home: URL? = nil, limits: AgentDoor.Limits = AgentDoor.Limits(), timing: ServiceCore.Timing = ServiceCore.Timing(), hasWriter: Bool = true,
         conversation: AgentTrail.Reading = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true),
         clock: any Clock<Duration> = SuspendingClock()
     ) {
@@ -92,11 +95,17 @@ private final class House: Sendable {
         let sources = AgentDoor.Sources(
             peer: { _ in facts.peer.withLock { $0 } },
             caller: { _, _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
-            conversations: { conversations in
+            conversations: { conversations, silent in
                 facts.duringSearch.withLock { $0 }?()
+                if let home {
+                    do throws(AgentFailure) { return .success(try ConversationFinder(home: home).sources(of: conversations, silent: silent)) } catch {
+                        return .failure(error)
+                    }
+                }
+                if let first = silent.first { return .failure(AgentFailure(.conversationUnknown, agent: first.agent)) }
                 if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }
                 return .success(conversations.map {
-                    ConversationSource(agent: $0.agent, id: $0.id, content: .file(URL(filePath: "/a")), began: $0.began)
+                    ConversationSource(agent: $0.agent, id: $0.id, content: .file(SessionFile(root: "/", names: ["a"])), began: $0.began)
                 })
             },
             files: { _, _, deadline, _ in
@@ -105,7 +114,8 @@ private final class House: Sendable {
                 return facts.changes.withLock { $0 }
             }
         )
-        door = AgentDoor(core: core, writer: hasWriter ? writer : nil, limits: limits, sources: sources, clock: clock)
+        let real: (any HandoffWriting)? = home == nil ? writer : ConversationWriter()
+        door = AgentDoor(core: core, writer: hasWriter ? real : nil, limits: limits, sources: sources, clock: clock)
     }
 
     /// The terminal with a window that shows it.
@@ -118,18 +128,45 @@ private final class House: Sendable {
 
     /// Claude Code was in front, and then Codex.
     func switchAgents(_ inbox: Inbox, to run: ProcessRun = House.codex) async throws {
-        let shell = factory.created[0]
-        for seen in [SeenAgent(agent: .claudeCode, run: Self.claude), SeenAgent(agent: .codex, run: run)] {
-            shell.putInFront(seen)
-            shell.emit("x")
-            try #require(await waitUntil { await inbox.states(self.terminal).last?.agent == seen.agent })
-        }
+        try await bringToFront(.claudeCode, Self.claude, inbox)
+        try await bringToFront(.codex, run, inbox)
         recognize(run)
     }
 
-    func recognize(_ run: ProcessRun = House.codex, _ agent: Agent = .codex) {
+    func bringToFront(_ agent: Agent, _ run: ProcessRun, _ inbox: Inbox) async throws {
+        let shell = factory.created[0]
+        shell.putInFront(SeenAgent(agent: agent, run: run))
+        shell.emit("x")
+        try #require(await waitUntil { await inbox.states(self.terminal).last?.agent == agent })
+    }
+
+    /// Antigravity comes to the front, and its hook says the conversations, one after the other.
+    func runAntigravity(_ inbox: Inbox, _ conversations: String..., as run: ProcessRun = House.antigravity) async throws {
+        try await bringToFront(.antigravity, run, inbox)
+        recognize(run, .antigravity)
+        for id in conversations { try #require(try await tell(id) == .noted) }
+    }
+
+    /// What the hook of Antigravity sends. Without `start`, it started after all the ones before it.
+    func tell(_ id: String, hasStarted: Bool = true, start: Int64? = nil) async throws -> AgentAnswer? {
+        let start = start ?? hooks.withLock { $0 += 1; return $0 }
+        let hook = ProcessRun(pid: 999_000, seconds: start, microseconds: 0)
+        facts.caller.withLock { caller in
+            caller = caller.map {
+                AgentCaller(
+                    terminal: $0.terminal, shell: $0.shell, agent: $0.agent, run: $0.run,
+                    chain: [hook] + $0.chain.filter { $0.pid != hook.pid }, isDirect: $0.isDirect
+                )
+            }
+        }
+        return try await send(AgentMessage.encode(.conversation(id: #require(UUID(uuidString: id)), hasStarted: hasStarted)))
+    }
+
+    func recognize(_ run: ProcessRun = House.codex, _ agent: Agent = .codex, isDirect: Bool = true) {
         let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
-        facts.caller.withLock { $0 = AgentCaller(terminal: terminal, shell: shell, agent: agent, run: run, chain: [run, shell]) }
+        facts.caller.withLock {
+            $0 = AgentCaller(terminal: terminal, shell: shell, agent: agent, run: run, chain: [run, shell], isDirect: isDirect)
+        }
     }
 
     func connect() throws -> Channel {
@@ -139,9 +176,13 @@ private final class House: Sendable {
     }
 
     func ask(_ cursor: String? = nil) async throws -> AgentAnswer? {
+        try await send(AgentMessage.encode(.previousContext(cursor: cursor)))
+    }
+
+    func send(_ frame: Frame) async throws -> AgentAnswer? {
         let channel = try connect()
         defer { channel.close() }
-        channel.send(try AgentMessage.encode(.previousContext(cursor: cursor)))
+        channel.send(frame)
         return try await channel.next().flatMap(AgentMessage.readAnswer)
     }
 
@@ -480,9 +521,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(await inbox.questions.isEmpty)
     }
 
-    /// The reading ends right at the deadline, before whoever waits for it has given up.
+    /// The reading ends right at the deadline, and whoever waits for it never gives up: only the reading can say it.
     @Test func `what was cut short by the deadline is not told as something else`() async throws {
-        let clock = ManualClock(), limits = AgentDoor.Limits(), house = House(limits: limits, clock: clock)
+        let clock = ManualClock(wakes: false), limits = AgentDoor.Limits(), house = House(limits: limits, clock: clock)
         let (_, inbox) = try await house.open()
         try await house.switchAgents(inbox)
         house.writer.meanwhile.withLock { $0 = { clock.advance(by: limits.writing) } }
@@ -679,5 +720,250 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(try await channel.next().flatMap(AgentMessage.readAnswer) == .refused(.unrecognized))
         #expect(try await channel.next() == nil)
         #expect(await waitUntil { (try? await house.ask()) == .refused(.unrecognized) })
+    }
+
+    // MARK: Which conversation Antigravity is in
+
+    private static let one = "aaaaaaaa-2222-3333-4444-555555555555", two = "bbbbbbbb-2222-3333-4444-555555555555"
+
+    /// As Antigravity keeps it, with something that never goes out.
+    private func write(_ said: String, as id: String, in home: URL) throws {
+        let folder = home.appending(path: ".gemini/antigravity-cli/brain/\(id)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let lines = [
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n\#(said)\n</USER_REQUEST>"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"SAIDA-DE-COMANDO"}"#,
+            #"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"RESPOSTA-\#(said)"}"#,
+        ]
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: folder.appending(path: "transcript.jsonl"))
+    }
+
+    @Test(arguments: [Agent.codex, .claudeCode])
+    func `the work of Antigravity goes to the next agent, from the conversation it said last`(next: Agent) async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("PRIMEIRA", as: Self.one, in: home)
+        try write("SEGUNDA", as: Self.two, in: home)
+        let house = House(home: home)
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one, Self.two)
+        try await house.bringToFront(next, House.codex, inbox)
+        house.recognize(House.codex, next)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.antigravity] && question.to == next)
+        #expect(try await client.answer(question, allow: true))
+        guard case .page(let text, nil, false) = try await answer else {
+            Issue.record("no text")
+            return
+        }
+        #expect(text.contains("Antigravity") && text.contains("SEGUNDA") && text.contains("RESPOSTA-SEGUNDA"))
+        #expect(!text.contains("PRIMEIRA") && !text.contains("SAIDA-DE-COMANDO"))
+    }
+
+    @Test func `one that comes back from being suspended says its new conversation, and goes to the end`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one)
+        try await house.bringToFront(.claudeCode, House.claude, inbox)
+        try await house.runAntigravity(inbox, Self.two)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        async let answer = house.ask()
+        #expect(try await client.answer(house.question(inbox), allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls[0].sources.map(\.id) == [House.conversation, Self.two])
+    }
+
+    @Test func `nobody else says the conversation of an Antigravity`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one)
+        // From outside, or from no agent.
+        house.facts.caller.withLock { $0 = nil }
+        #expect(try await house.tell(Self.two) == .refused(.unrecognized))
+        for agent in [Agent.codex, .claudeCode] {
+            house.recognize(House.codex, agent)
+            #expect(try await house.tell(Self.two) == .refused(.unrecognized))
+        }
+        // One Antigravity that another one called.
+        house.recognize(House.antigravity, .antigravity, isDirect: false)
+        #expect(try await house.tell(Self.two) == .refused(.unrecognized))
+        // One in another terminal only speaks for that one.
+        let other = TerminalID()
+        _ = try await NexoServiceTests.open(client, other)
+        let shell = ProcessRun(pid: house.factory.created[1].pid, seconds: 1, microseconds: 0)
+        let neighbor = ProcessRun(pid: 999_996, seconds: 1, microseconds: 0)
+        house.facts.caller.withLock {
+            $0 = AgentCaller(terminal: other, shell: shell, agent: .antigravity, run: neighbor, chain: [neighbor, shell])
+        }
+        #expect(try await house.tell(Self.two) == .noted)
+        // One of a shell that is not there anymore.
+        house.facts.caller.withLock {
+            $0 = AgentCaller(terminal: house.terminal, shell: neighbor, agent: .antigravity, run: House.antigravity, chain: [neighbor])
+        }
+        #expect(try await house.tell(Self.two) == .refused(.unrecognized))
+
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        async let answer = house.ask()
+        #expect(try await client.answer(house.question(inbox), allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls[0].sources.map(\.id) == [Self.one])
+    }
+
+    @Test func `what is no id, or comes from another version, is not kept`() async throws {
+        // However long it takes, it counts as `agy --version`.
+        var timing = ServiceCore.Timing()
+        timing.shortestAgent = .seconds(24 * 3600)
+        let house = House(timing: timing)
+        let (_, inbox) = try await house.open()
+        try await house.runAntigravity(inbox)
+        for id in ["../../../../etc/passwd", "one", Self.one + "/..", "", "\\n" + Self.one.dropFirst(), "0x" + Self.one.dropFirst(2)] {
+            let body = #"{"version":28,"conversation":{"id":"\#(id)","hasStarted":true}}"#
+            #expect(try await house.send(Frame(kind: .control, body: Data(body.utf8))) == .refused(.invalidRequest))
+        }
+        let told = AgentRequest.conversation(id: try #require(UUID(uuidString: Self.one)), hasStarted: true)
+        #expect(try await house.send(AgentMessage.encode(told, version: 27)) == .refused(.versionMismatch))
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        #expect(try await house.ask() == .nothingEarlier)
+    }
+
+    @Test func `one that worked and never said its conversation is a refusal, until it says it`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        // It is alive too, as whoever asks has to be.
+        let run = try #require(ProcessRecord.read(getppid())).run
+        try await house.bringToFront(.antigravity, run, inbox)
+        house.recognize(run, .antigravity)
+        #expect(try await house.ask() == .nothingEarlier)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .antigravity))
+        house.recognize(run, .antigravity)
+        #expect(try await house.tell(Self.one) == .noted)
+        house.recognize()
+        async let answer = house.ask()
+        #expect(try await client.answer(house.question(inbox), allow: true))
+        #expect(try await answer == first())
+    }
+
+    /// The end of a turn, with a long text to read, gets here after the start of the next conversation.
+    @Test func `the conversation is the one of the hook that started last, and not of the one that came last`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox)
+        #expect(try await house.tell(Self.two, hasStarted: false, start: 20) == .noted)
+        #expect(try await house.tell(Self.one, start: 10) == .noted)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        async let answer = house.ask()
+        #expect(try await client.answer(house.question(inbox), allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls[0].sources.map(\.id) == [Self.two])
+    }
+
+    @Test(arguments: [false, true])
+    func `an Antigravity that said nothing is passed over only when no conversation changed`(hasChanged: Bool) async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("PRIMEIRA", as: Self.one, in: home)
+        let file = home.appending(path: ".gemini/antigravity-cli/brain/\(Self.one)/.system_generated/logs/transcript.jsonl")
+        let before = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: before], ofItemAtPath: file.path)
+        var timing = ServiceCore.Timing()
+        timing.shortestAgent = .zero
+        let house = House(home: home, timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one)
+        let silent = ProcessRun(pid: 999_995, seconds: Int64(before.timeIntervalSince1970) + 60, microseconds: 0)
+        house.factory.created[0].putInFront(nil)
+        house.factory.created[0].emit("x")
+        try #require(await waitUntil { await inbox.states(house.terminal).last?.agent == nil })
+        try await house.runAntigravity(inbox, as: silent)
+        if hasChanged { try write("SEGUNDA", as: Self.two, in: home) }
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        guard !hasChanged else {
+            #expect(try await house.ask() == .refused(.conversationUnknown, agent: .antigravity))
+            #expect(await inbox.questions.isEmpty)
+            return
+        }
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.antigravity])
+        #expect(try await client.answer(question, allow: true))
+        guard case .page(let text, nil, false) = try await answer else {
+            Issue.record("no text")
+            return
+        }
+        #expect(text.contains("PRIMEIRA"))
+    }
+
+    /// `SessionStart` comes before the first answer, and the file may still have nothing.
+    @Test(arguments: [nil, ""] as [String?])
+    func `a conversation where nothing was said asks nobody`(content: String?) async throws {
+        let home = TestFolder.new("home")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appending(path: ".gemini/antigravity-cli/brain/\(Self.one)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let content { try Data(content.utf8).write(to: folder.appending(path: "transcript.jsonl")) }
+        let house = House(home: home)
+        let (_, inbox) = try await house.open()
+        try await house.runAntigravity(inbox)
+        #expect(try await house.tell(Self.one, hasStarted: false) == .noted)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        #expect(try await house.ask() == .nothingEarlier)
+        #expect(await inbox.questions.isEmpty)
+        #expect(await inbox.refusals.isEmpty)
+    }
+
+    @Test func `the question only names the agents that said something`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.bringToFront(.claudeCode, House.claude, inbox)
+        try await house.runAntigravity(inbox, Self.one)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        var package = Writer.pages(1)
+        package.emptySources = [0]
+        house.writer.answer(.success(package))
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.antigravity])
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls[0].sources.count == 2)
+    }
+
+    @Test func `an Antigravity that does not stop saying its conversation is held back, and then it is a doubt`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffs.notices = 2
+        timing.handoffs.requests = 1
+        let house = House(timing: timing)
+        let (_, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one, Self.one)
+        #expect(try await house.tell(Self.two) == .refused(.tooMany))
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        // Its own request still has a place, and the conversation of before may not be the last one.
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .antigravity))
+    }
+
+    /// At the end of each turn there is one more.
+    @Test func `saying the conversation takes no place among the requests, and asks nobody`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffs.requests = 1
+        let house = House(timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.runAntigravity(inbox, Self.one, Self.one, Self.one, Self.two)
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.questions.isEmpty)
+        #expect(await inbox.refusals.isEmpty)
+        try await house.bringToFront(.codex, House.codex, inbox)
+        house.recognize()
+        #expect(try await house.ask("p") == .refused(.cursorExpired))
     }
 }

@@ -43,37 +43,29 @@ struct BackwardScanSummary: Equatable {
     let stoppedByByteBudget: Bool
 }
 
-/// Regular file verified with `O_NOFOLLOW`, `O_NONBLOCK`, `S_IFREG`, and owner UID.
+/// Regular file of the expected owner, already open: whoever opens it answers for the way there.
 /// Streams lines backward via `pread` without a total file size limit; oversized single lines are skipped cleanly.
 final class OpenedRegularFile {
     private static let chunkSize = 65_536
 
+    /// Closes the descriptor once nobody has it.
+    private let handle: FileHandle
     private let descriptor: Int32
     let fileSize: Int64
 
-    init(_ url: URL, expectedUID: uid_t = geteuid()) throws(ConversationFailure) {
-        guard url.isFileURL else { throw .notRegularFile }
-        let fd: Int32 = url.withUnsafeFileSystemRepresentation { ptr in
-            guard let ptr else { errno = EINVAL; return -1 }
-            return open(ptr, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        }
-        guard fd >= 0 else {
-            throw (errno == ENOENT || errno == ENOTDIR) ? .missing : .notRegularFile
-        }
+    init(_ open: () throws -> FileHandle, expectedUID: uid_t = geteuid()) throws(ConversationFailure) {
+        let handle: FileHandle
+        do { handle = try open() } catch { throw .missing }
         var info = stat()
-        guard fstat(fd, &info) == 0,
+        guard fstat(handle.fileDescriptor, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG,
               info.st_uid == expectedUID,
               info.st_size >= 0
-        else {
-            close(fd)
-            throw .notRegularFile
-        }
-        self.descriptor = fd
+        else { throw .notRegularFile }
+        self.handle = handle
+        self.descriptor = handle.fileDescriptor
         self.fileSize = Int64(info.st_size)
     }
-
-    deinit { close(descriptor) }
 
     func scanBackward(
         from endOffset: Int64,
