@@ -1203,4 +1203,70 @@ struct SearchAndMapTests {
             #expect(cut > 0)
         }
     }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `the footer has a line above it only while rows are below`(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        func items(_ count: Int) -> [SearchItem] {
+            (0..<count).map { index in
+                SearchItem(
+                    target: .worktree("path:/wt/r\(index)"), kind: .worktree, icon: .symbol(.branch), title: "feat/r\(index)",
+                    subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
+                )
+            }
+        }
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: items(10), recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        let line = Tokens.of(.light).frameBorder
+        /// Between the edge of the card and the rows, where nothing else is drawn.
+        func hasLine() throws -> Bool {
+            let screenshot = try scene.screenshot(panel), card = panel.cardFrame
+            let x = Int(card.minX + P.contentHorizontal / 2), y = Int(card.maxY - P.footerHeight)
+            return (y - 3...y + 3).contains { screenshot.color(x, $0).isClose(line) }
+        }
+        model.query = "feat"
+        try #require(await waitUntil { (try? hasLine()) == true })
+        let height = panel.cardFrame.height
+        for _ in 1..<10 { model.moveSelection(delta: 1) }
+        try #require(await waitUntil { (try? hasLine()) == false })
+        #expect(panel.cardFrame.height == height)
+        model.moveSelection(delta: -9)
+        try #require(await waitUntil { (try? hasLine()) == true })
+        model.items = items(3)
+        try #require(await waitUntil { (try? hasLine()) == false })
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `without results, the button stays above the notice even with a title of two lines`(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        // The folder does not exist.
+        model.fileScope = .init(folder: TestFolder.new().path, name: "app", report: .noRepository)
+        func button() -> CGRect? {
+            func areas(_ view: NSView) -> [ClickArea] {
+                view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+            }
+            scene.window.layoutIfNeeded()
+            return areas(panel).first { $0.bounds.width == P.clearButtonWidth }.map { panel.convert($0.bounds, from: $0) }
+        }
+        for query in ["missing", String(repeating: "missing-", count: 20)] {
+            model.query = query
+            try #require(await waitUntil { !model.isLoadingFiles && button() != nil })
+            #expect(model.fileNotice?.isWarning == true && panel.cardFrame.height == P.minHeight)
+            let noticeTop = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+            let clear = try #require(button())
+            #expect(clear.maxY <= noticeTop, "\(clear) and \(noticeTop)")
+        }
+    }
 }

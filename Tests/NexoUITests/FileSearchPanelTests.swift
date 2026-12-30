@@ -182,6 +182,17 @@ struct FileSearchPanelTests {
         #expect(place.top == top && place.available == available)
     }
 
+    @Test func dividerShowsOnlyWhileRowsAreBelow() {
+        typealias P = Metrics.SearchPanel
+        let content: CGFloat = 1000, lastRowEnd = content - P.listBottom
+        #expect(MoreRowsDivider.hidesRows(visibleEnd: 300, contentHeight: content))
+        #expect(MoreRowsDivider.hidesRows(visibleEnd: lastRowEnd - P.rowHeight / 2, contentHeight: content))
+        #expect(!MoreRowsDivider.hidesRows(visibleEnd: lastRowEnd, contentHeight: content))
+        #expect(!MoreRowsDivider.hidesRows(visibleEnd: content, contentHeight: content))
+        // A list shorter than its place.
+        #expect(!MoreRowsDivider.hidesRows(visibleEnd: 300, contentHeight: 200))
+    }
+
     @Test func newQueryAndPartialResults() async throws {
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -850,6 +850,8 @@ private struct SearchPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The notice brings its own line.
+        .modifier(MoreRowsDivider(color: tokens.frameBorder, isOn: model.fileNotice == nil))
     }
 
     private func searchRow(_ item: SearchItem, maxWidth: CGFloat? = nil) -> some View {
@@ -924,6 +926,37 @@ private struct SearchPanelView: View {
             .padding(.top, P.footerTop)
             .padding(.bottom, P.footerBottom)
             .accessibilityHidden(true)
+    }
+}
+
+/// A line at the top of the footer while the list goes on below it. It is drawn over the footer, and takes no height.
+struct MoreRowsDivider: ViewModifier {
+    let color: ColorValue
+    let isOn: Bool
+    @State private var hasMore = false
+
+    /// `visibleEnd` is how far down the content shows. What is below the last row does not count.
+    nonisolated static func hidesRows(visibleEnd: CGFloat, contentHeight: CGFloat) -> Bool {
+        visibleEnd < contentHeight - Metrics.SearchPanel.listBottom - Metrics.border
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.hidesRows(
+                    visibleEnd: geometry.contentOffset.y + geometry.visibleRect.height, contentHeight: geometry.contentSize.height
+                )
+            } action: { _, isMore in
+                hasMore = isMore
+            }
+            .overlay(alignment: .bottom) {
+                if isOn && hasMore {
+                    PanelDivider(color: color)
+                        .offset(y: Metrics.border)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 
