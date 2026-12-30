@@ -343,7 +343,7 @@ struct AgentTrail: Sendable {
                 if asking.isDoubtful { throw AgentFailure(.conversationUnknown, agent: asking.agent) }
                 continue
             }
-            guard !shared.contains(Shared(agent: entry.agent, id: conversation.id)) else { throw AgentFailure(.conversationUnreadable, agent: entry.agent) }
+            guard !shared.contains(Shared(agent: entry.agent, id: conversation.id)) else { throw AgentFailure(.conversationShared, agent: entry.agent) }
             if let i = found.firstIndex(where: { $0.agent == entry.agent && $0.id == conversation.id }) {
                 // The work in it began with the first of them.
                 found[i].began = entry.began

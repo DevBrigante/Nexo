@@ -2121,8 +2121,8 @@ struct AgentConnectionService: Sendable {
             )
         case .antigravity:
             return .installFailed(
-                message: "Não foi instalado. Nada do Nexo ficou no Antigravity.",
-                detail: "não foi possível preparar a pasta do plugin"
+                message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.",
+                detail: nil
             )
         }
     }

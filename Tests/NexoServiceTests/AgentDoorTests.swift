@@ -1420,7 +1420,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         for (place, terminal) in [(0, house.terminal), (1, other)] {
             try await house.bringToFront(.codex, next, inbox, in: place, terminal)
             house.recognize(next, .codex, in: place, terminal)
-            #expect(try await answerWithoutQuestion(house, inbox) == .refused(.conversationUnreadable, agent: agent))
+            #expect(try await answerWithoutQuestion(house, inbox) == .refused(.conversationShared, agent: agent))
+            let refusal = HandoffRefusal(terminal: terminal, from: [agent], to: .codex, reason: .shared)
+            #expect(await waitUntil { await inbox.refusals.last == refusal })
         }
     }
 

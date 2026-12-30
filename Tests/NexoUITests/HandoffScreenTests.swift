@@ -241,8 +241,8 @@ struct HandoffScreenTests {
     @Test(arguments: Theme.allCases)
     func `the notices have the text, the width and the color of the design`(theme: Theme) {
         let terminal = TerminalID(), tokens = Tokens.of(theme)
-        func refusal(_ reason: HandoffRefusal.Reason) -> CanvasNotice {
-            .handoffRefused(HandoffRefusal(terminal: terminal, from: [.claudeCode], to: .codex, reason: reason))
+        func refusal(_ reason: HandoffRefusal.Reason, of agent: Agent = .claudeCode) -> CanvasNotice {
+            .handoffRefused(HandoffRefusal(terminal: terminal, from: [agent], to: .codex, reason: reason))
         }
         let both = question(from: [.claudeCode, .codex], to: .antigravity)
         let cases: [(CanvasNotice, String, String?, CGFloat?, ColorValue)] = [
@@ -251,6 +251,12 @@ struct HandoffScreenTests {
             (.handoffWaiting(question(), project: "app-pedidos"), "O Codex pediu um trabalho em app-pedidos.", "Revisar…", nil, tokens.text),
             (refusal(.unknown), unknown, nil, 465.7, tokens.warning),
             (refusal(.unreadable), "Não deu para ler a conversa do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
+            (refusal(.shared), "A conversa do Claude Code ficou aberta em dois terminais. Nada foi enviado.", nil, nil, tokens.warning),
+            (refusal(.shared, of: .codex), "A conversa do Codex ficou aberta em dois terminais. Nada foi enviado.", nil, nil, tokens.warning),
+            (
+                refusal(.shared, of: .antigravity), "A conversa do Antigravity ficou aberta em dois terminais. Nada foi enviado.", nil, nil,
+                tokens.warning
+            ),
             (refusal(.notGathered), "Não deu para reunir o trabalho do Claude Code. Nada foi enviado.", nil, nil, tokens.warning),
             (.handoffRefused(toResume(terminal)), wayBack, "Entendi", nil, tokens.warning),
             (.codexCanContinue(terminal, from: .claudeCode), "O Codex pode continuar o trabalho do Claude Code.", "Ver como…", 534.4, tokens.text),

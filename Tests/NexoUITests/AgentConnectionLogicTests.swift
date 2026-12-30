@@ -1296,6 +1296,33 @@ struct AgentConnectionLogicTests {
         #expect(presentation.capabilities[2].value == "Não disponível nesta CLI")
     }
 
+    @Test func `without its own folder for the plugin nexo does not run agy, and does not blame it`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        // Something else is in the place of the folder.
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        guard case .finished(let status) = await service.executeInstall(confirmed: plan) else {
+            Issue.record("expected an end"); return
+        }
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        let presentation = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: status), paths: paths
+        )
+        #expect(presentation.noteText
+            == "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.")
+        #expect(presentation.cliErrorSuffix == nil && presentation.fullDetail?.contains("agy") != true)
+        #expect(presentation.primaryAction?.title == "Tentar de novo")
+    }
+
     @Test func `antigravity undeletable folder yields 22 for remove and deleted folder on failed uninstall yields 02 note`() async throws {
         let box = try TempSandbox()
         let paths = box.paths()

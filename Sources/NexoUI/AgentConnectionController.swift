@@ -27,6 +27,7 @@ extension AgentRefusalRecord {
         reason = switch refusal.reason {
         case .unknown, .toResume: "a conversa não foi identificada"
         case .unreadable: "não deu para ler a conversa"
+        case .shared: "a conversa ficou aberta em dois terminais"
         case .notGathered: "não deu para reunir o trabalho"
         }
     }

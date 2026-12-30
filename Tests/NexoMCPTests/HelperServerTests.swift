@@ -99,6 +99,12 @@ private extension HelperServer {
             "Não deu para saber qual conversa do Antigravity é deste terminal. Nada foi enviado. "
                 + "Reabra o Antigravity aqui, retome a conversa e peça de novo.",
         ])
+        for agent in [Agent.claudeCode, .codex, .antigravity] {
+            #expect(try await result(.success(.refused(.conversationShared, agent: agent))).texts == [
+                "A conversa do \(agent.displayName) ficou aberta em dois terminais ao mesmo tempo, e o Nexo não consegue separar o que é de "
+                    + "cada um. Nada foi enviado. Fechar um dos terminais não muda isso.",
+            ])
+        }
         for failure in [AgentDoorClient.Failure.notRunning, .notConfirmed, .late, .lost] {
             #expect(try await result(.failure(failure)).isError)
         }

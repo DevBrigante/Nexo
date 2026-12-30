@@ -180,7 +180,7 @@ extension DialogContent {
                 .support("Ele grava em dois lugares:"),
                 .mono(plan.targetFiles),
                 .support("O primeiro é a pasta do plugin do Nexo, com o auxiliar e o gancho. No segundo, entra só uma linha. Login e credenciais não são tocados."),
-                .support("Na primeira vez, ele pede sua permissão no terminal."),
+                .support("Na primeira vez, ele pode pedir sua permissão no terminal."),
                 .support("Vale para todos os projetos, quando o Antigravity abrir de novo. Dá para remover no mesmo painel."),
             ],
             layout: .alert,

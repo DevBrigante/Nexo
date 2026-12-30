@@ -708,5 +708,10 @@ struct AgentConnectionScreensTests {
         let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .notGathered)
         scene.controller.connection.onHandoffRefused?(toAntigravity)
         #expect(note(.antigravity)?.hasSuffix(", nada foi enviado: não deu para reunir o trabalho.") == true)
+
+        // The last one takes the place of the one before.
+        let shared = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .shared)
+        scene.controller.agentConnection.record(shared, at: date)
+        #expect(note(.antigravity) == "Às 14:42, nada foi enviado: a conversa ficou aberta em dois terminais.")
     }
 }

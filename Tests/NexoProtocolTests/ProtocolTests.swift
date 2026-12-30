@@ -266,6 +266,7 @@ import Testing
             .handoffRefused(HandoffRefusal(terminal: state.id, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)),
             .handoffRefused(HandoffRefusal(terminal: state.id, from: [], to: .antigravity, reason: .unreadable)),
             .handoffRefused(HandoffRefusal(terminal: state.id, from: [.antigravity], to: .codex, reason: .toResume)),
+            .handoffRefused(HandoffRefusal(terminal: state.id, from: [.codex], to: .claudeCode, reason: .shared)),
             .handoffAsked(HandoffQuestion(
                 id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex, leftOutBeginning: true
             )),

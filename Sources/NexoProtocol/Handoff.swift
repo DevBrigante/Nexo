@@ -48,6 +48,8 @@ public struct HandoffRefusal: Codable, Hashable, Sendable {
         /// The same, until the person opens the earlier agent here again and goes back to that conversation.
         case toResume
         case unreadable
+        /// It was open in two terminals at once. Closing one of them does not take apart what was said in each.
+        case shared
         /// Something else that goes in the text could not be read, or the text was not ready in time.
         case notGathered
     }
@@ -111,6 +113,8 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     /// The same, until the person opens that agent here again and goes back to the conversation.
     case conversationToResume
     case conversationUnreadable
+    /// It was open in two terminals at once, and nobody can tell what was said in each.
+    case conversationShared
     /// Git did not tell where the folder is, or which files changed.
     case filesUnreadable
     /// The text was not ready in time.

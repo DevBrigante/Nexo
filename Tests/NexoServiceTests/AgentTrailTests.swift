@@ -497,12 +497,12 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(try !trail.share(neighbor(70, &later)))
         #expect(refusal(trail) == nil)
         #expect(try trail.share(neighbor(50, &next)))
-        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+        #expect(refusal(trail) == AgentFailure(.conversationShared, agent: .codex))
         // Alone in it again: what was said meanwhile is still of the two.
         add(.codex, 2, at: 100, found(1), to: &trail)
-        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+        #expect(refusal(trail) == AgentFailure(.conversationShared, agent: .codex))
         leave(&trail, at: 161)
-        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+        #expect(refusal(trail) == AgentFailure(.conversationShared, agent: .codex))
     }
 
     /// Its agent goes to another one, or nobody knows where it is, and the person goes back to it alone.
@@ -515,13 +515,13 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         add(agent, 2, at: 100, found(1), to: &trail)
         let shared = trail
         #expect(isShared)
-        #expect(throws: AgentFailure(.conversationUnreadable, agent: agent)) { try shared.conversations(before: []) }
+        #expect(throws: AgentFailure(.conversationShared, agent: agent)) { try shared.conversations(before: []) }
         // The same id in another agent is another conversation.
         var other = AgentTrail()
         add(.claudeCode, 3, at: 0, found(1), to: &other)
         other.share(id(1), of: run(3))
         add(agent, 4, at: 100, found(1), to: &other)
-        #expect(refusal(other) == AgentFailure(.conversationUnreadable, agent: .claudeCode))
+        #expect(refusal(other) == AgentFailure(.conversationShared, agent: .claudeCode))
     }
 
     @Test func `where Codex keeps its conversations is asked once, and goes with the time that nobody followed`() {
@@ -585,7 +585,7 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
                 for left in trail.leftAgents() { trail.settle(left, .file(mark(10))) }
             }
             let isShared = trail.share(use)
-            #expect(refusal(trail) == (isShared ? AgentFailure(.conversationUnreadable, agent: .claudeCode) : nil))
+            #expect(refusal(trail) == (isShared ? AgentFailure(.conversationShared, agent: .claudeCode) : nil))
             return isShared
         }
         #expect(isShared(use(50, nil), leaving: nil) && isShared(use(50, 55), leaving: nil))
