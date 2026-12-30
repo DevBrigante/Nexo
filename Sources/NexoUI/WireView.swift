@@ -119,6 +119,7 @@ class WireLineView: Clickable {
         }
         line.curve(to: end, controlPoint1: toward(start), controlPoint2: toward(end))
         line.lineWidth = W.thickness
+        line.lineCapStyle = .round
         if style.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
         (style.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
         line.stroke()

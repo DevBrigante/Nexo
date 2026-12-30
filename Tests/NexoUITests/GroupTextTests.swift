@@ -111,7 +111,8 @@ private let home = "/tmp/sample-user"
         (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta que depende do Claude Code.", .failure, false),
         (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure, false),
         (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral, false),
-        (.notDelivered(.receiverGone), "Não entregue. O Codex não está mais aberto.", .failure, false),
+        (.notDelivered(.askerGaveUp), "Não entregue. O Claude Code desistiu da pergunta.", .neutral, false),
+        (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure, false),
         (.unanswered(.turnEnded), "Entregue às 14:36. O Codex parou sem responder. A resposta ainda pode chegar.", .neutral, false),
     ])
     func `what came of a question`(state: AgentQuestion.State, text: String, tone: WireMessage.Tone, canCancel: Bool) {

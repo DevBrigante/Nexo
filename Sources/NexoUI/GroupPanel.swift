@@ -47,6 +47,8 @@ private struct GroupPanelView: View {
             title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
             showsBottomFade: $model.showsBottomFade, isShort: $isShort, tokens: tokens, onClose: { act(.close) }
         ) {
+            if isPaused { fixedTop }
+        } content: {
             page
         } buttons: {
             ForEach(model.buttons, id: \.action) { button in
@@ -73,6 +75,18 @@ private struct GroupPanelView: View {
     }
 
     private var isConversation: Bool { if case .conversation = model.page { true } else { false } }
+    private var isPaused: Bool { if case .conversation(let conversation) = model.page { conversation.isPaused } else { false } }
+
+    /// Why nothing goes by is always in view, as in the conversation of a wire.
+    @ViewBuilder
+    private var fixedTop: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(GroupText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
+            Text(WireText.howToGoOn).text(Fonts.wireNote, tokens.secondary).advance(W.optionNoteAdvance, Fonts.wireNote)
+        }
+        .padding(.top, G.contentTop)
+        divider
+    }
 
     @ViewBuilder
     private var page: some View {
@@ -283,14 +297,6 @@ private struct GroupPanelView: View {
             explanation(introduction, below: G.companyGap).padding(.top, G.contentTop)
             divider
         }
-        if conversation.isPaused {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(GroupText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
-                Text(WireText.howToGoOn).text(Fonts.wireNote, tokens.secondary).advance(W.optionNoteAdvance, Fonts.wireNote)
-            }
-            .padding(.top, G.contentTop)
-            divider
-        }
         if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
@@ -305,7 +311,7 @@ private struct GroupPanelView: View {
         }
     }
 
-    /// Something above the messages, with a divider below it.
+    /// Something above the messages, fixed or not, with a divider below it.
     private func conversationHasHeader(_ conversation: GroupConversation) -> Bool {
         switch conversation.kind {
         case .active(let isPaused): isPaused

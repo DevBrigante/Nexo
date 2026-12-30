@@ -558,7 +558,7 @@ struct WireScreensTests {
         pair.wires.change(wire, access: .over(left: pair.codex.id))
         #expect(pair.looks == [.idle] && pair.title == "Conversa")
         #expect(pair.conversation?.messages.map(\.sender) == ["Claude Code", "Codex", "Claude Code"])
-        #expect(pair.notes == [nil, nil, "Não entregue. O Codex não está mais aberto."])
+        #expect(pair.notes == [nil, nil, "Não entregue. O Codex foi fechado antes da entrega."])
         #expect(pair.model?.buttons.map(\.title) == ["Remover cabo"])
         // With an agent in each one again.
         pair.scene.service.shells[1].inForeground = .program(name: "Claude Code", agent: .claudeCode)
@@ -649,6 +649,98 @@ struct WireScreensTests {
         }
     }
 
+    @Test func `a conversation opens at its end, and stays there as it grows unless the person went up`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), scene = pair.scene
+        func questions(_ count: Int) -> [AgentQuestion] {
+            (1...count).map {
+                .sample(
+                    pair.claude.id, $0 == count ? .waiting(.busy) : .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false), number: $0,
+                    wire: wire, text: String(repeating: question + " ", count: $0 % 3 + 1)
+                )
+            }
+        }
+        func list() -> NSScrollView? { pair.canvas.wirePanel.flatMap { Self.list(in: $0) } }
+        var height: CGFloat { list()?.documentView?.frame.height ?? 0 }
+        // Some rows only say how tall they are after they show, and so once is not enough.
+        func stays(_ isRight: (CGRect) -> Bool) async -> Bool {
+            var times = 0
+            return await waitUntil {
+                scene.window.layoutIfNeeded()
+                times = list().map { isRight($0.documentVisibleRect) } == true ? times + 1 : 0
+                return times == 5
+            }
+        }
+        func isAtEnd(_ shown: CGRect) -> Bool { shown.maxY >= height - 1 }
+
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            for access in [.open, .paused] as [WireState.Access] {
+                // From one that fits to some that are much longer, and the ones that are just a little longer in between.
+                for count in 1...9 {
+                    pair.wires.change(wire, questions(count), access: access)
+                    scene.controller.wires.open(wire)
+                    #expect(await stays(isAtEnd), "\(count) \(size) \(access)")
+                    scene.esc()
+                }
+            }
+            pair.wires.change(wire, questions(9), access: .open)
+            scene.controller.wires.open(wire)
+            try #require(await stays(isAtEnd))
+            var before = height
+            pair.wires.change(wire, questions(10))
+            #expect(await stays { isAtEnd($0) && height > before + 1 }, "\(size)")
+
+            let panel = try #require(pair.canvas.wirePanel)
+            panel.scrollList(by: -150)
+            try #require(await stays { !isAtEnd($0) })
+            let top = try #require(list()?.documentVisibleRect.minY)
+            before = height
+            pair.wires.change(wire, questions(11))
+            #expect(await stays { abs($0.minY - top) <= 1 && height > before + 1 }, "\(size)")
+            panel.scrollList(by: 10_000)
+            try #require(await stays(isAtEnd))
+            before = height
+            pair.wires.change(wire, questions(12))
+            #expect(await stays { isAtEnd($0) && height > before + 1 }, "\(size)")
+            scene.esc()
+        }
+    }
+
+    private static func list(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = list(in: child) { return found }
+        }
+        return nil
+    }
+
+    @Test func `why a wire is paused stays in view with a long conversation`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), tokens = Tokens.of(.light)
+        let questions: [AgentQuestion] = (1...12).map {
+            .sample(
+                pair.claude.id, $0 == 12 ? .waiting(.paused) : .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false), number: $0, wire: wire
+            )
+        }
+        pair.wires.change(wire, questions, access: .paused)
+        // From the top of the panel, as in the design: the first line of the reason, and the divider that the messages go by.
+        for (size, reason, divider) in [(Metrics.window, 160, 214), (Metrics.minWindow, 78, 132)] as [(CGSize, Int, Int)] {
+            pair.scene.window.setContentSize(size)
+            pair.scene.controller.wires.open(wire)
+            let panel = try #require(pair.canvas.wirePanel).frame
+            #expect(await waitUntil {
+                guard let shot = try? pair.scene.screenshot() else { return false }
+                func has(_ color: ColorValue, _ rows: Range<Int>) -> Bool {
+                    rows.contains { y in (26..<404).contains { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(color) } }
+                }
+                let line = [30, 200, 400].allSatisfy {
+                    shot.color(Int(panel.minX) + $0, Int(panel.minY) + divider).isClose(tokens.frameBorder)
+                }
+                return line && has(tokens.warning, reason..<reason + 18)
+            }, "\(size)")
+            pair.scene.esc()
+        }
+    }
+
     /// In the smallest window the content is short of room, and what goes on below fades out.
     @Test func `the notice about the other company shows whole in the smallest window`() async throws {
         let (scene, _) = try await openScene(pair, Camera()), name = Agent.claudeCode.displayName
@@ -672,20 +764,21 @@ struct WireScreensTests {
         // As long as a branch may be there.
         let long = ("feat/filtros-da-tela-inicial", "fix/tempo-limite-do-servidor")
         try #require(long.0.count == W.branchLetters && long.1.count == W.branchLetters)
-        for (route, reason, lines) in [
-            // Two of the notice, and what is above it.
-            (Self.route(), WireText.reopened, 4...4), (Self.route(name, name, ("feat/filtros", "fix/timeout")), nil, 4...4),
-            (Self.route(name, name, long), WireText.reopened, 5...6),
-        ] as [(WireRoute, String?, ClosedRange<Int>)] {
+        let together = Self.route(name, name)
+        for (route, words, reason, lines) in [
+            // Two of the notice, and what is above it. With the same agent on both sides, `words` is what the smallest window has room for.
+            (Self.route(), Self.route(), WireText.reopened, 4), (Self.route(name, name, ("feat/filtros", "fix/timeout")), together, nil, 3),
+            (Self.route(name, name, long), together, WireText.reopened, 4),
+        ] as [(WireRoute, WireRoute, String?, Int)] {
             // With room for everything, and with nothing below the notice.
             scene.window.setContentSize(Metrics.window)
-            var panel = try show(route, reason, canGoBothWays: false)
+            var panel = try show(words, reason, canGoBothWays: false)
             var whole: [[ColorValue]] = []
             #expect(await waitUntil {
                 guard let shot = try? scene.screenshot() else { return false }
                 whole = (top..<top + 200).map { row($0, of: panel, shot) }
                 let texts = whole.map { hasText($0) }
-                return lines.contains(texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) }) && texts.last == false
+                return texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) } == lines && texts.last == false
             })
             let height = try #require(whole.lastIndex { hasText($0) }) + 1
 
@@ -702,6 +795,9 @@ struct WireScreensTests {
                     zip(row(shortTop + y, of: panel, shot), whole[y]).allSatisfy { $0.isClose($1) }
                 }
             }, "\(route.source) \(route.sourcePlace ?? "")")
+            // The other way is offered above the fade, without scrolling.
+            let shot = try scene.screenshot(), fade = 352 - 20 - Int(Metrics.Dialog.buttonHeight) - 10 - 12
+            #expect((shortTop + height + 6..<fade).contains { hasText(row($0, of: panel, shot)) }, "\(route.source) \(route.sourcePlace ?? "")")
         }
     }
 
@@ -774,13 +870,14 @@ struct WireScreensTests {
             (.unanswered(.conversationChanged), "Entregue às 14:36. O Codex mudou de conversa sem responder.", .neutral),
             (.unanswered(.notConfirmed), "Não deu para confirmar a entrega. Confira no terminal do Codex.", .failure),
             (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral),
+            (.notDelivered(.askerGaveUp), "Não entregue. O Claude Code desistiu da pergunta.", .neutral),
             (.notDelivered(.timedOut), "Não entregue. A pergunta esperou 30 minutos na fila.", .failure),
             (.notDelivered(.conversationChanged), "Não entregue. Um dos agentes mudou de conversa.", .failure),
             (.notDelivered(.notAllowed), "Não entregue. O Claude Code não tem mais permissão para perguntar.", .failure),
             (.notDelivered(.refused), "Não entregue. O Codex recusou a pergunta. Confira se ele está atualizado.", .failure),
             (.unanswered(.cut), "Entregue às 14:36. Sem resposta.", .neutral),
-            (.notDelivered(.receiverGone), "Não entregue. O Codex não está mais aberto.", .failure),
-            (.notDelivered(.askerGone), "Não entregue. O Claude Code não está mais aberto.", .failure),
+            (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure),
+            (.notDelivered(.askerGone), "Não entregue. O Claude Code foi fechado antes da entrega.", .failure),
             (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta do Claude Code.", .failure),
             (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure),
         ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
@@ -791,15 +888,15 @@ struct WireScreensTests {
         #expect(late.map(\.sender) == ["Claude Code", "Codex"] && late[1].time == "15:12")
         #expect(late.map(\.note) == [nil, "Chegou depois de 30 minutos. Peça ao Claude Code para ler a resposta."])
         for (state, left, note) in [
-            (.waiting(.busy), codex, "Não entregue. O Codex não está mais aberto."),
-            (.waiting(.busy), claude, "Não entregue. O Claude Code não está mais aberto."),
+            (.waiting(.busy), codex, "Não entregue. O Codex foi fechado antes da entrega."),
+            (.waiting(.busy), claude, "Não entregue. O Claude Code foi fechado antes da entrega."),
             (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou ou foi fechado."),
             (.delivered, nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.delivered, codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.delivered, codex, "Entregue às 14:36. O Codex foi fechado antes da resposta."),
             (.unanswered(.timedOut), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.unanswered(.timedOut), codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.unanswered(.timedOut), codex, "Entregue às 14:36. O Codex foi fechado antes da resposta."),
             (.unanswered(.turnEnded), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
-            (.unanswered(.turnEnded), claude, "Entregue às 14:36. O Claude Code não está mais aberto."),
+            (.unanswered(.turnEnded), claude, "Entregue às 14:36. O Claude Code foi fechado antes da resposta."),
         ] as [(AgentQuestion.State, TerminalID?, String)] {
             let message = messages(state, .over(left: left))[0]
             #expect(message.note == note && message.tone == .failure && !message.canCancel)
@@ -836,6 +933,12 @@ struct WireScreensTests {
         #expect(back.targetName.alone == "Claude Code de feat/filtros-da-tela-inicial-do-app")
         #expect(together.sourceAsks == "Claude Code pode perguntar, e o outro responde.")
         #expect(together.targetAsks == "O outro também pode perguntar")
+        // In a short panel, whatever the branches are.
+        let model = WirePanelModel(theme: .light, route: long, page: .form(WireForm(isOnCanvas: true, canGoBothWays: true))) { _ in }
+        #expect(model.wording == long)
+        model.isShort = true
+        #expect(model.wording.sourceAsks == together.sourceAsks && model.wording.targetAsks == together.targetAsks)
+        #expect(model.route.place == long.place)
         #expect(apart.targetName.alone == "Claude Code de fix/timeout" && together.targetName.alone == "O outro Claude Code")
         #expect(together.ready == "Conectados. Peça ao Claude Code para falar com o outro Claude Code.")
         #expect(together.paused == "10 mensagens sem você. O cabo entre os dois Claude Code está em pausa.")
@@ -859,5 +962,33 @@ struct WireScreensTests {
         #expect(place("feat/filtros", "feat/filtros") == "app-pedidos / feat/filtros")
         #expect(place("feat/filtros", "fix/timeout") == "app-pedidos / feat/filtros → fix/timeout")
         #expect(place(nil, nil) == "app-pedidos / filtros")
+    }
+
+    @Test func `with long branches the arrow stays, and each one is cut in its own middle`() throws {
+        let font = Fonts.wirePlace, width: CGFloat = 378
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        func parts(_ a: String, _ b: String) throws -> (String, String) {
+            let text = Self.route("Claude Code", "Codex", (a, b)).fittedPlace(within: width, font), start = "app-pedidos / "
+            #expect(measure(text) <= width && text.hasPrefix(start))
+            let parts = text.dropFirst(start.count).components(separatedBy: " → ")
+            try #require(parts.count == 2)
+            return (parts[0], parts[1])
+        }
+        let long = ("feat/filtros-da-tela-inicial", "fix/tempo-limite-do-servidor")
+        try #require(long.0.count == 28 && long.1.count == 28)
+        let both = try parts(long.0, long.1)
+        for (cut, whole) in [(both.0, long.0), (both.1, long.1)] {
+            let halves = cut.components(separatedBy: "…")
+            try #require(halves.count == 2)
+            #expect(whole.hasPrefix(halves[0]) && whole.hasSuffix(halves[1]) && halves.allSatisfy { $0.count > 5 })
+        }
+        // Up to a letter or two.
+        #expect(abs(measure(both.0) - measure(both.1)) < 24)
+        // A short one is whole, and leaves the rest to the other.
+        let longer = long.1 + "-de-pedidos-antigos", first = try parts("main", longer), second = try parts(longer, "main")
+        #expect(first.0 == "main" && second.1 == "main" && first.1 == second.0 && first.1.contains("…"))
+        #expect(measure(first.1) > measure(both.1))
+        let short = try parts("feat/filtros", "fix/timeout")
+        #expect(short.0 == "feat/filtros" && short.1 == "fix/timeout")
     }
 }

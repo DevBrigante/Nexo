@@ -52,6 +52,12 @@ final class ScriptedServer: @unchecked Sendable {
     var brokenMethods: Set<String> = []
     /// It does these, and leaves without saying so.
     var untoldMethods: Set<String> = []
+    /// What it says of itself without a turn going on.
+    var rest: String {
+        get { lock.withLock { stillness } }
+        set { lock.withLock { stillness = newValue } }
+    }
+    private var stillness = "idle"
     private var isActive = false, line: [Queued] = [], begun: [Queued] = []
     /// Whether something in line starts as soon as nothing else goes on, and not only when it is told to.
     var startsByItself = true
@@ -186,7 +192,7 @@ final class ScriptedServer: @unchecked Sendable {
         }
         guard let id = params["threadId"] as? String, let one = conversations[id] else { return nil }
         if method == "thread/read" {
-            let status = isWorking ? ["type": "active", "activeFlags": [String]()] as [String: Any] : ["type": "idle"]
+            let status = isWorking ? ["type": "active", "activeFlags": [String]()] as [String: Any] : ["type": rest]
             return ["thread": ["id": one.answersAs ?? id, "cwd": one.folder, "ephemeral": one.isEphemeral, "status": status] as [String: Any]]
         }
         if method.hasPrefix("thread/queue/") { return answerOfLine(method, params, id) }
@@ -1021,7 +1027,7 @@ extension CodexServersTests {
     }
 
     @Test func `a question starts in the conversation on the screen, and changes nothing else in it`() throws {
-        #expect(try deliver { look in look == .init(conversation: first, isFree: true) ? Self.question : nil } == .delivered)
+        #expect(try deliver { look in look == .init(conversation: first, isOver: true, isFree: true) ? Self.question : nil } == .delivered)
         #expect(live.started.map(\.text) == ["Qual filtro?"] && live.started.map(\.message) == [name] && live.waiting.isEmpty)
         #expect(live.started.first?.conversation == first)
         // Neither the model, nor what is allowed, nor the folder.
@@ -1036,6 +1042,33 @@ extension CodexServersTests {
         live.leave("depois", in: first)
         #expect(try deliver() == .nothing)
         #expect(live.waiting.map(\.text) == ["depois"] && live.started.isEmpty && asked("thread/queue/add").isEmpty)
+    }
+
+    /// As without quota: it says so until the next turn starts.
+    @Test func `after a turn that failed a question goes, unless something of the person is in line`() throws {
+        live.rest = "systemError"
+        #expect(try deliver { look in look == .init(conversation: first, isOver: true, isFree: true) ? Self.question : nil } == .delivered)
+        #expect(live.started.map(\.text) == ["Qual filtro?"])
+        live.isWorking = false
+        live.leave("depois", in: first)
+        let seen = Mutex<CodexServers.Look?>(nil)
+        #expect(try deliver { look in
+            seen.withLock { $0 = look }
+            return look.isFree ? Self.question : nil
+        } == .nothing)
+        #expect(seen.withLock { $0 } == .init(conversation: first, isOver: true, isFree: false))
+        #expect(live.waiting.map(\.text) == ["depois"] && live.started.count == 1)
+    }
+
+    @Test(arguments: ["active", "notLoaded", "somethingNew"])
+    func `in any other state nothing goes, and no turn is over`(state: String) throws {
+        live.rest = state
+        let seen = Mutex<CodexServers.Look?>(nil)
+        #expect(try deliver { look in
+            seen.withLock { $0 = look }
+            return look.isFree ? Self.question : nil
+        } == .nothing)
+        #expect(seen.withLock { $0 } == .init(conversation: first, isOver: false, isFree: false) && live.started.isEmpty)
     }
 
     /// The person was faster.

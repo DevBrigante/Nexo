@@ -537,6 +537,52 @@ struct GroupPanelTests {
         #expect(dialog.title.text == "Desfazer o grupo Filtros?" && dialog.paragraphs.contains { $0.label.text.contains("é apagada deste") })
     }
 
+    @Test func `a conversation opens at its end, and stays there as it grows, below why it is paused`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, node = try await team.make(), id = node.group.id
+        func fill(_ range: ClosedRange<Int>) {
+            for number in range {
+                var question = team.question(.answered("Não.", at: AgentQuestion.at(14, 38), isLate: false), in: id)
+                question.text = String(repeating: "Alguém mexeu nos filtros da vitrine? ", count: number % 3 + 1)
+                team.groups.ledger.apply(question)
+            }
+        }
+        func list(in view: NSView) -> NSScrollView? {
+            view as? NSScrollView ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+        }
+        var height: CGFloat { team.canvas.groupPanel.flatMap { list(in: $0) }?.documentView?.frame.height ?? 0 }
+        // Some rows only say how tall they are after they show, and so once is not enough.
+        func isAtEnd() async -> Bool {
+            var times = 0
+            return await waitUntil {
+                scene.window.layoutIfNeeded()
+                let shown = team.canvas.groupPanel.flatMap { list(in: $0) }?.documentVisibleRect
+                times = shown.map { $0.height > 0 && $0.maxY >= height - 1 } == true ? times + 1 : 0
+                return times == 5
+            }
+        }
+        fill(1...12)
+        team.groups.change(id) { $0.isPaused = true }
+        let tokens = Tokens.of(.light)
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            scene.controller.groups.open(id)
+            try scene.act(.showConversation)
+            #expect(await isAtEnd(), "\(size)")
+            let before = height
+            fill(1...1)
+            #expect(await isAtEnd() && height > before + 1, "\(size)")
+            // The first line of the reason, and the divider that the messages go by.
+            let panel = try #require(team.canvas.groupPanel).frame
+            #expect(await waitUntil {
+                guard let shot = try? scene.screenshot() else { return false }
+                func color(_ x: Int, _ y: Int) -> ColorValue { shot.color(Int(panel.minX) + x, Int(panel.minY) + y) }
+                return [30, 200, 400].allSatisfy { color($0, 132).isClose(tokens.frameBorder) }
+                    && (78..<96).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
+            }, "\(size)")
+            scene.esc()
+        }
+    }
+
     @Test func `closing the last but one tells of the group, and its conversation stays until it is erased`() async throws {
         let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, node = try await team.make(), id = node.group.id
         team.groups.ledger.apply(team.question(.delivered, in: id))

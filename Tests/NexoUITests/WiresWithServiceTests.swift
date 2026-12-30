@@ -234,14 +234,14 @@ struct WiresWithServiceTests {
         house.agents[1].end()
         try #require(await waitUntil { !house.agents[1].run.isAlive })
         house.service.shells[1].putInFront(nil)
-        #expect(await waitUntil { scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."] })
+        #expect(await waitUntil { scene.notes == ["Não entregue. O outro Claude Code foi fechado antes da entrega."] })
         #expect(scene.looks == [.idle] && scene.conversation?.access == .over(canConnect: false))
         await #expect(throws: AgentFailure.self) { try await asking.value }
 
         let next = try FakeAgent()
         house.service.shells[1].putInFront(SeenAgent(agent: .claudeCode, run: next.run))
         #expect(await waitUntil { scene.conversation?.access == .over(canConnect: true) })
-        #expect(scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."])
+        #expect(scene.notes == ["Não entregue. O outro Claude Code foi fechado antes da entrega."])
         #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
         // The service has nothing of it anymore, and the window forgets it too.
         try scene.act(.disconnect)

@@ -418,9 +418,9 @@ extension WireDesk {
     }
 
     /// Only for the ones that it still waits for. False when there is none.
-    func cancel(message id: UUID) -> Bool {
+    func cancel(message id: UUID, as reason: AgentQuestion.Undelivered) -> Bool {
         let waiting = (messages[id]?.copies ?? []).compactMap { entries[$0.entry] }.filter { $0.isWaiting && !$0.isLeaving }
-        for entry in waiting { settle(entry.question.id, .notDelivered(.canceled)) }
+        for entry in waiting { settle(entry.question.id, .notDelivered(reason)) }
         return !waiting.isEmpty
     }
 
