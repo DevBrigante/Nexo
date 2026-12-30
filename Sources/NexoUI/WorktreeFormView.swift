@@ -138,7 +138,7 @@ final class WorktreeFormView: WorktreeCardView {
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: field.bounds.maxY), in: field)
     }
     private let labels: [TextLabel]
-    private let line = LineView()
+    let line = LineView()
     /// All that is above the line. It only moves in a window too short for it.
     let scrollView = NSScrollView()
     private let content = FormContentView()

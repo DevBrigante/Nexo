@@ -490,6 +490,48 @@ struct MarkdownFlowTests {
         card.confirmButton.onClick?()
         #expect(desk.modal is MarkdownCompareView)
     }
+
+    @Test func `a failure shown after the list is laid out appears inside the card without overlapping the rows`() throws {
+        let scene = Scene(), view = MarkdownListView(folder: "app / docs", theme: .light) { _ in }
+        scene.canvas.show(dialog: view)
+        view.show([MarkdownListView.Row(target: .file("/tmp/a.md"), name: "a.md", detail: "Alterado agora")])
+        scene.window.layoutIfNeeded()
+        #expect(view.problem.text.isEmpty)
+
+        view.fail("Sem permissão para ler a.md.")
+        scene.window.layoutIfNeeded()
+        let problem = view.problem.frame
+        #expect(problem.width > 0 && problem.height > 0)
+        #expect(view.card.bounds.contains(problem))
+        #expect(!view.list.frame.intersects(problem) && view.list.frame.maxY <= problem.minY)
+        #expect(!problem.intersects(view.confirmButton.frame) && !problem.intersects(view.backButton.frame))
+    }
+
+    @Test func `the comparison buttons never overlap in narrow windows for any version kind`() {
+        let scene = Scene()
+        let sizes = [Metrics.minWindow, CGSize(width: 640, height: 599), CGSize(width: 640, height: 600)]
+        let kinds: [MarkdownCompareView.Kind] = [.changed, .draft, .beside, .otherFile]
+        for size in sizes {
+            scene.window.setContentSize(size)
+            for kind in kinds {
+                let view = MarkdownCompareView(kind, name: "filtros.md", theme: .light) { _ in }
+                view.show(mine: "a", disk: "b", isAgain: false)
+                scene.canvas.show(dialog: view)
+                scene.window.layoutIfNeeded()
+                let shown = [view.backButton, view.keepButton, view.confirmButton].filter { !$0.isHidden }
+                for button in shown {
+                    #expect(view.card.bounds.contains(button.frame), "\(kind) \(size): \(button.label.text)")
+                    #expect(!button.frame.intersects(view.hint.frame), "\(kind) \(size): \(button.label.text)")
+                    #expect(button.label.frame.width >= button.label.naturalWidth, "\(kind) \(size): \(button.label.text)")
+                }
+                for first in shown.indices {
+                    for second in (first + 1)..<shown.count {
+                        #expect(!shown[first].frame.intersects(shown[second].frame), "\(kind) \(size)")
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The whole window, up to its last question.

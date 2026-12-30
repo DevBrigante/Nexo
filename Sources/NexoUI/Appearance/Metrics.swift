@@ -1166,7 +1166,7 @@ enum Metrics {
         static let actionWidth: CGFloat = 240
     }
 
-    /// Lateral panel "Conexão entre agentes" (`cliPanel`, `cliNone`, `cliAllReady`, etc.).
+    /// Lateral panel placement and keyboard scrolling shared by the side panels.
     enum AgentPanel {
         static let width: CGFloat = 430
         static let maxHeight: CGFloat = 636
@@ -1177,16 +1177,6 @@ enum Metrics {
         static let narrowWindowHeight: CGFloat = 700
         static let regularBottomGap: CGFloat = 74
         static let narrowBottomGap: CGFloat = 66
-        static let radius: CGFloat = 17
-        static let shadow: CGFloat = 30
-        static let header: CGFloat = 56
-        static let headerLeading: CGFloat = 22
-        static let headerDrop: CGFloat = 1
-        static let closeSize: CGFloat = 18
-        static let closeHit: CGFloat = 32
-        static let closeTrailing: CGFloat = 13
-        static let contentLeading: CGFloat = 26
-        static let contentTrailing: CGFloat = 26
         static let focusRadius: CGFloat = 6
         static let scrollStep: CGFloat = 44
     }

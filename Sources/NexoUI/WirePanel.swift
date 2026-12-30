@@ -32,7 +32,9 @@ final class WirePanelModel: SidePanelModel {
     var route: WireRoute
     var page: WirePage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
-    /// In a short window, what is around the content takes less room.
+    /// Of the window it is in: the width, the letters and the buttons follow it together.
+    var look = Metrics.WirePanel.regular
+    /// In a short panel, the wording and what stays pinned above the scroll take less height.
     var isShort = false
     /// The content goes on below what shows.
     var showsBottomFade = false
@@ -149,8 +151,11 @@ final class WirePanelHostView: SidePanelHostView {
     }
 
     override func place(in area: CGRect, endingBefore end: CGFloat) {
+        let look = Metrics.WirePanel.of(windowHeight: area.height)
+        if model.look != look { model.look = look }
         super.place(in: area, endingBefore: end)
-        model.isShort = frame.height < Metrics.WirePanel.shortHeight
+        let isShort = frame.height < Metrics.WirePanel.shortHeight
+        if model.isShort != isShort { model.isShort = isShort }
     }
 }
 
@@ -158,14 +163,15 @@ private struct WirePanelView: View {
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
     private var isShort: Bool { model.isShort }
-    private var look: W { .of(isShort: isShort) }
+    private var look: W { model.look }
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var divider: some View { PanelDivider(color: tokens.dialogBorder) }
 
     var body: some View {
         SidePanelCard(
             title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
-            showsBottomFade: $model.showsBottomFade, isShort: $model.isShort, tokens: tokens, onClose: { act(.close) }
+            showsBottomFade: $model.showsBottomFade, look: look, tokens: tokens, onClose: { act(.close) },
+            onShortChange: { model.isShort = $0 }
         ) {
             if isPaused { fixedTop }
         } content: {

@@ -762,7 +762,7 @@ struct GroupPanelTests {
             #expect(await isAtEnd() && height > before + 1, "\(size)")
             // The first line of the reason, and the divider that the messages go by.
             let panel = try #require(team.canvas.groupPanel).frame
-            let look = Metrics.WirePanel.of(windowHeight: size.height), group = Metrics.GroupPanel.of(isShort: look == .compact)
+            let look = Metrics.WirePanel.of(windowHeight: size.height), group = Metrics.GroupPanel.of(look)
             let reason = Int(look.modal.header + group.top), divider = reason + Int(look.titleAdvance + look.optionNoteAdvance)
             #expect(await waitUntil {
                 guard let shot = try? scene.screenshot() else { return false }
@@ -880,6 +880,22 @@ struct GroupPanelTests {
         team.groups.ledger = GroupLedger()
         scene.controller.groups.open(id)
         try check("inactive")
+    }
+
+    @Test func `the group panel keeps its width and measures in step across window heights`() async throws {
+        let team = try await Team(), scene = team.scene
+        for (height, look) in [
+            (599, Metrics.WirePanel.compact), (600, .regular), (627, .regular), (628, .regular),
+        ] as [(CGFloat, Metrics.WirePanel)] {
+            scene.window.setContentSize(CGSize(width: 900, height: height))
+            scene.controller.groups.propose(team.ids)
+            scene.window.layoutIfNeeded()
+            let panel = try #require(team.canvas.groupPanel)
+            let field = try #require(panel.nameField)
+            #expect(panel.frame.width == look.width && panel.model.look == look, "\(height)")
+            #expect(field.frame.height == Metrics.GroupPanel.of(look).fieldHeight, "\(height)")
+            scene.esc()
+        }
     }
 
     @Test func `the bar of the selection fits the smallest window with one more button`() throws {

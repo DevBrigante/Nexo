@@ -8,8 +8,8 @@ final class GroupPanelModel: SidePanelModel {
     var theme: Theme
     var page: GroupPage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
-    /// In a short window, what is around the content takes less room.
-    var isShort = false
+    /// Of the window it is in: the width, the letters and the buttons follow it together.
+    var look = Metrics.WirePanel.regular
     /// The content goes on below what shows.
     var showsBottomFade = false
     private(set) var focus = GroupAction.close

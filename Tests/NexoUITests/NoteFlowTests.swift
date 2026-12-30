@@ -361,6 +361,25 @@ struct NoteFlowTests {
         #expect(both.allSatisfy { desk.onDisk($0.id)?.text == $0.text && desk.onDisk($0.id)?.reminder == nil })
     }
 
+    @Test func `a due reminder does not take or accept keyboard focus from the active terminal`() async throws {
+        let start = Date(timeIntervalSince1970: 1_799_067_600), time = WallTime(start, in: NoteDesk.zone).adding(minutes: 10)
+        let note = Note(id: UUID(), kind: .reminder, text: "Ligar para a gráfica", reminder: NoteReminder(at: time))
+        let desk = await NoteDesk(written: [(Scene.project, note)])
+        try await desk.scene.open(at: 650, 450)
+        let terminal = try #require(desk.scene.canvas.frameViews.first)
+        terminal.takeKeyboard()
+        try #require(terminal.isFocused)
+
+        desk.pass(minutes: 10)
+        let due = try #require(desk.due)
+        #expect(terminal.isFocused)
+        for button in [due.laterButton, due.doneButton] {
+            #expect(!button.takesKeyboard && !button.acceptsFirstResponder)
+            #expect(!desk.scene.window.makeFirstResponder(button))
+        }
+        #expect(terminal.isFocused)
+    }
+
     @Test func `what is pasted is only letters, and one that does not fit changes nothing`() async throws {
         let desk = await NoteDesk(), note = try desk.draw()
         desk.scene.clipboard.text = "um\r\ndois\u{07}"

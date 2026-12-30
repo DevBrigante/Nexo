@@ -100,7 +100,6 @@ enum Fonts {
     static var projectPath: NSFont { mono(13.5) }
     static var emptyHint: NSFont { inter(16, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 400) }
-    static var agentPanelTitle: NSFont { inter(18, weight: 400) }
     static var noteKind: NSFont { inter(14, weight: 500) }
     /// In the place of the kind, while nothing was written.
     static var noteUntitled: NSFont { inter(14, weight: 600) }

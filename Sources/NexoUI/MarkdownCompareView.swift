@@ -105,7 +105,22 @@ final class MarkdownCompareView: WorktreeCardView {
         let size = CGSize(width: cardWidth, height: min(C.size.height, roomHeight(forWidth: cardWidth)))
         placeCard(size)
         let width = size.width - x * 2, column = ((width - C.columnGap) / 2).rounded(.down)
-        let buttonsTop = size.height - measures.margin - measures.buttonHeight
+        let trailing = keepButton.isHidden ? [confirmButton] : [keepButton, confirmButton]
+        let allButtons = [backButton] + trailing
+        func rowWidth(for buttonMeasures: Metrics.Modal) -> CGFloat {
+            for button in allButtons { button.label.font = buttonMeasures.buttonFont(button.style) }
+            return allButtons.reduce(0) { $0 + $1.label.naturalWidth + buttonMeasures.buttonPadding * 2 }
+                + Metrics.Modal.buttonGap * CGFloat(max(0, allButtons.count - 1))
+        }
+        // In a narrow window that is not low, regular buttons may be wider than the card.
+        var buttonMeasures = measures
+        if rowWidth(for: buttonMeasures) > width, buttonMeasures != .compact {
+            buttonMeasures = .compact
+        }
+        let wraps = rowWidth(for: buttonMeasures) > width && !trailing.isEmpty
+        let buttonHeight = buttonMeasures.buttonHeight
+        let bottomRowTop = size.height - measures.margin - buttonHeight
+        let buttonsTop = wraps ? bottomRowTop - Metrics.Modal.buttonGap - buttonHeight : bottomRowTop
         let hintMiddle = buttonsTop - measures.bodyGap - hint.lineHeight / 2
         hint.place(x: x, midY: hintMiddle, width: width)
         let top = measures.header + mine.name.lineHeight + C.nameGap
@@ -114,8 +129,14 @@ final class MarkdownCompareView: WorktreeCardView {
             view.name.place(x: left, midY: measures.header + view.name.lineHeight / 2, width: column)
             view.frame = CGRect(x: left, y: top, width: column, height: height)
         }
-        backButton.frame = CGRect(x: x, y: buttonsTop, width: self.width(of: backButton), height: measures.buttonHeight)
-        placeButtons(keepButton.isHidden ? [confirmButton] : [keepButton, confirmButton], y: buttonsTop)
+        func buttonWidth(_ button: ActionButton) -> CGFloat { button.label.naturalWidth + buttonMeasures.buttonPadding * 2 }
+        backButton.frame = CGRect(x: x, y: buttonsTop, width: buttonWidth(backButton), height: buttonHeight)
+        var end = size.width - measures.margin
+        for button in trailing.reversed() {
+            let itemWidth = buttonWidth(button)
+            button.frame = CGRect(x: end - itemWidth, y: bottomRowTop, width: itemWidth, height: buttonHeight)
+            end -= itemWidth + Metrics.Modal.buttonGap
+        }
     }
 
     // MARK: Keyboard

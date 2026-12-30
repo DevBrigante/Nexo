@@ -397,34 +397,7 @@ struct PanelDivider: View {
     }
 }
 
-/// Standard rounded card styling for SwiftUI panels and welcome sheets.
-struct CardChrome: ViewModifier {
-    let radius: CGFloat
-    let background: ColorValue
-    let border: ColorValue
-    let shadow: CGFloat
-    let tokens: Tokens
-
-    func body(content: Content) -> some View {
-        content
-            .clipShape(RoundedRectangle(cornerRadius: radius))
-            // Of the card alone, so that nothing that changes in it draws the shadow again.
-            .background(
-                RoundedRectangle(cornerRadius: radius)
-                    .fill(background.swiftUI)
-                    .shadow(
-                        color: tokens.shadow.swiftUI, radius: shadow * Metrics.Shadow.blur, x: 0, y: shadow * Metrics.Shadow.drop
-                    )
-            )
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
-    }
-}
-
 extension View {
-    func cardChrome(radius: CGFloat, background: ColorValue, border: ColorValue, shadow: CGFloat, tokens: Tokens) -> some View {
-        modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
-    }
-
     /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control. The gap keeps it apart from one that is
     /// as blue as it is.
     func focusOutline(_ active: Bool, radius: CGFloat, gap: CGFloat = 0, tokens: Tokens) -> some View {

@@ -43,14 +43,18 @@ struct WireViewTests {
             // Inside the sign, beside the arrow.
             #expect(active.color(2 * 571, 2 * 281).isClose(tokens.wire))
             #expect(active.has(tokens.wire, in: CGRect(x: 2 * 544, y: 2 * 235, width: 2 * 12, height: 2 * 20)))
+            // Sample only the curve segments between the end circles and the middle sign, so the solid ends do not skew the dashes.
             func painted(_ image: NSBitmapImageRep, _ color: ColorValue) -> Int {
-                (2 * 536..<2 * 566).reduce(0) { count, x in
-                    count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(color) }
+                let boxes = [(2 * 546..<2 * 562, 2 * 242..<2 * 275), (2 * 603..<2 * 623, 2 * 274..<2 * 290)]
+                return boxes.reduce(0) { total, box in
+                    total + box.0.reduce(0) { count, x in
+                        count + box.1.count { image.color(x, $0).isClose(color) }
+                    }
                 }
             }
             // The dashes are measured by the whole line of the same color, which comes before them.
             var whole = painted(active, tokens.wire)
-            // Dashes of 2 with 7 in between and round ends, after the circle where the wire starts, which is always whole.
+            // Dashes of 2 with 7 in between and round ends (~41% painted on the pure curve).
             for (look, color, isDashed) in [
                 (.draft, tokens.wire, true), (.paused, tokens.wirePaused, false), (.idle, tokens.wirePaused, true),
             ] as [(WireDisplay.Look, ColorValue, Bool)] {
@@ -58,7 +62,7 @@ struct WireViewTests {
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
                 let middle = image.color(2 * 571, 2 * 281), measured = "\(look) \(theme.rawValue): \(count) of \(whole), sign \(middle)"
                 #expect(middle.isClose(color), "\(measured)")
-                #expect(isDashed ? count < whole * 9 / 10 && count > whole * 3 / 10 : count > whole * 9 / 10, "\(measured)")
+                #expect(isDashed ? count < whole * 65 / 100 && count > whole * 2 / 10 : count > whole * 9 / 10, "\(measured)")
                 if !isDashed { whole = count }
             }
         }

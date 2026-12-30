@@ -42,9 +42,8 @@ extension Metrics {
             cancelWidth: 109, primaryWidth: 161, besideWidth: 121, disconnectWidth: 149
         )
 
-        /// A panel with less than this is short, and has the measures of a low window.
+        /// A panel with less than this is short, and simplifies what sits above the scroll so the content still fits.
         static let shortHeight: CGFloat = 500
-        static func of(isShort: Bool) -> WirePanel { isShort ? compact : regular }
         static func of(windowHeight: CGFloat) -> WirePanel { windowHeight < Modal.lowWindow ? compact : regular }
 
         static let arrow: CGFloat = 19
@@ -107,7 +106,7 @@ extension Metrics {
             wayNoteAdvance: 28, routeAdvance: 34, receiptAdvance: 22, hintTop: 13, joinWidth: 140, narrowWidth: 97,
             pausedWidth: 120, besideWidth: 110
         )
-        static func of(isShort: Bool) -> GroupPanel { isShort ? compact : regular }
+        static func of(_ look: WirePanel) -> GroupPanel { look == .compact ? compact : regular }
 
         static let icon: CGFloat = 24
         /// After the last row, and with a divider next.

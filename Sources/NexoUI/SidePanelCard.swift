@@ -12,10 +12,12 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
     let isCloseFocused: Bool
     let scroll: ScrollRequest<Target>
     @Binding var showsBottomFade: Bool
-    /// In a short window, what is around the content takes less room.
-    @Binding var isShort: Bool
+    /// Of the window it is in: the width, the letters and the buttons follow it together.
+    let look: Metrics.WirePanel
     let tokens: Tokens
     let onClose: () -> Void
+    /// Called when the card gets shorter or taller than `shortHeight`.
+    var onShortChange: (Bool) -> Void = { _ in }
     /// Always in view, and the content goes by below it.
     @ViewBuilder let fixed: () -> Fixed
     @ViewBuilder let content: () -> Content
@@ -23,7 +25,6 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
     @State private var follower = EndFollower()
     /// With a gesture of the person.
     @State private var isScrolling = false
-    private var look: W { .of(isShort: isShort) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,7 +35,7 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { isShort = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { onShortChange($0) }
         .surface(.menu, radius: look.modal.radius, theme: tokens.theme)
     }
 

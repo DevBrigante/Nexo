@@ -734,10 +734,10 @@ struct WireScreensTests {
 
     @Test func `the panel is in the place of the design, in both themes and in the smallest window`() async throws {
         let pair = try await Pair(), wire = try await pair.connect()
-        for (theme, size, frame, primary, beside) in [
-            (NSAppearance.Name.aqua, Metrics.window, CGRect(x: 626, y: 70, width: 474, height: 636), CGPoint(x: 983, y: 657), CGPoint(x: 816, y: 657)),
-            (.darkAqua, Metrics.window, CGRect(x: 626, y: 70, width: 474, height: 636), CGPoint(x: 983, y: 657), CGPoint(x: 816, y: 657)),
-            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352), CGPoint(x: 515, y: 377), CGPoint(x: 362, y: 377)),
+        for (theme, size, frame) in [
+            (NSAppearance.Name.aqua, Metrics.window, CGRect(x: 626, y: 70, width: 474, height: 636)),
+            (.darkAqua, Metrics.window, CGRect(x: 626, y: 70, width: 474, height: 636)),
+            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352)),
         ] {
             pair.scene.window.appearance = NSAppearance(named: theme)
             pair.canvas.viewDidChangeEffectiveAppearance()
@@ -749,16 +749,35 @@ struct WireScreensTests {
             let look = Metrics.WirePanel.of(windowHeight: size.height)
             #expect(pair.scene.notice == nil, "\(theme.rawValue) \(size)")
             #expect(panel.frame == frame, "\(theme.rawValue) \(size)")
-            let shot = try pair.scene.screenshot(), card = shot.color(Int(frame.minX) + 34, Int(primary.y))
-            // "Continuar", and "Desconectar" beside it.
+            let end = Int(frame.maxY) - Int(look.footerBottom), midY = end - Int(look.modal.buttonHeight / 2)
+            let primaryLeft = Int(frame.maxX - look.modal.margin - look.primaryWidth)
+            let primaryMidX = primaryLeft + Int(look.primaryWidth / 2)
+            let besideLeft = primaryLeft - Int(Metrics.WirePanel.buttonGap + look.besideWidth)
+            let besideMidX = besideLeft + Int(look.besideWidth / 2)
+            let shot = try pair.scene.screenshot(), card = shot.color(Int(frame.minX) + 34, midY)
+            // "Continuar", and "Desconectar" beside it, sampled inside the capsule away from the centered label.
             #expect(Surface.of(.menu, tokens.theme).paints(card))
-            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(Int(primary.x), Int(primary.y))))
-            #expect(Surface.of(.subtle, tokens.theme).paints(shot.color(Int(beside.x), Int(beside.y)), over: card))
-            // How far they are from the bottom.
-            let end = Int(frame.maxY) - Int(look.footerBottom)
-            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(Int(primary.x), end - 3)), "\(theme.rawValue) \(size)")
-            #expect(Surface.of(.menu, tokens.theme).paints(shot.color(Int(primary.x), end + 3)), "\(theme.rawValue) \(size)")
+            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(primaryLeft + 12, midY)))
+            #expect(Surface.of(.subtle, tokens.theme).paints(shot.color(besideLeft + 8, midY), over: card))
+            // How far they are from the bottom; the subtle button has no glow below it.
+            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(primaryMidX, end - 3)), "\(theme.rawValue) \(size)")
+            #expect(Surface.of(.subtle, tokens.theme).paints(shot.color(besideMidX, end - 3), over: card), "\(theme.rawValue) \(size)")
+            #expect(Surface.of(.menu, tokens.theme).paints(shot.color(besideMidX, end + 3)), "\(theme.rawValue) \(size)")
             pair.scene.esc()
+        }
+    }
+
+    @Test func `the wire panel switches visual measures with the window height, apart from shortening tall content`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), scene = pair.scene
+        for (height, look, isShort) in [
+            (599, Metrics.WirePanel.compact, true), (600, .regular, true), (627, .regular, true), (628, .regular, false),
+        ] as [(CGFloat, Metrics.WirePanel, Bool)] {
+            scene.window.setContentSize(CGSize(width: 900, height: height))
+            scene.controller.wires.open(wire)
+            scene.window.layoutIfNeeded()
+            let panel = try #require(pair.canvas.wirePanel)
+            #expect(panel.frame.width == look.width && panel.model.look == look && panel.model.isShort == isShort, "\(height)")
+            scene.esc()
         }
     }
 
@@ -923,9 +942,10 @@ struct WireScreensTests {
         let pair = try await Pair()
         pair.pull(to: pair.scene.shown(850, 300))
         pair.scene.window.layoutIfNeeded()
-        let tokens = Tokens.of(.light), before = try pair.scene.screenshot(), card = before.color(660, 658)
-        #expect(Surface.of(.primary, .light).paints(before.color(920, 658)))
-        #expect(Surface.of(.subtle, .light).paints(before.color(800, 658), over: card))
+        let tokens = Tokens.of(.light), before = try pair.scene.screenshot(), card = before.color(660, 657)
+        // Sampled inside the left margin of each capsule, clear of the centered label.
+        #expect(Surface.of(.primary, .light).paints(before.color(910, 657)))
+        #expect(Surface.of(.subtle, .light).paints(before.color(775, 657), over: card))
         try pair.act(.toggleAnsweringBack)
         // The box of the other way.
         #expect(await waitUntil {
@@ -939,12 +959,12 @@ struct WireScreensTests {
         try #require(await waitUntil { pair.codex.state.agent == nil })
         try pair.open()
         #expect(pair.form?.canConnect == false && pair.canvas.wirePanel?.frame.height == 636)
-        let shot = try pair.scene.screenshot(), cardAfter = shot.color(660, 658)
+        let shot = try pair.scene.screenshot(), cardAfter = shot.color(660, 657)
         let subtle = try #require(Surface.of(.subtle, .light).colors(over: cardAfter).first)
         let faded = AlphaColor(color: subtle, alpha: Surface.disabledOpacity).over(cardAfter)
-        #expect(shot.color(920, 658).isNear(faded))
+        #expect(shot.color(910, 657).isNear(faded))
         // "Remover cabo", beside it.
-        #expect(Surface.of(.subtle, .light).paints(shot.color(787, 658), over: cardAfter))
+        #expect(Surface.of(.subtle, .light).paints(shot.color(758, 657), over: cardAfter))
     }
 
     // MARK: Texts

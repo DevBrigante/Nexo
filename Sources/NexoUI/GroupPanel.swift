@@ -20,8 +20,9 @@ final class GroupPanelHostView: SidePanelHostView {
     }
 
     override func place(in area: CGRect, endingBefore end: CGFloat) {
+        let look = Metrics.WirePanel.of(windowHeight: area.height)
+        if model.look != look { model.look = look }
         super.place(in: area, endingBefore: end)
-        model.isShort = frame.height < Metrics.WirePanel.shortHeight
     }
 
     override var isEditingText: Bool { nameField?.field.hasKeyboard == true }
@@ -48,14 +49,14 @@ private struct GroupPanelView: View {
     private typealias G = Metrics.GroupPanel
     @Bindable var model: GroupPanelModel
     let onFieldReady: (FormField) -> Void
-    private var look: W { .of(isShort: model.isShort) }
-    private var group: G { .of(isShort: model.isShort) }
+    private var look: W { model.look }
+    private var group: G { .of(look) }
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
         SidePanelCard(
             title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
-            showsBottomFade: $model.showsBottomFade, isShort: $model.isShort, tokens: tokens, onClose: { act(.close) }
+            showsBottomFade: $model.showsBottomFade, look: look, tokens: tokens, onClose: { act(.close) }
         ) {
             if isPaused { fixedTop }
         } content: {

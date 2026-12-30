@@ -41,7 +41,10 @@ final class DueReminderView: NSView {
         setAccessibilityLabel("Lembrete: \(content.title)")
         laterButton.onClick = onLater
         doneButton.onClick = onDone
-        for button in [laterButton, doneButton] { button.label.font = Metrics.Modal.compact.buttonFont(button.style) }
+        for button in [laterButton, doneButton] {
+            button.takesKeyboard = false
+            button.label.font = Metrics.Modal.compact.buttonFont(button.style)
+        }
         for view in [face, disc, bell, title, time, location, laterButton, doneButton] { addSubview(view) }
     }
 

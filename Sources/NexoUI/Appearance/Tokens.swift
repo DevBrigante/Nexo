@@ -45,8 +45,6 @@ struct Tokens: Sendable {
     /// `error` is for what failed, `warning` for what the person has to put right or do again.
     /// `blue` is for texts, icons and thin lines. `accent` is stronger, for the ring of the keyboard and for what is on.
     let canvas, text, secondary, blue, accent, error, warning, success, progress: ColorValue
-    /// Outlines the notice.
-    let toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
@@ -127,7 +125,6 @@ struct Tokens: Sendable {
             warning: color(0x835200, 0xFFC56B),
             success: color(0x0F6E47, 0x66E0A0),
             progress: color(0x0A687A, 0x5AD6E8),
-            toolbarBorder: line,
             dialogBackground: raised,
             dialogBorder: line,
             frameHeader: color(0xFFFFFF, 0x1F2026),

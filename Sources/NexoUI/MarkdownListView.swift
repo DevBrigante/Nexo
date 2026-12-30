@@ -30,6 +30,7 @@ final class MarkdownListView: WorktreeCardView {
     let emptyDetail: TextLabel
     /// What went wrong with the one the person chose.
     let problem: TextLabel
+    private var isError = false
 
     init(folder name: String, theme: Theme, onAnswer: @escaping (Answer?) -> Void) {
         let tokens = Tokens.of(theme)
@@ -58,6 +59,7 @@ final class MarkdownListView: WorktreeCardView {
         empty.text = rows.isEmpty ? text : ""
         emptyDetail.text = rows.isEmpty ? detail : ""
         problem.text = rows.isEmpty ? "" : detail
+        isError = false
         problem.color = tokens.secondary.ns
         needsLayout = true
         // The person may have gone to one of the buttons meanwhile.
@@ -66,7 +68,9 @@ final class MarkdownListView: WorktreeCardView {
 
     func fail(_ text: String) {
         problem.text = text
+        isError = true
         problem.color = tokens.error.ns
+        needsLayout = true
     }
 
     override func apply(_ theme: Theme) {
@@ -76,7 +80,7 @@ final class MarkdownListView: WorktreeCardView {
         emptyIcon.apply(theme)
         empty.color = tokens.text.ns
         emptyDetail.color = tokens.secondary.ns
-        problem.color = tokens.secondary.ns
+        problem.color = (isError ? tokens.error : tokens.secondary).ns
     }
 
     override func layout() {

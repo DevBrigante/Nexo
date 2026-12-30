@@ -502,7 +502,9 @@ struct CloseTests {
         scene.key("\t", code: 48)
         let focusedAgain = try scene.screenshot()
         #expect(ringed(focusedAgain) == [true, false])
-        checkCancelEdge(focusedAgain, focused: true)
+        #expect(zip(cancelEdges(focusedAgain).button, cancelEdges(unfocused).button).allSatisfy { $0.isClose($1) })
+        #expect(cancelEdges(focusedAgain).button.allSatisfy { !$0.isClose(tokens.accent) })
+        #expect(cancelEdges(focusedAgain).gap.isClose(cancelEdges(unfocused).gap))
     }
 
     @Test func `VoiceOver finds a modal dialog with its two buttons`() async throws {
