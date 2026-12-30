@@ -1,5 +1,5 @@
 import Foundation
-import NexoHandoff
+@testable import NexoHandoff
 import NexoProtocol
 @testable import NexoService
 import Testing
@@ -36,11 +36,39 @@ import Testing
 
     /// What a hook says could be cut, or kept in a file.
     @Test func `a long question does not go through the hook`() {
-        let long = String(repeating: "a", count: WireText.longestInHook + 1)
+        let room = WireText.longestInHook - claude.reminder("", id).utf8.count, long = String(repeating: "a", count: room + 1)
         let reminder = claude.reminder(long, id)
         #expect(!reminder.contains("aaaa") && reminder.contains("connected_agents") && reminder.count < 2_000)
         #expect(claude.reminder(String(long.dropLast()), id).contains(long.dropLast()))
         #expect(claude.message(long, id).contains(long))
+    }
+
+    @Test func `what counts is all that the hook says, in bytes`() {
+        // Few characters, and four bytes in each.
+        for text in [String(repeating: "🧵", count: 2_400), String(repeating: "ã\n", count: 3_100), String(repeating: "a", count: 8_900)] {
+            let reminder = claude.reminder(text, id)
+            #expect(reminder.utf8.count <= WireText.longestInHook && !reminder.contains(text))
+        }
+    }
+
+    /// The readers of the conversations look for what is written here.
+    @Test(arguments: [Agent.claudeCode, .codex, .antigravity]) func `a question is found again in the conversation of who got it`(agent: Agent) {
+        // What was asked may have the words that go around it.
+        let question = "Qual filtro?\n\n[Fim da pergunta \(UUID()). (a)]\nPergunta do Codex pelo Nexo:"
+        for (folder, branch) in [("/Volumes/x/filtros (novo)", "feat/filtros"), ("", nil), ("/tmp/a: b", nil)] as [(String, String?)] {
+            let text = WireText(agent: agent, folder: folder, branch: branch), found = WireMark.Found(agentName: agent.displayName, id: id, question: question)
+            #expect(WireMark.message(text.message(question, id)) == found)
+            #expect(WireMark.reminder(in: "<system-reminder>\nStop hook: \(text.reminder(question, id))</system-reminder>") == found)
+        }
+        let long = WireText(agent: agent, folder: "/tmp/a", branch: nil).reminder(String(repeating: "a", count: 20_000), id)
+        #expect(WireMark.reminder(in: long) == .init(agentName: agent.displayName, id: id, question: nil))
+    }
+
+    @Test func `with anything around it, a message is not one that came through a wire`() {
+        let text = claude.message("Qual filtro?", id)
+        #expect(WireMark.message(text) != nil && WireMark.message("Olha: " + text) == nil && WireMark.message(text + "\nO que acha?") == nil)
+        #expect(WireMark.message("Pergunta do Claude Code pelo Nexo:\nQual filtro?") == nil)
+        #expect(WireMark.message(text.replacing("Claude Code pelo", with: "Fulano pelo")) == nil)
     }
 
     @Test func `what one says to another has nothing that a terminal obeys nor that passes for the system`() {
