@@ -75,7 +75,9 @@ enum Texts {
         case .nobodyInGroup:
             "Ninguém nesse grupo pode receber perguntas agora. Nada foi enviado. Os agentes que podem aparecem em connected_agents."
         case .questionUnknown:
-            "O Nexo não tem essa pergunta para você nesta conversa. Ela é de outra conversa, ou saiu quando a pessoa desligou os terminais."
+            "O Nexo não tem essa pergunta para você nesta conversa, e não guarda o motivo. Ela pode ser de outra conversa, ou ter saído quando "
+                + "os terminais deixaram de estar ligados: a pessoa os desligou, ou um dos agentes foi fechado. Não diga um desses motivos "
+                + "como certo. Se a conversa ainda estiver no Nexo, a pessoa vê nela o que houve."
         case .alreadyAnswered: "Essa pergunta já foi respondida. A primeira resposta é a que vale."
         }
     }

@@ -544,6 +544,31 @@ struct GroupPanelTests {
         #expect(team.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty)
     }
 
+    @Test func `one inside that now only asks stays inside when the person confirms the group`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id
+        team.put(.antigravity, in: 2)
+        try #require(await waitUntil { team.frames[2].state.agent == .antigravity })
+        team.groups.ledger = GroupLedger()
+        scene.controller.groups.open(id)
+        #expect(scene.members?.inside.last?.note == "Só pergunta por enquanto. O Antigravity não recebe.")
+        try scene.act(.confirmAll)
+        #expect(await waitUntil { team.looks == [.active] })
+        #expect(team.groups.formed.last?.members.map(\.isOutside) == [false, false, false])
+        #expect(scene.savedGroups.first?.inside.count == 3 && scene.savedGroups.first?.outside.isEmpty == true)
+    }
+
+    @Test func `one inside that only asks leaves for good, and the notice offers nothing`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id
+        team.put(.antigravity, in: 2)
+        try #require(await waitUntil { team.frames[2].state.agent == .antigravity })
+        scene.controller.groups.open(id)
+        try scene.act(.remove(team.ids[2]))
+        try #require(await waitUntil { scene.savedGroups.first?.inside.count == 2 && scene.notice?.hasSuffix("saiu de Filtros.") == true })
+        #expect(team.canvas.notice != nil && team.canvas.notice?.button == nil)
+    }
+
     @Test func `after opening again the group waits for the person, who confirms all of it at once`() async throws {
         let team = try await Team([.claudeCode, .claudeCode])
         let id = try await team.make().group.id, frame = team.node?.frame

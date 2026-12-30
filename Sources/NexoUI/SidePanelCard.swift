@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 import SwiftUI
 
 /// The card of the panel of a wire, or of a group: its title, what it shows, which scrolls, and the buttons, which stay.
@@ -67,10 +68,13 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // At most 50 questions that are over, and the few that wait. A lazy stack only guesses where the end is.
+                VStack(alignment: .leading, spacing: 0) {
                     content()
                     Spacer(minLength: 0).frame(height: W.contentTop).id(ContentEnd())
                 }
+                // Also when no text in it is that wide.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, P.contentLeading)
                 .padding(.trailing, P.contentTrailing)
             }
@@ -81,7 +85,7 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
                 if startsAtEnd { proxy.scrollTo(ContentEnd(), anchor: .bottom) }
             }
             .onScrollPhaseChange { _, phase in isScrolling = phase.isScrolling && phase != .animating }
-            // The rows only say how tall they are when they show, and so the end may move after it is there.
+            // The end moves as the conversation grows, and as the panel changes its size.
             .onScrollGeometryChange(for: EndFollower.Place.self) { geometry in
                 .init(offset: geometry.contentOffset.y, height: geometry.visibleRect.height, content: geometry.contentSize.height)
             } action: { old, new in

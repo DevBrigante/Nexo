@@ -108,12 +108,6 @@ extension WireDesk {
     }
     func isGroup(_ tag: AgentTag) -> Bool { circles.contains { AgentTag(of: $0.id) == tag } }
     func isOfGroup(_ question: UUID) -> Bool { messages[question] != nil }
-    /// There is nothing else to wait for, and it may go to the one who asked.
-    func isReady(_ question: UUID) -> Bool { messages[question].map { !$0.isOpen && isSeen($0.question.group) } == true }
-
-    func isSeen(_ group: UUID) -> Bool { !hidden.contains(group) }
-    /// These, and no others. In them nothing goes by, and the time goes on.
-    func hide(_ groups: Set<UUID>) { hidden = groups }
 
     private func state(_ circle: Circle) -> LiveGroup {
         LiveGroup(id: circle.id, project: circle.project, name: circle.name, members: circle.seats.map(\.live), isPaused: circle.row >= limits.row)
@@ -130,7 +124,8 @@ extension WireDesk {
 
     // MARK: What the person does
 
-    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`.
+    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`. One that only asks may be
+    /// inside: that is how it was in the group that the person confirms again.
     func form(_ group: AgentGroup, in project: UUID, _ comers: [Comer]) -> GroupOutcome {
         if let live = self.group(group.id) { return .done(live) }
         var terminals: Set<TerminalID> = []
@@ -140,7 +135,7 @@ extension WireDesk {
         let inside = comers.filter { !$0.member.isOutside }
         guard inside.count <= AgentGroup.maxMembers, comers.count - inside.count <= AgentGroup.maxMembers else { return .refused(.full) }
         for one in inside {
-            if let denial = obstacle(to: one, in: group.id) { return .refused(denial) }
+            if let denial = twin(of: one, in: group.id) { return .refused(denial) }
         }
         guard inside.count(where: { $0.party?.receives == true }) > 1 else { return .refused(.tooFew) }
         guard circles.count(where: { $0.project == project }) < AgentGroup.maxGroups else { return .refused(.tooMany) }
@@ -156,13 +151,11 @@ extension WireDesk {
         Seat(terminal: comer.member.terminal, isOutside: comer.member.isOutside, party: comer.party, sight: comer.sight)
     }
 
-    /// Why this one may not come inside.
-    private func obstacle(to comer: Comer, in group: UUID) -> GroupDenial? {
+    /// A terminal is inside one group only.
+    private func twin(of comer: Comer, in group: UUID) -> GroupDenial? {
         let terminal = comer.member.terminal
-        if let other = circles.first(where: { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }) {
-            return .inOtherGroup(terminal, group: other.id)
-        }
-        return comer.sight.role == .onlyAsks ? .terminal(terminal, .cannotReceive) : nil
+        let other = circles.first { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }
+        return other.map { .inOtherGroup(terminal, group: $0.id) }
     }
 
     /// Another terminal, or who is now in one that was already there.
@@ -171,7 +164,10 @@ extension WireDesk {
         let circle = circles[index], isOutside = comer.member.isOutside
         let place = circle.seats.firstIndex { $0.terminal == comer.member.terminal }, before = place.map { circle.seats[$0] }
         if before?.isOutside != isOutside {
-            if !isOutside, let denial = obstacle(to: comer, in: id) { return .refused(denial) }
+            if !isOutside {
+                if let denial = twin(of: comer, in: id) { return .refused(denial) }
+                guard comer.sight.role != .onlyAsks else { return .refused(.terminal(comer.member.terminal, .cannotReceive)) }
+            }
             guard circle.seats.count(where: { $0.isOutside == isOutside }) < AgentGroup.maxMembers else { return .refused(.full) }
             // Going outside, it leaves the others.
             guard before == nil || !isOutside || circle.inside > 2 else { return .refused(.tooFew) }
@@ -401,7 +397,7 @@ extension WireDesk {
         }
         let seats = circles[index].receivers(for: who).filter { seat == nil || $0.id == seat }
         guard !seats.isEmpty else { throw AgentFailure(seat == nil ? .nobodyInGroup : .notConnected) }
-        guard !hidden.contains(group) else { throw AgentFailure(.noWindow) }
+        guard isSeen(group) else { throw AgentFailure(.noWindow) }
         guard let conversation, !conversation.isEmpty else { throw AgentFailure(.askerUnknown) }
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }

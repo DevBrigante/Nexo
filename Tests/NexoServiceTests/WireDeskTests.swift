@@ -607,6 +607,35 @@ import Testing
         #expect(desk.questions.map(\.id) == [large])
     }
 
+    // MARK: Nobody to see it
+
+    @Test func `without a window nothing goes, and the time goes on`() throws {
+        let wire = try connect(claude, codex)
+        let answered = try ask(claude)
+        deliver(answered)
+        let leaving = try ask(claude), waiting = try ask(claude)
+        desk.endedTurn(codex.who)
+        #expect(desk.begin(leaving, in: "a"))
+        desk.hide([wire])
+        #expect(!desk.mayGo(leaving))
+        desk.returned(leaving)
+        #expect(desk.next(for: codex.who) == nil)
+        refusal(.noWindow) { _ = try ask(claude) }
+        // What had already gone may still be answered, and nobody hears of it yet.
+        try answer(answered, by: codex)
+        #expect(state(answered)?.isOpen == false && !desk.isReady(answered))
+        desk.expire(at: now + .seconds(1799))
+        #expect(state(leaving)?.isOpen == true && state(waiting)?.isOpen == true)
+        desk.expire(at: now + .seconds(1800))
+        #expect(state(leaving) == .notDelivered(.timedOut) && state(waiting) == .notDelivered(.timedOut))
+        #expect(!desk.isReady(leaving))
+        desk.hide([])
+        #expect(desk.isReady(answered) && desk.isReady(leaving) && desk.wires.map(\.wire.id) == [wire])
+        #expect(desk.next(for: codex.who) == nil)
+        let next = try ask(claude)
+        #expect(desk.next(for: codex.who)?.question.id == next && !desk.isReady(next))
+    }
+
     /// The oldest of all is the one that just got what everyone waited for.
     @Test func `a late answer to an old question is not thrown away to make room`() throws {
         var limits = WireDesk.Limits()

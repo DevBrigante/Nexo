@@ -100,7 +100,7 @@ import Testing
         #expect(outcome([comer(claude)]) == .refused(.tooFew) && outcome([]) == .refused(.tooFew))
         #expect(outcome([comer(claude), empty(), empty(.notLinked)]) == .refused(.tooFew))
         #expect(outcome([comer(claude), comer(codex, isOutside: true)]) == .refused(.tooFew))
-        #expect(outcome([comer(claude), comer(codex), comer(gemini)]) == .refused(.terminal(gemini.who.terminal, .cannotReceive)))
+        #expect(outcome([comer(claude), comer(gemini)]) == .refused(.tooFew))
         #expect(outcome([comer(claude), comer(codex), comer(claude, isOutside: true)]) == .refused(.terminal(claude.who.terminal, .sameTerminal)))
         #expect(desk.groups.isEmpty && desk.takeNews().isEmpty)
         // One without an agent keeps its place, and the one that only asks is outside.
@@ -117,6 +117,20 @@ import Testing
         // Again with the same id, nothing changes.
         _ = desk.takeNews()
         #expect(outcome([comer(parties[4]), comer(parties[5])], id: id) == .done(live) && desk.takeNews().isEmpty)
+    }
+
+    @Test func `one that only asks stays inside when the person confirms the group again, and nobody asks it`() throws {
+        let id = UUID()
+        guard case .done(let live) = outcome([comer(claude), comer(gemini), comer(codex)], id: id) else {
+            Issue.record("no group")
+            return
+        }
+        #expect(live.members.map(\.isOutside) == [false, false, false] && live.members.map(\.mayAsk) == [true, true, true])
+        #expect(live.members.map(\.mayBeAsked) == [true, false, true] && live.members.allSatisfy { !$0.needsConfirmation })
+        let own = try ask(gemini, in: id), other = try ask(claude, in: id)
+        #expect(states(own).count == 2 && states(other).count == 1)
+        // Inside this one, it is in no other.
+        #expect(outcome([comer(third), comer(parties[3]), comer(gemini)]) == .refused(.inOtherGroup(gemini.who.terminal, group: id)))
     }
 
     @Test func `there is an end to how many are in a group, and to how many groups there are`() throws {

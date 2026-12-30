@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// What stands for a group on the canvas, in document points and over the frames: its name, and how many terminals it has.
 final class GroupNodeView: Clickable {

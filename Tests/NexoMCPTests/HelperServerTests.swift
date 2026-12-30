@@ -105,6 +105,12 @@ private extension HelperServer {
                     + "cada um. Nada foi enviado. Fechar um dos terminais não muda isso.",
             ])
         }
+        // The question goes with the wire, whoever ended it, and nothing tells one case from the other.
+        #expect(try await result(.success(.refused(.questionUnknown))).texts == [
+            "O Nexo não tem essa pergunta para você nesta conversa, e não guarda o motivo. Ela pode ser de outra conversa, ou ter saído quando "
+                + "os terminais deixaram de estar ligados: a pessoa os desligou, ou um dos agentes foi fechado. Não diga um desses motivos "
+                + "como certo. Se a conversa ainda estiver no Nexo, a pessoa vê nela o que houve.",
+        ])
         for failure in [AgentDoorClient.Failure.notRunning, .notConfirmed, .late, .lost] {
             #expect(try await result(.failure(failure)).isError)
         }

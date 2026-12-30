@@ -116,12 +116,13 @@ enum CanvasNotice: Equatable, Sendable {
     case groupReady(UUID, String, outside: Int, only: String?)
     /// Too many messages went through this one without the person.
     case groupPaused(UUID, String)
-    /// They took this terminal out. `who` is how the person tells it from the others.
-    case groupLeft(GroupMember, UUID, String, who: String)
+    /// They took this terminal out. `who` is how the person tells it from the others. One that only asks was inside because it was there
+    /// before, and the service does not let it in again.
+    case groupLeft(GroupMember, UUID, String, who: String, canUndo: Bool)
     /// Only one terminal was left in it, and what was said is still there.
     case groupEnded(UUID, String)
-    /// The same, with nothing said.
-    case groupGone(String)
+    /// The same, and nothing is left of it. `withTalk` when something had been said there.
+    case groupGone(String, withTalk: Bool)
     /// The service did not answer.
     case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
     case notes(NoteNotice)
@@ -200,9 +201,10 @@ enum CanvasNotice: Equatable, Sendable {
         case .groupReady(_, let name, 1, nil): "Grupo \(short(name)) criado. O outro ficou ligado de fora."
         case .groupReady(_, let name, let count, nil): "Grupo \(short(name)) criado. Os outros \(count) ficaram ligados de fora."
         case .groupPaused(_, let name): "\(WireText.maxRow) mensagens sem você. \(short(name)) está em pausa."
-        case .groupLeft(_, _, let name, let who): "\(who) saiu de \(short(name))."
+        case .groupLeft(_, _, let name, let who, _): "\(who) saiu de \(short(name))."
         case .groupEnded(_, let name): "\(short(name)) foi desfeito. A conversa ainda está guardada."
-        case .groupGone(let name): "O grupo \(short(name)) foi desfeito."
+        case .groupGone(let name, withTalk: false): "O grupo \(short(name)) foi desfeito."
+        case .groupGone(let name, withTalk: true): "O grupo \(short(name)) foi desfeito e a conversa, apagada."
         case .groupNotMade: "Não foi possível agrupar os terminais. Tente de novo."
         case .groupNotChanged: "Não foi possível mudar o grupo. Tente de novo."
         case .groupNotEnded: "Não foi possível desfazer o grupo. Tente de novo."
@@ -334,7 +336,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireExists, .groupEnded: "Ver conversa"
         case .wireApart(_, _, let canReconnect): canReconnect ? "Conectar novamente" : nil
         case .wirePaused, .groupPaused: "Continuar"
-        case .groupReady, .groupLeft: "Desfazer"
+        case .groupReady: "Desfazer"
+        case .groupLeft(_, _, _, _, let canUndo): canUndo ? "Desfazer" : nil
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,
              .wireStillApart: "Voltar"

@@ -93,8 +93,6 @@ public enum WireEnding: String, Codable, CaseIterable, Sendable {
     case terminalClosed
     /// Another agent, or the same one opened again, or none.
     case agentChanged
-    /// Nobody would see what goes by.
-    case noWindow
     case serviceEnding
 }
 

@@ -69,9 +69,7 @@ extension GroupRow {
                 note = "Ainda não participa do grupo."
                 needsConfirmation = true
             } else if source.role == .onlyAsks {
-                note = isOutside ? "Está ligado de fora."
-                    : source.isAllowed == nil ? "Só pergunta. Ao confirmar, fica ligado de fora."
-                    : "Só pergunta por enquanto. O \(name) não recebe."
+                note = isOutside ? "Está ligado de fora." : "Só pergunta por enquanto. O \(name) não recebe."
             }
         }
     }

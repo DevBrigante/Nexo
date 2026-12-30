@@ -14,8 +14,8 @@ protocol WireService: AnyObject {
     /// Every wire that may let something through, whether or not the canvas has it.
     var live: [Wire] { get }
     func allow(_ wire: Wire) async -> WireAnswer
-    /// Nothing else goes through it. What waited there and what was said are gone, and the two terminals go on. False when it
-    /// could not be done.
+    /// Nothing else goes through it. What waited there and what was said are gone, and the two terminals go on. With no service
+    /// there, the next one hears of it before anything else. False when the service did not do it.
     func disconnect(_ wire: UUID) async -> Bool
     func cancel(_ question: UUID) async -> WireCancellation
     /// After a pause. False when it could not be done.
@@ -161,28 +161,16 @@ final class ConnectedWires: WireService {
     }
 
     private func connect(_ wire: Wire) async -> WireOutcome? {
-        guard let client = connection.client else { return nil }
+        guard let client = await connection.clientAfterCuts(of: wire.id, within: limit) else { return nil }
         let isNew = connection.wires.states[wire.id]?.isAllowed != true
         let outcome = await ServiceConnection.race(limit) { try? await client.connect(wire) } ?? nil
         // It may still be made, after the person was told that it was not.
-        if outcome == nil, isNew { client.post(.disconnectWire(wire.id)) }
+        if outcome == nil, isNew { connection.owe(.wire(wire.id)) }
         return outcome
     }
 
     func disconnect(_ wire: UUID) async -> Bool {
-        // There is nobody to ask. If the service still has it, the canvas shows it again as soon as the service is back.
-        guard let client = connection.client else { return true }
-        let isDone = await ServiceConnection.race(limit) {
-            do {
-                _ = try await client.disconnect(wire: wire)
-                return true
-            } catch {
-                return error as? NexoError == .channelClosed
-            }
-        } ?? false
-        // The service does not tell of one that it had already ended.
-        if isDone { connection.forget(wire: wire) }
-        return isDone
+        await connection.cut(.wire(wire), within: limit) == .done
     }
 
     func cancel(_ question: UUID) async -> WireCancellation {
