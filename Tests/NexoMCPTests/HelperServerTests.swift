@@ -311,7 +311,7 @@ private extension HelperServer {
         }
         // And here it does not.
         let cut = try await said(.unanswered(.cut)).joined()
-        #expect(cut.hasPrefix("O Codex (loja, feat/a), que recebeu a pergunta, saiu, ou o terminal não está mais no grupo. "))
+        #expect(cut.hasPrefix("O grupo mudou depois da pergunta, ou o Codex (loja, feat/a) saiu dele. "))
         #expect(cut.contains("A resposta não chega mais.") && !cut.contains("read_answer") && !cut.contains("ainda chegar"))
         texts.insert(cut)
         for reason in AgentQuestion.Undelivered.allCases {

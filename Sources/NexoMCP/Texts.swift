@@ -197,7 +197,7 @@ enum Texts {
             case .timedOut: "O \(who) recebeu a pergunta e não respondeu em 30 minutos."
             case .conversationChanged: "O \(who) recebeu a pergunta e mudou de conversa sem responder."
             case .notConfirmed: "Não dá para saber se a pergunta chegou ao \(who)."
-            case .cut: "O \(who), que recebeu a pergunta, saiu, ou o terminal não está mais no grupo. A resposta não chega mais."
+            case .cut: "O grupo mudou depois da pergunta, ou o \(who) saiu dele. A resposta não chega mais."
             }
             let next = "A pergunta não será enviada de novo sozinha. Conte isso à pessoa antes de repetir."
             guard reason != .cut else { return ["\(why) \(next)"] }

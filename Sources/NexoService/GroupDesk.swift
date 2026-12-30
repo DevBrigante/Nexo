@@ -75,6 +75,8 @@ extension WireDesk {
         let copies: [Copy]
         /// It went to someone, and the brake already knows of it.
         var isCounted = false
+        /// The entries whose answer the one who asked already has.
+        var heard: Set<UUID> = []
 
         var isOpen: Bool { question.receipts.contains { $0.state.isOpen } }
         var bytes: Int {
@@ -182,7 +184,7 @@ extension WireDesk {
             circles[index].seats[place] = Seat(terminal: before.terminal, isOutside: before.isOutside, party: party, sight: before.sight)
         }
         // Nobody asks it anymore.
-        if isOutside, !before.isOutside { cut(before, as: .byPerson, onlyTo: true, on: date) }
+        if isOutside, !before.isOutside { cut(before, as: .byPerson(in: id), onlyTo: true, on: date) }
         circles[index].seats[place].isOutside = isOutside
         circles[index].seats[place].sight = comer.sight
         if circles[index].seats[place].live != before.live { tell(index) }
@@ -195,7 +197,7 @@ extension WireDesk {
               let place = circles[index].seats.firstIndex(where: { $0.terminal == terminal }) else { return .left(WireCut()) }
         let seat = circles[index].seats[place]
         guard seat.isOutside || circles[index].inside > 2 else { return .wouldEnd }
-        let gone = cut(seat, as: .byPerson, on: date)
+        let gone = cut(seat, as: .byPerson(in: id), on: date)
         circles[index].seats.remove(at: place)
         tell(index)
         return .left(WireCut(alreadyGone: gone))
@@ -306,7 +308,8 @@ extension WireDesk {
     }
 
     private enum Cut {
-        case byPerson
+        /// What was answered and is still on its way back stops too: what the person allows counts when it is delivered.
+        case byPerson(in: UUID)
         /// The one there left, or its terminal closed.
         case left
         /// Another terminal closed, and there is no group without it.
@@ -339,8 +342,27 @@ extension WireDesk {
             }
             entries[entry.question.id] = nil
         }
+        if case .byPerson(let group) = reason {
+            changed += takeBack(from: seat.terminal, in: group, onlyTo: onlyTo).filter { !changed.contains($0) }
+        }
         changed.forEach(tell)
         return gone
+    }
+
+    /// The answers of this terminal that did not get to who asked, and without `onlyTo` also the ones to it. By the terminal, because who
+    /// answered may have left it before. Returns the messages.
+    private func takeBack(from terminal: TerminalID, in group: UUID, onlyTo: Bool) -> [UUID] {
+        (circles.first { $0.id == group }?.messages ?? []).filter { id in
+            guard let message = messages[id] else { return false }
+            let isAsker = !onlyTo && message.asker.who.terminal == terminal
+            let places = message.copies.indices.filter { place in
+                guard case .answered = message.question.receipts[place].state else { return false }
+                let copy = message.copies[place]
+                return (isAsker || copy.party.who.terminal == terminal) && !message.heard.contains(copy.entry)
+            }
+            for place in places { messages[id]?.question.receipts[place].state = .unanswered(.cut) }
+            return !places.isEmpty
+        }
     }
 
     /// It went, or was about to, and has no answer.
@@ -456,6 +478,14 @@ extension WireDesk {
                 id: copy.seat, party: copy.party, mayAsk: isThere, mayBeAsked: isThere && own.live.mayBeAsked, speaker: receipt.to
             )
         })
+    }
+
+    /// The one who asked got all that there is of this one now, and nobody can take that back.
+    func heard(_ id: UUID) {
+        guard let message = messages[id], isSeen(message.question.group) else { return }
+        for (copy, receipt) in zip(message.copies, message.question.receipts) {
+            if case .answered = receipt.state { messages[id]?.heard.insert(copy.entry) }
+        }
     }
 
     /// Who asked, for who got it.

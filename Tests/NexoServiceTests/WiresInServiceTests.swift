@@ -1170,6 +1170,39 @@ private func isAnswered(_ state: AgentQuestion.State?, _ expected: String) -> Bo
         #expect(claude.run.isAlive && codex.run.isAlive)
     }
 
+    @Test func `an answer that waited for a window does not go when the person takes out who gave it`() async throws {
+        let house = try House(), window = try await house.open()
+        let asker = try await house.add(.claudeCode, window), out = try await house.add(.claudeCode, window)
+        let stays = try await house.add(.claudeCode, window), group = try await house.form([asker, out, stays], window.0)
+        async let first = asker.askAll(group, "antes")
+        for side in [out, stays] { #expect(try await side.listen().value != nil) }
+        let before = try await groupQuestion(window.1) { $0 == [.delivered, .delivered] }
+        #expect(try await out.answer("a") == .noted)
+        #expect(try await stays.answer("b") == .noted)
+        #expect(try await first?.count == 2)
+
+        async let second = asker.askAll(group, "depois")
+        for side in [out, stays] { #expect(try await side.listen().value != nil) }
+        _ = try await groupQuestion(window.1) { $0 == [.delivered, .delivered] }
+        try await house.leave(window.0)
+        #expect(try await out.answer("sai") == .noted)
+        #expect(try await stays.answer("fica") == .noted)
+        // As the window does: the cut comes before the list.
+        let (client, inbox) = try NexoServiceTests.window(house.core)
+        #expect(try await client.leave(out.terminal, group: group) == .left(WireCut()))
+        _ = try await client.request(.list, as: Session.self)
+        let states = try #require(try await second)
+        #expect(states.count == 2 && states[0] == .unanswered(.cut) && isAnswered(states[1], "fica"))
+        // Nor in the window.
+        #expect(await waitUntil { await inbox.groupQuestions.last?.receipts.first?.state == .unanswered(.cut) })
+        // What had gone before is not taken back.
+        guard case .askedAll(let old)? = try await asker.say(.readAnswer(before.id)) else {
+            Issue.record("no question")
+            return
+        }
+        #expect(old.count == 2 && isAnswered(old[0].state, "a") && isAnswered(old[1].state, "b"))
+    }
+
     /// The connection with Codex is already open, and only the last step is missing.
     @Test func `a question that is about to go does not go when the group is dissolved`() async throws {
         let house = try House(), window = try await house.open()

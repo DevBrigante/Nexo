@@ -421,6 +421,61 @@ import Testing
         #expect(desk.next(for: codex.who) == nil && desk.received(by: codex.who, in: "a").isEmpty)
     }
 
+    /// The person allows it for when it is delivered, and not for when it was written.
+    @Test func `the answer of one that is taken out does not go when who asked did not get it yet`() throws {
+        let id = try form([claude, codex, third]), message = try ask(claude, in: id)
+        try answer(try deliver(to: codex), by: codex, "sai")
+        try answer(try deliver(to: third), by: third, "fica")
+        desk.hide([id])
+        // With nobody to see it, nothing gets to who asked.
+        desk.heard(message)
+        _ = desk.takeNews()
+        #expect(desk.leave(id, codex.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(message) == [.unanswered(.cut), answered("fica")])
+        #expect(desk.takeNews().contains(.groupQuestion(try #require(desk.messages[message]).question)))
+        desk.hide([])
+        #expect(desk.isReady(message))
+        #expect(desk.askedGroup(message, by: claude.who, in: "a")?.question.receipts.map(\.state) == [.unanswered(.cut), answered("fica")])
+    }
+
+    @Test func `an answer that who asked already has stays, and one that waits for the others does not`() throws {
+        let id = try form([claude, codex, third, parties[3]]), first = try ask(claude, to: codex, in: id)
+        try answer(try deliver(to: codex), by: codex, "chegou")
+        desk.heard(first)
+        // To all, and the others have not answered.
+        let second = try ask(claude, in: id)
+        try answer(try deliver(to: codex), by: codex, "não chegou")
+        #expect(!desk.isReady(second))
+        #expect(desk.leave(id, codex.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(first) == [answered("chegou")])
+        #expect(states(second) == [.unanswered(.cut), .waiting(.busy), .waiting(.busy)])
+    }
+
+    @Test func `who asked and was taken out does not find the answers when it comes back`() throws {
+        let id = try form([claude, codex, third]), message = try ask(claude, to: codex, in: id)
+        try answer(try deliver(to: codex), by: codex)
+        #expect(desk.leave(id, claude.who.terminal, on: date) == .left(WireCut()))
+        #expect(desk.join(id, comer(claude), on: date) == .done(try #require(desk.group(id))))
+        #expect(desk.askedGroup(message, by: claude.who, in: "a")?.question.receipts.map(\.state) == [.unanswered(.cut)])
+    }
+
+    @Test func `one that the person puts outside, or whose agent had left, answers nothing either`() throws {
+        let id = try form([claude, codex, third, parties[3]])
+        let first = try ask(claude, to: codex, in: id), second = try ask(codex, to: third, in: id)
+        try answer(try deliver(to: codex), by: codex)
+        try answer(try deliver(to: third), by: third)
+        // What it asked is still its own.
+        #expect(desk.join(id, comer(codex, isOutside: true), on: date) == .done(try #require(desk.group(id))))
+        #expect(states(first) == [.unanswered(.cut)] && states(second) == [answered()])
+        let last = try ask(claude, to: third, in: id)
+        try answer(try deliver(to: third), by: third)
+        // An agent that leaves by itself takes nothing back. The person does.
+        desk.see(third.who.terminal, sight(next(after: third)), on: date)
+        #expect(states(last) == [answered()])
+        #expect(desk.leave(id, third.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(last) == [.unanswered(.cut)] && states(second) == [.unanswered(.cut)])
+    }
+
     @Test func `what is about to go does not go when it is cut, and nobody says that it did not`() throws {
         let id = try form([claude, codex, third]), message = try ask(claude, in: id)
         let entry = try #require(desk.next(for: codex.who)).question.id
