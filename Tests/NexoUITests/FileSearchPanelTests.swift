@@ -105,6 +105,20 @@ struct FileSearchPanelTests {
         #expect(!model.isLoadingFiles)
     }
 
+    @Test func emptyIncompleteSearchUsesOnlyTheTitleAndKeepsMinimumHeight() async throws {
+        let model = makeModel(TestFolder.new().path)
+        var announcements: [String] = []
+        model.onAnnounce = { announcements.append($0) }
+        model.query = "missing"
+        try #require(await waitUntil { !model.isLoadingFiles })
+        #expect(model.results.isEmpty && model.fileNotice == nil)
+        #expect(model.noResultsTitle == "Uma pasta não pôde ser lida")
+        #expect(model.noResultsHint == "Tente outro nome ou faça a busca novamente.")
+        #expect(announcements == [model.loadingTitle, "Uma pasta não pôde ser lida"])
+        #expect(model.desiredHeight == Metrics.SearchPanel.minHeight)
+        #expect(model.height(fitting: Metrics.SearchPanel.maxHeight) == Metrics.SearchPanel.minHeight)
+    }
+
     @Test func newQueryAndPartialResults() async throws {
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -146,6 +160,7 @@ struct FileSearchPanelTests {
             both.hasMoreMatches = true
             for answer in [result, both] {
                 #expect(Notice(answer)?.text == text && Notice(answer)?.isWarning == true)
+                #expect(Notice(answer)?.emptyTitle == String(text.prefix { $0 != "." }))
             }
         }
         #expect(Notice(.init()) == nil)
