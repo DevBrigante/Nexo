@@ -329,7 +329,7 @@ struct SurfacePaintingTests {
     @Test func `the longest notices fit in the smallest window`() {
         let refusal = HandoffRefusal(terminal: TerminalID(), from: [.antigravity], to: .codex, reason: .toResume)
         for notice in [CanvasNotice.damagedLayout, .handoffRefused(refusal), .noService, .commandCopied] {
-            let view = NoticeView(notice, theme: .light), window = CGRect(origin: .zero, size: Metrics.minWindow)
+            let view = NoticeView(notice, theme: .light) {}, window = CGRect(origin: .zero, size: Metrics.minWindow)
             view.place(in: window)
             view.layout()
             #expect(view.text.naturalWidth <= view.text.frame.width, "\(notice)")
