@@ -85,7 +85,7 @@ final class WorktreeMenuButton: Clickable {
             tokens.menuButtonBackground.ns.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: P.menuButtonRadius, yRadius: P.menuButtonRadius).fill()
         }
-        tokens.secondary.ns.setFill()
+        (isOpen || isHovered ? tokens.text : tokens.secondary).ns.setFill()
         for step in -1...1 {
             let x = bounds.midX + CGFloat(step) * P.menuDotPitch - P.menuDot / 2
             NSBezierPath(ovalIn: CGRect(x: x, y: bounds.midY - P.menuDot / 2, width: P.menuDot, height: P.menuDot)).fill()

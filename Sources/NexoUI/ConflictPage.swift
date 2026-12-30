@@ -28,7 +28,7 @@ struct ConflictPage {
                 (source, place.source, .added, kind == .deletedInSource, text.sourceEndsWithoutNewline),
             ] as [(String, [String], CodeRow.Style, Bool, Bool)] {
                 if style == .added { add("", .context) }
-                add(branch, .context)
+                rows.append(CodeRow(style: .context, text: branch, isHeading: true))
                 if isDeleted { add("Arquivo removido", .note) } else { isCut = add(lines, style) || isCut }
                 if isLast, showsEnd, isOpen { add(Self.noNewline, .note) }
             }

@@ -73,7 +73,7 @@ struct WorktreeConflictState {
 }
 
 /// The card where the person chooses a version for each file in conflict, and sees what each choice gives.
-final class WorktreeConflictView: CardModalView {
+final class WorktreeConflictView: ComparisonCardView {
     enum Action: Equatable {
         case abort, proceed, review
         case select(Int)
@@ -87,6 +87,8 @@ final class WorktreeConflictView: CardModalView {
         fileprivate(set) var theme: Theme
         fileprivate(set) var showsFocus = false
         fileprivate(set) var scrollCount = 0
+        fileprivate(set) var shape = Metrics.Diff.Shape.regular
+        fileprivate(set) var margin = Metrics.Modal.regular.margin
         @ObservationIgnored fileprivate var onSelect: (Int) -> Void = { _ in }
 
         init(state: WorktreeConflictState, theme: Theme) {
@@ -104,7 +106,6 @@ final class WorktreeConflictView: CardModalView {
     let targetButton: ActionButton
     let sourceButton: ActionButton
     let reviewButton: ActionButton
-    private let bottomLine = LineView()
     private let hosting: NSHostingView<WorktreeConflictBodyView>
     private let onAction: (Action) -> Void
     /// To VoiceOver.
@@ -118,14 +119,6 @@ final class WorktreeConflictView: CardModalView {
         let choice: ConflictChoice.Side?
     }
 
-    private static var previewLook: CodeLinesView.Look {
-        typealias C = Metrics.Conflict
-        return CodeLinesView.Look(
-            font: Fonts.conflictPreview, lineHeight: C.previewLineHeight, textInset: C.previewTextInset,
-            textOffset: C.previewTextOffset
-        )
-    }
-
     var state: WorktreeConflictState { model.state }
 
     init(state: WorktreeConflictState, theme: Theme, onAction: @escaping (Action) -> Void) {
@@ -134,16 +127,16 @@ final class WorktreeConflictView: CardModalView {
         self.model = model
         changes = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
         hosting = NSHostingView(rootView: WorktreeConflictBodyView(model: model, changes: changes))
-        path = TextLabel(font: Fonts.diffCode, color: tokens.text.ns, truncation: .byTruncatingMiddle)
+        path = TextLabel(font: Fonts.comparedPath, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         lines = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
         instruction = TextLabel(
-            "Escolha uma versão para revisar o resultado.", font: Fonts.secondaryText, color: tokens.secondary.ns
+            "Escolha uma versão para revisar o resultado.", font: Fonts.body, color: tokens.secondary.ns
         )
         targetButton = ActionButton("Usar \(state.targetBranch)", style: .normal, theme: theme)
         sourceButton = ActionButton("Usar \(state.sourceBranch)", style: .normal, theme: theme)
         reviewButton = ActionButton("Rever as versões", style: .normal, theme: theme)
         super.init(title: "Resolver conflito", back: "Abortar", confirm: "Continuar", theme: theme) { onAction(.abort) }
-        for view in [hosting, bottomLine, path, lines, instruction, targetButton, sourceButton, reviewButton] {
+        for view in [hosting, path, lines, instruction, targetButton, sourceButton, reviewButton] {
             card.addSubview(view)
         }
         model.onSelect = { [weak self] index in
@@ -176,9 +169,7 @@ final class WorktreeConflictView: CardModalView {
         reviewButton.isEnabled = state.canReview
         backButton.isEnabled = !state.isIntegrating
         closeButton.isEnabled = !state.isIntegrating
-        for button in choiceButtons + [backButton] {
-            button.label.font = button.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
-        }
+        show(state.selectedFile?.diff == nil ? nil : state.note)
         setConfirm(isEnabled: state.canProceed)
         path.text = state.selectedConflict?.path ?? ""
         changes.show(changesOf: state.selectedFile?.diff)
@@ -210,7 +201,7 @@ final class WorktreeConflictView: CardModalView {
         lines.table.setAccessibilityLabel(file.path)
         if let choice = next.choice {
             let result = ConflictPage(text, of: file.kind, choosing: choice)
-            lines.show(result.rows, look: Self.previewLook, firstRow: result.firstConflict)
+            lines.show(result.rows, look: CodeLinesView.changesLook, firstRow: result.firstConflict)
         } else {
             let versions = ConflictPage(text, of: file.kind, target: state.targetBranch, source: state.sourceBranch)
             lines.show(versions.rows, look: CodeLinesView.changesLook)
@@ -227,9 +218,13 @@ final class WorktreeConflictView: CardModalView {
     }
 
     private func showColors() {
-        bottomLine.color = tokens.frameBorder.ns
-        path.color = tokens.text.ns
-        instruction.color = tokens.secondary.ns
+        for label in [path, instruction] { label.color = tokens.secondary.ns }
+        showNoteColor()
+    }
+
+    override func showLetters() {
+        instruction.font = measures.textFont
+        for button in choiceButtons { showLetters(of: button) }
     }
 
     // MARK: Layout
@@ -237,65 +232,58 @@ final class WorktreeConflictView: CardModalView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Diff
-        typealias M = Metrics.Dialog
         typealias C = Metrics.Conflict
-        let width = min(D.size.width, max(0, bounds.width - D.margin * 2))
-        let height = min(D.size.height, max(0, bounds.height - D.margin * 2))
-        placeCard(CGSize(width: width, height: height), aboveMiddle: D.aboveMiddle, titleX: D.titleX)
-
-        let bodyTop = M.header + Metrics.border, lineY = max(bodyTop, height - D.bottomDividerFromBottom)
-        hosting.frame = CGRect(x: 0, y: bodyTop, width: width, height: max(0, lineY - bodyTop))
-        bottomLine.frame = CGRect(
-            x: D.sectionLineX, y: lineY, width: max(0, width - D.sectionLineX - D.sectionLineRight), height: Metrics.border
-        )
-        let buttonY = height - D.buttonsBottom - M.buttonHeight, rightX = width - D.buttonsRight - D.actionWidth
-        confirmButton.frame = CGRect(x: rightX, y: buttonY, width: D.actionWidth, height: M.buttonHeight)
-        backButton.frame = CGRect(
-            x: rightX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
-        )
+        measureWindow()
+        if model.shape != shape { model.shape = shape }
+        if model.margin != measures.margin { model.margin = measures.margin }
+        let columns = placeComparison([backButton, confirmButton])
+        hosting.frame = body(of: columns)
 
         // The selected file, where the comparison has its changes.
-        let codeX = D.sidebarWidth(in: width) + Metrics.border + D.contentLeading
-        let textX = codeX + D.contentHeaderLeading, right = width - D.contentTrailing
-        let pathY = D.topDividerY + Metrics.border + D.contentHeaderTop
-        path.place(
-            x: textX, midY: pathY + path.font.pointSize * Metrics.Text.lineHeight / 2, width: max(0, right - textX), isExact: true
-        )
-        let isPreview = state.selectedChoice != nil
-        let inset = isPreview ? C.previewInset : 0, drop = isPreview ? C.previewDrop : 0
-        let codeY = pathY + D.contentHeaderHeight + D.contentHeaderBottom + drop
-        let instructionY = lineY - C.instructionToDivider
-        let instructionHeight = instruction.font.pointSize * Metrics.Text.lineHeight
-        let codeEnd = isPreview ? lineY - C.reviewToDivider : instructionY - instructionHeight / 2
+        let x = columns.minX + D.sidebarWidth(in: columns.width) + shape.columnGap
+        let pane = CGRect(x: x, y: columns.minY, width: max(0, columns.maxX - x), height: columns.height)
+        let textX = pane.minX + D.codeTextInset, textWidth = max(0, pane.width - D.codeTextInset * 2)
+        path.place(x: textX, midY: pane.minY + shape.pathMiddle, width: textWidth, isExact: true)
+
+        // What the person does comes right after the lines, and always has its room.
+        let isPreview = state.selectedChoice != nil, isCompact = measures == .compact
+        let toInstruction = isCompact ? C.compactInstructionTop : C.instructionTop
+        let toButtons = isPreview
+            ? (isCompact ? C.compactReviewTop : C.reviewTop)
+            : toInstruction + (isCompact ? C.compactInstructionToChoice : C.instructionToChoice)
+        let count = state.text == nil ? C.expectedLines : lines.rows.count
+        let room = pane.height - shape.codeTop - toButtons - measures.buttonHeight - shape.codeBottom
         lines.frame = CGRect(
-            x: codeX + inset, y: codeY, width: max(0, right - codeX - inset * 2), height: max(0, codeEnd - C.codeGap - codeY)
+            x: pane.minX, y: pane.minY + shape.codeTop, width: pane.width,
+            height: max(0, min(CGFloat(count) * D.codeLineHeight + sideScroller, room))
         )
         lines.fit()
-        instruction.place(x: textX, midY: instructionY, width: max(0, right - textX), isExact: true)
+        instruction.place(x: textX, midY: lines.frame.maxY + toInstruction, width: textWidth, isExact: true)
 
-        // With the wider of the two fonts, so that the names stay the same when the buttons become available.
-        let font = Fonts.unavailableButton, padding = M.buttonPadding * 2
-        func wanted(_ branch: String, atLeast least: CGFloat) -> CGFloat {
-            let text = ("Usar \(branch)" as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
-            return max(least, text + padding)
+        let buttonsTop = lines.frame.maxY + toButtons, padding = measures.buttonPadding * 2, font = targetButton.label.font
+        func wanted(_ branch: String) -> CGFloat {
+            ("Usar \(branch)" as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + padding
         }
-        let widths = share(
-            right - textX - C.choiceSpacing, wanted(state.targetBranch, atLeast: C.targetWidth),
-            wanted(state.sourceBranch, atLeast: C.sourceWidth)
-        )
-        var x = textX
+        let gap = Metrics.Modal.buttonGap
+        let widths = share(textWidth - gap, wanted(state.targetBranch), wanted(state.sourceBranch))
+        var start = textX
         for (button, branch, width) in [
             (targetButton, state.targetBranch, widths.first), (sourceButton, state.sourceBranch, widths.second),
         ] {
-            button.label.text = WorktreePresentation.fittingBranch(
+            let text = WorktreePresentation.fittingBranch(
                 branch, between: "Usar ", and: "", width: width - padding, font: font
             )
-            button.frame = CGRect(x: x, y: lineY - C.choiceToDivider, width: width, height: M.buttonHeight)
-            x += width + C.choiceSpacing
+            if button.label.text != text { button.label.text = text }
+            button.frame = CGRect(x: start, y: buttonsTop, width: width, height: measures.buttonHeight)
+            start += width + gap
         }
-        reviewButton.frame = CGRect(
-            x: textX - C.reviewOutset, y: lineY - C.reviewToDivider, width: C.reviewWidth, height: M.buttonHeight
-        )
+        reviewButton.frame = CGRect(x: textX, y: buttonsTop, width: self.width(of: reviewButton), height: measures.buttonHeight)
+    }
+
+    /// Below the last line, for the bar of macOS that always shows and would cover it.
+    private var sideScroller: CGFloat {
+        guard NSScroller.preferredScrollerStyle == .legacy else { return 0 }
+        return NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
     }
 
     // MARK: Keyboard
@@ -376,21 +364,26 @@ private struct WorktreeConflictBodyView: View {
     private var summary: ComparisonSummary {
         let counter = state.counter
         return ComparisonSummary(
-            text: counter.text, spoken: counter.text, color: counter.isResolved ? tokens.success : tokens.error
+            icon: counter.isResolved ? .done : .failed,
+            pieces: [.init(text: counter.text, font: Fonts.control, color: counter.isResolved ? tokens.success : tokens.error)],
+            spoken: counter.text
         )
     }
 
     var body: some View {
-        ComparisonBody(source: state.sourceBranch, target: state.targetBranch, summary: summary, tokens: tokens) {
-            ComparisonColumns(tokens: tokens) {
+        ComparisonBody(
+            source: state.sourceBranch, target: state.targetBranch, summary: summary, shape: model.shape, margin: model.margin,
+            tokens: tokens
+        ) {
+            ComparisonColumns(shape: model.shape, tokens: tokens) {
                 FileColumn(
                     rows: state.files.indices.map { FileColumn.Row(path: state.files[$0].path, spoken: state.spokenFile(at: $0)) },
                     total: state.totalFiles, selectedIndex: state.selectedIndex, showsFocus: model.showsFocus,
-                    scrollCount: model.scrollCount, tokens: tokens
+                    scrollCount: model.scrollCount, shape: model.shape, tokens: tokens
                 ) { model.onSelect($0) }
             } detail: {
                 if let diff = state.selectedFile?.diff {
-                    DiffPane(file: diff, code: changes, note: state.note, reveal: nil, tokens: tokens)
+                    DiffPane(file: diff, code: changes, reveal: nil, shape: model.shape, tokens: tokens)
                 } else {
                     Spacer()
                 }

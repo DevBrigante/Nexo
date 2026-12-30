@@ -99,7 +99,7 @@ struct WorktreeMenuTests {
         let button = try await scene.menuButton(of: long.path), panel = try #require(scene.canvas.worktreePanel)
         #expect(button.accessibilityLabel() == "Ações de " + name && button.accessibilityRole() == .button)
         let frame = panel.convert(button.bounds, from: button)
-        #expect(frame.size == CGSize(width: 30, height: 30) && abs(frame.maxX - (panel.bounds.width - 29)) <= 0.5)
+        #expect(frame.size == CGSize(width: 34, height: 34) && abs(frame.maxX - (panel.bounds.width - 20)) <= 0.5)
 
         let menu = try await scene.openMenu(of: long.path), letters = Metrics.WorktreePanel.menuLetters
         #expect(menu.items[0].title.count == letters)

@@ -176,50 +176,57 @@ struct TextPositionTests {
             func labels(_ view: NSView) -> [TextLabel] {
                 view.subviews.filter { !$0.isHidden }.flatMap { view in (view as? TextLabel).map { [$0] } ?? labels(view) }
             }
-            for (text, x, top, size) in texts {
+            for (text, x, middle, size) in texts {
                 guard let label = labels(card).first(where: { $0.text == text }) else {
                     Issue.record("no \(text)")
                     continue
                 }
                 let place = card.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
-                #expect(place.x == x && isClose(place.y, line(top, size)), "\(text): \(place) of \(line(top, size))")
+                #expect(place.x == x && isClose(place.y, line(middle: middle, size)), "\(text): \(place) of \(middle)")
             }
         }
         var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
         state.files.count = .ready(3, source: "main, em ~/app-pedidos")
         form.show(state)
         expect([
-            ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
-            ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
-            ("O terminal pode ser criado na área depois.", 26, 305, 13), ("Arquivos locais", 26, 377, 14),
-            ("Incluir alterações sem commit", 52, 412, 14),
-            ("3 arquivos de main, em ~/app-pedidos", 52, 434, 13),
-            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 463, 13), ("caches e saídas de build.", 26, 483, 13),
+            ("Nova worktree", 28, 42.5, 23), ("Partir de", 29, 88.5, 13.5), ("main", 47, 125, 14), ("Nova branch", 29, 171.5, 13.5),
+            ("Usar existente", 345, 169, 13.5), ("Pasta de destino", 29, 254.5, 13.5),
+            ("O terminal pode ser criado na área depois.", 29, 348, 13.5), ("Arquivos locais", 29, 431.5, 15),
+            ("Incluir alterações sem commit", 58, 472, 15),
+            ("3 arquivos de main, em ~/app-pedidos", 58, 496, 13.5),
+            ("Ficam de fora arquivos de ambiente, credenciais,", 29, 528.5, 13.5), ("caches e saídas de build.", 29, 550.5, 13.5),
         ], in: form.card)
-        #expect(form.card.frame == CGRect(x: 307, y: 64, width: 506, height: 645), "\(form.card.frame)")
-        #expect(form.card.frame.minX + form.confirmButton.frame.minX == 599 && form.card.frame.minX + form.backButton.frame.minX == 486)
+        #expect(form.card.frame == CGRect(x: 281, y: 36, width: 558, height: 709), "\(form.card.frame)")
+        #expect(form.confirmButton.frame.maxX == 529 && form.backButton.frame.maxX == form.confirmButton.frame.minX - 10)
+        #expect(form.confirmButton.frame.minY == 636 && form.confirmButton.frame.height == 42 && form.line.frame.minY == 598)
         state.files.choice = .on(count: 2)
         state.problem = FieldProblem(.folderOccupied)
         form.show(state)
-        expect([("2 de 3 arquivos de main, em ~/app-pedidos", 52, 434, 13)], in: form.card)
-        #expect(form.filesAction.frame.maxX == 477 && form.filesAction.frame.minX > form.filesDetail.frame.maxX)
+        expect([
+            ("2 de 3 arquivos de main, em ~/app-pedidos", 58, 496, 13.5),
+            ("Escolha uma pasta vazia ou um caminho novo.", 29, 348, 13.5),
+        ], in: form.card)
+        #expect(form.filesAction.frame.maxX == 529 && form.filesAction.frame.minX > form.filesDetail.frame.maxX)
         state.files.choice = .off
         state.problem = FieldProblem(.blankName)
         form.show(state)
         expect([
-            ("Usar existente", 313, 148, 13), ("Dê um nome à nova branch.", 26, 235, 13), ("Pasta de destino", 26, 264, 13),
+            ("Usar existente", 345, 169, 13.5), ("Dê um nome à nova branch.", 29, 247, 13.5),
+            ("Pasta de destino", 29, 278.5, 13.5),
             // What comes after the fields stays where it is.
-            ("Arquivos locais", 26, 377, 14),
+            ("Arquivos locais", 29, 431.5, 15),
         ], in: form.card)
         state.problem = FieldProblem(.branchMissing)
         form.show(state)
         // The name of the field and what is beside it go down together.
-        expect([("Nova branch", 26, 191, 13), ("Usar existente", 313, 189, 13)], in: form.card)
+        expect([("Nova branch", 29, 195.5, 13.5), ("Usar existente", 345, 193, 13.5)], in: form.card)
 
         let list = BranchListView(theme: .light) { _ in }
         list.frame = CGRect(origin: .zero, size: Metrics.window)
         list.show(BranchListState(footer: .warning("Todas as branches estão em uso."), confirm: "Nova branch"))
-        expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
+        expect([("Usar branch existente", 28, 42.5, 23), ("Todas as branches estão em uso.", 28, 138, 13.5)], in: list.card)
+        // As tall as what it has.
+        #expect(list.card.frame.size == CGSize(width: 487, height: 236) && list.confirmButton.frame.minY == 166)
 
         let files = LocalFilesView(theme: .light) { _ in }
         files.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -228,15 +235,15 @@ struct TextPositionTests {
             ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
         )), picked: [chosen.id]))
         expect([
-            ("Alterações locais", 22, 18, 18), ("Excluídos da cópia", 25, 315, 14),
-            ("Credenciais, variáveis de ambiente e caches", 25, 351, 14), ("Outros arquivos ignorados pelo Git", 25, 384, 14),
-            ("1 de 1 arquivo selecionado", 25, 458, 13),
+            ("Alterações locais", 28, 42.5, 23), ("Excluídos da cópia", 28, 205, 15),
+            ("Credenciais, variáveis de ambiente e caches", 28, 237, 15), ("Outros arquivos ignorados pelo Git", 28, 265, 15),
+            ("1 de 1 arquivo selecionado", 28, 301, 13.5),
         ], in: files.card)
-        #expect(files.route.text == "main   →   feat/exportar" && files.route.frame.minX == 25)
-        #expect(isClose(files.route.baseline, line(82, 14, isMono: true)))
-        #expect(files.card.frame == CGRect(x: 299, y: 90, width: 522, height: 591), "\(files.card.frame)")
-        #expect(files.backButton.frame.minX == 173 && files.confirmButton.frame.minX == 305)
-        #expect(files.backButton.frame.minY == 517 && files.line.frame.minY == 283 && files.hosting.frame.minY == 127)
+        #expect(files.route.text == "main   →   feat/exportar" && files.route.frame.minX == 28)
+        #expect(isClose(files.route.baseline, line(middle: 91, 13.5, isMono: true)))
+        #expect(files.card.frame == CGRect(x: 273, y: 191, width: 575, height: 399), "\(files.card.frame)")
+        #expect(files.confirmButton.frame.maxX == 547 && files.backButton.frame.maxX == files.confirmButton.frame.minX - 10)
+        #expect(files.backButton.frame.minY == 329 && files.line.frame.minY == 172 && files.hosting.frame.minY == 114)
     }
 
     /// What `strokes` in the 20 × 20 box of an icon covers in the design, where the lines are 1.5 points wide.
@@ -279,8 +286,8 @@ struct TextPositionTests {
         let scene = Scene(), tokens = Tokens.of(.light), pixels = 4
         scene.window.scale = CGFloat(pixels)
         // Half way from the color of an icon, of the bar or of the code to what is behind counts as drawn.
-        let isIcon = { (color: ColorValue) in color.r < 176 }, isBar = { (color: ColorValue) in color.r < 235 }
-        let isCode = { (color: ColorValue) in color.r < 138 }
+        let isIcon = { (color: ColorValue) in color.r < 170 }, isBar = { (color: ColorValue) in color.r < 235 }
+        let isArrow = { (color: ColorValue) in color.r < 139 }, isCode = { (color: ColorValue) in color.r < 162 }
         func labels(_ view: NSView) -> [TextLabel] {
             view.subviews.filter { !$0.isHidden }.flatMap { child in
                 (child as? TextLabel).map { [$0] } ?? labels(child)
@@ -316,62 +323,66 @@ struct TextPositionTests {
                 #expect(isClose(point.y, expected), "\(text) at \(point.y), expected \(expected)")
                 return point
             }
-            let source = try position("feat/filtros", expected: line(177, 15))
-            let destination = try position("main", expected: line(177, 15))
-            #expect(source.x == 145 && abs(destination.x - 296) <= 2)
+            #expect(modal.card.frame == CGRect(x: 60, y: 70, width: 1000, height: 640))
+            let source = try position("feat/filtros", expected: line(middle: 149, 15))
+            let destination = try position("main", expected: line(middle: 149, 15))
+            let sourceWidth = try #require(labels(modal.card).first { $0.text == "feat/filtros" }).naturalWidth
+            #expect(source.x == 88 && isClose(destination.x, source.x + sourceWidth + 41))
             let action = state.isSingleBinary ? modal.revealButton : modal.integrateButton
-            for (button, title, place) in [
-                (modal.backButton, "Fechar", CGRect(x: 639, y: 607, width: 140, height: 32)),
-                (action, state.isSingleBinary ? "Ver arquivo" : "Integrar em main", CGRect(x: 792, y: 607, width: 183, height: 32)),
-            ] {
-                #expect(button.label.text == title && modal.convert(button.bounds, from: button) == place, "\(title)")
-                #expect(isClose(modal.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: 623, 13)))
+            #expect(action.label.text == (state.isSingleBinary ? "Ver arquivo" : "Integrar em main"))
+            #expect(modal.backButton.label.text == "Fechar")
+            // Each as wide as its text.
+            var end: CGFloat = 1032
+            for button in [action, modal.backButton] {
+                let place = modal.convert(button.bounds, from: button)
+                #expect(place.maxX == end && place.minY == 640 && place.height == 42 && place.width == button.label.naturalWidth + 38)
+                #expect(isClose(modal.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: 661, 15)))
+                end = place.minX - 10
             }
             var image = try scene.screenshot(pixelsPerPoint: pixels)
             func expect(_ name: String, in area: CGRect, at expected: CGRect, where matches: (ColorValue) -> Bool) throws {
                 let found = try place(in: area, image, where: matches)
                 #expect(isClose(found, expected), "\(name) at \(found), expected \(expected)")
             }
-            // From 260 to the target at 296. AppKit and the browser do not measure the name before it exactly the same.
+            // 12 points from each name.
             try expect(
-                "arrow", in: CGRect(x: destination.x - 42, y: 170, width: 38, height: 32),
-                at: icon(destination.x - 36, 177, size: 18, strokes: CGRect(x: 3, y: 4, width: 14, height: 12)), where: isIcon
+                "arrow", in: CGRect(x: destination.x - 38, y: 133, width: 34, height: 32),
+                at: icon(destination.x - 29, 140.5, size: 17, strokes: CGRect(x: 3, y: 4, width: 14, height: 12)), where: isArrow
             )
             if state.showsFileList {
-                let summary = try position("+24  −8   em 2 arquivos", expected: line(178, 13))
-                let message = try position(note, expected: line(523, 14))
-                #expect(summary.x == 759 && message.x == 380)
+                for (text, size, isMono) in [("+24", 13, true), ("−8", 13, true), ("em 2 arquivos", 15, false)] as [(String, CGFloat, Bool)] {
+                    _ = try position(text, expected: line(middle: 149, size, isMono: isMono))
+                }
+                let counted = try #require(labels(modal.card).first { $0.text == "em 2 arquivos" })
+                #expect(isClose(modal.convert(counted.bounds, from: counted).maxX, 1032))
+                #expect(try position(note, expected: line(middle: 661, 13.5)).x == 88)
 
-                let code = CGRect(x: 357, y: 250, width: 640, height: 90), first = CGRect(x: 367, y: 267, width: 621, height: 30)
+                // The files have 240, and 18 are before what changed.
+                let code = CGRect(x: 340, y: 210, width: 710, height: 100), first = CGRect(x: 346, y: 227, width: 686, height: 30)
+                let second = first.offsetBy(dx: 0, dy: 30)
                 try #require(await waitUntil {
                     guard let shown = try? scene.screenshot(pixelsPerPoint: pixels) else { return false }
                     image = shown
-                    return image.color(Int(first.midX) * pixels, Int(first.midY) * pixels).isClose(tokens.diffContextBackground)
+                    return image.color(Int(second.midX) * pixels, Int(second.midY) * pixels).isClose(tokens.diffRemovedBackground)
                 })
-                try expect("first line", in: code, at: first) { $0.isClose(tokens.diffContextBackground) }
-                try expect("second line", in: code, at: first.offsetBy(dx: 0, dy: 30)) { $0.isClose(tokens.diffRemovedBackground) }
-                let letter = NSAttributedString(string: "H", attributes: [.font: Fonts.diffCode])
+                try expect("second line", in: code, at: second) { $0.isClose(tokens.diffRemovedBackground) }
+                let letter = NSAttributedString(string: "H", attributes: [.font: Fonts.comparedLine])
                 let edge = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(letter), .useGlyphPathBounds).minX
                 let letters = try place(in: first, image, where: isCode)
-                #expect(isClose(letters.minX, 381 + edge), "code starts at \(letters.minX), expected \(381 + edge)")
-                let codeLine = line(273, 13, isMono: true)
+                #expect(isClose(letters.minX, 366 + edge), "code starts at \(letters.minX), expected \(366 + edge)")
+                let codeLine = line(middle: first.midY, 13.5, isMono: true)
                 #expect(isClose(letters.maxY, codeLine), "code sits at \(letters.maxY), expected \(codeLine)")
-
-                // Between the two horizontal lines.
-                try expect(
-                    "line beside the files", in: CGRect(x: 350, y: 210, width: 10, height: 376),
-                    at: CGRect(x: 355, y: 210, width: 1, height: 374)
-                ) { $0.isClose(tokens.frameBorder) }
             } else {
-                _ = try position(title, expected: line(middle: 373.5, 18))
-                _ = try position(subtitle, expected: line(middle: 417.5, 14))
+                _ = try position(title, expected: line(middle: 354, 21))
+                _ = try position(subtitle, expected: line(middle: 393, 15))
                 try expect(
-                    "icon", in: CGRect(x: 520, y: 280, width: 74, height: 70), at: icon(537, 294, size: 39, strokes: strokes),
+                    "icon", in: CGRect(x: 523, y: 258, width: 74, height: 68), at: icon(540, 272, size: 40, strokes: strokes),
                     where: isIcon
                 )
                 if content == .loading {
                     try expect(
-                        "bar", in: CGRect(x: 360, y: 465, width: 400, height: 30), at: CGRect(x: 382, y: 478, width: 355, height: 4),
+                        "bar", in: CGRect(x: 350, y: 431, width: 420, height: 30),
+                        at: CGRect(x: 364.5, y: 444, width: 391, height: 4),
                         where: isBar
                     )
                 }
@@ -443,57 +454,81 @@ struct TextPositionTests {
             #expect(isClose(point.x, x) && isClose(point.y, baseline), "\(text) at \(point), expected \(x), \(baseline)")
             #expect(label.color == color.ns, "\(text)")
         }
-        func expect(_ button: ActionButton, _ text: String, at place: CGRect) {
-            #expect(button.label.text == text && view.convert(button.bounds, from: button) == place, "\(text)")
-            #expect(isClose(view.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: place.midY, 13)))
+        /// `x` is where it starts, or ends when it `isAtEnd`.
+        func expect(_ button: ActionButton, _ text: String, x: CGFloat, y: CGFloat, isAtEnd: Bool = false) {
+            let place = view.convert(button.bounds, from: button)
+            #expect(button.label.text == text && isClose(isAtEnd ? place.maxX : place.minX, x) && isClose(place.minY, y), "\(text): \(place)")
+            #expect(place.height == 42 && isClose(place.width, button.label.naturalWidth + 38), "\(text): \(place)")
+            #expect(isClose(view.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: place.midY, 15)))
         }
-        func expectRows(_ rows: [(String, ColorValue, ColorValue)], from first: CGRect, x: CGFloat, middle: CGFloat, size: CGFloat) throws {
+        /// The two at the end of the card.
+        func expectFooter() {
+            expect(view.confirmButton, "Continuar", x: 1032, y: 640, isAtEnd: true)
+            expect(view.backButton, "Abortar", x: view.card.frame.minX + view.confirmButton.frame.minX - 10, y: 640, isAtEnd: true)
+        }
+        func expectRows(_ rows: [(String, String?, ColorValue)]) throws {
+            let first = CGRect(x: 346, y: 227, width: 686, height: 30)
             #expect(view.lines.rows.count == rows.count)
-            for (index, (text, color, background)) in rows.enumerated() {
+            for (index, (text, sign, background)) in rows.enumerated() {
                 let row = try #require(view.lines.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? CodeLine)
                 row.layoutSubtreeIfNeeded()
                 let expected = first.offsetBy(dx: 0, dy: first.height * CGFloat(index))
                 #expect(isClose(view.convert(row.bounds, from: row), expected), "\(text)")
                 let baseline = view.convert(CGPoint(x: row.label.frame.minX, y: row.label.baseline), from: row)
-                #expect(isClose(baseline.x, x) && isClose(baseline.y, line(expected.minY + middle, size, isMono: true)), "\(text)")
-                #expect(row.label.text == text && row.label.color == color.ns && view.lines.rows[index].background(tokens) == background)
+                // The names of the branches have the letters of a text, and the lines start after the place of the sign.
+                let isName = view.lines.rows[index].isHeading
+                #expect(isClose(baseline.x, isName ? 366 : 382), "\(text)")
+                #expect(isClose(baseline.y, line(middle: expected.midY, isName ? 15 : 13.5, isMono: !isName)), "\(text)")
+                #expect(row.label.text == text && row.label.color == tokens.text.ns)
+                #expect(view.lines.rows[index].background(tokens) == background && row.sign.isHidden == (sign == nil), "\(text)")
+                guard let sign else { continue }
+                #expect(row.sign.text == sign && row.sign.color == (sign == "+" ? tokens.success : tokens.error).ns)
+                #expect(isClose(view.convert(row.sign.bounds, from: row.sign).minX, 366))
             }
         }
 
         let card = view.card
-        #expect(card.frame == CGRect(x: 118, y: 97, width: 884, height: 565))
-        try await expect("Resolver conflito", x: 140, baseline: line(115, 18), font: Fonts.formTitle, color: tokens.text)
-        try await expect("feat/filtros", x: 145, baseline: line(177, 15), font: Fonts.diffBranches, color: tokens.text)
-        try await expect("1 conflito pendente", x: 759, baseline: line(178, 13), font: Fonts.diffSummary, color: tokens.error)
-        try await expect("src/pedidos/Lista.tsx", x: 380, baseline: line(232, 13, isMono: true), font: Fonts.diffCode, color: tokens.text)
+        #expect(card.frame == CGRect(x: 60, y: 70, width: 1000, height: 640))
+        try await expect("Resolver conflito", x: 88, baseline: line(middle: 112.5, 23), font: Fonts.inter(23, weight: 600), color: tokens.text)
+        try await expect("feat/filtros", x: 88, baseline: line(middle: 149, 15), font: Fonts.strongControl, color: tokens.text)
+        func expectCounter(_ text: String, _ color: ColorValue) async throws {
+            try #require(await waitUntil {
+                scene.window.layoutIfNeeded()
+                return labels(view.card).contains { $0.text == text && !$0.frame.isEmpty }
+            }, "no \(text)")
+            let label = try #require(labels(view.card).first { $0.text == text })
+            #expect(label.font == Fonts.control && label.color == color.ns)
+            #expect(isClose(view.convert(label.bounds, from: label).maxX, 1032))
+        }
+        try await expectCounter("1 conflito pendente", tokens.error)
+        try await expect("src/pedidos/Lista.tsx", x: 366, baseline: line(middle: 204, 14), font: Fonts.comparedPath, color: tokens.secondary)
+        // What the person does comes right after the lines.
+        var end: CGFloat { view.card.frame.minY + view.lines.frame.maxY }
+        #expect(view.lines.frame.height >= 150 && end < 420)
         try await expect(
-            "Escolha uma versão para revisar o resultado.", x: 380, baseline: line(447, 14), font: Fonts.secondaryText,
+            "Escolha uma versão para revisar o resultado.", x: 366, baseline: line(middle: end + 30, 15), font: Fonts.inter(15, weight: 400),
             color: tokens.secondary
         )
-        let abort = CGRect(x: 639, y: 607, width: 140, height: 32), proceed = CGRect(x: 792, y: 607, width: 183, height: 32)
-        expect(view.targetButton, "Usar main", at: CGRect(x: 380, y: 488, width: 132, height: 32))
-        expect(view.sourceButton, "Usar feat/filtros", at: CGRect(x: 523, y: 488, width: 171, height: 32))
-        expect(view.backButton, "Abortar", at: abort)
-        expect(view.confirmButton, "Continuar", at: proceed)
-        let context = tokens.diffContextBackground
+        expect(view.targetButton, "Usar main", x: 366, y: end + 54)
+        expect(view.sourceButton, "Usar feat/filtros", x: 60 + view.targetButton.frame.maxX + 10, y: end + 54)
+        expectFooter()
+        let context = tokens.diffContextBackground, minus = WorktreePresentation.minusSign
         try expectRows([
-            ("main", tokens.text, context), (target, tokens.error, tokens.diffRemovedBackground), ("", tokens.text, context),
-            ("feat/filtros", tokens.text, context), (source, tokens.success, tokens.diffAddedBackground),
-        ], from: CGRect(x: 367, y: 267, width: 621, height: 30), x: 381, middle: 6, size: 13)
+            ("main", nil, context), (target, minus, tokens.diffRemovedBackground), ("", nil, context),
+            ("feat/filtros", nil, context), (source, "+", tokens.diffAddedBackground),
+        ])
 
         state.choices[file.pathBytes] = .source
         view.show(state)
-        try await expect("1 de 1 resolvido", x: 759, baseline: line(178, 13), font: Fonts.diffSummary, color: tokens.success)
-        expect(view.reviewButton, "Rever as versões", at: CGRect(x: 379, y: 496, width: 173, height: 32))
-        expect(view.backButton, "Abortar", at: abort)
-        expect(view.confirmButton, "Continuar", at: proceed)
+        try await expectCounter("1 de 1 resolvido", tokens.success)
+        expect(view.reviewButton, "Rever as versões", x: 366, y: end + 20)
+        expectFooter()
         #expect(view.lines.rows.allSatisfy { [.kept, .chosen].contains($0.style) })
         let kept = tokens.previewKeptBackground
         try expectRows([
-            ("function Lista() {", tokens.text, kept), ("  const [params] = useSearchParams()", tokens.text, kept),
-            (source, tokens.text, tokens.previewChosenBackground), ("  return <Pedidos status={status} />", tokens.text, kept),
-            ("}", tokens.text, kept),
-        ], from: CGRect(x: 368, y: 272, width: 619, height: 31), x: 385, middle: 6, size: 14)
+            ("function Lista() {", nil, kept), ("  const [params] = useSearchParams()", nil, kept),
+            (source, "+", tokens.previewChosenBackground), ("  return <Pedidos status={status} />", nil, kept), ("}", nil, kept),
+        ])
     }
 
     @Test func `the questions that end a conflict sit where the designs have them`() {
@@ -583,8 +618,8 @@ struct TextPositionTests {
         form.layout()
         form.folder.layout()
         let button = try #require(form.folder.button)
-        // 18 × 18, from 757 on the screen and 9 below the top of the field.
-        #expect(form.card.frame.minX + form.folder.frame.minX + button.frame.midX == 766 && button.frame.midY == 18)
+        // 18 × 18, from 777 on the screen and 13 below the top of the field.
+        #expect(form.card.frame.minX + form.folder.frame.minX + button.frame.midX == 786 && button.frame.midY == 22)
         #expect(Metrics.WorktreeForm.icon == 18 && form.folder.bounds.contains(button.frame))
     }
 
