@@ -496,15 +496,17 @@ final class NoteFlow {
     private func askReminder(of id: UUID, in project: UUID, asKind: Bool = false) {
         guard let note = book(of: project).note(id) else { return }
         weak var shown: ReminderDialog?
-        let environment = environment(), before = note.reminder
+        let environment = environment()
         let dialog = ReminderDialog(
-            about: note.shownTitle, before, now: { [environment] in WallTime(environment.now(), in: environment.timeZone()) },
+            about: note.shownTitle, note.reminder, now: { [environment] in WallTime(environment.now(), in: environment.timeZone()) },
             clipboard: environment.clipboard, theme: canvasView.theme
         ) { [weak self] answer in
             self?.questions.answer(0, from: shown)
             guard let self, let answer else { return }
             dropOffer()
             change(id, of: project) {
+                // As it is by now: its time may have come while the form was open.
+                let before = $0.reminder
                 $0.reminder = before?.changed(to: answer.time, repeating: answer.repetition, alsoOnMac: answer.alsoOnMac)
                     ?? NoteReminder(at: answer.time, repeating: answer.repetition, alsoOnMac: answer.alsoOnMac)
                 if asKind || (before == nil && $0.kind == .text) { $0.kind = .reminder }

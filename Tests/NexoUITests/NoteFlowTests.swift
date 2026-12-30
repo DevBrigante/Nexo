@@ -49,6 +49,7 @@ private final class NoteDesk {
     let saving = ManualClock(), waiting = ManualClock()
     private(set) var openedLinks: [URL] = []
     static let zone = TimeZone(identifier: "America/Sao_Paulo")!
+    var zone = NoteDesk.zone
     /// A Monday, at 10:00 in `zone`.
     var now = Date(timeIntervalSince1970: 1_799_067_600)
     static let area = CGRect(x: 300, y: 200, width: 320, height: 240)
@@ -74,7 +75,7 @@ private final class NoteDesk {
         scene.controller.environment.reminderClock = waiting
         scene.controller.environment.macNotifications = mac
         scene.controller.environment.now = { [weak self] in self?.now ?? .distantPast }
-        scene.controller.environment.timeZone = { Self.zone }
+        scene.controller.environment.timeZone = { [weak self] in self?.zone ?? .gmt }
         scene.controller.environment.openLink = { [weak self] in
             self?.openedLinks.append($0)
             return true
@@ -86,7 +87,7 @@ private final class NoteDesk {
     var notes: [NoteFrameView] { scene.canvas.elementViews.compactMap { $0 as? NoteFrameView } }
     var tool: ToolButton { scene.canvas.toolbar.elementButtons[0].button }
     var due: DueReminderView? { scene.canvas.dueReminder }
-    var wall: WallTime { WallTime(now, in: Self.zone) }
+    var wall: WallTime { WallTime(now, in: zone) }
     var folder: NotesFolder { NotesFolder(base: scene.base, project: Scene.project) }
     var notice: String? { scene.canvas.notice?.text.text }
 
@@ -675,6 +676,31 @@ struct NoteFlowTests {
         #expect(desk.mac.titles == ["Ligar"])
         let again = await NoteDesk(after: desk)
         #expect(again.due != nil && again.mac.titles.isEmpty)
+    }
+
+    /// In Lisbon, on October 31, 2027, it is 1:59 and then 1:00.
+    @Test func `the form that was open when the reminder came does not bring it twice`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.zone = try #require(TimeZone(identifier: "Europe/Lisbon"))
+        desk.now = try Date("2027-10-31T00:50:00Z", strategy: .iso8601)
+        desk.write("Ligar", in: note)
+        try desk.pick(.addReminder, in: note)
+        try #require(desk.reminderDialog).box.onClick?()
+        try #require(await waitUntil { desk.reminderDialog?.confirmButton.isEnabled == true })
+        try desk.remind(in: 5)
+        try #require(note.note.reminder?.next == WallTime(year: 2027, month: 10, day: 31, hour: 1, minute: 55))
+        note.paper.reminder.onClick?()
+        let dialog = try #require(desk.reminderDialog)
+        desk.pass(minutes: 5)
+        #expect(desk.mac.titles == ["Ligar"] && desk.reminderDialog === dialog)
+        desk.pass(minutes: 15)
+        try #require((desk.wall.hour, desk.wall.minute) == (1, 10))
+        dialog.confirmButton.onClick?()
+        try #require(desk.reminderDialog == nil)
+        #expect(note.note.reminder?.wasTold == true && desk.due != nil)
+        desk.pass(minutes: 45)
+        #expect(desk.wall.minute == 55 && desk.mac.titles == ["Ligar"])
+        #expect(desk.scene.announcements.filter { $0.hasPrefix("Lembrete:") }.count == 1)
     }
 
     @Test(.enabled(if: getuid() != 0)) func `without a disk a reminder is told all the same, once in this window`() async throws {
