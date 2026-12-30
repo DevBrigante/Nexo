@@ -85,15 +85,17 @@ enum WireTool: String, CaseIterable {
     }
 
     func texts(_ found: Result<AgentAnswer, AgentDoorClient.Failure>) -> (texts: [String], isError: Bool) {
-        switch found {
+        // Only for this reading. Whoever answered wrote before it was made, and so cannot have it in what they wrote.
+        let mark = UUID()
+        return switch found {
         case .success(.agents(let agents, let groups, let questions)):
             (
                 agents.isEmpty && groups.isEmpty ? [Texts.nobodyConnected]
                     : [(agents.map(Texts.connected) + groups.map(Texts.connected)).joined(separator: "\n")] + questions.map(Texts.received),
                 false
             )
-        case .success(.asked(let question)): (Texts.asked(question), false)
-        case .success(.askedAll(let questions)): (questions.flatMap(Texts.asked), false)
+        case .success(.asked(let question)): (Texts.asked(question, mark), false)
+        case .success(.askedAll(let questions)): (questions.flatMap { Texts.asked($0, mark) }, false)
         case .success(.noted): ([Texts.answered], false)
         // The one of the other tool is about a permission that the person gives in the window.
         case .success(.refused(.noWindow, _)): ([Texts.nobodySees], true)

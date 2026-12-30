@@ -88,7 +88,8 @@ public struct LiveGroup: Codable, Equatable, Sendable {
 /// Why nothing changed. Nothing was sent.
 public enum GroupDenial: Codable, Equatable, Sendable {
     /// Something about one terminal: `sameTerminal` when it comes twice, `unknownTerminal`, `otherProject`, `agentChanged`, or
-    /// `cannotReceive` for an agent that only asks and was to come inside. One that is already inside stays, and then only asks.
+    /// `cannotReceive` for an agent that only asks and was to come inside a group that is there. One that is already inside stays, and
+    /// then only asks, also when the person confirms the whole group again.
     case terminal(TerminalID, WireDenial)
     /// This terminal is already inside another group. It may still ask this one from outside.
     case inOtherGroup(TerminalID, group: UUID)

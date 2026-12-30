@@ -99,10 +99,10 @@ final class FormField: NSView, NSTextFieldDelegate {
         focusOutline.surround(bounds)
         face.frame = bounds
         let x = F.fieldInset - F.fieldPadding, height = field.intrinsicContentSize.height
-        let end = button == nil ? bounds.width - x : F.iconX - F.fieldInset
+        let end = button == nil ? bounds.width - x : bounds.width - F.iconInset - F.fieldInset
         field.frame = CGRect(x: x, y: ((bounds.height - height) / 2).rounded(.down), width: max(0, end - x), height: height)
         // As large as fits, around the icon.
-        let icon = CGPoint(x: F.iconX + F.icon / 2, y: F.iconY + F.icon / 2), reach = bounds.height - icon.y
+        let icon = CGPoint(x: bounds.width - F.iconInset + F.icon / 2, y: F.iconY + F.icon / 2), reach = bounds.height - icon.y
         button?.frame = CGRect(x: icon.x - reach, y: icon.y - reach, width: reach * 2, height: reach * 2)
     }
 
@@ -188,12 +188,14 @@ final class ChoiceField: Clickable {
         focusOutline.surround(bounds)
         face.frame = bounds
         arrow.frame = bounds
-        value.place(x: F.fieldInset, midY: bounds.midY, width: max(0, F.iconX - F.fieldInset * 2))
+        value.place(x: F.fieldInset, midY: bounds.midY, width: max(0, bounds.width - F.iconInset - F.fieldInset * 2))
     }
 
     private func drawArrow() {
         typealias F = Metrics.WorktreeForm
-        Icon.down.draw(in: CGRect(x: F.iconX, y: F.iconY, width: F.icon, height: F.icon), color: tokens.frameIcons.ns)
+        Icon.down.draw(
+            in: CGRect(x: bounds.width - F.iconInset, y: F.iconY, width: F.icon, height: F.icon), color: tokens.frameIcons.ns
+        )
     }
 
     // MARK: Keyboard

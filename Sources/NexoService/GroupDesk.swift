@@ -75,6 +75,8 @@ extension WireDesk {
         let copies: [Copy]
         /// It went to someone, and the brake already knows of it.
         var isCounted = false
+        /// The entries whose answer the one who asked already has.
+        var heard: Set<UUID> = []
 
         var isOpen: Bool { question.receipts.contains { $0.state.isOpen } }
         var bytes: Int {
@@ -108,12 +110,6 @@ extension WireDesk {
     }
     func isGroup(_ tag: AgentTag) -> Bool { circles.contains { AgentTag(of: $0.id) == tag } }
     func isOfGroup(_ question: UUID) -> Bool { messages[question] != nil }
-    /// There is nothing else to wait for, and it may go to the one who asked.
-    func isReady(_ question: UUID) -> Bool { messages[question].map { !$0.isOpen && isSeen($0.question.group) } == true }
-
-    func isSeen(_ group: UUID) -> Bool { !hidden.contains(group) }
-    /// These, and no others. In them nothing goes by, and the time goes on.
-    func hide(_ groups: Set<UUID>) { hidden = groups }
 
     private func state(_ circle: Circle) -> LiveGroup {
         LiveGroup(id: circle.id, project: circle.project, name: circle.name, members: circle.seats.map(\.live), isPaused: circle.row >= limits.row)
@@ -130,7 +126,8 @@ extension WireDesk {
 
     // MARK: What the person does
 
-    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`.
+    /// All of them, or nothing. The ones of `comers` are as the service found them now, and all of `project`. One that only asks may be
+    /// inside: that is how it was in the group that the person confirms again.
     func form(_ group: AgentGroup, in project: UUID, _ comers: [Comer]) -> GroupOutcome {
         if let live = self.group(group.id) { return .done(live) }
         var terminals: Set<TerminalID> = []
@@ -140,7 +137,7 @@ extension WireDesk {
         let inside = comers.filter { !$0.member.isOutside }
         guard inside.count <= AgentGroup.maxMembers, comers.count - inside.count <= AgentGroup.maxMembers else { return .refused(.full) }
         for one in inside {
-            if let denial = obstacle(to: one, in: group.id) { return .refused(denial) }
+            if let denial = twin(of: one, in: group.id) { return .refused(denial) }
         }
         guard inside.count(where: { $0.party?.receives == true }) > 1 else { return .refused(.tooFew) }
         guard circles.count(where: { $0.project == project }) < AgentGroup.maxGroups else { return .refused(.tooMany) }
@@ -156,13 +153,11 @@ extension WireDesk {
         Seat(terminal: comer.member.terminal, isOutside: comer.member.isOutside, party: comer.party, sight: comer.sight)
     }
 
-    /// Why this one may not come inside.
-    private func obstacle(to comer: Comer, in group: UUID) -> GroupDenial? {
+    /// A terminal is inside one group only.
+    private func twin(of comer: Comer, in group: UUID) -> GroupDenial? {
         let terminal = comer.member.terminal
-        if let other = circles.first(where: { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }) {
-            return .inOtherGroup(terminal, group: other.id)
-        }
-        return comer.sight.role == .onlyAsks ? .terminal(terminal, .cannotReceive) : nil
+        let other = circles.first { $0.id != group && $0.seats.contains { $0.terminal == terminal && !$0.isOutside } }
+        return other.map { .inOtherGroup(terminal, group: $0.id) }
     }
 
     /// Another terminal, or who is now in one that was already there.
@@ -171,7 +166,10 @@ extension WireDesk {
         let circle = circles[index], isOutside = comer.member.isOutside
         let place = circle.seats.firstIndex { $0.terminal == comer.member.terminal }, before = place.map { circle.seats[$0] }
         if before?.isOutside != isOutside {
-            if !isOutside, let denial = obstacle(to: comer, in: id) { return .refused(denial) }
+            if !isOutside {
+                if let denial = twin(of: comer, in: id) { return .refused(denial) }
+                guard comer.sight.role != .onlyAsks else { return .refused(.terminal(comer.member.terminal, .cannotReceive)) }
+            }
             guard circle.seats.count(where: { $0.isOutside == isOutside }) < AgentGroup.maxMembers else { return .refused(.full) }
             // Going outside, it leaves the others.
             guard before == nil || !isOutside || circle.inside > 2 else { return .refused(.tooFew) }
@@ -182,11 +180,11 @@ extension WireDesk {
             return .done(state(circles[index]))
         }
         if let party = comer.party, before.party != party {
-            cut(before, byPerson: false, on: date)
+            cut(before, as: .left, on: date)
             circles[index].seats[place] = Seat(terminal: before.terminal, isOutside: before.isOutside, party: party, sight: before.sight)
         }
         // Nobody asks it anymore.
-        if isOutside, !before.isOutside { cut(before, byPerson: true, onlyTo: true, on: date) }
+        if isOutside, !before.isOutside { cut(before, as: .byPerson(in: id), onlyTo: true, on: date) }
         circles[index].seats[place].isOutside = isOutside
         circles[index].seats[place].sight = comer.sight
         if circles[index].seats[place].live != before.live { tell(index) }
@@ -199,7 +197,7 @@ extension WireDesk {
               let place = circles[index].seats.firstIndex(where: { $0.terminal == terminal }) else { return .left(WireCut()) }
         let seat = circles[index].seats[place]
         guard seat.isOutside || circles[index].inside > 2 else { return .wouldEnd }
-        let gone = cut(seat, byPerson: true, on: date)
+        let gone = cut(seat, as: .byPerson(in: id), on: date)
         circles[index].seats.remove(at: place)
         tell(index)
         return .left(WireCut(alreadyGone: gone))
@@ -283,7 +281,7 @@ extension WireDesk {
     }
 
     private func takeAway(_ place: Int, in index: Int, on date: Date) {
-        cut(circles[index].seats[place], byPerson: false, on: date)
+        cut(circles[index].seats[place], as: .left, on: date)
         circles[index].seats[place].party = nil
     }
 
@@ -291,13 +289,13 @@ extension WireDesk {
     func close(_ terminal: TerminalID, on date: Date) {
         for index in circles.indices.reversed() {
             guard let place = circles[index].seats.firstIndex(where: { $0.terminal == terminal }) else { continue }
-            cut(circles[index].seats[place], byPerson: false, on: date)
+            cut(circles[index].seats[place], as: .left, on: date)
             circles[index].seats.remove(at: place)
             guard circles[index].inside < 2 else {
                 tell(index)
                 continue
             }
-            circles[index].seats.forEach { cut($0, byPerson: true, on: date) }
+            circles[index].seats.forEach { cut($0, as: .groupOver, on: date) }
             var circle = circles.remove(at: index)
             let ended = ending(of: circle, .terminalClosed, date)
             news.append(.groupEnded(ended, questions: circle.messages))
@@ -309,10 +307,19 @@ extension WireDesk {
         }
     }
 
+    private enum Cut {
+        /// What was answered and is still on its way back stops too: what the person allows counts when it is delivered.
+        case byPerson(in: UUID)
+        /// The one there left, or its terminal closed.
+        case left
+        /// Another terminal closed, and there is no group without it.
+        case groupOver
+    }
+
     /// Ends what this one asked and what it was asked, and nobody answers any of it anymore. Returns what had already gone, and had no
-    /// answer. Without `byPerson`, the one there left or closed.
+    /// answer.
     @discardableResult
-    private func cut(_ seat: Seat, byPerson: Bool, onlyTo: Bool = false, on date: Date) -> [UUID] {
+    private func cut(_ seat: Seat, as reason: Cut, onlyTo: Bool = false, on date: Date) -> [UUID] {
         var changed: [UUID] = [], gone: [UUID] = []
         for entry in inOrder {
             guard let route = entry.route, route.to == seat.id || !onlyTo && route.from == seat.id else { continue }
@@ -320,7 +327,12 @@ extension WireDesk {
             let state: AgentQuestion.State? = switch entry.question.state {
             // Nobody can take it back, and it may still get there.
             case .waiting where entry.isLeaving: .unanswered(.notConfirmed)
-            case .waiting: .notDelivered(byPerson ? .notAllowed : route.to == seat.id ? .receiverGone : .askerGone)
+            case .waiting:
+                switch reason {
+                case .byPerson: .notDelivered(.notAllowed)
+                case .left: .notDelivered(route.to == seat.id ? .receiverGone : .askerGone)
+                case .groupOver: .notDelivered(.groupOver)
+                }
             case .delivered, .unanswered(.turnEnded), .unanswered(.timedOut): .unanswered(.cut)
             case .unanswered, .answered, .notDelivered: nil
             }
@@ -330,8 +342,27 @@ extension WireDesk {
             }
             entries[entry.question.id] = nil
         }
+        if case .byPerson(let group) = reason {
+            changed += takeBack(from: seat.terminal, in: group, onlyTo: onlyTo).filter { !changed.contains($0) }
+        }
         changed.forEach(tell)
         return gone
+    }
+
+    /// The answers of this terminal that did not get to who asked, and without `onlyTo` also the ones to it. By the terminal, because who
+    /// answered may have left it before. Returns the messages.
+    private func takeBack(from terminal: TerminalID, in group: UUID, onlyTo: Bool) -> [UUID] {
+        (circles.first { $0.id == group }?.messages ?? []).filter { id in
+            guard let message = messages[id] else { return false }
+            let isAsker = !onlyTo && message.asker.who.terminal == terminal
+            let places = message.copies.indices.filter { place in
+                guard case .answered = message.question.receipts[place].state else { return false }
+                let copy = message.copies[place]
+                return (isAsker || copy.party.who.terminal == terminal) && !message.heard.contains(copy.entry)
+            }
+            for place in places { messages[id]?.question.receipts[place].state = .unanswered(.cut) }
+            return !places.isEmpty
+        }
     }
 
     /// It went, or was about to, and has no answer.
@@ -341,15 +372,27 @@ extension WireDesk {
 
     // MARK: Questions
 
-    /// The one that this agent calls by `tag`, among the ones that it may ask now. Without it, the only agent that there is. With two that
-    /// look the same, nobody can tell which one it means.
+    /// The one that this agent calls by `tag`, among the ones that it may ask now. With two that look the same, nobody can tell which one it
+    /// means.
+    ///
+    /// Without it, the only agent that there is, however many ways lead to it. By a wire when there is one: the person made it for these
+    /// two, and the group for all that are in it.
     func destination(_ tag: AgentTag?, for who: HandoffAsker) throws(AgentFailure) -> Destination {
-        var found: [(id: UUID, place: Destination)] = others(than: who).filter(\.mayAsk).map { ($0.id, .wire($0.id)) }
+        let wired = others(than: who).filter(\.mayAsk)
+        guard let tag else {
+            let seats = circles.flatMap { circle in
+                circle.receivers(for: who).map { (party: $0.party, place: Destination.seat($0.id, in: circle.id)) }
+            }
+            guard let one = wired.first.map({ Destination.wire($0.id) }) ?? seats.first?.place else { throw AgentFailure(.notConnected) }
+            guard Set(wired.map(\.party) + seats.compactMap(\.party)).count == 1 else { throw AgentFailure(.severalConnected) }
+            return one
+        }
+        var found: [(id: UUID, place: Destination)] = wired.map { ($0.id, .wire($0.id)) }
         for circle in circles where circle.seat(of: who) != nil {
             found += circle.receivers(for: who).map { ($0.id, .seat($0.id, in: circle.id)) }
-            if tag != nil { found.append((circle.id, .all(in: circle.id))) }
+            found.append((circle.id, .all(in: circle.id)))
         }
-        if let tag { found.removeAll { AgentTag(of: $0.id) != tag } }
+        found.removeAll { AgentTag(of: $0.id) != tag }
         guard let one = found.first else { throw AgentFailure(.notConnected) }
         guard found.count == 1 else { throw AgentFailure(.severalConnected) }
         return one.place
@@ -376,7 +419,7 @@ extension WireDesk {
         }
         let seats = circles[index].receivers(for: who).filter { seat == nil || $0.id == seat }
         guard !seats.isEmpty else { throw AgentFailure(seat == nil ? .nobodyInGroup : .notConnected) }
-        guard !hidden.contains(group) else { throw AgentFailure(.noWindow) }
+        guard isSeen(group) else { throw AgentFailure(.noWindow) }
         guard let conversation, !conversation.isEmpty else { throw AgentFailure(.askerUnknown) }
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
@@ -418,9 +461,9 @@ extension WireDesk {
     }
 
     /// Only for the ones that it still waits for. False when there is none.
-    func cancel(message id: UUID) -> Bool {
+    func cancel(message id: UUID, as reason: AgentQuestion.Undelivered) -> Bool {
         let waiting = (messages[id]?.copies ?? []).compactMap { entries[$0.entry] }.filter { $0.isWaiting && !$0.isLeaving }
-        for entry in waiting { settle(entry.question.id, .notDelivered(.canceled)) }
+        for entry in waiting { settle(entry.question.id, .notDelivered(reason)) }
         return !waiting.isEmpty
     }
 
@@ -435,6 +478,14 @@ extension WireDesk {
                 id: copy.seat, party: copy.party, mayAsk: isThere, mayBeAsked: isThere && own.live.mayBeAsked, speaker: receipt.to
             )
         })
+    }
+
+    /// The one who asked got all that there is of this one now, and nobody can take that back.
+    func heard(_ id: UUID) {
+        guard let message = messages[id], isSeen(message.question.group) else { return }
+        for (copy, receipt) in zip(message.copies, message.question.receipts) {
+            if case .answered = receipt.state { messages[id]?.heard.insert(copy.entry) }
+        }
     }
 
     /// Who asked, for who got it.

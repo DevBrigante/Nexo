@@ -1,12 +1,17 @@
 import AppKit
+import NexoCanvas
 
-/// The top toolbar. In this version it only has the terminal tool.
+/// The top toolbar: the terminal tool, and the ones of the other elements that have one.
 /// `CanvasView` hands it the clicks, because the window title bar would get them first.
 final class ToolbarView: NSView {
     let terminalButton: ToolButton
+    /// After the one of the terminal, in this order.
+    private(set) var elementButtons: [(element: CanvasElement, button: ToolButton)] = []
+    private var theme: Theme
     private var tokens: Tokens
 
     init(theme: Theme) {
+        self.theme = theme
         tokens = .of(theme)
         terminalButton = ToolButton(
             .terminal, label: "Terminal", help: "Clique e arraste no canvas para desenhar a área de um terminal", theme: theme
@@ -19,9 +24,25 @@ final class ToolbarView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func add(_ tool: ElementTool, for element: CanvasElement, onClick: @escaping () -> Void) {
+        let button = ToolButton(tool.icon, label: tool.label, help: tool.help, theme: theme)
+        button.onClick = onClick
+        elementButtons.append((element, button))
+        addSubview(button)
+        needsLayout = true
+    }
+
+    /// The one that draws, if any.
+    func show(tool: CanvasElement?) {
+        terminalButton.isActive = tool == .terminal
+        for (element, button) in elementButtons { button.isActive = tool == element }
+    }
+
     func apply(_ theme: Theme) {
+        self.theme = theme
         tokens = .of(theme)
         terminalButton.apply(theme)
+        for (_, button) in elementButtons { button.apply(theme) }
         applyShadow(tokens, Metrics.Toolbar.shadow)
         needsDisplay = true
     }
@@ -30,7 +51,17 @@ final class ToolbarView: NSView {
 
     override func layout() {
         super.layout()
-        terminalButton.frame = bounds.centered(Metrics.Toolbar.highlight)
+        typealias B = Metrics.Toolbar
+        for (i, button) in ([terminalButton] + elementButtons.map(\.button)).enumerated() {
+            let place = CGRect(x: CGFloat(i) * B.step, y: 0, width: B.size.width, height: bounds.height)
+            button.frame = place.centered(B.highlight)
+        }
+    }
+
+    /// Wider with each tool.
+    var size: CGSize {
+        typealias B = Metrics.Toolbar
+        return CGSize(width: B.size.width + CGFloat(elementButtons.count) * B.step, height: B.size.height)
     }
 
     override func draw(_ dirtyRect: NSRect) {

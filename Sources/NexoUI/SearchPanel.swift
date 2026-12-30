@@ -12,6 +12,7 @@ struct SearchItem: Equatable, Identifiable, Sendable {
         case terminal(TerminalID)
         case element(UUID)
         case project(UUID)
+        case file(String)
     }
 
     let target: SearchCandidate.Target
@@ -57,6 +58,7 @@ final class SearchPanelModel {
     var projectName: String
     var items: [SearchItem] {
         didSet {
+            results = matches(in: items) + fileItems
             syncSelection()
             announceResultCount()
             notifyHeightChange()
@@ -71,16 +73,54 @@ final class SearchPanelModel {
     var onEdit: (() -> Void)?
     var query = "" {
         didSet {
-            if query != oldValue {
-                onEdit?()
-                showsFocusRing = false
-            }
-            syncSelection(reset: true)
+            guard query != oldValue else { return }
+            onEdit?()
+            showsFocusRing = false
+            refreshSearch(reset: true)
             scroll(to: isSearching ? selectedTarget : nil)
-            announceResultCount()
-            notifyHeightChange()
         }
     }
+    private(set) var results: [SearchItem] = []
+    private(set) var isLoadingFiles = false
+    struct FileNotice {
+        let text: String
+        /// Some file was left out of the scan, whether or not anything was found.
+        let isWarning: Bool
+
+        init?(_ answer: ProjectFileSearch.Results) {
+            switch (answer.unreadable, answer.limited, answer.timedOut) {
+            case (true, false, false): text = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
+            case (false, true, false): text = "A busca atingiu o limite de arquivos. Pode faltar algum."
+            case (false, false, true): text = "A busca de arquivos demorou demais. Pode faltar algum."
+            case (false, false, false):
+                guard answer.hasMoreMatches else { return nil }
+                text = "Mostrando só \(answer.files.count) arquivos. Digite mais para achar os outros."
+                isWarning = false
+                return
+            default: text = "Parte dos arquivos ficou fora da busca."
+            }
+            isWarning = true
+        }
+    }
+
+    private(set) var fileNotice: FileNotice?
+    @ObservationIgnored var fileScope: ProjectFileSearch.Scope? {
+        didSet {
+            if fileScope != oldValue && isSearching { refreshSearch(reset: false) }
+        }
+    }
+    @ObservationIgnored private var fileTask: Task<Void, Never>?
+    @ObservationIgnored private var fileCheck: Task<Void, Never>?
+    @ObservationIgnored private var fileItems: [SearchItem] = [] {
+        didSet {
+            let remaining = Set(fileItems.map(\.target))
+            for item in oldValue where !remaining.contains(item.target) { rowsOutOfView.remove(item.target) }
+        }
+    }
+    /// Only the first answer to an edit can reorder surviving matches. A worktree update may restart
+    /// the scan before that answer, without changing what the person chose in the meantime.
+    private enum FileUpdate { case rankAndSelect, rankOnly, refresh }
+    @ObservationIgnored private var fileUpdate: FileUpdate = .refresh
     private(set) var selectedTarget: SearchCandidate.Target?
     var focus: Focus = .field
     var isFieldFocused = false
@@ -131,6 +171,7 @@ final class SearchPanelModel {
         typealias P = Metrics.SearchPanel
         return P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
             + (isSearching ? P.listTop : P.recentHeaderHeight + P.recentListTop)
+            + (fileNotice == nil ? 0 : P.noticeHeight)
     }
 
     /// With every row in view.
@@ -165,7 +206,7 @@ final class SearchPanelModel {
     var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
     var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
 
-    var results: [SearchItem] {
+    private func matches(in items: [SearchItem]) -> [SearchItem] {
         guard isSearching else { return [] }
         let candidates = items.enumerated().map { index, item in
             SearchCandidate(
@@ -177,11 +218,79 @@ final class SearchPanelModel {
         return ProjectSearch.results(for: query, in: candidates).compactMap { byTarget[$0.target] }
     }
 
+    var loadingTitle: String { "Buscando em \(CleanName.clean(projectName))…" }
+    var confirmTitle: String {
+        if case .file? = selectedTarget { return "Mostrar no Finder" }
+        return "Abrir"
+    }
+    /// The keys of the footer. Without rows there is nothing to go through or to open.
+    var legend: String {
+        displayedItems.isEmpty ? "Esc  Fechar" : "↑ ↓  Navegar       ↵  \(confirmTitle)       Esc  Fechar"
+    }
+
+    func cancelFileSearch() {
+        fileCheck?.cancel()
+        fileCheck = nil
+        fileTask?.cancel()
+        fileTask = nil
+        isLoadingFiles = false
+    }
+
+    private func refreshSearch(reset: Bool) {
+        cancelFileSearch()
+        if reset { fileItems = matches(in: fileItems) }
+        if fileScope == nil { fileItems = [] }
+        fileNotice = nil
+        results = matches(in: items) + fileItems
+        if reset { fileUpdate = .rankAndSelect }
+        isLoadingFiles = fileScope != nil && isSearching
+        if let fileScope, fileScope.report != nil, isSearching {
+            fileTask = Task { [weak self, query] in
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                let answer = await ProjectFileSearch().search(query, in: fileScope)
+                guard !Task.isCancelled else { return }
+                self?.receiveFiles(answer)
+            }
+        }
+        syncSelection(reset: reset)
+        announceResultCount()
+        notifyHeightChange()
+    }
+
+    private func receiveFiles(_ answer: ProjectFileSearch.Results) {
+        isLoadingFiles = false
+        fileTask = nil
+        fileNotice = FileNotice(answer)
+        let incoming = answer.files.map { file in
+            SearchItem(
+                target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.file), title: file.name,
+                subtitleLeading: file.worktree, subtitleTrailing: file.relative, searchableContext: file.relative,
+                action: .file(file.path)
+            )
+        }
+        let update = fileUpdate
+        fileUpdate = .refresh
+        if update == .refresh {
+            // Refresh labels in place, then append files that were not in the previous answer.
+            var byTarget = Dictionary(uniqueKeysWithValues: incoming.map { ($0.target, $0) })
+            let kept = fileItems.compactMap { byTarget.removeValue(forKey: $0.target) }
+            fileItems = kept + incoming.filter { byTarget[$0.target] != nil }
+        } else {
+            fileItems = incoming
+        }
+        let immediate = matches(in: items)
+        results = immediate + fileItems
+        syncSelection(reset: update == .rankAndSelect && immediate.isEmpty)
+        if update != .refresh, case .file? = selectedTarget { scroll(to: selectedTarget) }
+        announceResultCount()
+        notifyHeightChange()
+    }
+
     var displayedItems: [SearchItem] { isSearching ? results : recentItems }
 
     var focusOrder: [Focus] {
         var stops: [Focus] = [.field]
-        if isSearching && results.isEmpty { stops.append(.clearSearch) }
+        if isSearching && results.isEmpty && !isLoadingFiles { stops.append(.clearSearch) }
         if !displayedItems.isEmpty { stops.append(.list) }
         stops.append(.close)
         return stops
@@ -189,6 +298,7 @@ final class SearchPanelModel {
 
     static let closeTitle = "Fechar"
     static let clearTitle = "Limpar busca"
+    static let noResultsHint = "Tente outro nome."
 
     func moveFocus(step: Int) {
         let stops = focusOrder
@@ -214,6 +324,7 @@ final class SearchPanelModel {
     }
 
     func spokenName(of item: SearchItem, in shown: [SearchItem]) -> String {
+        if item.kind == .file { return item.spokenName + ", Mostrar no Finder" }
         let isDuplicate = shown.count { $0.title == item.title } > 1
         guard isDuplicate, let path = item.path, !path.isEmpty, !item.spokenName.contains(path) else {
             return item.spokenName
@@ -232,9 +343,17 @@ final class SearchPanelModel {
         let index = shown.firstIndex { $0.target == selectedTarget }
         let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
         let isAnother = chosen.target != selectedTarget
-        selectedTarget = chosen.target
+        choose(chosen.target)
         scroll(to: chosen.target)
         if isAnother || enteredList { onAnnounce(spokenName(of: chosen, in: shown)) }
+    }
+
+    /// Arrow keys, VoiceOver and row clicks take precedence over the automatic first match.
+    func choose(_ target: SearchCandidate.Target) {
+        guard displayedItems.contains(where: { $0.target == target }) else { return }
+        if fileUpdate == .rankAndSelect { fileUpdate = .rankOnly }
+        if selectedTarget != target { fileCheck?.cancel() }
+        selectedTarget = target
     }
 
     /// Opens only what the person sees selected. A selected row scrolled out of view comes back into view first.
@@ -245,7 +364,28 @@ final class SearchPanelModel {
         if rowsOutOfView.contains(target) {
             scroll(to: target)
         } else {
-            onOpen(chosen.action)
+            open(chosen)
+        }
+    }
+
+    /// A file can disappear between listing and Return. Leave the panel open and look again in that case.
+    func open(_ item: SearchItem) {
+        fileCheck?.cancel()
+        guard case .file(let path) = item.action else { return onOpen(item.action) }
+        choose(item.target)
+        fileCheck = Task { [weak self] in
+            let exists = await Task.detached {
+                var info = stat()
+                return lstat(path, &info) == 0 && (info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFLNK)
+            }.value
+            guard !Task.isCancelled, let self, fileItems.contains(where: { $0.target == item.target }) else { return }
+            fileCheck = nil
+            if exists {
+                onOpen(item.action)
+            } else {
+                fileItems.removeAll { $0.target == item.target }
+                refreshSearch(reset: false)
+            }
         }
     }
 
@@ -265,7 +405,13 @@ final class SearchPanelModel {
             return
         }
         let count = results.count
-        let message = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
+        let countText = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
+        let message: String
+        if let fileNotice {
+            message = "\(countText). \(fileNotice.text)"
+        } else {
+            message = count == 0 && isLoadingFiles ? loadingTitle : countText
+        }
         guard message != lastResultAnnouncement else { return }
         lastResultAnnouncement = message
         onAnnounce(message)
@@ -273,6 +419,10 @@ final class SearchPanelModel {
 
     private func syncSelection(reset: Bool = false) {
         let shown = displayedItems
+        if fileUpdate == .rankAndSelect, let first = shown.first, first.kind != .file {
+            // A disappearing non-file selection must never be replaced by an incoming file.
+            fileUpdate = .rankOnly
+        }
         if !focusOrder.contains(focus) {
             focus = .field
             onFocusField()
@@ -319,7 +469,7 @@ final class SearchPanelHostView: NSView {
                 self?.moveFocus(step: step)
             }
         )
-        // In a low window the card goes up to the title bar, which would push the rows down inside it.
+        // The card has its own place, and the title bar must not push the rows down inside it.
         hosting.safeAreaRegions = []
         addSubview(hosting)
         model.onFocusField = { [weak self] in self?.focusSearch() }
@@ -460,10 +610,18 @@ final class SearchPanelHostView: NSView {
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
         let width = min(P.width, max(0, area.width - P.margin * 2))
-        let height = model.height(fitting: max(0, area.height - P.margin * 2))
+        let vertical = Self.verticalPlace(in: area.height)
         let x = ((area.width - width) / 2).rounded()
-        let y = max(P.margin, min(P.top, (area.height - P.margin - height).rounded()))
-        return CGRect(x: x, y: y, width: width, height: height)
+        return CGRect(x: x, y: vertical.top, width: width, height: model.height(fitting: vertical.available))
+    }
+
+    /// Where the card starts, and how tall it may be. The top depends only on the window, so it stays when files arrive, and
+    /// never goes over the buttons of the window.
+    nonisolated static func verticalPlace(in height: CGFloat) -> (top: CGFloat, available: CGFloat) {
+        typealias P = Metrics.SearchPanel
+        let available = min(P.maxHeight, max(0, height - P.minTop - P.bottomMargin))
+        let top = max(P.minTop, min(P.top, (height - P.bottomMargin - available).rounded()))
+        return (top, available)
     }
 
     func updateCardFrame() {
@@ -489,6 +647,7 @@ final class SearchPanelHostView: NSView {
 private struct SearchPanelView: View {
     private typealias P = Metrics.SearchPanel
     @Bindable var model: SearchPanelModel
+    @AccessibilityFocusState private var focusedRow: SearchCandidate.Target?
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
     let onTab: (Int) -> Void
@@ -501,10 +660,26 @@ private struct SearchPanelView: View {
             PanelDivider(color: tokens.frameBorder)
             searchFieldSection
             bodySection
+            if let notice = model.fileNotice {
+                PanelDivider(color: tokens.frameBorder)
+                    .accessibilityHidden(true)
+                Text(notice.text)
+                    .font(Fonts.searchHint.swiftUI)
+                    .foregroundStyle((notice.isWarning ? tokens.warning : tokens.secondary).swiftUI)
+                    .lineLimit(1)
+                    .frame(height: P.noticeTextHeight)
+                    .padding(.leading, P.footerLeading)
+                    .padding(.trailing, P.contentHorizontal)
+                    .padding(.top, P.noticeTop)
+                    .padding(.bottom, P.noticeBottom)
+            }
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedRow) { _, row in
+            if let row { model.choose(row) }
+        }
     }
 
     private var header: some View {
@@ -567,16 +742,28 @@ private struct SearchPanelView: View {
 
     @ViewBuilder
     private var bodySection: some View {
-        if model.isSearching {
-            let results = model.results
-            if results.isEmpty {
-                noResultsSection
+        if !model.isSearching {
+            recentSection
+        } else if model.results.isEmpty {
+            if model.isLoadingFiles {
+                emptySection(model.loadingTitle, hint: "Os terminais continuam em execução.")
             } else {
-                resultsList(results, topPadding: P.listTop)
+                emptySection(model.noResultsTitle, hint: SearchPanelModel.noResultsHint)
             }
         } else {
-            recentSection
+            resultsList(model.results, topPadding: P.listTop)
+                .overlay(alignment: .topLeading) {
+                    if model.isLoadingFiles {
+                        progress
+                            .padding(.leading, P.contentHorizontal + P.sectionLeading)
+                            .padding(.top, (P.listTop - Metrics.Opening.barHeight) / 2)
+                    }
+                }
         }
+    }
+
+    private var progress: some View {
+        IndeterminateBar(tokens: tokens, maxWidth: P.progressWidth, segmentRatio: P.progressRatio)
     }
 
     private var recentSection: some View {
@@ -587,19 +774,14 @@ private struct SearchPanelView: View {
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionTop)
-            Text("Comece pelo nome do terminal, branch ou projeto.")
+            Text("Comece pelo nome do arquivo, terminal ou branch.")
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionHintGap)
             if !model.recentItems.isEmpty {
-                resultsList(
-                    model.recentItems,
-                    topPadding: P.recentListTop,
-                    leading: P.recentRowLeading,
-                    maxRowWidth: P.recentRowWidth
-                )
+                resultsList(model.recentItems, topPadding: P.recentListTop, leading: P.recentRowLeading, maxRowWidth: P.recentRowWidth)
             } else {
                 Spacer(minLength: 0)
             }
@@ -607,25 +789,29 @@ private struct SearchPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var noResultsSection: some View {
+    private func emptySection(_ title: String, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.noResultsTitle)
+            Text(title)
                 .font(Fonts.searchSectionTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(P.emptyTitleLines)
                 .truncationMode(.middle)
-            Text("Tente outro nome.")
+            Text(hint)
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.top, P.sectionHintGap)
-            SwiftUIButton(
-                title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
-            ) {
-                model.clearSearch()
-                onClearFocus()
+            if model.isLoadingFiles {
+                progress.padding(.top, P.progressTop)
+            } else {
+                SwiftUIButton(
+                    title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
+                ) {
+                    model.clearSearch()
+                    onClearFocus()
+                }
+                .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
+                .padding(.top, P.clearButtonTop)
             }
-            .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
-            .padding(.top, P.clearButtonTop)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.leading, P.contentHorizontal + P.sectionLeading)
@@ -664,11 +850,13 @@ private struct SearchPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The notice brings its own line.
+        .modifier(MoreRowsDivider(color: tokens.frameBorder, isOn: model.fileNotice == nil))
     }
 
     private func searchRow(_ item: SearchItem, maxWidth: CGFloat? = nil) -> some View {
         let isSelected = model.selectedTarget == item.target
-        return Button(action: { model.onOpen(item.action) }) {
+        return Button(action: { model.open(item) }) {
             HStack(spacing: 0) {
                 DisplayIconView(
                     icon: item.icon,
@@ -686,7 +874,7 @@ private struct SearchPanelView: View {
                         .truncationMode(.middle)
                     HStack(spacing: 0) {
                         if let leading = item.subtitleLeading, !leading.isEmpty {
-                            if item.kind == .terminal || item.kind == .element {
+                            if item.kind == .terminal || item.kind == .element || item.kind == .file {
                                 Text(leading)
                                     .truncationMode(.middle)
                                 if !item.subtitleTrailing.isEmpty {
@@ -724,11 +912,12 @@ private struct SearchPanelView: View {
         .buttonStyle(.clickable)
         .accessibilityLabel(model.spokenName(of: item, in: model.displayedItems))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityFocused($focusedRow, equals: item.target)
         .onRowMoved { model.rowMoved(item.target, isInView: $0) }
     }
 
     private var footer: some View {
-        Text("↑ ↓  Navegar       ↵  Abrir       Esc  Fechar")
+        Text(model.legend)
             .font(Fonts.rowSubtitle.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .lineLimit(1)
@@ -737,6 +926,37 @@ private struct SearchPanelView: View {
             .padding(.top, P.footerTop)
             .padding(.bottom, P.footerBottom)
             .accessibilityHidden(true)
+    }
+}
+
+/// A line at the top of the footer while the list goes on below it. It is drawn over the footer, and takes no height.
+struct MoreRowsDivider: ViewModifier {
+    let color: ColorValue
+    let isOn: Bool
+    @State private var hasMore = false
+
+    /// `visibleEnd` is how far down the content shows. What is below the last row does not count.
+    nonisolated static func hidesRows(visibleEnd: CGFloat, contentHeight: CGFloat) -> Bool {
+        visibleEnd < contentHeight - Metrics.SearchPanel.listBottom - Metrics.border
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.hidesRows(
+                    visibleEnd: geometry.contentOffset.y + geometry.visibleRect.height, contentHeight: geometry.contentSize.height
+                )
+            } action: { _, isMore in
+                hasMore = isMore
+            }
+            .overlay(alignment: .bottom) {
+                if isOn && hasMore {
+                    PanelDivider(color: color)
+                        .offset(y: Metrics.border)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 

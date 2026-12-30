@@ -20,9 +20,12 @@ struct WireDisplay: Equatable {
         var isDashed: Bool { self == .draft || self == .idle }
     }
 
+    /// Without permission, the other way comes back only if the person checks it again.
+    var goesBothWays: Bool { wire.goesBothWays && look != .idle }
+
     /// For VoiceOver.
     var spokenName: String {
-        let ends = wire.goesBothWays ? "Cabo entre \(sourceName) e \(targetName)" : "Cabo de \(sourceName) para \(targetName)"
+        let ends = goesBothWays ? "Cabo entre \(sourceName) e \(targetName)" : "Cabo de \(sourceName) para \(targetName)"
         return switch look {
         case .active: ends
         case .draft, .idle: ends + ", sem permissão"
@@ -119,6 +122,7 @@ class WireLineView: Clickable {
         }
         line.curve(to: end, controlPoint1: toward(start), controlPoint2: toward(end))
         line.lineWidth = W.thickness
+        line.lineCapStyle = .round
         if style.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
         (style.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
         line.stroke()
@@ -170,7 +174,7 @@ final class WireView: WireLineView {
     }
 
     private static func style(of display: WireDisplay) -> Style {
-        let sign: Sign = display.look == .paused ? .pause : display.wire.goesBothWays ? .bothWays : .arrow
+        let sign: Sign = display.look == .paused ? .pause : display.goesBothWays ? .bothWays : .arrow
         return Style(isBlue: display.look.isBlue, isDashed: display.look.isDashed, sign: sign)
     }
 }

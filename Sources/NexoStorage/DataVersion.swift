@@ -3,9 +3,11 @@ import Foundation
 /// The readers and the check of a damaged marker must agree about each file.
 package enum StorageFileVersion {
     package static let workspaces = 1
-    package static let layout = 4
+    package static let layout = 5
     package static let terminals = 1
     package static let removal = 1
+    package static let notes = 1
+    package static let drafts = 1
 }
 
 extension DataStore {
@@ -108,6 +110,18 @@ extension DataStore {
         }
         for name in journal where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
             try check(removals, name, upTo: StorageFileVersion.removal)
+        }
+        for (folder, version) in [("notes", StorageFileVersion.notes), ("drafts", StorageFileVersion.drafts)] {
+            let all = root.subfolder(folder)
+            guard let projects = all.readNames() else { throw Problem.opening() }
+            // Each project has a folder of its own, and anything else there is not ours.
+            for project in projects where UUID(uuidString: project) != nil {
+                let written = all.subfolder(project)
+                guard let names = written.readNames() else { throw Problem.opening() }
+                for name in names where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
+                    try check(written, name, upTo: version)
+                }
+            }
         }
     }
 }

@@ -183,8 +183,8 @@ private func outside(_ last: Int) -> CanvasGroup.Member { CanvasGroup.Member(ter
     }
 
     /// The file of the good document, with something else in place of a part of it.
-    private func write(_ changes: [String: Any?]) throws {
-        try file.write(CanvasDocument(id: project, nodes: nodes))
+    private func write(_ changes: [String: Any?], over document: CanvasDocument? = nil) throws {
+        try file.write(document ?? CanvasDocument(id: project, nodes: nodes))
         let url = base.appendingPathComponent("projects/\(project.uuidString.lowercased()).json")
         var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         for (key, value) in changes { json[key] = value }
@@ -207,9 +207,55 @@ private func outside(_ last: Int) -> CanvasGroup.Member { CanvasGroup.Member(ter
         let wires = try JSONSerialization.jsonObject(with: JSONEncoder().encode([wire]))
         try write(["version": 3, "wires": wires, "groups": nil])
         #expect(file.read() == .current(CanvasDocument(id: project, nodes: nodes, wires: [wire])))
-        try write(["version": 5])
+        try write(["version": 6])
         #expect(file.read() == .newerVersion)
         #expect(throws: LayoutError.newerVersion) { try file.write(CanvasDocument(id: project, nodes: nodes)) }
+    }
+
+    /// What the person has on the canvas in a file of the version 4, the one before the groups.
+    private func withNotes(groups: [CanvasGroup] = []) throws -> CanvasDocument {
+        let notes = try [("note", nil), ("markdown", try #require(FileReference("docs/filters.md")))].enumerated().map { place, note in
+            CanvasNode(id: id(50 + place), kind: .other(note.0), frame: rect(CGFloat(place) * 440, 500, 320, 240), file: note.1)
+        }
+        let curve = WireCurve(from: nodes[0].frame, to: nodes[1].frame)
+        // The notes are among the terminals, and the order is the one of the canvas.
+        return CanvasDocument(
+            id: project, nodes: [nodes[0], notes[0], nodes[1], notes[1], nodes[2], nodes[3]],
+            wires: [CanvasWire(id: id(60), source: id(0), target: id(1), curve: curve)], groups: groups
+        )
+    }
+
+    @Test func `a file of version 4 opens with its notes and no groups, and becomes of this one only when written`() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let document = try withNotes()
+        try write(["version": 4, "groups": nil], over: document)
+        let url = base.appendingPathComponent("projects/\(project.uuidString.lowercased()).json"), before = try Data(contentsOf: url)
+        #expect(file.read() == .current(document))
+        #expect(try Data(contentsOf: url) == before)
+        try file.write(document)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(json["version"] as? Int == 5 && file.read() == .current(document))
+    }
+
+    @Test func `a file of version 5 has the groups and the notes, and a bad one of either leaves the other`() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let good = group(70, [inside(0), inside(1), outside(3)]), document = try withNotes(groups: [good])
+        try write(["version": 5], over: document)
+        #expect(file.read() == .current(document))
+        // A note is never in a group, whatever the file says.
+        try write(["groups": [json(of: group(70, [inside(0), inside(51)]))]], over: document)
+        #expect(file.read() == .current(try withNotes()))
+
+        let nodes = document.nodes.filter { $0.file == nil }
+        let places = try JSONSerialization.jsonObject(with: JSONEncoder().encode(document.nodes)) as? [[String: Any]]
+        try write(["nodes": try #require(places).map { place in
+            var place = place
+            if place["file"] != nil { place["file"] = "../filters.md" }
+            return place
+        }], over: document)
+        #expect(file.read() == .partial(
+            CanvasDocument(id: project, nodes: nodes, wires: document.wires, groups: [good]), lost: 1
+        ))
     }
 
     @Test func `a group that makes no sense takes only itself away`() throws {

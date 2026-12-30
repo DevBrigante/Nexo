@@ -127,17 +127,19 @@ struct TextPositionTests {
             return (325..<430).first { !screenshot.color(x, $0).isClose(background) }
         }
         /// The middle of what is drawn of the legend, against the same text in its place of the design. That is the same with
-        /// recent items, with results and without them.
-        func checkLegend(_ state: String) throws {
-            let text = NSAttributedString(
-                string: "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar", attributes: [.font: Fonts.rowSubtitle]
-            )
+        /// recent items, with results and without them, when it only tells how to close.
+        func checkLegend(_ state: String, _ legend: String = "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar") throws {
+            let text = NSAttributedString(string: legend, attributes: [.font: Fonts.rowSubtitle])
             let letters = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(text), .useGlyphPathBounds)
             let screenshot = try scene.screenshot(panel)
             let drawn = (442..<482).filter { y in (308..<620).contains { !screenshot.color($0, y).isClose(background) } }
             let first = try #require(drawn.first), last = try #require(drawn.last)
             let middle = CGFloat(first + last + 1) / 2, expected = line(449, 12) - letters.midY
             #expect(abs(middle - expected) <= 1.5, "\(state): \(middle) of \(expected)")
+            // Nothing more is drawn after the last letter.
+            let columns = (308..<820).filter { x in (first...last).contains { !screenshot.color(x, $0).isClose(background) } }
+            let end = CGFloat(try #require(columns.last) + 1), expectedEnd = 308 + letters.maxX
+            #expect(abs(end - expectedEnd) <= 2, "\(state): \(end) of \(expectedEnd)")
         }
         // Between the text of the row and its arrow.
         try #require(await waitUntil { (try? await top(700)) != nil })
@@ -152,7 +154,7 @@ struct TextPositionTests {
         let button = try #require(try await top(325))
         #expect(abs(CGFloat(button) - 353.5) <= 1.5, "\(button)")
         #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
-        try checkLegend("no results")
+        try checkLegend("no results", "Esc  Fechar")
 
         model.items = (0..<3).map { index in
             SearchItem(

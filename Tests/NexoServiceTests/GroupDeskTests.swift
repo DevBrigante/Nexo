@@ -100,7 +100,7 @@ import Testing
         #expect(outcome([comer(claude)]) == .refused(.tooFew) && outcome([]) == .refused(.tooFew))
         #expect(outcome([comer(claude), empty(), empty(.notLinked)]) == .refused(.tooFew))
         #expect(outcome([comer(claude), comer(codex, isOutside: true)]) == .refused(.tooFew))
-        #expect(outcome([comer(claude), comer(codex), comer(gemini)]) == .refused(.terminal(gemini.who.terminal, .cannotReceive)))
+        #expect(outcome([comer(claude), comer(gemini)]) == .refused(.tooFew))
         #expect(outcome([comer(claude), comer(codex), comer(claude, isOutside: true)]) == .refused(.terminal(claude.who.terminal, .sameTerminal)))
         #expect(desk.groups.isEmpty && desk.takeNews().isEmpty)
         // One without an agent keeps its place, and the one that only asks is outside.
@@ -117,6 +117,20 @@ import Testing
         // Again with the same id, nothing changes.
         _ = desk.takeNews()
         #expect(outcome([comer(parties[4]), comer(parties[5])], id: id) == .done(live) && desk.takeNews().isEmpty)
+    }
+
+    @Test func `one that only asks stays inside when the person confirms the group again, and nobody asks it`() throws {
+        let id = UUID()
+        guard case .done(let live) = outcome([comer(claude), comer(gemini), comer(codex)], id: id) else {
+            Issue.record("no group")
+            return
+        }
+        #expect(live.members.map(\.isOutside) == [false, false, false] && live.members.map(\.mayAsk) == [true, true, true])
+        #expect(live.members.map(\.mayBeAsked) == [true, false, true] && live.members.allSatisfy { !$0.needsConfirmation })
+        let own = try ask(gemini, in: id), other = try ask(claude, in: id)
+        #expect(states(own).count == 2 && states(other).count == 1)
+        // Inside this one, it is in no other.
+        #expect(outcome([comer(third), comer(parties[3]), comer(gemini)]) == .refused(.inOtherGroup(gemini.who.terminal, group: id)))
     }
 
     @Test func `there is an end to how many are in a group, and to how many groups there are`() throws {
@@ -192,6 +206,17 @@ import Testing
         // With only one to ask, there is nothing to choose. The group itself is never chosen without saying so.
         let pair = try form([parties[3], parties[4]])
         #expect(try desk.destination(nil, for: parties[3].who) == .seat(try seat(parties[4], in: pair), in: pair))
+        // By a wire and by the group it is still only one, and the wire is what the person made for these two.
+        let wire = Wire(id: UUID(), first: parties[3].end, second: parties[4].end, firstAsks: true, secondAsks: false)
+        #expect(desk.connect(wire, parties[3], parties[4]) == .connected(LiveWire(wire: wire)))
+        #expect(try desk.destination(nil, for: parties[3].who) == .wire(wire.id))
+        let place = try seat(parties[4], in: pair)
+        #expect(try desk.destination(AgentTag(of: place), for: parties[3].who) == .seat(place, in: pair))
+        // The other one may not ask by it.
+        #expect(try desk.destination(nil, for: parties[4].who) == .seat(try seat(parties[3], in: pair), in: pair))
+        let far = Wire(id: UUID(), first: parties[3].end, second: parties[5].end, firstAsks: true, secondAsks: false)
+        #expect(desk.connect(far, parties[3], parties[5]) == .connected(LiveWire(wire: far)))
+        refusal(.severalConnected) { _ = try desk.destination(nil, for: parties[3].who) }
         // Two that begin the same.
         let twins = WireDesk(), ids = ["2222", "3333"].compactMap { UUID(uuidString: "abcdefab-\($0)-3333-4444-555555555555") }
         for (id, party) in zip(ids, [codex, third]) {
@@ -213,6 +238,10 @@ import Testing
         try answer(first, by: codex, "eu")
         #expect(desk.cancel(message) && !desk.cancel(message))
         #expect(states(message) == [answered("eu"), .delivered, .notDelivered(.canceled)] && desk.next(for: parties[3].who) == nil)
+        // Who asked may give up too, and what went stays.
+        let left = try ask(gemini, in: try form([parties[4], parties[5]], outside: [gemini]))
+        try deliver(to: parties[4])
+        #expect(desk.cancel(left, as: .askerGaveUp) && states(left) == [.delivered, .notDelivered(.askerGaveUp)])
         // One of them is not the question, for who cancels.
         let other = try ask(claude, in: id)
         #expect(!desk.cancel(try #require(desk.next(for: codex.who)).question.id) && states(other)[0] == .waiting(.busy))
@@ -392,6 +421,61 @@ import Testing
         #expect(desk.next(for: codex.who) == nil && desk.received(by: codex.who, in: "a").isEmpty)
     }
 
+    /// The person allows it for when it is delivered, and not for when it was written.
+    @Test func `the answer of one that is taken out does not go when who asked did not get it yet`() throws {
+        let id = try form([claude, codex, third]), message = try ask(claude, in: id)
+        try answer(try deliver(to: codex), by: codex, "sai")
+        try answer(try deliver(to: third), by: third, "fica")
+        desk.hide([id])
+        // With nobody to see it, nothing gets to who asked.
+        desk.heard(message)
+        _ = desk.takeNews()
+        #expect(desk.leave(id, codex.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(message) == [.unanswered(.cut), answered("fica")])
+        #expect(desk.takeNews().contains(.groupQuestion(try #require(desk.messages[message]).question)))
+        desk.hide([])
+        #expect(desk.isReady(message))
+        #expect(desk.askedGroup(message, by: claude.who, in: "a")?.question.receipts.map(\.state) == [.unanswered(.cut), answered("fica")])
+    }
+
+    @Test func `an answer that who asked already has stays, and one that waits for the others does not`() throws {
+        let id = try form([claude, codex, third, parties[3]]), first = try ask(claude, to: codex, in: id)
+        try answer(try deliver(to: codex), by: codex, "chegou")
+        desk.heard(first)
+        // To all, and the others have not answered.
+        let second = try ask(claude, in: id)
+        try answer(try deliver(to: codex), by: codex, "não chegou")
+        #expect(!desk.isReady(second))
+        #expect(desk.leave(id, codex.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(first) == [answered("chegou")])
+        #expect(states(second) == [.unanswered(.cut), .waiting(.busy), .waiting(.busy)])
+    }
+
+    @Test func `who asked and was taken out does not find the answers when it comes back`() throws {
+        let id = try form([claude, codex, third]), message = try ask(claude, to: codex, in: id)
+        try answer(try deliver(to: codex), by: codex)
+        #expect(desk.leave(id, claude.who.terminal, on: date) == .left(WireCut()))
+        #expect(desk.join(id, comer(claude), on: date) == .done(try #require(desk.group(id))))
+        #expect(desk.askedGroup(message, by: claude.who, in: "a")?.question.receipts.map(\.state) == [.unanswered(.cut)])
+    }
+
+    @Test func `one that the person puts outside, or whose agent had left, answers nothing either`() throws {
+        let id = try form([claude, codex, third, parties[3]])
+        let first = try ask(claude, to: codex, in: id), second = try ask(codex, to: third, in: id)
+        try answer(try deliver(to: codex), by: codex)
+        try answer(try deliver(to: third), by: third)
+        // What it asked is still its own.
+        #expect(desk.join(id, comer(codex, isOutside: true), on: date) == .done(try #require(desk.group(id))))
+        #expect(states(first) == [.unanswered(.cut)] && states(second) == [answered()])
+        let last = try ask(claude, to: third, in: id)
+        try answer(try deliver(to: third), by: third)
+        // An agent that leaves by itself takes nothing back. The person does.
+        desk.see(third.who.terminal, sight(next(after: third)), on: date)
+        #expect(states(last) == [answered()])
+        #expect(desk.leave(id, third.who.terminal, on: date) == .left(WireCut()))
+        #expect(states(last) == [.unanswered(.cut)] && states(second) == [.unanswered(.cut)])
+    }
+
     @Test func `what is about to go does not go when it is cut, and nobody says that it did not`() throws {
         let id = try form([claude, codex, third]), message = try ask(claude, in: id)
         let entry = try #require(desk.next(for: codex.who)).question.id
@@ -426,12 +510,15 @@ import Testing
         let outside = try ask(gemini, to: claude, in: id)
         desk.close(third.who.terminal, on: date)
         #expect(desk.group(id)?.members.count == 3 && states(said) == [answered("eu"), .notDelivered(.receiverGone)])
+        let both = try ask(gemini, in: id)
         _ = desk.takeNews()
         desk.close(codex.who.terminal, on: date)
         let ended = EndedGroup(id: id, project: project, name: "Filtros", reason: .terminalClosed, endedAt: date, hasConversation: true)
         #expect(desk.groups.isEmpty && desk.endedGroups == [ended] && desk.expected.isEmpty)
-        #expect(desk.takeNews().last == .groupEnded(ended, questions: [said, outside]))
-        #expect(desk.questions(ofGroup: id).map(\.id) == [said, outside] && states(outside) == [.notDelivered(.notAllowed)])
+        #expect(desk.takeNews().last == .groupEnded(ended, questions: [said, outside, both]))
+        // Nobody took anything from who asked: what was asked of the ones that stayed has nowhere to go by.
+        #expect(desk.questions(ofGroup: id).map(\.id) == [said, outside, both] && states(outside) == [.notDelivered(.groupOver)])
+        #expect(states(both) == [.notDelivered(.groupOver), .notDelivered(.receiverGone)])
         // Who asked reads what came of it, and nobody asks there anymore.
         #expect(desk.askedGroup(said, by: claude.who, in: "a")?.to.map(\.mayAsk) == [false, false])
         #expect(desk.askedGroup(said, by: next(after: claude).who, in: "a") == nil)
@@ -493,7 +580,7 @@ import Testing
         let id = try form([claude, codex])
         let wire = Wire(id: UUID(), first: claude.end, second: codex.end, firstAsks: true, secondAsks: false)
         #expect(desk.connect(wire, claude, codex) == .connected(LiveWire(wire: wire)))
-        refusal(.severalConnected) { _ = try desk.destination(nil, for: claude.who) }
+        #expect(try desk.destination(nil, for: claude.who) == .wire(wire.id))
         #expect(try desk.destination(AgentTag(of: wire.id), for: claude.who) == .wire(wire.id))
         let all = try ask(claude, "a todos", in: id)
         #expect(desk.entries.count == 1 && desk.questions.isEmpty)

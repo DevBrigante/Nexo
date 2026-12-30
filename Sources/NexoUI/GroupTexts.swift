@@ -17,6 +17,8 @@ struct GroupRow: Equatable, Identifiable {
     var note: String?
     /// There is an agent in it that the person has not allowed.
     var needsConfirmation = false
+    /// The others may ask it.
+    var isAsked = false
 
     /// For VoiceOver.
     var spokenName: String { "\(name), de \(place)" }
@@ -47,6 +49,7 @@ extension GroupRow {
                 id: source.terminal, agent: source.agent, name: name(source),
                 place: branch.isEmpty ? folder : hasTwin ? "\(branch) (\(folder))" : branch, isOutside: source.isOutside
             )
+            row.isAsked = source.role == .asksAndAnswers
             row.explain(source)
             return row
         }
@@ -117,7 +120,11 @@ enum GroupPage: Equatable {
         case .join(let join): "Ligar a \(join.group)"
         case .members(let members): members.group
         case .conversation(let conversation):
-            if case .outside = conversation.kind { "Conversa" } else { "Conversa de \(conversation.group)" }
+            switch conversation.kind {
+            case .outside: "Conversa"
+            case .cutOff: "Ligar a \(conversation.group)"
+            case .active, .ended: "Conversa de \(conversation.group)"
+            }
         }
     }
 
@@ -127,7 +134,7 @@ enum GroupPage: Equatable {
         case .new(let draft): [draft.obstacle, draft.error]
         case .join(let join): [join.obstacle, join.error]
         case .members(let members): [members.access == .active ? nil : members.status, members.error]
-        case .conversation(let conversation): [conversation.isPaused ? GroupText.paused : nil]
+        case .conversation(let conversation): [conversation.isPaused ? GroupText.paused : conversation.interruption]
         }
         return ([title] + rest.compactMap(\.self)).joined(separator: ". ")
     }
@@ -200,8 +207,7 @@ struct GroupMembers: Equatable {
         switch access {
         case .active: nil
         case .paused: GroupText.paused
-        case .inactive(true): "O grupo foi interrompido. Confirme de novo."
-        case .inactive(false): "O grupo foi interrompido."
+        case .inactive(let canConfirm): GroupText.interrupted(canConfirm: canConfirm)
         }
     }
 
@@ -213,6 +219,8 @@ struct GroupConversation: Equatable {
         case active(isPaused: Bool)
         /// Of a terminal that is connected from outside: what it asked, and what it heard.
         case outside(name: String)
+        /// The same terminal, while the group carries nothing.
+        case cutOff(name: String, canConfirm: Bool)
         /// The group ended at this time.
         case ended(at: String)
     }
@@ -222,6 +230,19 @@ struct GroupConversation: Equatable {
     var messages: [GroupMessage]
 
     var isPaused: Bool { kind == .active(isPaused: true) }
+
+    /// Who is connected from outside, when it is about that one.
+    var outsider: String? {
+        switch kind {
+        case .outside(let name), .cutOff(let name, _): name
+        case .active, .ended: nil
+        }
+    }
+
+    /// In the place of what was said.
+    var interruption: String? {
+        if case .cutOff(_, let canConfirm) = kind { GroupText.interrupted(canConfirm: canConfirm) } else { nil }
+    }
 
     var introduction: String? {
         guard case .ended(let time) = kind else { return nil }
@@ -353,6 +374,8 @@ enum GroupText {
     static let tooManyMembers = "O limite é de \(CanvasGroup.maxMembers) terminais por grupo."
     static let gone = "Este grupo não existe mais."
 
+    static func interrupted(canConfirm: Bool) -> String { "O grupo foi interrompido.\(canConfirm ? " Confirme de novo." : "")" }
+
     static func count(_ terminals: Int) -> String { terminals == 1 ? "1 terminal" : "\(terminals) terminais" }
 
     static func refused(by name: String) -> String { "O \(name) não aceitou a conexão. Nada foi enviado." }
@@ -365,9 +388,9 @@ enum GroupText {
         "O \(name) só recebe respostas enquanto está trabalhando. Por isso, fica ligado de fora."
     }
 
-    /// Without the ones that are still to have an agent.
+    /// Without the ones inside that nobody can ask yet: with only the shell, or with an agent that Nexo does not follow.
     static func introduction(inside: [GroupRow], outside: [GroupRow]) -> String {
-        let agents = inside.filter { $0.agent != nil }.map(\.name), names = unique(agents)
+        let agents = inside.filter(\.isAsked).map(\.name), names = unique(agents)
         var sentences: [String] = []
         if agents.count > 1 {
             let who = names.count > 1 ? list(names) : agents.count == 2 ? "Os dois \(names[0])" : "Os \(agents.count) \(names[0])"
@@ -401,14 +424,6 @@ enum GroupText {
         others.contains { $0.id != row.id && $0.name == row.name } ? "\(row.name) de \(row.place)" : row.name
     }
 
-    static func outsideStays(_ outside: [GroupRow]) -> String? {
-        switch outside.count {
-        case 0: nil
-        case 1: "O \(outside[0].name) ficou ligado de fora."
-        default: "Os outros \(outside.count) ficaram ligados de fora."
-        }
-    }
-
     /// In the question about a terminal that is about to close.
     static func ends(_ group: String) -> String {
         "O grupo \(truncateMiddle(CleanName.withoutControls(group), to: Metrics.GroupPanel.titleLetters)) será desfeito."
@@ -422,7 +437,7 @@ enum GroupText {
         }
     }
 
-    fileprivate static let lost = "As mensagens na fila são canceladas, e a conversa do grupo é apagada deste Mac."
+    fileprivate static let lost = "As mensagens na fila são canceladas, e a conversa do grupo é apagada."
 }
 
 extension DialogContent {
@@ -468,7 +483,7 @@ extension DialogContent {
     static func erasing(conversationOf group: String) -> DialogContent {
         var content = aboutGroup(
             title: "Apagar a conversa de \(truncateMiddle(group, to: Metrics.GroupPanel.titleLetters))?",
-            "Ela é apagada deste Mac e não volta.", [], button: "Apagar conversa"
+            "Ela é apagada e não volta.", [], button: "Apagar conversa"
         )
         content.spokenTitle = "Apagar a conversa de \(group)?"
         return content

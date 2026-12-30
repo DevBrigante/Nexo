@@ -32,7 +32,10 @@ private let home = "/tmp/sample-user"
         #expect(new.note == "Ainda não participa do grupo." && new.needsConfirmation)
         let apart = try row(source(a, .codex, role: .notLinked, isAllowed: false))
         #expect(apart.note == "Não está ligado ao Nexo. Abra de novo e confirme aqui." && !apart.needsConfirmation)
-        #expect(try row(source(a, .antigravity)).note == "Só pergunta por enquanto. O Antigravity não recebe.")
+        // The same before and after the person confirms the group.
+        for isAllowed in [true, nil] {
+            #expect(try row(source(a, .antigravity, isAllowed: isAllowed)).note == "Só pergunta por enquanto. O Antigravity não recebe.")
+        }
         // In a group that is not active, one button is for all of them.
         #expect(try !row(source(a, .claudeCode, isAllowed: nil)).needsConfirmation)
     }
@@ -63,6 +66,10 @@ private let home = "/tmp/sample-user"
         #expect(text([.claudeCode, .codex], [.antigravity])
             == "Claude Code e Codex perguntam e respondem entre si. O Antigravity só pergunta.")
         #expect(text([.codex, .codex, nil]) == "Os dois Codex perguntam e respondem entre si.")
+        let apart = GroupRow.all([
+            source(a, .claudeCode), source(b, .claudeCode, "fix/timeout"), source(c, .codex, role: .notLinked, isAllowed: false),
+        ], home: home)
+        #expect(GroupText.introduction(inside: apart, outside: []) == "Os dois Claude Code perguntam e respondem entre si.")
         #expect(text([.codex, .codex, .codex]) == "Os 3 Codex perguntam e respondem entre si.")
         #expect(text([.claudeCode, .codex, .codex], [.antigravity, .antigravity])
             == "Claude Code e Codex perguntam e respondem entre si. Os 2 Antigravity só perguntam.")
@@ -111,7 +118,9 @@ private let home = "/tmp/sample-user"
         (.notDelivered(.wouldGoAround), "Não entregue. O Codex já espera uma resposta que depende do Claude Code.", .failure, false),
         (.notDelivered(.queueFull), "Não entregue. O Codex já tem muitas perguntas na fila.", .failure, false),
         (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral, false),
-        (.notDelivered(.receiverGone), "Não entregue. O Codex não está mais aberto.", .failure, false),
+        (.notDelivered(.askerGaveUp), "Não entregue. O Claude Code desistiu da pergunta.", .neutral, false),
+        (.notDelivered(.receiverGone), "Não entregue. O Codex foi fechado antes da entrega.", .failure, false),
+        (.notDelivered(.groupOver), "Não entregue. O grupo foi desfeito antes da entrega.", .failure, false),
         (.unanswered(.turnEnded), "Entregue às 14:36. O Codex parou sem responder. A resposta ainda pode chegar.", .neutral, false),
     ])
     func `what came of a question`(state: AgentQuestion.State, text: String, tone: WireMessage.Tone, canCancel: Bool) {

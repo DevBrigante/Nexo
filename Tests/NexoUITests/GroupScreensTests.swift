@@ -2,6 +2,8 @@ import AppKit
 import NexoCanvas
 import NexoProcess
 @testable import NexoProtocol
+import NexoStorage
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -27,8 +29,11 @@ private struct Team {
     let groups = FakeGroups(project: Scene.project)
     let wires = FakeWires()
 
-    init(_ agents: [Agent?] = [.claudeCode, .claudeCode, .antigravity], _ camera: Camera = Camera()) async throws {
-        let (scene, frames) = try await openScene(Array(places.prefix(agents.count)), camera)
+    init(
+        _ agents: [Agent?] = [.claudeCode, .claudeCode, .antigravity], _ camera: Camera = Camera(), notes: [CanvasNode] = [],
+        home: String = Scene.home
+    ) async throws {
+        let (scene, frames) = try await openScene(Array(places.prefix(agents.count)), camera, notes: notes, home: home)
         self.scene = scene
         self.frames = frames
         for (index, agent) in agents.enumerated() { if let agent { put(agent, in: index) } }
@@ -159,6 +164,79 @@ struct GroupCanvasTests {
         #expect(scene.notice == "Grupo Filtros criado.")
     }
 
+    // MARK: With notes
+
+    @Test func `a lasso around a group and a note takes the note along, and only terminals make a group`() async throws {
+        // Where the node would go.
+        let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
+        let team = try await Team([.claudeCode, .claudeCode], notes: [note]), scene = team.scene
+        let view = try #require(team.canvas.elementView(note.id))
+        func lasso() { scene.dragAndDrop(CGPoint(x: 30, y: 640), by: 1050, -540) }
+        lasso()
+        #expect(Set(team.canvas.arrange.selectedTerminals) == Set(team.ids) && scene.actions.first == "Agrupar…")
+        scene.click(team.canvas.arrange.bar.group)
+        #expect(scene.draft?.inside.map(\.id) == team.ids)
+        try scene.act(.create)
+        try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
+        let node = try #require(team.node), before = node.frame
+        #expect(!node.frame.intersects(note.frame) && view.frame == note.frame)
+
+        // The node of a group has its own place, and what is in the selection leaves together.
+        lasso()
+        scene.dragAndDrop(scene.header(team.frames[0]), by: 20, 10)
+        // It may have stopped at a line of the grid.
+        let x = view.frame.minX - note.frame.minX, y = view.frame.minY - note.frame.minY
+        #expect(x > 0 && y > 0 && node.frame == before)
+        #expect(team.frames.map(\.frame) == places.prefix(2).map { $0.offsetBy(dx: x, dy: y) })
+        guard case .current(let document) = scene.layoutFile.read() else {
+            Issue.record("the layout did not come back")
+            return
+        }
+        #expect(document.nodes.map(\.id).contains(note.id) && document.groups.map(\.frame) == [before])
+    }
+
+    @Test func `a wire goes over a note, and ends in no note`() async throws {
+        let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
+        let team = try await Team(notes: [note]), scene = team.scene, over = scene.shown(note.frame.midX, note.frame.midY)
+        team.pull(from: 0, to: over)
+        #expect(team.canvas.wiring.overlay.target == nil)
+        scene.release(over)
+        #expect(team.canvas.wirePanel == nil && scene.groupPanel == nil && !team.canvas.isBusy)
+
+        let end = scene.shown(places[2].midX, places[2].midY)
+        team.pull(from: 0, to: over)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        #expect(team.canvas.wiring.overlay.target != nil)
+        scene.release(end)
+        #expect(team.canvas.wirePanel != nil && team.canvas.elementView(note.id)?.frame == note.frame)
+    }
+
+    @Test func `closing one of a group leaves what was just written in a file on its way there`() async throws {
+        let made = TestFolder.new("project")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        let home = try UserFile.real(made.path), url = URL(filePath: home).appending(path: "a.md")
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try Data("text".utf8).write(to: url)
+        let note = CanvasNode(
+            id: UUID(), kind: MarkdownFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150),
+            file: try #require(FileReference("a.md"))
+        )
+        let team = try await Team([.claudeCode, .claudeCode], notes: [note], home: home), scene = team.scene
+        let file = try #require(team.canvas.elementView(note.id) as? MarkdownFrameView)
+        try #require(await waitUntil { file.state.note.text != nil })
+        let group = try await team.make().group.id
+        file.text.insertText("my ", replacementRange: NSRange(location: 0, length: 0))
+        team.frames[1].takeKeyboard()
+        scene.controller.closeFocused()
+        try #require(await waitUntil { team.canvas.dialog != nil })
+        #expect(team.canvas.dialog?.note?.text == "O grupo Filtros será desfeito.")
+        scene.click(try #require(team.canvas.dialog).confirmButton)
+        try #require(await waitUntil { team.canvas.frameViews.count == 1 })
+        team.groups.end(group, hasConversation: false)
+        #expect(team.canvas.groupNodes.isEmpty && file.text.string == "my text" && team.canvas.elementView(note.id) === file)
+        #expect(await waitUntil { (try? Data(contentsOf: url)) == Data("my text".utf8) && !file.state.note.isEdited })
+    }
+
     @Test(arguments: scales)
     func `a click opens it, and a drag takes it with its lines`(scale: CGFloat) async throws {
         let team = try await Team([.claudeCode, .claudeCode], camera(scale)), scene = team.scene, node = try await team.make()
@@ -182,7 +260,8 @@ struct GroupCanvasTests {
 
         scene.dragAndDrop(middle, by: 40, 30)
         #expect(node.frame == moved && scene.savedGroups.map(\.frame) == [moved] && scene.groupPanel == nil)
-        #expect(scene.notice == "Grupo movido." && team.canvas.notice?.button?.label.text == "Desfazer")
+        // The node shows it, and only VoiceOver tells.
+        #expect(scene.announcements.last == "Grupo movido." && scene.notice?.contains("movido") != true)
         scene.shortcut("Desfazer")
         #expect(node.frame == before && scene.savedGroups.map(\.frame) == [before])
         scene.shortcut("Refazer")
@@ -478,6 +557,97 @@ struct GroupPanelTests {
         #expect(team.groups.dissolved == [id] && team.canvas.frameViews.count == 3)
     }
 
+    /// To undo brings back what was there, and allows nobody else.
+    @Test func `another agent does not come back to the group before the person confirms it`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id, terminal = team.frames[2].id
+        func takeOut() async throws {
+            scene.controller.groups.open(id)
+            try scene.act(.remove(terminal.value))
+            try #require(await waitUntil { scene.notice?.hasSuffix(" saiu de Filtros.") == true })
+        }
+        func put(_ agent: Agent?) async throws {
+            team.put(agent, in: 2)
+            try #require(await waitUntil { team.frames[2].state.agent == agent })
+        }
+        func undo() throws { scene.click(try #require(team.canvas.notice?.button)) }
+
+        // The person had not confirmed the one that was there.
+        try await put(.antigravity)
+        team.groups.put(.antigravity, in: terminal, of: id)
+        try await takeOut()
+        try undo()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.isEmpty)
+        try scene.act(.join(isOutside: true))
+        #expect(await waitUntil { scene.savedGroups.first?.outside == [terminal.value] && scene.groupPanel == nil })
+        #expect(team.groups.joined == [GroupMember(terminal: terminal, agent: .antigravity, isOutside: true)])
+
+        // It changed between the two clicks.
+        try await takeOut()
+        try await put(.claudeCode)
+        try undo()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && team.groups.joined.count == 1)
+        scene.esc()
+        #expect(team.node?.group.count == 2 && scene.savedGroups.first?.outside.isEmpty == true && team.groups.joined.count == 1)
+    }
+
+    @Test func `one that closed and opened again was not confirmed, from outside too`() async throws {
+        let team = try await Team(), scene = team.scene, id = try await team.make([0, 1, 2]).group.id
+        let press = try #require(team.canvas.onGroupLineClick)
+        press(team.ids[2], id)
+        try scene.act(.disconnect)
+        try #require(await waitUntil { scene.notice == "Antigravity saiu de Filtros." })
+        for agent in [nil, .antigravity] as [Agent?] {
+            team.put(agent, in: 2)
+            try #require(await waitUntil { team.frames[2].state.agent == agent })
+        }
+        scene.click(try #require(team.canvas.notice?.button))
+        #expect(scene.titles == ["Cancelar", "Ligar"] && team.groups.joined.isEmpty)
+    }
+
+    @Test func `a group that waits for the person stays when the service was late, and says that it is over`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, id = try await team.make().group.id
+        let live = try #require(team.groups.ledger.active[id]).live
+        team.groups.ledger = GroupLedger()
+        scene.controller.groups.open(id)
+        team.groups.refusal = .failed
+        try scene.act(.confirmAll)
+        #expect(await waitUntil { scene.notice == "Não foi possível mudar o grupo. Tente de novo." })
+        // It was made after all, and undone because nobody waited for it.
+        team.groups.ledger.apply(live)
+        team.groups.end(id, as: .dissolved, hasConversation: false)
+        #expect(team.looks == [.inactive] && scene.savedGroups.map(\.id) == [id])
+        scene.esc()
+        scene.service.shells[1].exit()
+        #expect(await waitUntil { scene.notice == "O grupo Filtros foi desfeito." })
+        #expect(team.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty)
+    }
+
+    @Test func `one inside that now only asks stays inside when the person confirms the group`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id
+        team.put(.antigravity, in: 2)
+        try #require(await waitUntil { team.frames[2].state.agent == .antigravity })
+        team.groups.ledger = GroupLedger()
+        scene.controller.groups.open(id)
+        #expect(scene.members?.inside.last?.note == "Só pergunta por enquanto. O Antigravity não recebe.")
+        try scene.act(.confirmAll)
+        #expect(await waitUntil { team.looks == [.active] })
+        #expect(team.groups.formed.last?.members.map(\.isOutside) == [false, false, false])
+        #expect(scene.savedGroups.first?.inside.count == 3 && scene.savedGroups.first?.outside.isEmpty == true)
+    }
+
+    @Test func `one inside that only asks leaves for good, and the notice offers nothing`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
+        let id = try await team.make([0, 1, 2]).group.id
+        team.put(.antigravity, in: 2)
+        try #require(await waitUntil { team.frames[2].state.agent == .antigravity })
+        scene.controller.groups.open(id)
+        try scene.act(.remove(team.ids[2]))
+        try #require(await waitUntil { scene.savedGroups.first?.inside.count == 2 && scene.notice?.hasSuffix("saiu de Filtros.") == true })
+        #expect(team.canvas.notice != nil && team.canvas.notice?.button == nil)
+    }
+
     @Test func `after opening again the group waits for the person, who confirms all of it at once`() async throws {
         let team = try await Team([.claudeCode, .claudeCode])
         let id = try await team.make().group.id, frame = team.node?.frame
@@ -495,6 +665,26 @@ struct GroupPanelTests {
         try scene.act(.confirmAll)
         #expect(await waitUntil { node.group.look == .active && scene.groupPanel == nil })
         #expect(team.groups.formed.map(\.id) == [id, id] && scene.savedGroups.map(\.id) == [id])
+    }
+
+    @Test func `who is outside of a group without permission has a panel of its own, to take its wire away`() async throws {
+        let team = try await Team(), scene = team.scene, id = try await team.make([0, 1, 2]).group.id
+        let press = try #require(team.canvas.onGroupLineClick)
+        press(team.ids[2], id)
+        #expect(scene.groupPanel?.page.title == "Conversa" && scene.titles == ["Desconectar"])
+        // The service forgot what the person had allowed.
+        team.groups.ledger = GroupLedger()
+        #expect(scene.groupPanel?.page.title == "Ligar a Filtros" && scene.titles == ["Remover cabo", "Ver terminais"])
+        #expect(scene.conversation?.kind == .cutOff(name: "Antigravity", canConfirm: true))
+        #expect(scene.conversation?.interruption == "O grupo foi interrompido. Confirme de novo.")
+        try scene.act(.showTerminals)
+        #expect(scene.members?.access == .inactive(canConfirm: true))
+        press(team.ids[2], id)
+        try scene.act(.disconnect)
+        #expect(scene.groupPanel == nil && scene.savedGroups.map { $0.outside } == [[]] && team.groups.left.isEmpty)
+        #expect(scene.notice == "Antigravity saiu de Filtros.")
+        scene.click(try #require(team.canvas.notice?.button))
+        #expect(scene.savedGroups.map { $0.outside } == [[team.ids[2]]])
     }
 
     // MARK: Pause and conversation
@@ -538,6 +728,52 @@ struct GroupPanelTests {
         #expect(dialog.title.text == "Desfazer o grupo Filtros?" && dialog.paragraphs.contains { $0.label.text.contains("é apagada deste") })
     }
 
+    @Test func `a conversation opens at its end, and stays there as it grows, below why it is paused`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, node = try await team.make(), id = node.group.id
+        func fill(_ range: ClosedRange<Int>) {
+            for number in range {
+                var question = team.question(.answered("Não.", at: AgentQuestion.at(14, 38), isLate: false), in: id)
+                question.text = String(repeating: "Alguém mexeu nos filtros da vitrine? ", count: number % 3 + 1)
+                team.groups.ledger.apply(question)
+            }
+        }
+        func list(in view: NSView) -> NSScrollView? {
+            view as? NSScrollView ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+        }
+        var height: CGFloat { team.canvas.groupPanel.flatMap { list(in: $0) }?.documentView?.frame.height ?? 0 }
+        // Some rows only say how tall they are after they show, and so once is not enough.
+        func isAtEnd() async -> Bool {
+            var times = 0
+            return await waitUntil {
+                scene.window.layoutIfNeeded()
+                let shown = team.canvas.groupPanel.flatMap { list(in: $0) }?.documentVisibleRect
+                times = shown.map { $0.height > 0 && $0.maxY >= height - 1 } == true ? times + 1 : 0
+                return times == 5
+            }
+        }
+        fill(1...12)
+        team.groups.change(id) { $0.isPaused = true }
+        let tokens = Tokens.of(.light)
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            scene.controller.groups.open(id)
+            try scene.act(.showConversation)
+            #expect(await isAtEnd(), "\(size)")
+            let before = height
+            fill(1...1)
+            #expect(await isAtEnd() && height > before + 1, "\(size)")
+            // The first line of the reason, and the divider that the messages go by.
+            let panel = try #require(team.canvas.groupPanel).frame
+            #expect(await waitUntil {
+                guard let shot = try? scene.screenshot() else { return false }
+                func color(_ x: Int, _ y: Int) -> ColorValue { shot.color(Int(panel.minX) + x, Int(panel.minY) + y) }
+                return [30, 200, 400].allSatisfy { color($0, 132).isClose(tokens.frameBorder) }
+                    && (78..<96).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
+            }, "\(size)")
+            scene.esc()
+        }
+    }
+
     @Test func `closing the last but one tells of the group, and its conversation stays until it is erased`() async throws {
         let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene, node = try await team.make(), id = node.group.id
         team.groups.ledger.apply(team.question(.delivered, in: id))
@@ -572,6 +808,23 @@ struct GroupPanelTests {
         #expect(try scene.conversationItems().isEmpty)
     }
 
+    @Test func `closing one with a wire and a group tells of the two`() async throws {
+        let team = try await Team([.claudeCode, .claudeCode]), scene = team.scene
+        try await team.make()
+        let wire = Wire(
+            id: UUID(), first: WireEnd(terminal: team.frames[0].id, agent: .claudeCode),
+            second: WireEnd(terminal: team.frames[1].id, agent: .claudeCode), firstAsks: true, secondAsks: false
+        )
+        team.wires.states[wire.id] = WireState(wire: wire, questions: [.sample(team.frames[0].id, .delivered)])
+        team.wires.onChange?()
+        team.frames[1].takeKeyboard()
+        scene.controller.closeFocused()
+        try #require(await waitUntil { team.canvas.dialog != nil })
+        let note = try #require(team.canvas.dialog?.note?.text)
+        #expect(note.hasPrefix("O cabo com o ") && note.hasSuffix(" é apagada. O grupo Filtros será desfeito."))
+        scene.esc()
+    }
+
     @Test func `with three inside, closing one says nothing of the group`() async throws {
         let team = try await Team([.claudeCode, .claudeCode, .claudeCode]), scene = team.scene
         try await team.make([0, 1, 2])
@@ -602,7 +855,7 @@ struct GroupPanelTests {
         try scene.act(.create)
         try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
         let id = try #require(team.node).group.id
-        #expect(scene.notice == "Grupo Grupo 1 criado. O Antigravity ficou ligado de fora.")
+        #expect(scene.notice == "Grupo Grupo 1 criado. Antigravity ficou ligado de fora.")
         scene.controller.groups.open(id)
         #expect(scene.notice == nil)
         try check("members")

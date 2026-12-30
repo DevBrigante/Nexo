@@ -11,6 +11,7 @@ class CanvasWindow: NSWindow {
     var onOpenFolder: (() -> Void)?
     /// ⇧⌘O
     var onSwitchProject: (() -> Void)?
+    var onOpenMarkdown: (() -> Void)?
     /// The red button asks to leave, and the window stays until that is decided.
     var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
@@ -224,8 +225,10 @@ class CanvasWindow: NSWindow {
     }
 
     // Not `undo` and `redo`, which AppKit gives to whatever text is being edited.
-    @objc func undoLayout(_ sender: Any?) { run { $0.undoLayout() } }
-    @objc func redoLayout(_ sender: Any?) { run { $0.redoLayout() } }
+    @objc func undoLayout(_ sender: Any?) { if let history = noteHistory { history.undo() } else { run { $0.undoLayout() } } }
+    @objc func redoLayout(_ sender: Any?) { if let history = noteHistory { history.redo() } else { run { $0.redoLayout() } } }
+    /// While the person writes in a note, these are about its text.
+    private var noteHistory: UndoManager? { noteText?.undoManager }
 
     @objc func focusTerminalToTheLeft(_ sender: Any?) { run { $0.focusNeighbor(.left) } }
     @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
@@ -234,6 +237,21 @@ class CanvasWindow: NSWindow {
     @objc func toggleEnlargedTerminal(_ sender: Any?) { run { $0.toggleEnlargedFocused() } }
     @objc func returnFocusToCanvas(_ sender: Any?) { run { $0.returnFocusToCanvas() } }
     @objc func connectTerminal(_ sender: Any?) { run { $0.connectTerminal() } }
+    @objc func showNoteOptions(_ sender: Any?) {
+        // The menu bar works with the pointer and with the keys.
+        let isFromKeyboard = NSApplication.shared.currentEvent?.type == .keyDown
+        run { $0.noteInUse?.showOptions(fromKeyboard: isFromKeyboard) }
+    }
+    @objc func openMarkdown(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onOpenMarkdown?()
+    }
+    @objc func toggleNoteTask(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        noteText?.toggleTask()
+    }
+    /// While the person writes in a note.
+    private var noteText: NoteTextView? { firstResponder as? NoteTextView }
 
     @objc func groupTerminals(_ sender: Any?) { run { $0.groupSelection() } }
 
@@ -276,6 +294,12 @@ class CanvasWindow: NSWindow {
             return controller?.canToggleEnlarged == true
         case #selector(returnFocusToCanvas):
             return controller?.canReturnFocusToCanvas == true
+        case #selector(showNoteOptions):
+            return controller?.noteInUse?.hasOptions == true
+        case #selector(openMarkdown):
+            return onOpenMarkdown != nil && canvasView.takesCommands && controller?.isOnScreen == true
+        case #selector(toggleNoteTask):
+            return noteText?.isInTask == true
         case #selector(connectTerminal):
             return controller?.canConnectTerminal == true
         case #selector(groupTerminals):
@@ -283,9 +307,9 @@ class CanvasWindow: NSWindow {
         case #selector(openConversation):
             return canvasView.canOpenAgentConnectionPanel
         case #selector(undoLayout):
-            return controller?.canUndoLayout == true
+            return noteHistory?.canUndo ?? (controller?.canUndoLayout == true)
         case #selector(redoLayout):
-            return controller?.canRedoLayout == true
+            return noteHistory?.canRedo ?? (controller?.canRedoLayout == true)
         case #selector(openFolder):
             return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading == nil
                 && attachedSheet == nil && canvasView.openingView == nil

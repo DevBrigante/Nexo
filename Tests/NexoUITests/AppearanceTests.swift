@@ -106,6 +106,14 @@ struct ContrastTests {
             ("on a wire", t.wireText, t.wire),
             ("on a paused wire", t.wireText, t.wirePaused),
             ("on a wire that may type", t.wireTypingText, t.wireTyping),
+            ("note", t.noteText, t.notePaper),
+            ("selected text of a note", t.noteText, t.noteSelection),
+            ("kind of a note", t.noteText, t.noteHeader),
+            ("done task", t.noteFaint, t.notePaper),
+            ("reminder of a note", t.noteAccent, t.notePaper),
+            ("link in a note", t.blue, t.notePaper),
+            ("delete a note", t.error, t.dialogBackground),
+            ("place of a reminder that is due", t.secondary, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -138,6 +146,12 @@ struct ContrastTests {
             ("wire", t.wire, t.canvas),
             ("paused wire", t.wirePaused, t.canvas),
             ("wire that may type", t.wireTyping, t.canvas),
+            ("note header", t.noteAccent, t.noteHeader),
+            ("done task", t.noteCheck, t.noteDoneBox),
+            ("box of a task", t.noteAccent, t.notePaper),
+            ("edge of the box of a task", t.noteAccent, t.noteBox),
+            ("options of a note", t.secondary, t.dialogBackground),
+            ("reminder that is due", t.noteAccent, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

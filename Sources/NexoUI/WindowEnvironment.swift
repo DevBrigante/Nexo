@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import NexoCanvas
 import NexoProcess
 import NexoProtocol
 import NexoStorage
@@ -30,8 +31,26 @@ struct WindowEnvironment {
     var groups: (@MainActor (ServiceConnection) -> any GroupService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
+    /// Opens an address the person clicked in a note. False when nothing took it.
+    var openLink: @MainActor (URL) -> Bool = { _ in false }
+    /// Reads the notes of a project away from the main actor, where the window and the terminals are. The tests may hold it.
+    var readNotes: @Sendable (@escaping @Sendable () -> NotesReading) async -> NotesReading = { read in
+        await Task.detached(priority: .userInitiated) { read() }.value
+    }
+    /// Reaches the Markdown files of the person, also away from the main actor.
+    var markdownDisk = MarkdownDisk()
+    /// Where a reminder also shows when the person asks for that.
+    var macNotifications: any MacNotifications = NoMacNotifications()
     var revealFolder: @MainActor (String) -> Void = { folder in
-        Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
+        Task { await Self.reveal(folder) { Self.selectInFinder($0) } }
+    }
+    /// The search panel already checked this path before closing.
+    var revealFile: @MainActor (String) -> Void = { path in
+        Self.selectInFinder(URL(filePath: path, directoryHint: .notDirectory))
+    }
+
+    private static func selectInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     /// Without the folder the Finder might open another in its place, so nothing opens. A disk that does not answer must not
@@ -60,6 +79,8 @@ struct WindowEnvironment {
     var openingDelay: Duration = .milliseconds(300)
     /// Of what goes away on its own.
     var noticeDuration: Duration = .seconds(5)
+    /// The same, when it has the only way to get a note back.
+    var removedNoteDuration: Duration = .seconds(10)
     var noticeClock: any Clock<Duration> = ContinuousClock()
     /// After the last key in the form of a new worktree, before the service looks at it.
     var typingPause: Duration = .milliseconds(300)
@@ -91,6 +112,12 @@ struct WindowEnvironment {
     var systemExitClock: any Clock<Duration> = ContinuousClock()
     /// For delayed camera layout saves.
     var cameraSaveClock: any Clock<Duration> = ContinuousClock()
+    /// For the notes, which are saved a little after the person stops writing, and for the wait until a reminder.
+    var noteSaveClock: any Clock<Duration> = ContinuousClock()
+    var reminderClock: any Clock<Duration> = ContinuousClock()
+    /// What the clock of the Mac shows, and where.
+    var now: () -> Date = { Date() }
+    var timeZone: () -> TimeZone = { .autoupdatingCurrent }
     /// A service that stops again this soon is not started again by itself.
     var relapse: Duration = .seconds(10)
     /// How long to wait before covering the canvas with the loading screen.

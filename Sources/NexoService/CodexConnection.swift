@@ -143,14 +143,14 @@ final class CodexConnection {
 
     // MARK: Questions of other agents
 
-    /// Whether the agent is doing nothing there, and waits for nothing: neither its turn, nor a permission, nor what the person left
-    /// in line for it.
-    func isFree(_ id: String) throws(Failure) -> Bool {
+    /// Whether no turn goes on there, and whether the agent also waits for nothing: neither a permission, nor what the person left in line
+    /// for it. After a turn that failed, as without quota, it stays in `systemError` until the next one, which starts all the same.
+    func rest(of id: String) throws(Failure) -> (isOver: Bool, isFree: Bool) {
         let answer = try call("thread/read", ["threadId": id])
         guard let thread = answer["thread"] as? [String: Any], thread["id"] as? String == id,
               let status = (thread["status"] as? [String: Any])?["type"] as? String else { throw .invalid }
-        guard status == "idle" else { return false }
-        return try queued(in: id).isEmpty
+        guard status == "idle" || status == "systemError" else { return (false, false) }
+        return (true, try queued(in: id).isEmpty)
     }
 
     /// What waits in line there, by its own id and by the one that whoever sent it gave.

@@ -67,7 +67,7 @@ public enum NexoApp {
         Fonts.register()
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        app.mainMenu = menu(updates: delegate.updates, connectsTerminals: true)
+        app.mainMenu = menu(updates: delegate.updates, connectsTerminals: true, hasNotes: true)
         app.delegate = delegate
         app.run()
     }
@@ -76,8 +76,11 @@ public enum NexoApp {
         channel == .production ? updates : nil
     }
 
-    /// `connectsTerminals` is for when there is something to carry what they ask each other.
-    static func menu(channel: AppChannel = .current, updates: UpdateFlow? = nil, connectsTerminals: Bool = false) -> NSMenu {
+    /// `connectsTerminals` is for when there is something to carry what they ask each other, and `hasNotes` for when the canvas
+    /// has them.
+    static func menu(
+        channel: AppChannel = .current, updates: UpdateFlow? = nil, connectsTerminals: Bool = false, hasNotes: Bool = false
+    ) -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -142,6 +145,16 @@ public enum NexoApp {
         ] + (connectsTerminals ? [connect] : []) + [
             .separator(),
         ] + neighbors))
+        if hasNotes {
+            menuBar.addItem(submenu("Nota", [
+                NSMenuItem(title: "Opções da nota…", action: #selector(CanvasWindow.showNoteOptions), keyEquivalent: ""),
+                NSMenuItem(
+                    title: "Marcar ou desmarcar tarefa", action: #selector(CanvasWindow.toggleNoteTask), keyEquivalent: "\r"
+                ),
+                .separator(),
+                NSMenuItem(title: "Abrir Markdown…", action: #selector(CanvasWindow.openMarkdown), keyEquivalent: ""),
+            ]))
+        }
         let group = NSMenuItem(title: "Agrupar…", action: #selector(CanvasWindow.groupTerminals), keyEquivalent: "")
         menuBar.addItem(submenu("Editar", [
             NSMenuItem(title: "Desfazer", action: #selector(CanvasWindow.undoLayout), keyEquivalent: "z"),
@@ -193,6 +206,9 @@ public enum NexoApp {
                 connectIfRunning: { try await launcher.connectIfRunning() },
                 wires: { ConnectedWires($0) },
                 groups: { ConnectedGroups($0) },
+                elementTypes: [NoteFrameView.type, MarkdownFrameView.type],
+                openLink: { NSWorkspace.shared.open($0) },
+                macNotifications: SystemNotifications.current(),
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() },
                 channel: .current,
@@ -203,6 +219,7 @@ public enum NexoApp {
                 Task { await controller?.chooseFolder() }
             }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+            window.onOpenMarkdown = { [weak controller] in controller?.files.askFile() }
             // The red button is equivalent to ⌘Q.
             window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window

@@ -32,6 +32,8 @@ final class WirePanelModel: SidePanelModel {
     var route: WireRoute
     var page: WirePage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
+    /// In a short window, what is around the content takes less room.
+    var isShort = false
     /// The content goes on below what shows.
     var showsBottomFade = false
     private(set) var focus = WireAction.close
@@ -68,6 +70,9 @@ final class WirePanelModel: SidePanelModel {
         }
     }
 
+    /// What the form says of them. The whole of it has to fit in a short panel, and there the arrow already says which one asks.
+    var wording: WireRoute { isShort ? route.withoutPlaces : route }
+
     func isAvailable(_ button: WireButton) -> Bool {
         guard case .form(let form) = page else { return true }
         return button.action == .connect ? form.canConnect : button.action == .close || !form.isSending
@@ -88,7 +93,7 @@ final class WirePanelModel: SidePanelModel {
             if form.obstacle == nil, form.canGoBothWays {
                 stops.append(Stop(
                     action: .toggleAnsweringBack,
-                    spokenName: "\(route.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
+                    spokenName: "\(wording.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
                 ))
             }
         case .conversation(let conversation):
@@ -144,17 +149,20 @@ private struct WirePanelView: View {
     private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
-    /// In a short window, what is around the content takes less room.
-    @State private var isShort = false
+    private var isShort: Bool { model.isShort }
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
         SidePanelCard(
             title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
-            showsBottomFade: $model.showsBottomFade, isShort: $isShort, tokens: tokens, onClose: { act(.close) }
+            showsBottomFade: $model.showsBottomFade, isShort: $model.isShort, tokens: tokens, onClose: { act(.close) }
         ) {
-            route
-            PanelDivider(color: tokens.frameBorder)
+            if isPaused { fixedTop }
+        } content: {
+            if !isPaused || isShort {
+                route
+                PanelDivider(color: tokens.frameBorder)
+            }
             page
         } buttons: {
             ForEach(model.buttons, id: \.action) { button in
@@ -171,6 +179,28 @@ private struct WirePanelView: View {
 
     private var isConversation: Bool { if case .conversation = model.page { true } else { false } }
 
+    private var isPaused: Bool {
+        if case .conversation(let conversation) = model.page { conversation.access == .paused } else { false }
+    }
+
+    /// Why nothing goes by is always in view, and the messages go by below its line. With room, so are the names.
+    private var fixedTop: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !isShort {
+                route
+                PanelDivider(color: tokens.frameBorder)
+            }
+            Text(WireText.paused)
+                .text(Fonts.wireAgent, tokens.warning)
+                .advance(W.titleAdvance, Fonts.wireAgent)
+                .padding(.top, isShort ? W.routeTop : W.contentTop)
+            Text(WireText.howToGoOn)
+                .text(Fonts.wireNote, tokens.secondary)
+                .advance(W.optionNoteAdvance, Fonts.wireNote)
+            PanelDivider(color: tokens.frameBorder)
+        }
+    }
+
     private var route: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: W.arrowGap) {
@@ -183,11 +213,12 @@ private struct WirePanelView: View {
             .advance(W.nameAdvance, Fonts.wireAgent)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.route.spokenName)
-            Text(verbatim: model.route.place)
+            Text(verbatim: model.route.fittedPlace(within: P.width - P.contentLeading - P.contentTrailing, Fonts.wirePlace))
                 .text(Fonts.wirePlace, tokens.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(model.route.place)
+                .accessibilityLabel(model.route.place)
                 .advance(W.placeAdvance - (isShort ? W.shortCut : 0), Fonts.wirePlace)
         }
         .padding(.top, W.routeTop - (isShort ? W.shortTopCut : 0))
@@ -219,7 +250,7 @@ private struct WirePanelView: View {
                 if let reason = form.reason {
                     Text(reason).text(Fonts.wireAgent, tokens.text).advance(W.reasonAdvance, Fonts.wireAgent)
                 }
-                Text(model.route.sourceAsks)
+                Text(model.wording.sourceAsks)
                     .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
                     .advance(W.introAdvance, Fonts.wireText)
                 Text(WireText.company)
@@ -227,7 +258,7 @@ private struct WirePanelView: View {
                     .advance(W.companyAdvance, Fonts.wireNote)
                 if form.canGoBothWays {
                     option(
-                        model.route.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
+                        model.wording.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
                         isEnabled: !form.isSending, action: .toggleAnsweringBack
                     )
                 }
@@ -262,16 +293,6 @@ private struct WirePanelView: View {
 
     @ViewBuilder
     private func conversationContent(_ conversation: WireConversation) -> some View {
-        if conversation.access == .paused {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(WireText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
-                Text(WireText.howToGoOn)
-                    .text(Fonts.wireNote, tokens.secondary)
-                    .advance(W.optionNoteAdvance, Fonts.wireNote)
-            }
-            .padding(.top, pageTop)
-            PanelDivider(color: tokens.frameBorder)
-        }
         if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
@@ -335,6 +356,20 @@ private struct WirePanelView: View {
     private func act(_ action: WireAction) {
         model.hideFocusRing()
         model.onAction(action)
+    }
+}
+
+extension WireRoute {
+    /// `place` in this width. Each branch is cut in its own middle, with the same room for both, and the arrow between them stays.
+    @MainActor
+    func fittedPlace(within width: CGFloat, _ font: NSFont) -> String {
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+        guard let sourcePlace, let targetPlace, sourcePlace != targetPlace, measure(place) > width else { return place }
+        let project = fitMiddle(self.project, width: Metrics.WirePanel.projectWidth, font: font)
+        let room = width - (measure("\(project) / a → a") - measure("aa"))
+        // What a short one does not need is for the other.
+        let first = min(measure(sourcePlace), max((room / 2).rounded(.down), room - measure(targetPlace)))
+        return "\(project) / \(fitMiddle(sourcePlace, width: first, font: font)) → \(fitMiddle(targetPlace, width: room - first, font: font))"
     }
 }
 

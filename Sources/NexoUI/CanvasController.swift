@@ -21,14 +21,23 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
-    /// The person started something on the canvas, or wrote in a terminal.
-    var onGesture: (() -> Void)?
+    /// What the person loses in the wires of this terminal when it closes.
+    var lostInWires: ((TerminalID) -> String?)?
+    /// This group left the canvas with a terminal, because only one would be in it.
+    var onGroupGone: ((CanvasGroup) -> Void)?
     /// The person wants to put these terminals together.
     var onGroup: (([UUID]) -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
     /// The person asked for the panel of the worktrees.
     var onShowWorktrees: (() -> Void)?
+    /// One that is not a terminal came to the screen, with nothing in it yet.
+    var onShowElement: ((ElementFrameView) -> Void)?
+    /// What there is of this project that has no place among these, as when the layout was lost.
+    var lostElements: ((_ placed: Set<UUID>) -> [LostElement])?
+    /// The project came to the screen, and is about to leave it.
+    var onEnter: (() -> Void)?
+    var onLeave: (() -> Void)?
     /// The folders of all the projects of the window, which a worktree may not take along.
     var projectFolders: () -> [String] = { [] }
     /// True while the person is locating a project folder, so automatic shell recovery waits.
@@ -194,11 +203,12 @@ final class CanvasController {
     /// The element the person is using. It gets the keyboard back when the frames are replaced or whatever covered them
     /// leaves. If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
     private var inUse: UUID?
-    /// Counts what the person did to say where the keyboard goes: clicking an element or the empty canvas, selecting,
-    /// drawing, or going to another project. A terminal that takes time to open gets the keyboard only if nothing came after
-    /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
-    /// change it.
+    /// Counts what the person did to say where the keyboard goes: clicking an element or the empty canvas, typing in an
+    /// element, selecting, drawing, or going to another project. A terminal that takes time to open gets the keyboard only if
+    /// nothing came after its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal
+    /// already in use does not change it.
     private var keyboardChoice = 0
+    private var isGivingKeyboard = false
     /// The one that made the active area what it is. A terminal drawn before it does not change the area when it opens.
     private var areaChoice = 0
     /// The worktree the service is making. Its place on the canvas comes first, and the area only when it is ready.
@@ -251,7 +261,7 @@ final class CanvasController {
     /// The last known branch of the project, kept when Git becomes unreadable so the bar does not lose it.
     private var lastKnownProjectBranch: String?
     /// True when the most recent Git worktree reading failed (even if a prior list was preserved).
-    private var lastWorktreeReadFailed = false
+    private(set) var lastWorktreeReadFailed = false
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
@@ -408,6 +418,7 @@ final class CanvasController {
         if isLayoutNewer { notices.notify(.newerLayout) }
         if isLayoutUnreadable { notices.notify(.damagedLayout) }
         if saveFailed { showSaveFailure() }
+        onEnter?()
     }
 
     /// From here on, what the person does on the canvas is about this project.
@@ -447,10 +458,7 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
-        canvasView.onGesture = { [weak self] in
-            self?.notices.dropMessage()
-            self?.onGesture?()
-        }
+        canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
         canvasView.wiring.onConsider = { [weak self] target, wire in
@@ -499,7 +507,10 @@ final class CanvasController {
 
     /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
     func deactivate() {
-        if isActive { openings.leave() }
+        if isActive {
+            openings.leave()
+            onLeave?()
+        }
         awaitingRestoreChoice = false
         retryPending = []
         notices.showRecovery(running: nil)
@@ -609,7 +620,7 @@ final class CanvasController {
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces, settingAside: Set(kept.map(\.value))
         )
-        let hasNewElements = addPendingElements()
+        let hasPending = addPendingElements(), hasNewElements = addLostElements() || hasPending
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
         if openings.retrying == workspace.id { retryPending = Set(alive.map(\.id)) }
@@ -1312,6 +1323,9 @@ final class CanvasController {
         }
     }
 
+    /// Where this one is, as the search says it.
+    func placeName(ofElement id: UUID) -> String? { model.place(of: id).flatMap { placeName(of: $0.node) } }
+
     private func branchLabel(for node: CanvasNode, state: TerminalState) -> String? {
         if model.area(node.area) == nil, let branch = state.branch, !branch.isEmpty {
             return WorktreePresentation.cleanBranch(branch)
@@ -1634,6 +1648,49 @@ final class CanvasController {
         return true
     }
 
+    /// Nothing that the person wrote stays out of the canvas. A layout that this session does not touch may have the places of
+    /// these: then the ones they get here are not saved, and every window finds others.
+    private func addLostElements() -> Bool {
+        guard let lost = lostElements?(Set(model.savedDocument.nodes.map(\.id))), !lost.isEmpty else { return false }
+        typealias N = Metrics.Note
+        let places = model.placesForLost(
+            lost.count, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea
+        )
+        for (lost, place) in zip(lost, places) { model.add(lost.id, as: lost.element, at: place, file: lost.file) }
+        return true
+    }
+
+    /// They were only found after the canvas came to the screen. Before that, `showTerminals` looks for them.
+    func showLostElements() {
+        guard isOnScreen, addLostElements() else { return }
+        model.document.nodes.forEach(showElement)
+        reorder()
+        showAreas()
+        onWorktreesChange?()
+        save()
+    }
+
+    /// The person opened this file, which gets a free place in view and in the area in use. `nil` before the canvas is ready.
+    func addFile(_ file: FileReference, as element: CanvasElement) -> UUID? {
+        guard isActive, isSettled else { return nil }
+        typealias N = Metrics.Note
+        let id = UUID(), places = model.placesForLost(
+            1, size: N.foundSize, gap: N.foundGap, inRow: N.foundInRow, visibleArea: canvasView.visibleArea
+        )
+        guard let place = places.first else { return nil }
+        model.add(id, as: element, at: place, in: model.activeArea, file: file)
+        guard let node = model.document.nodes.last else { return nil }
+        showElement(node)
+        reorder()
+        showAreas()
+        onWorktreesChange?()
+        save()
+        return id
+    }
+
+    /// The file has another name, or is somewhere else. Also of a project that is not on the screen.
+    func setFile(_ file: FileReference, of id: UUID) { if model.setFile(file, of: id) { save() } }
+
     /// Only once, and only of the types that the service knows nothing about.
     private func showElement(_ node: CanvasNode) {
         guard canvasView.elementView(node.id) == nil,
@@ -1645,13 +1702,36 @@ final class CanvasController {
             self.removeElement(node.id)
         }
         listen(to: view)
+        onShowElement?(view)
         canvasView.elementViews.append(view)
+    }
+
+    /// Takes one that is not a terminal off the canvas. Returns what `putBack` needs.
+    func takeAway(_ id: UUID) -> (node: CanvasNode, below: UUID?)? {
+        guard let place = model.place(of: id), !place.node.isTerminal else { return nil }
+        removeElement(id)
+        return place
+    }
+
+    /// The person wants it where it was.
+    func putBack(_ place: (node: CanvasNode, below: UUID?)) {
+        model.restore(place.node, above: place.below)
+        if isOnScreen, let node = model.place(of: place.node.id)?.node {
+            showElement(node)
+            reorder()
+            showAreas()
+            onWorktreesChange?()
+        }
+        save()
     }
 
     /// What the canvas does with a click is the same for every element.
     private func listen(to view: ElementFrameView) {
         let id = view.elementID
         view.onClick = { [weak self] in self?.focus(id) }
+        view.onTakeKeyboard = { [weak self] in self?.tookKeyboard(id) }
+        view.onTyping = { [weak self] in self?.typed(in: id) }
+        view.onLeave = { [weak self] in self?.pick([id]) }
         view.onDoubleClick = { [weak self] in
             guard let self, !self.canvasView.isCovered else { return }
             self.toggleEnlarged(id)
@@ -1668,7 +1748,7 @@ final class CanvasController {
         frameView.frame = frame
         frameView.surface.screen.onTyping = { [weak self, weak questions] in
             questions?.edited()
-            self?.onGesture?()
+            self?.typed(in: id.value)
         }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
@@ -2061,7 +2141,26 @@ final class CanvasController {
         inUse = view.elementID
         select([])
         guard connection.client != nil || !(view is TerminalFrameView), !canvasView.hasCard else { return }
+        isGivingKeyboard = true
         view.takeKeyboard()
+        isGivingKeyboard = false
+    }
+
+    /// It did not wait for `giveKeyboard`, as when VoiceOver goes into a text. For everything else that is a click on it.
+    private func tookKeyboard(_ id: UUID) {
+        guard !isGivingKeyboard else { return }
+        keyboardChoice += 1
+        inUse = id
+        select([])
+    }
+
+    /// Whoever goes on typing here wants the keyboard here, and a terminal still opening does not take it in the middle of a
+    /// word. Without the service a terminal takes no letters.
+    private func typed(in id: UUID) {
+        guard let view = canvasView.elementView(id), view.isFocused,
+              connection.client != nil || !(view is TerminalFrameView) else { return }
+        keyboardChoice += 1
+        inUse = id
     }
 
     private func giveKeyboardBack() {
@@ -2195,6 +2294,11 @@ final class CanvasController {
         canvasView.enlarged ?? canvasView.elementViews.first(where: \.isFocused) ?? onlySelected
     }
 
+    /// The note the commands are about.
+    var noteInUse: PaperFrameView? {
+        canvasView.isCovered || questions.isLeaving ? nil : elementInUse as? PaperFrameView
+    }
+
     func toggleEnlargedFocused() {
         guard canToggleEnlarged, let target = elementInUse else { return }
         toggleEnlarged(target.elementID)
@@ -2324,7 +2428,10 @@ final class CanvasController {
     /// `change` is `nil` when it stayed where it was.
     private func show(_ change: LayoutChange?, of group: UUID) {
         if let frame = model.group(group)?.frame { canvasView.place([group: frame]) }
-        if let change { finish(change, .groupMoved) }
+        guard let change else { return }
+        finish(change)
+        // The node shows it by itself.
+        environment().announce("Grupo movido.")
     }
 
     // MARK: Close
@@ -2362,7 +2469,9 @@ final class CanvasController {
         guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
         var content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
         // With one less, there is no group.
-        if let group = model.group(around: id.value), group.inside.count < 3 { content.note = GroupText.ends(group.name) }
+        let ending = model.group(around: id.value).flatMap { $0.inside.count < 3 ? GroupText.ends($0.name) : nil }
+        let lost = [lostInWires?(id), ending].compactMap(\.self)
+        if !lost.isEmpty { content.note = lost.joined(separator: " ") }
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }
             Task { await self?.close(id, evenIfRunning: true) }
@@ -2415,6 +2524,7 @@ final class CanvasController {
         }
         // Its undo would be of something else now.
         notices.dropMessage(about: id)
+        let group = model.group(around: id)
         if model.remove(id) { save() }
         guard isActive else { return }
         showAreas()
@@ -2423,6 +2533,7 @@ final class CanvasController {
         if canvasView.dialog?.terminal?.value == id { questions.answer(nil) }
         showSelection()
         onWorktreesChange?()
+        if let group, model.group(group.id) == nil { onGroupGone?(group) }
     }
 
     // MARK: Arrange
@@ -2458,12 +2569,13 @@ final class CanvasController {
     }
 
     /// The views are in place.
-    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+    /// Without a message, the one before leaves: what it offers to undo is not the last change anymore.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage? = nil) {
         questions.edited()
         fitGrids(change)
         save()
         showSelection()
-        notices.tell(message, about: Set(change.after.keys))
+        if let message { notices.tell(message, about: Set(change.after.keys)) } else { notices.dropMessage() }
     }
 
     /// What was undone or redone may be out of view.

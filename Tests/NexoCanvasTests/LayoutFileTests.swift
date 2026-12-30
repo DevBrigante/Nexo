@@ -157,7 +157,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(read)
         #expect(c.layoutFile.read() == .current(read))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 4)
+        #expect(json["version"] as? Int == 5)
         // The one of before is still next to it.
         #expect(try String(contentsOf: c.previous, encoding: .utf8) == text)
     }
@@ -174,6 +174,31 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(nodes.map { Set($0.keys) } == [
             ["terminal", "x", "y", "width", "height"], ["id", "kind", "x", "y", "width", "height"],
         ])
+    }
+
+    @Test func aFileOfThePersonComesBackAsAPathAndNothingElse() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        var d = c.document()
+        let places = ["docs/filters.md", "/Volumes/Notes/a \"b\";'c\nd.md"].map { FileReference($0) }
+        for file in places {
+            let frame = CGRect(x: 40, y: 90, width: 200, height: 120)
+            d.nodes.append(CanvasNode(id: UUID(), kind: .other("markdown"), frame: frame, file: try #require(file)))
+        }
+        try c.layoutFile.write(d)
+        #expect(c.layoutFile.read() == .current(d))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
+        let nodes = try #require(json["nodes"] as? [[String: Any]])
+        #expect(nodes.map { $0["file"] as? String } == [nil] + places.map { $0?.path })
+        #expect(Set(try #require(nodes.last).keys) == ["id", "kind", "file", "x", "y", "width", "height"])
+        // One that would lead out of the project takes only its own place away.
+        let text = try String(contentsOf: c.current, encoding: .utf8).replacingOccurrences(of: "docs", with: "..")
+        try c.write(text)
+        guard case .partial(let read, lost: 1) = c.layoutFile.read() else {
+            Issue.record("only that one is lost")
+            return
+        }
+        #expect(read.nodes.map(\.file) == [nil, places[1]])
     }
 
     @Test func aTerminalStaysWhateverHasItsId() throws {
@@ -294,7 +319,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(d)
         #expect(c.layoutFile.read() == .current(d))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 4)
+        #expect(json["version"] as? Int == 5)
         #expect(json["camera"] as? [String: Double] == ["x": -50.5, "y": 30, "scale": 0.42, "width": 1120, "height": 780])
     }
 
