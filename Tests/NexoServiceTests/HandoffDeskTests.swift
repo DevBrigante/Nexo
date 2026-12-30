@@ -109,11 +109,11 @@ import Testing
     @Test func `the person hears of a refusal once, and again from another process or much later`() {
         let desk = HandoffDesk()
         func told(_ failure: AgentFailure, _ asker: HandoffAsker, at second: Int = 0) -> HandoffRefusal? {
-            desk.refusal(failure, of: asker, to: .codex, at: now + .seconds(second))
+            desk.refusal(failure, of: asker, from: [.claudeCode, .antigravity, .claudeCode], to: .codex, at: now + .seconds(second))
         }
         let unknown = AgentFailure(.conversationUnknown, agent: .claudeCode)
         let unreadable = AgentFailure(.conversationUnreadable, agent: .claudeCode)
-        let expected = HandoffRefusal(terminal: terminal, from: .claudeCode, to: .codex, reason: .unknown)
+        let expected = HandoffRefusal(terminal: terminal, from: [.claudeCode], to: .codex, reason: .unknown)
         #expect(told(unknown, asker()) == expected)
         #expect(told(unknown, asker(), at: 599) == nil)
         // Another reason is something else to know.
@@ -122,8 +122,13 @@ import Testing
         #expect(told(unknown, asker(2)) == expected)
         #expect(desk.end { $0 == asker() }.isEmpty)
         #expect(told(unknown, asker()) == expected && told(unknown, asker(2)) == nil)
+        // This is about everything that would go.
+        let notGathered = HandoffRefusal(terminal: terminal, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)
+        #expect(told(AgentFailure(.filesUnreadable), asker(4)) == notGathered && told(AgentFailure(.notGathered), asker(4)) == nil)
+        #expect(told(AgentFailure(.notGathered), asker(5)) == notGathered)
         // The rest is between Nexo and the agent, or the person already knows.
-        for reason in AgentRefusal.allCases where ![.conversationUnknown, .conversationUnreadable].contains(reason) {
+        let known: [AgentRefusal] = [.conversationUnknown, .conversationUnreadable, .filesUnreadable, .notGathered]
+        for reason in AgentRefusal.allCases where !known.contains(reason) {
             #expect(told(AgentFailure(reason, agent: .claudeCode), asker(3)) == nil)
         }
     }

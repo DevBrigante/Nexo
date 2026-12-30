@@ -115,10 +115,9 @@ final class HandoffDesk {
     ) -> HandoffQuestion? {
         guard let (terminal, entry) = entries.first(where: { if case .preparing(waiter) = $0.value.step { true } else { false } }),
               now < entry.end else { return nil }
-        var from: [Agent] = []
-        for agent in agents where !from.contains(agent) { from.append(agent) }
         let question = HandoffQuestion(
-            id: UUID(), terminal: terminal, from: from, to: agent, leftOutBeginning: package.leftOutBeginning
+            id: UUID(), terminal: terminal, from: Self.once(agents), to: agent, head: package.head,
+            leftOutBeginning: package.leftOutBeginning
         )
         asked[terminal] = Self.recent(asked[terminal], limits.questionPeriod, now) + [now]
         entries[terminal]?.step = .asking(question, package, waiter: waiter)
@@ -154,15 +153,19 @@ final class HandoffDesk {
         return settled
     }
 
-    /// What the person has to hear of this failure, if anything. An agent that insists does not repeat it.
-    func refusal(_ failure: AgentFailure, of asker: HandoffAsker, to agent: Agent, at now: ContinuousClock.Instant) -> HandoffRefusal? {
-        let reason: HandoffRefusal.Reason
+    /// What the person has to hear of this failure, if anything. An agent that insists does not repeat it. `earlier` are the ones
+    /// whose work was asked for, as far as they are known.
+    func refusal(
+        _ failure: AgentFailure, of asker: HandoffAsker, from earlier: [Agent], to agent: Agent, at now: ContinuousClock.Instant
+    ) -> HandoffRefusal? {
+        let reason: HandoffRefusal.Reason, from: [Agent]
         switch failure.reason {
-        case .conversationUnknown: reason = .unknown
-        case .conversationUnreadable: reason = .unreadable
+        case .conversationUnknown: (reason, from) = (.unknown, [failure.agent].compactMap(\.self))
+        case .conversationUnreadable: (reason, from) = (.unreadable, [failure.agent].compactMap(\.self))
+        case .filesUnreadable, .notGathered: (reason, from) = (.notGathered, Self.once(earlier))
         default: return nil
         }
-        let refusal = HandoffRefusal(terminal: asker.terminal, from: failure.agent, to: agent, reason: reason)
+        let refusal = HandoffRefusal(terminal: asker.terminal, from: from, to: agent, reason: reason)
         if let last = told[asker]?[refusal], now - last < limits.refusalPeriod { return nil }
         told[asker, default: [:]][refusal] = now
         return refusal
@@ -193,6 +196,10 @@ final class HandoffDesk {
         guard let settled = entries.removeValue(forKey: terminal)?.settled else { return nil }
         questions.removeAll { $0.id == settled.id }
         return settled
+    }
+
+    private static func once(_ agents: [Agent]) -> [Agent] {
+        agents.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     private static func recent(_ list: [ContinuousClock.Instant]?, _ period: Duration, _ now: ContinuousClock.Instant) -> [ContinuousClock.Instant] {

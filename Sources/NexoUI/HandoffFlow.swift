@@ -6,16 +6,25 @@ import NexoProtocol
 protocol HandoffWindow: AnyObject {
     /// The one whose terminals the person sees, or is about to see.
     var projectOnScreen: UUID? { get }
-    /// Whether a question fits on the canvas now. One that the person `expects`, after a click, takes the place of a panel.
+    func name(ofProject id: UUID) -> String?
+    /// The one that gets what the person types. `nil` with the keyboard anywhere else.
+    var terminalInFocus: TerminalID? { get }
+    /// Whether nothing is on the canvas, or about to be, that a question would take the place of. A panel is not in the way: the
+    /// keyboard is in it, and not in a terminal. One that is expected comes after a click, which ended whatever was going on.
     func canAskAboutHandoff(isExpected: Bool) -> Bool
+    /// Whether a notice would be seen.
+    var canTellAboutHandoff: Bool { get }
     func enter(_ project: UUID) async
+    /// Brings this terminal into view and gives it the keyboard. False when it is not on the canvas.
+    func bringToFocus(_ terminal: TerminalID) -> Bool
 }
 
 /// Takes to the person what the agents wait for, and what Nexo refused to them. The service is who knows of both, and tells
 /// `ServiceConnection`. Here it is only decided when each one shows, and how.
 ///
-/// A question comes by itself, and not because of something the person did. It never takes the place of another one, and while
-/// the person writes, or is in another project, it is a notice that waits.
+/// A question comes by itself, and not because of something the person did. It never takes the place of another one, and only
+/// comes over the terminal that it is about, with the keyboard there and nobody writing. In any other case it is a notice that
+/// waits: neither the canvas nor the keyboard moves before the person asks for it.
 @MainActor
 final class HandoffFlow {
     weak var window: (any HandoffWindow)?
@@ -25,10 +34,12 @@ final class HandoffFlow {
     private let clipboard: () -> any Clipboard
     /// The question on the canvas.
     private var shown: HandoffQuestion?
-    /// Those that became a notice, each one with its own.
-    private var postponed: [HandoffQuestion] = []
+    /// Those that became a notice, each one with its own. They only come back after a click there.
+    private var postponed: [(question: HandoffQuestion, notice: CanvasNotice)] = []
     /// The person asked to see this one, which the canvas could not show yet.
     private var expected: UUID?
+    /// The last notice that the person clicked. Its project may still be on its way.
+    private var clicked: UUID?
     /// Waits for the canvas. Another one takes its place: what they say is nearly the same, and the newest is what matters.
     private var refusal: HandoffRefusal?
     /// About a Codex that Nexo does not follow. `wasThere` once who asked for it was seen in the terminal.
@@ -56,8 +67,8 @@ final class HandoffFlow {
 
     private func questionsChanged() {
         let open = connection.handoffs
-        for question in postponed where !open.contains(question) { notices.dismiss(.handoffWaiting(question)) }
-        postponed.removeAll { !open.contains($0) }
+        for item in postponed where !open.contains(item.question) { notices.dismiss(item.notice) }
+        postponed.removeAll { !open.contains($0.question) }
         if let expected, !open.contains(where: { $0.id == expected }) { self.expected = nil }
         if let shown, !open.contains(shown) {
             // Nobody waits for it anymore, and nothing the person says now would count.
@@ -70,6 +81,12 @@ final class HandoffFlow {
     /// The canvas may be free now.
     func resume() {
         guard questions.canAsk else { return }
+        // The person may be in another project than when each one came.
+        for index in postponed.indices {
+            let notice = notice(for: postponed[index].question)
+            notices.update(postponed[index].notice, to: notice)
+            postponed[index].notice = notice
+        }
         showNext()
         if shown == nil { tellRefusal() }
     }
@@ -78,32 +95,42 @@ final class HandoffFlow {
         guard shown == nil, let window else { return }
         for question in connection.handoffs {
             guard let project = project(of: question.terminal) else { continue }
-            let isExpected = question.id == expected
-            if !isExpected, postponed.contains(question) { continue }
-            guard project == window.projectOnScreen else {
-                if !isExpected { postpone(question) }
-                continue
+            let isOnScreen = project == window.projectOnScreen
+            if question.id == expected {
+                if !isOnScreen {
+                    // The person went somewhere else meanwhile, and the notice is still there.
+                    expected = nil
+                } else if window.canAskAboutHandoff(isExpected: true), window.bringToFocus(question.terminal) {
+                    return show(question)
+                }
+            } else if !postponed.contains(where: { $0.question == question }) {
+                if !isOnScreen {
+                    postpone(question)
+                } else if window.canAskAboutHandoff(isExpected: false) {
+                    if window.terminalInFocus == question.terminal, !questions.isWriting { return show(question) }
+                    postpone(question)
+                }
             }
-            guard window.canAskAboutHandoff(isExpected: isExpected) else { continue }
-            if !isExpected, questions.isWriting {
-                postpone(question)
-                continue
-            }
-            return show(question)
         }
     }
 
+    private func notice(for question: HandoffQuestion) -> CanvasNotice {
+        let project = project(of: question.terminal)
+        let isOnScreen = project == nil || project == window?.projectOnScreen
+        return .handoffWaiting(question, project: isOnScreen ? nil : project.flatMap { window?.name(ofProject: $0) })
+    }
+
     private func postpone(_ question: HandoffQuestion) {
-        postponed.append(question)
-        notices.notify(.handoffWaiting(question))
+        let notice = notice(for: question)
+        postponed.append((question, notice))
+        notices.notify(notice)
     }
 
     private func show(_ question: HandoffQuestion) {
         expected = nil
         shown = question
-        if postponed.contains(question) {
-            postponed.removeAll { $0 == question }
-            notices.dismiss(.handoffWaiting(question))
+        if let index = postponed.firstIndex(where: { $0.question == question }) {
+            notices.dismiss(postponed.remove(at: index).notice)
         }
         questions.show(.handoff(question)) { [weak self] answer in
             guard let self, shown == question else { return }
@@ -116,10 +143,11 @@ final class HandoffFlow {
     /// The person clicked the notice of this one.
     func review(_ question: HandoffQuestion) async {
         guard questions.canAsk, connection.handoffs.contains(question), let project = project(of: question.terminal) else { return }
-        expected = question.id
+        clicked = question.id
         if project != window?.projectOnScreen { await window?.enter(project) }
-        // The folder of the project may be gone, and the person already knows of it.
-        if project != window?.projectOnScreen, expected == question.id { expected = nil }
+        // The folder of the project may be gone, and the person already knows of it. Or this is not what they want anymore.
+        guard clicked == question.id, connection.handoffs.contains(question), project == window?.projectOnScreen else { return }
+        expected = question.id
         resume()
     }
 
@@ -135,7 +163,7 @@ final class HandoffFlow {
     private func tellRefusal() {
         guard let refusal, let window else { return }
         guard isOnScreen(refusal.terminal) else { return self.refusal = nil }
-        guard notices.temporary == nil, window.canAskAboutHandoff(isExpected: false) else { return }
+        guard notices.temporary == nil, window.canTellAboutHandoff else { return }
         self.refusal = nil
         notices.notifyForAMoment(.handoffRefused(refusal))
     }

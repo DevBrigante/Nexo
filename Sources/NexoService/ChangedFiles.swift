@@ -1,8 +1,8 @@
 import Foundation
 import NexoProtocol
 
-/// The names of the files that changed in the folder of a terminal since the work there began. Only reads, and runs nothing that
-/// the repository asks for. What is in the files is never looked at.
+/// Where the folder of a terminal is in its repository, and the names of the files that changed there since the work began. Only
+/// reads, and runs nothing that the repository asks for. What is in the files is never looked at.
 struct ChangedFiles: GitWorker {
     static let maxFiles = 500
     private static let maxCommits = 200
@@ -12,14 +12,17 @@ struct ChangedFiles: GitWorker {
     let stop: GitCommand.Stop
 
     /// The ones without a commit come first. `isWhole` is false with more than `maxFiles`. Without a repository there are none.
-    func list(in folder: String, since start: Date, until deadline: GitCommand.Deadline) throws(AgentFailure) -> (files: [HandoffFile], isWhole: Bool) {
+    func list(in folder: String, since start: Date, until deadline: GitCommand.Deadline) throws(AgentFailure) -> FolderChanges {
         switch GitCommand.repository(around: folder) {
         case .folder: break
-        case .none: return ([], true)
+        case .none: return FolderChanges()
         case .unreadable: throw AgentFailure(.filesUnreadable)
         }
         do throws(WorktreeProblem) {
             let off = try programs(in: folder, until: deadline).off
+            // Also when the branch has no commit yet.
+            let reference = try ask(["symbolic-ref", "--quiet", "HEAD"], in: folder, until: deadline, settings: off)
+            guard reference.isYesOrNo else { throw WorktreeProblem.other }
             let status = try demand(
                 ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"],
                 in: folder, until: deadline, limit: Self.limit, settings: off
@@ -42,10 +45,21 @@ struct ChangedFiles: GitWorker {
                 )
                 committed = Self.names(inLog: log.data)
             }
-            return Self.join(open, committed)
+            guard let place = Self.head(reference: reference.code == 0 ? reference.data : nil, commit: head.code == 0 ? head.data : nil)
+            else { throw WorktreeProblem.other }
+            let (files, isWhole) = Self.join(open, committed)
+            return FolderChanges(head: place, files: files, isWhole: isWhole)
         } catch {
             throw AgentFailure(.filesUnreadable)
         }
+    }
+
+    /// `nil` when there is neither.
+    static func head(reference: Data?, commit: Data?) -> HandoffHead? {
+        if let reference, let name = LocalGit.branchName(ofReference: String(decoding: reference, as: UTF8.self)) { return .branch(name) }
+        guard let commit = commit.map({ String(decoding: $0.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self) }),
+              GitCommand.isCommit(commit) else { return nil }
+        return .commit(String(commit.prefix(7)))
     }
 
     static func uncommitted(inStatus data: Data) -> [String] {

@@ -1709,7 +1709,7 @@ final class WorkspaceController {
         case .merged(let request):
             notices.dismiss(notice)
             active.comparer.open(request)
-        case .handoffWaiting(let question): Task.immediate { await self.handoffs.review(question) }
+        case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
         case .codexCanContinue, .codexUnknown: handoffs.explain(notice)
         default: notices.dismiss(notice)
         }
@@ -1726,12 +1726,28 @@ extension TerminalState {
 extension WorkspaceController: HandoffWindow {
     var projectOnScreen: UUID? { activeWorkspaceID }
 
+    func name(ofProject id: UUID) -> String? { list.workspace(id)?.name }
+
+    var terminalInFocus: TerminalID? { canvasView.frameViews.first(where: \.isFocused)?.id }
+
+    var canTellAboutHandoff: Bool { canAskAboutHandoff(isExpected: false) && !canvasView.isCovered }
+
     func canAskAboutHandoff(isExpected: Bool) -> Bool {
         guard dataAccess != nil, isShowingProject, !canvasView.isOpeningData, active.isOnScreen, !active.isLoading,
               !active.awaitingRestoreChoice, questions.canAsk, !isPicking, !isChoosingLayout, canvasView.modal == nil,
               canvasView.loading == nil, canvasView.openingView == nil, canvasView.window?.attachedSheet == nil
         else { return false }
-        return isExpected ? !canvasView.isChangingWorkspace : !canvasView.isBusy && !canvasView.isCovered
+        return isExpected ? !canvasView.isChangingWorkspace : !canvasView.isBusy
+    }
+
+    func bringToFocus(_ terminal: TerminalID) -> Bool {
+        guard canvasView.frameView(terminal) != nil else { return false }
+        // Under one of these no terminal gets the keyboard.
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        active.openElementFromSearch(terminal.value)
+        return terminalInFocus == terminal
     }
 }
 

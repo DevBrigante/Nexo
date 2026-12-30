@@ -279,17 +279,20 @@ public struct PreparedHandoff: Equatable, Sendable {
 
 public enum HandoffText {
     /// Reads sources from newest to oldest within the internal 256 KiB package budget and freezes an immutable handoff.
+    /// `commit` is for a folder that is on no branch.
     public static func prepare(
         sources: [HandoffSource],
         branch: String?,
+        commit: String? = nil,
         files: [ChangedFile]
     ) throws(HandoffFailure) -> PreparedHandoff {
-        try prepare(sources: sources, branch: branch, files: files, limits: .standard)
+        try prepare(sources: sources, branch: branch, commit: commit, files: files, limits: .standard)
     }
 
     static func prepare(
         sources: [HandoffSource],
         branch: String?,
+        commit: String? = nil,
         files: [ChangedFile],
         limits: HandoffLimits
     ) throws(HandoffFailure) -> PreparedHandoff {
@@ -302,6 +305,8 @@ public enum HandoffText {
                 branchLine = "Branch: \(fmt.quoted)"
                 if fmt.wasTruncated { notices.append("Aviso: o nome da branch foi encurtado por limite de tamanho.") }
             }
+        } else if let commit {
+            branchLine = "Commit: \(TextSanitizer.formatQuotedMetadata(commit, maxBytes: limits.maxBranchBytes).quoted)"
         }
 
         var fileLines: [String] = []

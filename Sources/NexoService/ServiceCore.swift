@@ -1359,7 +1359,6 @@ public actor ServiceCore {
         /// There were others before, and nobody remembers them.
         let hasLostOldest: Bool
         let folder: String
-        let branch: String?
     }
 
     /// What was said in this terminal before who asks. Still nothing of it was read.
@@ -1372,7 +1371,7 @@ public actor ServiceCore {
         guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
         return EarlierWork(
             conversations: try terminal.trail.conversations(before: caller.chain), hasLostOldest: terminal.trail.hasLostOldest,
-            folder: terminal.state.folder, branch: terminal.state.branch
+            folder: terminal.state.folder
         )
     }
 
@@ -1414,9 +1413,9 @@ public actor ServiceCore {
     }
 
     /// With no text there is no question, and only this tells the person that an agent asked.
-    func tellRefusal(_ failure: AgentFailure, of asker: HandoffAsker, to agent: Agent) {
+    func tellRefusal(_ failure: AgentFailure, of asker: HandoffAsker, from earlier: [Agent], to agent: Agent) {
         guard hasWindowToAsk, (try? live(asker)) != nil,
-              let refusal = desk.refusal(failure, of: asker, to: agent, at: .now) else { return }
+              let refusal = desk.refusal(failure, of: asker, from: earlier, to: agent, at: .now) else { return }
         for window in windows.values where window.hasList { send(.handoffRefused(refusal), window) }
     }
 

@@ -260,6 +260,8 @@ enum Metrics {
         /// Of the line of a command among them.
         static let commandHeight: CGFloat = 22
         static let sendWidth: CGFloat = 150
+        /// Of the name of a branch in the middle of a sentence.
+        static let branchLetters = 36
         static let locateBackWidth: CGFloat = 94
         static let locateWidth: CGFloat = 171
     }

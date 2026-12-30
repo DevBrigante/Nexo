@@ -4,7 +4,7 @@ import NexoProtocol
 import Testing
 
 @Suite(.timeLimit(.minutes(2))) struct ChangedFilesTests {
-    private func list(_ folder: String, since start: Date = Date(timeIntervalSince1970: 0), seconds: Int = 30) throws -> (files: [HandoffFile], isWhole: Bool) {
+    private func list(_ folder: String, since start: Date = Date(timeIntervalSince1970: 0), seconds: Int = 30) throws -> FolderChanges {
         let git = try #require(GitCommand())
         return try ChangedFiles(git: git, stop: GitCommand.Stop()).list(in: folder, since: start, until: .init(awakeFor: .seconds(seconds)))
     }
@@ -47,7 +47,7 @@ import Testing
 
     @Test func `without a repository there are none, and one that cannot be read is a refusal`() throws {
         let repositories = try TestRepositories()
-        #expect(try list(repositories.create("plain")).files.isEmpty)
+        #expect(try list(repositories.create("plain")) == FolderChanges())
         let broken = try repositories.repository("broken", head: "ref: refs/heads/main\n")
         #expect(throws: AgentFailure(.filesUnreadable)) { try list(broken) }
         let nexo = try repositories.repository("nexo")
@@ -75,7 +75,28 @@ import Testing
         let repositories = try TestRepositories(), new = try repositories.create("new")
         try repositories.git(new, "init", "--quiet", "--initial-branch=main")
         try write("x", new + "/a.txt")
-        #expect(try list(new).files == [open("a.txt")])
+        #expect(try list(new) == FolderChanges(head: .branch("main"), files: [open("a.txt")]))
+    }
+
+    @Test func `the branch comes with the files, and without one the start of the commit`() throws {
+        let repositories = try TestRepositories(), nexo = try repositories.repository("nexo")
+        try repositories.git(nexo, "checkout", "--quiet", "-b", "feat/filtros-e-ação")
+        #expect(try list(nexo).head == .branch("feat/filtros-e-ação"))
+        try repositories.git(nexo, "checkout", "--quiet", "--detach")
+        guard case .commit(let commit) = try list(nexo).head else { return #expect(Bool(false), "it is on no branch") }
+        #expect(commit.count == 7 && commit.allSatisfy(\.isHexDigit))
+    }
+
+    @Test func `a branch has a name without what is not seen, and a commit is a whole one`() {
+        let commit = Data((String(repeating: "4c1e9ab0", count: 5) + "\n").utf8)
+        func head(_ reference: String?, _ commit: Data?) -> HandoffHead? {
+            ChangedFiles.head(reference: reference.map { Data($0.utf8) }, commit: commit)
+        }
+        #expect(head("refs/heads/a\u{202E}b\u{200B}c\n", commit) == .branch("abc"))
+        #expect(head(nil, commit) == .commit("4c1e9ab"))
+        // Of something that is not a branch, and has a commit.
+        #expect(head("refs/tags/v1\n", commit) == .commit("4c1e9ab"))
+        #expect(head("refs/heads/\n", nil) == nil && head(nil, nil) == nil && head(nil, Data("4c1e9ab\n".utf8)) == nil)
     }
 
     /// Of a repository that somebody else wrote.
