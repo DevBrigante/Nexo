@@ -10,8 +10,8 @@ import NexoProtocol
 final class WireInteraction {
     /// From the first to the second. Also when they cannot be joined, or are the same.
     var onDrop: ((UUID, UUID) -> Void)?
-    /// With the keyboard, the person is looking at this one, which may already have a wire.
-    var onConsider: ((UUID, _ isJoined: Bool) -> Void)?
+    /// With the keyboard, the person is looking at this one, which this wire may already join.
+    var onConsider: ((UUID, _ wire: UUID?) -> Void)?
     /// The terminals of the project on the screen. Without them no frame has a port, and no wire can be pulled.
     var parties: [UUID: WireParty] = [:] { didSet { if parties != oldValue { partiesChanged() } } }
     /// The ones that exist.
@@ -56,10 +56,10 @@ final class WireInteraction {
     }
 
     /// The same, and then the ones that already have a wire with it: the keyboard gets to that wire this way.
-    func choices(from source: UUID) -> [UUID] { targets(from: source) + nearest(to: source) { isJoined(source, to: $0) } }
+    func choices(from source: UUID) -> [UUID] { targets(from: source) + nearest(to: source) { wire(from: source, to: $0) != nil } }
 
-    private func isJoined(_ source: UUID, to target: UUID) -> Bool {
-        if case .alreadyConnected = refusal(from: source, to: target) { true } else { false }
+    private func wire(from source: UUID, to target: UUID) -> UUID? {
+        if case .alreadyConnected(let wire) = refusal(from: source, to: target) { wire } else { nil }
     }
 
     private func nearest(to source: UUID, _ isWanted: (UUID) -> Bool) -> [UUID] {
@@ -185,7 +185,7 @@ final class WireInteraction {
         gesture = .choosing(source, target: target)
         refresh()
         canvas.wiringChanged()
-        onConsider?(target, isJoined(source, to: target))
+        onConsider?(target, wire(from: source, to: target))
     }
 
     /// Every key is for the choice until it ends.
@@ -219,7 +219,7 @@ final class WireInteraction {
         let next = choices[(place + step + choices.count) % choices.count]
         gesture = .choosing(source, target: next)
         refresh()
-        onConsider?(next, isJoined(source, to: next))
+        onConsider?(next, wire(from: source, to: next))
     }
 
     // MARK: What shows

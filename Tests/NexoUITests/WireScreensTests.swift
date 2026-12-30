@@ -218,6 +218,48 @@ struct WireScreensTests {
         #expect(pair.title == "Conversa" && pair.saved.count == 1 && pair.wires.allowed.count == 1)
     }
 
+    /// Nothing goes through that one, and its panel is where the person finds out why.
+    @Test func `pulling again over a wire without permission opens its panel, with or without the agents`() async throws {
+        let pair = try await Pair(), scene = pair.scene, wire = try await pair.connect(), middle = scene.shown(850, 300)
+        func saysItIsConnected() -> Bool { scene.announcements.contains { $0.contains("já estão conectados") } }
+        let answered = AgentQuestion.sample(pair.claude.id, .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false))
+        pair.wires.change(wire, [answered], access: .over(left: nil))
+        pair.pull(to: middle)
+        #expect(pair.title == "Conversa" && pair.model?.buttons.map(\.title) == ["Remover cabo", "Conectar de novo"])
+        scene.esc()
+
+        // The service forgot what the person had allowed.
+        pair.wires.states = [:]
+        pair.wires.onChange?()
+        try #require(pair.looks == [.idle] && pair.model == nil)
+        pair.pull(to: middle)
+        #expect(pair.form == WireForm(reason: WireText.reopened, isOnCanvas: true, canGoBothWays: true))
+        scene.esc()
+
+        scene.service.shells[1].inForeground = .shell
+        try #require(await waitUntil { pair.codex.state.agent == nil })
+        pair.pull(to: middle)
+        #expect(pair.form?.obstacle?.title == "Abra um agente em cada terminal" && pair.form?.canConnect == false)
+        #expect(pair.model?.focusOrder == [.disconnect, .close])
+        scene.esc()
+        #expect(!saysItIsConnected() && pair.saved.map(\.id) == [wire] && pair.wires.allowed.count == 1)
+
+        // From the one without an agent, which has no port.
+        pair.codex.takeKeyboard()
+        let menu = try #require(NexoApp.menu(connectsTerminals: true).item(withTitle: "Terminal")?.submenu)
+        let item = try #require(menu.item(withTitle: "Conectar a outro terminal…"))
+        try #require(pair.codex.isFocused && scene.window.validateMenuItem(item))
+        _ = scene.window.tryToPerform(item.action!, with: item)
+        #expect(scene.announcements.last == "\(pair.claude.spokenName), cabo sem permissão")
+        scene.key("\r", code: 36)
+        #expect(pair.form?.obstacle?.title == "Abra um agente em cada terminal" && !saysItIsConnected())
+        #expect(pair.model?.buttons.first == WireButton(title: "Remover cabo", action: .disconnect))
+        scene.key("\t", code: 48)
+        #expect(pair.model?.focus == .disconnect)
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.canvas.wireViews.isEmpty })
+    }
+
     // MARK: Conversation
 
     @Test func `the conversation goes along with the question, and nothing comes over what the person does`() async throws {

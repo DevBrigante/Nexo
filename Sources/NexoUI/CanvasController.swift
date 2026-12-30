@@ -448,7 +448,11 @@ final class CanvasController {
         }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
-        canvasView.wiring.onConsider = { [weak self] in self?.present($0, note: $1 ? "já conectado" : nil) }
+        canvasView.wiring.onConsider = { [weak self] target, wire in
+            guard let self else { return }
+            let display = canvasView.wireViews.first { $0.display.wire.id == wire }?.display
+            present(target, note: wire == nil ? nil : display?.look == .idle ? "cabo sem permissão" : "já conectado")
+        }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
         canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }

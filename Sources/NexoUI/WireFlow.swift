@@ -290,8 +290,10 @@ final class WireFlow {
 
     /// The person pulled a wire from the first one to the second.
     private func join(_ source: UUID, _ target: UUID) {
-        guard service != nil, questions.canAsk else { return }
+        guard let service, questions.canAsk else { return }
         guard let refusal = canvasView.wiring.refusal(from: source, to: target) else { return draft(source, target) }
+        // Nothing goes through that one, and its panel says why.
+        if case .alreadyConnected(let wire) = refusal, service.state(of: wire)?.isAllowed != true { return open(wire) }
         if let notice = refusal.notice(source: state(of: source)?.agent, target: state(of: target)?.agent) {
             notices.notifyForAMoment(notice)
         }
