@@ -13,5 +13,5 @@ public struct CanvasElement: Equatable, Sendable {
         self.minimumSize = minimumSize
     }
 
-    public static let terminal = CanvasElement(kind: .terminal, minimumSize: CGSize(width: 120, height: 110))
+    public static let terminal = CanvasElement(kind: .terminal, minimumSize: CGSize(width: 140, height: 130))
 }

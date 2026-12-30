@@ -638,25 +638,6 @@ extension NSView {
         outline.stroke()
     }
 
-    /// The background of the canvas, as this camera shows it.
-    func drawCanvasGrid(in dirtyRect: NSRect, camera: Camera, tokens: Tokens) {
-        tokens.canvas.ns.setFill()
-        dirtyRect.fill()
-
-        tokens.gridLines.ns.setStroke()
-        let lines = NSBezierPath()
-        lines.lineWidth = Metrics.gridThickness
-        for x in CanvasView.gridLines(from: camera.origin.x, scale: camera.scale, length: bounds.width) {
-            lines.move(to: CGPoint(x: x, y: 0))
-            lines.line(to: CGPoint(x: x, y: bounds.height))
-        }
-        for y in CanvasView.gridLines(from: camera.origin.y, scale: camera.scale, length: bounds.height) {
-            lines.move(to: CGPoint(x: 0, y: y))
-            lines.line(to: CGPoint(x: bounds.width, y: y))
-        }
-        lines.stroke()
-    }
-
     func applyShadow(_ tokens: Tokens, _ size: CGFloat) {
         wantsLayer = true
         layer?.shadowColor = tokens.shadow.color.ns.cgColor

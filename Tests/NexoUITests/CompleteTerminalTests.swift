@@ -233,28 +233,29 @@ private func makeGitFolder(_ root: URL, head: String) throws -> URL {
 
 // MARK: - S1, S2, S3: Exact stroke drawing, cancellations and reopening small terminals
 
-/// Where the cells of a frame may be. The first line starts a little higher than the margin, as in the design.
+/// Where the cells of a frame may be.
 @MainActor
 private func textArea(of frameView: TerminalFrameView) -> CGRect {
     typealias T = Metrics.Terminal
-    return frameView.surface.bounds.insetBy(dx: T.margin, dy: T.margin).offsetBy(dx: 0, dy: T.topMargin - T.margin)
+    let bounds = frameView.surface.bounds
+    return CGRect(x: T.margin, y: T.topMargin, width: bounds.width - T.margin * 2, height: bounds.height - T.topMargin)
 }
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct ExactStrokeTests {
     @Test(arguments: [
-        (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 520), CGRect(x: 600, y: 400, width: 160, height: 120), Grid(columns: 16, rows: 1)),
-        (CGPoint(x: 760, y: 400), CGPoint(x: 600, y: 520), CGRect(x: 600, y: 400, width: 160, height: 120), Grid(columns: 16, rows: 1)),
-        (CGPoint(x: 600, y: 520), CGPoint(x: 760, y: 400), CGRect(x: 600, y: 400, width: 160, height: 120), Grid(columns: 16, rows: 1)),
-        (CGPoint(x: 760, y: 520), CGPoint(x: 600, y: 400), CGRect(x: 600, y: 400, width: 160, height: 120), Grid(columns: 16, rows: 1)),
-        (CGPoint(x: 100, y: 100), CGPoint(x: 230, y: 700), CGRect(x: 100, y: 100, width: 130, height: 600), Grid(columns: 12, rows: 26)),
-        (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 315), CGRect(x: 100, y: 200, width: 800, height: 115), Grid(columns: 96, rows: 1)),
-        (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), Grid(columns: 133, rows: 32)),
-        (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 120, height: 110), Grid(columns: 11, rows: 1)),
-        (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 480, y: 290, width: 120, height: 110), Grid(columns: 11, rows: 1)),
-        (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 110), Grid(columns: 33, rows: 1)),
-        (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 670, width: 220, height: 110), Grid(columns: 23, rows: 1)),
+        (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 540), CGRect(x: 600, y: 400, width: 160, height: 140), Grid(columns: 15, rows: 2)),
+        (CGPoint(x: 760, y: 400), CGPoint(x: 600, y: 540), CGRect(x: 600, y: 400, width: 160, height: 140), Grid(columns: 15, rows: 2)),
+        (CGPoint(x: 600, y: 540), CGPoint(x: 760, y: 400), CGRect(x: 600, y: 400, width: 160, height: 140), Grid(columns: 15, rows: 2)),
+        (CGPoint(x: 760, y: 540), CGPoint(x: 600, y: 400), CGRect(x: 600, y: 400, width: 160, height: 140), Grid(columns: 15, rows: 2)),
+        (CGPoint(x: 100, y: 100), CGPoint(x: 250, y: 700), CGRect(x: 100, y: 100, width: 150, height: 600), Grid(columns: 13, rows: 26)),
+        (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 335), CGRect(x: 100, y: 200, width: 800, height: 135), Grid(columns: 95, rows: 2)),
+        (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), Grid(columns: 132, rows: 32)),
+        (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 140, height: 130), Grid(columns: 12, rows: 2)),
+        (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 460, y: 270, width: 140, height: 130), Grid(columns: 12, rows: 2)),
+        (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 130), Grid(columns: 32, rows: 2)),
+        (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 650, width: 220, height: 130), Grid(columns: 22, rows: 2)),
     ] as [(CGPoint, CGPoint, CGRect, Grid)])
     func `S1 every stroke in the contract creates the exact frame and grid`(
         start: CGPoint, end: CGPoint, expectedFrame: CGRect, expectedGrid: Grid
@@ -298,17 +299,25 @@ struct ExactStrokeTests {
 
         if matchesPreview, let previewShot {
             #expect(previewFrame == frameView.frame)
-            // The borders of preview and final frame fall on the same points.
+            // The preview and the final frame end on the same points.
             let frameShot = try scene.screenshot()
             let blue = Tokens.of(.light).blue
-            let border = Tokens.of(.light).frameBorder
             let top = CGRect(x: expectedFrame.midX - 10, y: expectedFrame.minY, width: 20, height: 2)
             let bottom = CGRect(x: expectedFrame.midX - 10, y: expectedFrame.maxY - 2, width: 20, height: 2)
             let left = CGRect(x: expectedFrame.minX, y: expectedFrame.midY - 10, width: 2, height: 20)
             let right = CGRect(x: expectedFrame.maxX - 2, y: expectedFrame.midY - 10, width: 2, height: 20)
             for edge in [top, bottom, left, right] {
                 #expect(previewShot.has(blue, in: edge))
-                #expect(frameShot.has(border, in: edge) || frameShot.has(blue, in: edge))
+            }
+            let area = expectedFrame, terminal = TerminalPalette.of(.light).background
+            for (inside, outside) in [
+                (CGPoint(x: area.midX, y: area.minY + 2), CGPoint(x: area.midX, y: area.minY - 1)),
+                (CGPoint(x: area.midX, y: area.maxY - 3), CGPoint(x: area.midX, y: area.maxY)),
+                (CGPoint(x: area.minX + 2, y: area.midY), CGPoint(x: area.minX - 1, y: area.midY)),
+                (CGPoint(x: area.maxX - 3, y: area.midY), CGPoint(x: area.maxX, y: area.midY)),
+            ] {
+                #expect(frameShot.color(Int(inside.x), Int(inside.y)).isNear(terminal), "\(inside)")
+                #expect(!frameShot.color(Int(outside.x), Int(outside.y)).isNear(terminal), "\(outside)")
             }
         }
     }
@@ -393,7 +402,7 @@ struct ExactStrokeTests {
         try verifyUnchanged()
     }
 
-    @Test func `S3 reopening preserves a 120x110 terminal and sizes unsaved terminals to fit their grids`() async throws {
+    @Test func `S3 reopening preserves the smallest terminal and sizes unsaved terminals to fit their grids`() async throws {
         let scene = Scene()
         await scene.controller.start()
         scene.pickTool()
@@ -402,8 +411,8 @@ struct ExactStrokeTests {
         scene.mouse(.leftMouseUp, 610, 410)
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let small = try #require(scene.canvas.frameViews.first)
-        #expect(small.frame == CGRect(x: 600, y: 400, width: 120, height: 110))
-        #expect(small.state.grid == Grid(columns: 11, rows: 1))
+        #expect(small.frame == CGRect(x: 600, y: 400, width: 140, height: 130))
+        #expect(small.state.grid == Grid(columns: 12, rows: 2))
         let smallPID = small.state.pid
 
         // Open two more terminals directly on the same service without entries in the layout.
@@ -416,8 +425,8 @@ struct ExactStrokeTests {
         let reopened = await scene.reopen()
         reopened.window.layoutIfNeeded()
         let smallBack = try #require(reopened.canvas.frameView(small.id))
-        #expect(smallBack.frame == CGRect(x: 600, y: 400, width: 120, height: 110))
-        #expect(smallBack.state.grid == Grid(columns: 11, rows: 1))
+        #expect(smallBack.frame == CGRect(x: 600, y: 400, width: 140, height: 130))
+        #expect(smallBack.state.grid == Grid(columns: 12, rows: 2))
         #expect(smallBack.state.pid == smallPID)
 
         let hugeBack = try #require(reopened.canvas.frameView(hugeID))
@@ -428,11 +437,27 @@ struct ExactStrokeTests {
         #expect(TerminalFrameView.grid(for: hugeBack.frame.size).rows >= 32)
 
         let tinyBack = try #require(reopened.canvas.frameView(tinyID))
-        #expect(tinyBack.frame.size == CGSize(width: 120, height: 110))
+        #expect(tinyBack.frame.size == CGSize(width: 140, height: 130))
 
         for frameView in reopened.canvas.frameViews {
-            #expect(frameView.frame.width >= 120 && frameView.frame.height >= 110)
+            #expect(frameView.frame.width >= 140 && frameView.frame.height >= 130)
         }
+    }
+
+    @Test func `a terminal smaller than what can be drawn today comes back as it was, without the footer`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let id = try await scene.open().id
+        let area = CGRect(x: 600, y: 400, width: 120, height: 110)
+        let reopened = try await scene.reopen(with: CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: area)]))
+        reopened.window.layoutIfNeeded()
+        let frameView = try #require(reopened.canvas.frameView(id))
+        #expect(frameView.frame == area && frameView.footer.isHidden)
+        // The text goes down to the edge.
+        #expect(frameView.surface.frame == CGRect(x: 1, y: 56, width: 118, height: 53))
+        #expect(frameView.name.frame.maxX <= frameView.closeButton.frame.minX && frameView.enlargeButton.isHidden)
+        reopened.click(frameView.closeButton)
+        #expect(await waitUntil { reopened.canvas.frameViews.isEmpty })
     }
 }
 
@@ -616,7 +641,7 @@ struct FrameContentTests {
         let footer = FrameFooter(folder: Scene.home + "/Projects/nexo", branch: branch, home: Scene.home, theme: .light)
         let preview = TerminalPreviewView(theme: .light, folder: "~/Projects/nexo", branch: branch)
         for width in 120...400 {
-            footer.frame = CGRect(x: 0, y: 0, width: width, height: 26)
+            footer.frame = CGRect(x: 0, y: 0, width: width, height: 34)
             footer.layout()
             preview.frame = CGRect(x: 0, y: 0, width: width, height: 110)
             preview.layout()
@@ -639,7 +664,7 @@ struct FrameContentTests {
         let scene = Scene(home: home)
         await scene.controller.start()
 
-        for width in [120, 130, 160, 339, 540] as [CGFloat] {
+        for width in [140, 150, 172, 339, 540] as [CGFloat] {
             let area = CGRect(x: 100, y: 100, width: width, height: 160)
             scene.drawArea(area)
             try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
@@ -663,8 +688,8 @@ struct FrameContentTests {
                 // No overlaps among header name, close button, footer folder and footer branch.
                 #expect(frameView.name.frame.maxX <= frameView.closeButton.frame.minX)
                 // The icon that enlarges gives its place to the name before the name says nothing.
-                #expect(frameView.enlargeButton.isHidden == (width < 146))
-                #expect(frameView.name.frame.width >= 47)
+                #expect(frameView.enlargeButton.isHidden == (width < 171.5))
+                #expect(frameView.name.frame.width >= 42)
                 if !frameView.enlargeButton.isHidden {
                     #expect(frameView.name.frame.maxX <= frameView.enlargeButton.frame.minX)
                     #expect(frameView.enlargeButton.frame.maxX <= frameView.closeButton.frame.minX)
@@ -673,7 +698,7 @@ struct FrameContentTests {
                 #expect(frameView.folder.frame.maxX < frameView.branch.frame.minX)
                 #expect(frameView.branch.frame.maxX <= frameView.bounds.width)
 
-                if width == 120 {
+                if width == 140 {
                     if branch == "main" {
                         #expect(frameView.folder.text == "~/P…xo" && frameView.branch.text == "main")
                     } else {
@@ -684,7 +709,7 @@ struct FrameContentTests {
                 }
             }
 
-            // Clicking the center of X closes this frame even at 120 pt.
+            // Clicking the center of X closes this frame even in the smallest one.
             scene.click(frameView.closeButton)
             try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
         }

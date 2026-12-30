@@ -1,0 +1,141 @@
+import AppKit
+
+/// The drawings of the window and of the frames, in a box of 24 with y pointing down. The ones in two tones have parts that
+/// let the background through. All of it scales with the icon, the thickness too.
+enum DeskIcon: String, CaseIterable, Sendable {
+    /// In two tones.
+    case terminal, wire, worktree, find, map
+    /// Of a single line.
+    case plus, minus, down, back, folder, branch, fit
+
+    struct Part {
+        let path: CGPath
+        /// `nil` when the inside is painted.
+        var thickness: CGFloat?
+        var opacity: CGFloat = 1
+    }
+
+    private static let box: CGFloat = 24
+
+    var parts: [Part] {
+        switch self {
+        case .terminal:
+            [
+                Part(path: Self.card(2.5, 4, 19, 16, radius: 4), opacity: 0.6),
+                Part(path: Self.lines([(7, 9), (10, 12), (7, 15)], [(12.5, 15), (16, 15)]), thickness: 2),
+            ]
+        case .wire:
+            [
+                Part(path: Self.path { drawing in
+                    drawing.move(to: CGPoint(x: 8.5, y: 17))
+                    drawing.addCurve(to: CGPoint(x: 15.5, y: 7), control1: CGPoint(x: 14.5, y: 17), control2: CGPoint(x: 9.5, y: 7))
+                }, thickness: 2, opacity: 0.45),
+                Part(path: Self.circles(3.4, (6, 17), (18, 7))),
+            ]
+        case .worktree:
+            [
+                Part(path: Self.path { drawing in
+                    drawing.addPath(Self.lines([(7, 8.5), (7, 15.5)]))
+                    drawing.move(to: CGPoint(x: 17.5, y: 11))
+                    drawing.addCurve(to: CGPoint(x: 10, y: 16), control1: CGPoint(x: 17.5, y: 14), control2: CGPoint(x: 14, y: 14.5))
+                }, thickness: 2, opacity: 0.7),
+                Part(path: Self.circles(3, (7, 5.5), (7, 18.5))),
+                Part(path: Self.circles(3, (17.5, 8)), opacity: 0.6),
+            ]
+        case .find:
+            [
+                Part(path: Self.circles(7, (10.8, 10.8)), opacity: 0.6),
+                Part(path: Self.lines([(16, 16), (20.5, 20.5)]), thickness: 2.2),
+            ]
+        case .map:
+            [
+                Part(path: Self.card(3, 4, 18, 16, radius: 4), opacity: 0.6),
+                Part(path: Self.card(6, 7.5, 7, 5.5, radius: 1.6)),
+                Part(path: Self.card(14.5, 14, 3.8, 3, radius: 1), opacity: 0.75),
+            ]
+        case .plus: [Part(path: Self.lines([(12, 5), (12, 19)], [(5, 12), (19, 12)]), thickness: 2)]
+        case .minus: [Part(path: Self.lines([(6, 12), (18, 12)]), thickness: 1.6)]
+        case .down: [Part(path: Self.lines([(7, 10), (12, 15), (17, 10)]), thickness: 1.6)]
+        case .back: [Part(path: Self.lines([(14, 7), (9, 12), (14, 17)]), thickness: 2)]
+        case .folder: [Part(path: Self.path(Self.drawFolder), thickness: 1.6)]
+        case .branch:
+            [Part(path: Self.path { drawing in
+                drawing.addPath(Self.circles(2, (7, 5.5), (7, 18.5), (17, 8)))
+                drawing.addPath(Self.lines([(7, 7.5), (7, 16.5)]))
+                drawing.move(to: CGPoint(x: 17, y: 10))
+                drawing.addCurve(to: CGPoint(x: 7, y: 16.5), control1: CGPoint(x: 17, y: 14), control2: CGPoint(x: 7, y: 12.5))
+            }, thickness: 1.6)]
+        case .fit:
+            [Part(path: Self.lines(
+                [(14, 5), (19, 5), (19, 10)], [(10, 19), (5, 19), (5, 14)], [(19, 5), (13, 11)], [(5, 19), (11, 13)]
+            ), thickness: 1.6)]
+        }
+    }
+
+    /// In a context with y pointing down, as the ones of the flipped views.
+    @MainActor
+    func draw(in rect: CGRect, color: NSColor, context: CGContext? = NSGraphicsContext.current?.cgContext) {
+        guard let context else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: rect.minX, y: rect.minY)
+        context.scaleBy(x: rect.width / Self.box, y: rect.height / Self.box)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        for part in parts {
+            let paint = color.withAlphaComponent(color.alphaComponent * part.opacity).cgColor
+            context.addPath(part.path)
+            if let thickness = part.thickness {
+                context.setLineWidth(thickness)
+                context.setStrokeColor(paint)
+                context.strokePath()
+            } else {
+                context.setFillColor(paint)
+                context.fillPath()
+            }
+        }
+    }
+
+    // MARK: Pieces
+
+    private static func path(_ draw: (CGMutablePath) -> Void) -> CGPath {
+        let path = CGMutablePath()
+        draw(path)
+        return path
+    }
+
+    private static func card(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, radius: CGFloat) -> CGPath {
+        CGPath(
+            roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerWidth: radius, cornerHeight: radius, transform: nil
+        )
+    }
+
+    private static func circles(_ radius: CGFloat, _ centers: (CGFloat, CGFloat)...) -> CGPath {
+        path { drawing in
+            for (x, y) in centers {
+                drawing.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+            }
+        }
+    }
+
+    private static func lines(_ lines: [(CGFloat, CGFloat)]...) -> CGPath {
+        path { drawing in
+            for line in lines { drawing.addLines(between: line.map { CGPoint(x: $0.0, y: $0.1) }) }
+        }
+    }
+
+    private static func drawFolder(_ drawing: CGMutablePath) {
+        func corner(_ x: CGFloat, _ y: CGFloat, to endX: CGFloat, _ endY: CGFloat) {
+            drawing.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: endX, y: endY), radius: 2.5)
+        }
+        drawing.move(to: CGPoint(x: 3.5, y: 8))
+        corner(3.5, 5.5, to: 9.2, 5.5)
+        drawing.addLine(to: CGPoint(x: 9.2, y: 5.5))
+        drawing.addCurve(to: CGPoint(x: 11.2, y: 6.4), control1: CGPoint(x: 10, y: 5.5), control2: CGPoint(x: 10.7, y: 5.8))
+        drawing.addLine(to: CGPoint(x: 12.2, y: 7.5))
+        corner(20.5, 7.5, to: 20.5, 19)
+        corner(20.5, 19, to: 3.5, 19)
+        corner(3.5, 19, to: 3.5, 8)
+        drawing.closeSubpath()
+    }
+}

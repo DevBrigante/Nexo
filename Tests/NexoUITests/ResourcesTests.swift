@@ -74,6 +74,16 @@ struct ResourcesTests {
         #expect(recv(ends[0], &byte, 1, MSG_DONTWAIT) == -1)
     }
 
+    @Test(arguments: DeskIcon.allCases)
+    func `the icons of the window fit in their box, with the thickness of the line`(icon: DeskIcon) {
+        let parts = icon.parts
+        #expect(!parts.isEmpty)
+        for part in parts {
+            let half = (part.thickness ?? 0) / 2, drawn = part.path.boundingBoxOfPath.insetBy(dx: -half, dy: -half)
+            #expect(drawn.width > 0 && drawn.height > 0 && CGRect(x: 0, y: 0, width: 24, height: 24).contains(drawn))
+        }
+    }
+
     @Test("icons fit in the box", arguments: Icon.allCases)
     func icons(icon: Icon) {
         let rect = CGRect(x: 5, y: 7, width: 40, height: 40)
@@ -83,11 +93,11 @@ struct ResourcesTests {
         #expect(rect.contains(box))
     }
 
-    @Test func `the X of a frame goes from 3 to 11 of its 14 points, as in the design`() {
+    @Test func `the X of a frame goes from 6.5 to 17.5 of a box of 24, as in the design`() {
         let size = Metrics.TerminalFrame.close
         let box = Icon.frameClose.path(in: CGRect(x: 0, y: 0, width: size, height: size)).boundingBoxOfPath
-        for (side, expected) in [(box.minX, 3), (box.minY, 3), (box.maxX, 11), (box.maxY, 11)] as [(CGFloat, CGFloat)] {
-            #expect(abs(side - expected) < 0.01)
+        for (side, expected) in [(box.minX, 6.5), (box.minY, 6.5), (box.maxX, 17.5), (box.maxY, 17.5)] as [(CGFloat, CGFloat)] {
+            #expect(abs(side - expected * size / 24) < 0.01)
         }
     }
 }

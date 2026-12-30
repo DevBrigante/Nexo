@@ -4,7 +4,8 @@ import NexoCanvas
 /// The frame of something on the canvas, whatever is in it. The canvas selects, moves, resizes, enlarges, scrolls and reads
 /// aloud every element through this, and asks nothing about what is inside. Each type draws itself in a class of its own.
 ///
-/// The view frame is the layout one. The focus outline sits outside it.
+/// The view frame is the layout one. The ring around the chosen ones sits outside it. The one in use has a light of its own
+/// in the edge, and is the only one with a shadow.
 class ElementFrameView: NSView {
     let element: CanvasElement
     let elementID: UUID
@@ -21,6 +22,7 @@ class ElementFrameView: NSView {
     /// The person took it off the canvas.
     var onRemove: (() -> Void)?
     private let outline: FocusOutline
+    private let radius: CGFloat
     private var tokens: Tokens
 
     /// The subclass adds `content`, over what it draws. Once it has what `spokenName` needs, it calls `updateAccessibility`.
@@ -29,9 +31,11 @@ class ElementFrameView: NSView {
         elementID = id
         self.content = content
         self.headerHeight = headerHeight
+        self.radius = radius
         tokens = .of(theme)
-        outline = FocusOutline(color: tokens.blue.ns, radius: radius)
+        outline = FocusOutline(color: tokens.accent.ns, radius: radius)
         super.init(frame: .zero)
+        wantsLayer = true
         outline.isHidden = true
         addSubview(outline)
         setAccessibilityElement(true)
@@ -68,6 +72,56 @@ class ElementFrameView: NSView {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         updateOutline()
+        castAround()
+        lookChanged()
+    }
+
+    // MARK: Look
+
+    /// How the frame is painted now. The subclass draws it, and draws again after `lookChanged`.
+    var look: Surface {
+        var look = Surface.of(isLit ? .focusedFrame : .frame, tokens.theme, options: .current)
+        // Only the one in use has more than one color in its edge.
+        if !isLit || isFar, !DisplayOptions.increasesContrast {
+            let color = AlphaColor(color: Surface.solidEdge(ofFrameInFocus: isLit, tokens.theme), alpha: 1)
+            look.edge = Surface.Edge(gradient: SurfaceGradient(180, [(color, 0), (color, 1)]), width: Metrics.border)
+        }
+        return look
+    }
+    func lookChanged() {}
+
+    /// The one in use, also while a dialog has its keyboard. Enlarged, there is nothing to tell it apart from.
+    private var isLit = false {
+        didSet {
+            guard isLit != oldValue else { return }
+            castAround()
+            lookChanged()
+        }
+    }
+    /// Whether the canvas shows it too small for the details of its edge.
+    private var isFar = false { didSet { if isFar != oldValue { lookChanged() } } }
+
+    /// The canvas shows it at this scale from now on.
+    func show(scale: CGFloat) {
+        isFar = scale < Metrics.TerminalFrame.solidEdgeScale
+        if isLit { castAround() }
+    }
+
+    /// The layer may count its points in another scale, the one of the canvas, and the shadow is in the points of the layer.
+    private func castAround() {
+        guard let layer else { return }
+        guard isLit, let shade = look.shadow, !bounds.isEmpty else {
+            layer.shadowOpacity = 0
+            layer.shadowPath = nil
+            return
+        }
+        let area = convertToLayer(bounds), scale = area.width / bounds.width
+        layer.shadowColor = shade.color.color.ns.cgColor
+        layer.shadowOpacity = Float(shade.color.alpha)
+        layer.shadowRadius = shade.blur / 2 * scale
+        // The layer of a view with y pointing down also goes down with positive values.
+        layer.shadowOffset = CGSize(width: 0, height: shade.y * scale)
+        layer.shadowPath = Surface.path(area, radius: radius * scale)
     }
 
     // MARK: State
@@ -89,13 +143,15 @@ class ElementFrameView: NSView {
             }
         }
     }
-    /// Keeps the outline while the dialog has the keyboard.
+    /// Keeps the look of the one in use while the dialog has the keyboard.
     var keepsOutline = false { didSet { updateOutline() } }
     /// Highlighted above the dialog backdrop when the question is about it.
     var isDialogTarget = false { didSet { updateOutline() } }
     /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
     var isEnlarged = false { didSet { updateOutline() } }
-    var isOutlined: Bool { !outline.isHidden }
+    /// Whether something tells it apart from the others: the light of the one in use, or the ring.
+    var isOutlined: Bool { isLit || hasRing }
+    var hasRing: Bool { !outline.isHidden }
     var focusFrame: CGRect { outline.frame }
 
     /// After `spokenName` changes.
@@ -105,13 +161,11 @@ class ElementFrameView: NSView {
     }
 
     private func updateOutline() {
-        if isDialogTarget, !isEnlarged {
-            outline.color = tokens.text.ns
-            outline.isHidden = false
-        } else {
-            outline.color = tokens.blue.ns
-            outline.isHidden = isEnlarged || !(isFocused || isSelected || keepsOutline)
-        }
+        isLit = !isEnlarged && (isFocused || keepsOutline)
+        let color = isDialogTarget ? tokens.text.ns : tokens.accent.ns
+        if outline.color != color { outline.color = color }
+        // With more contrast all the edges have the same line, and the light does not show.
+        outline.isHidden = isEnlarged || !(isDialogTarget || isSelected || (isLit && DisplayOptions.increasesContrast))
     }
 
     // MARK: View
@@ -121,6 +175,7 @@ class ElementFrameView: NSView {
     override func layout() {
         super.layout()
         outline.surround(bounds)
+        if isLit { castAround() }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

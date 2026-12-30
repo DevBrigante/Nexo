@@ -37,9 +37,9 @@ struct TextPositionTests {
         }
         for (name, label, expected) in [
             ("project", scene.canvas.workspaceBar.name, line(22, 13)), ("worktree", scene.canvas.worktreeBar.name, line(736, 13)),
-            ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(frame.minY + 8, 14)),
-            // The footer of the design starts 26 points above the end of the frame.
-            ("folder", frameView.folder, line(frame.maxY - 26 + 5, 11, isMono: true)),
+            ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(middle: frame.minY + 28, 14)),
+            // The footer starts 34 points above the end of the frame.
+            ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 11, isMono: true)),
             ("notice", notice.text, line(670, 15)), ("action", action, line(middle: 680, 13)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")

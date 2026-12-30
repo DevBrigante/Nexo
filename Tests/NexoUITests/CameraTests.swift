@@ -51,7 +51,7 @@ struct CameraMovementTests {
         #expect(scene.canvas.camera.scale == 1)
 
         #expect(frameView.frame == terminal(400, 300))
-        #expect(frameView.surface.screen.terminalDimensions.cols == 63 && frameView.surface.screen.terminalDimensions.rows == 13)
+        #expect(frameView.surface.screen.terminalDimensions.cols == 62 && frameView.surface.screen.terminalDimensions.rows == 13)
         scene.key("a")
         #expect(await waitUntil { scene.service.shells[0].typed == "a" })
         #expect(scene.service.shells[0].resizes == 0)
@@ -70,7 +70,7 @@ struct CameraMovementTests {
         scene.key("echo \"<$(stty size) $TESTE $$>\"")
         scene.key("\r", code: 36)
         // Apart from the macro, which would write what the shell printed in the log.
-        let answered = await waitUntil { frameView.text.contains("<13 63 azul \(pid)>") }
+        let answered = await waitUntil { frameView.text.contains("<13 62 azul \(pid)>") }
         #expect(answered)
     }
 
@@ -180,10 +180,10 @@ struct ScaledContentTests {
         scene.window.sendEvent(scene.pointer(.mouseMoved, header))
         #expect(NSCursor.current == .arrow)
 
-        // The X is at (519, 17) of the frame. Here the frame moves so that it shows also at 300%.
-        scene.canvas.show(camera(scale, CGPoint(x: 100 + 519, y: 100), at: CGPoint(x: 800, y: top)))
+        // The X is at (513, 28) of the frame. Here the frame moves so that it shows also at 300%.
+        scene.canvas.show(camera(scale, CGPoint(x: 100 + 513, y: 100), at: CGPoint(x: 800, y: top)))
         #expect(scene.window.actions.isEmpty)
-        let close = CGPoint(x: 800, y: top + 17 * scale)
+        let close = CGPoint(x: 800, y: top + 28 * scale)
         scene.mouse(.leftMouseDown, close.x, close.y)
         scene.mouse(.leftMouseUp, close.x, close.y)
         #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
@@ -253,26 +253,18 @@ struct ScaledContentTests {
         }
     }
 
-    @Test func `the grid goes with the camera, and its step doubles before it gets too tight`() async throws {
-        for (scale, step) in [(1, 20), (0.7, 14), (0.42, 16.8), (0.1, 16), (3, 60)] as [(CGFloat, CGFloat)] {
-            let lines = CanvasView.gridLines(from: 0, scale: scale, length: 1120)
-            #expect(lines.first == 0 && lines.count == Int(1120 / step) + 1)
-            #expect(zip(lines, lines.dropFirst()).allSatisfy { isClose($1 - $0, step) }, "\(scale)")
-        }
-        #expect(CanvasView.gridLines(from: 30, scale: 0.5, length: 100) == [5, 25, 45, 65, 85])
-
+    @Test func `the desk has no grid, and stays as it is while the camera moves`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let grid = Tokens.of(.light).gridLines
-        func column(_ x: Int) throws -> [Bool] {
+        func desk() throws -> [ColorValue] {
             let image = try scene.screenshot()
-            return (x..<x + 20).map { !image.color($0, 410).isClose(Tokens.of(.light).canvas) }
+            return (100..<200).map { image.color($0, 410) }
         }
-        #expect(grid != Tokens.of(.light).canvas)
-        let before = try column(100)
-        scene.scroll(7, 0)
-        #expect(try column(107) == before)
-        #expect(try column(100) != before)
+        let before = try desk()
+        #expect(Set(before.map { "\($0)" }).count == 1)
+        scene.scroll(7, 3)
+        scene.pinch(to: 1.56, at: CGPoint(x: 600, y: 400))
+        #expect(try desk() == before)
     }
 }
 
@@ -502,7 +494,7 @@ struct ScaledDrawingTests {
     @Test(arguments: [
         (CGPoint(x: 496, y: 434), CGRect(x: 714, y: 714, width: 467, height: 319)),
         (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 238, height: 143)),
-        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 120, height: 110)),
+        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 140, height: 130)),
     ])
     func `at 42% the terminal is born under the drawing`(end: CGPoint, area: CGRect) async throws {
         let scene = Scene()
@@ -583,8 +575,8 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseUp, 520, 420)
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
-        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 120, height: 110)))
-        #expect(frameView.state.grid == Grid(columns: 11, rows: 1))
+        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 140, height: 130)))
+        #expect(frameView.state.grid == Grid(columns: 12, rows: 2))
     }
 
     @Test func `in the smallest window at 300%, the smallest one fits by moving back`() async throws {
@@ -601,7 +593,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 93, y: 50, width: 120, height: 110)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 73, y: 30, width: 140, height: 130)] })
     }
 }
 

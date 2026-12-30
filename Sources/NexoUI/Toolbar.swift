@@ -220,15 +220,16 @@ final class TerminalPreviewView: NSView {
 /// The tip of the X. The system one is slow and does not follow the design.
 final class TipView: NSView {
     let text: TextLabel
-    private var tokens: Tokens
+    private let card: SurfaceView
 
     init(theme: Theme) {
-        tokens = .of(theme)
-        text = TextLabel("Fechar terminal", font: Fonts.tip, color: tokens.tipText.ns, centered: true)
-        super.init(frame: CGRect(origin: .zero, size: Metrics.TerminalFrame.tip))
+        text = TextLabel("Fechar terminal", font: Fonts.tip, color: Tokens.of(theme).tipText.ns, centered: true)
+        card = SurfaceView(.menu, theme: theme)
+        typealias T = Metrics.Tip
+        super.init(frame: CGRect(x: 0, y: 0, width: text.naturalWidth + T.padding * 2, height: T.height))
         setAccessibilityElement(false)
         text.setAccessibilityElement(false)
-        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
+        addSubview(card)
         addSubview(text)
     }
 
@@ -236,10 +237,8 @@ final class TipView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        text.color = tokens.tipText.ns
-        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
-        needsDisplay = true
+        text.color = Tokens.of(theme).tipText.ns
+        card.theme = theme
     }
 
     override var isFlipped: Bool { true }
@@ -247,12 +246,7 @@ final class TipView: NSView {
 
     override func layout() {
         super.layout()
+        card.frame = bounds
         text.place(x: 0, midY: bounds.midY, width: bounds.width)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        tokens.tipBackground.ns.setFill()
-        let radius = Metrics.TerminalFrame.tipRadius
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
 }

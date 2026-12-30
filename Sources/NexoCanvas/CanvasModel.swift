@@ -7,7 +7,7 @@ public enum CanvasMetrics {
     public static let topInset: CGFloat = 62
     /// What stays free at each side when everything is shown, in view points. At the top and bottom it is `topInset`.
     public static let fitMargin: CGFloat = 20
-    public static let footer: CGFloat = 26
+    public static let footer: CGFloat = 34
     /// Up to this, in view points, a press that moves is still a click.
     public static let clickSlack: CGFloat = 4
     /// Up to this, in view points, the edges and the middles of the elements attract each other.

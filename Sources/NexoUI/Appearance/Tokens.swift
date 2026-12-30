@@ -44,7 +44,7 @@ struct Tokens: Sendable {
     let theme: Theme
     /// `error` is for what failed, `warning` for what the person has to put right or do again.
     /// `blue` is for texts, icons and thin lines. `accent` is stronger, for the ring of the keyboard and for what is on.
-    let canvas, gridLines, text, secondary, blue, accent, error, warning, success, progress: ColorValue
+    let canvas, text, secondary, blue, accent, error, warning, success, progress: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
@@ -110,7 +110,6 @@ struct Tokens: Sendable {
         return Tokens(
             theme: theme,
             canvas: color(0xE3E6EE, 0x101013),
-            gridLines: color(0xD9DDE7, 0x18181C),
             text: text,
             secondary: secondary,
             blue: blue,

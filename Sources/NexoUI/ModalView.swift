@@ -49,7 +49,8 @@ class ModalView: NSView {
         fade.duration = duration
         layer?.add(fade, forKey: "fade")
         guard !isStill, let layer = card.layer else { return }
-        let x = card.bounds.width * (0.5 - layer.anchorPoint.x), y = card.bounds.height * (0.5 - layer.anchorPoint.y)
+        let x = card.bounds.width / 2 - card.bounds.width * layer.anchorPoint.x
+        let y = card.bounds.height / 2 - card.bounds.height * layer.anchorPoint.y
         let scale = Metrics.Modal.startScale
         let small = CATransform3DScale(CATransform3DMakeTranslation(x, y, 0), scale, scale, 1)
         let growth = CABasicAnimation(keyPath: "transform")

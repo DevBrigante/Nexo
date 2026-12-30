@@ -205,11 +205,11 @@ struct SwitchTests {
         scene.scroll(-60, 35)
         if enlarged {
             scene.click(counting.enlargeButton)
-            try #require(await waitUntil { counting.columns > 63 })
+            try #require(await waitUntil { counting.columns > Scene.grid.columns })
         }
 
         let camera = scene.canvas.camera, ids = scene.canvas.frameViews.map(\.id), pids = scene.canvas.frameViews.map(\.state.pid)
-        let frames = scene.controller.document.nodes.map(\.frame), grid = Grid(columns: 63, rows: 13)
+        let frames = scene.controller.document.nodes.map(\.frame), grid = Scene.grid
         #expect(ids == (enlarged ? [front.id, counting.id] : [counting.id, front.id]))
         #expect(camera.scale == scale && camera.origin != .zero)
 
@@ -236,7 +236,7 @@ struct SwitchTests {
         let numbers = back.text.split(separator: "\n").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         #expect(try #require(numbers.last) >= last + 5)
         #expect(zip(numbers, numbers.dropFirst()).allSatisfy { $1 == $0 + 1 })
-        #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.state.grid == grid && $0.columns == 63 && $0.rows == 13 } })
+        #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.state.grid == grid && $0.columns == grid.columns && $0.rows == grid.rows } })
         #expect(scene.canvas.notice == nil)
         await scene.enter(b)
         #expect(scene.canvas.camera == Camera())
@@ -265,16 +265,16 @@ struct SwitchTests {
         defer { folders.cleanUp() }
         let (first, a, b) = try await twoProjects()
         let id = first.canvas.frameViews[0].id, client = try #require(first.controller.connection.client)
-        _ = try await client.request(.resize(id, Grid(columns: 125, rows: 29)), as: TerminalState.self)
+        _ = try await client.request(.resize(id, Scene.enlargedGrid), as: TerminalState.self)
         first.service.crash()
         let scene = Scene(service: first.service, base: first.base)
         await scene.controller.start()
         await scene.enter(b)
         #expect(await waitUntil {
-            scene.controller.connection.terminals.first { $0.id == id }?.grid == Grid(columns: 63, rows: 13)
+            scene.controller.connection.terminals.first { $0.id == id }?.grid == Scene.grid
         })
         await scene.enter(a)
-        #expect(scene.canvas.frameView(id)?.columns == 63)
+        #expect(scene.canvas.frameView(id)?.columns == Scene.grid.columns)
     }
 
     @Test func `after the window shrinks, a project whose terminals would be out of view shows them all`() async throws {
@@ -684,7 +684,7 @@ struct SwitchTests {
         let other = NexoClient(channel: try service.connect()) { _ in }
         defer { other.close() }
         _ = try await other.request(
-            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Scene.grid), as: TerminalState.self
         )
         let scene = Scene(service: service, projects: [a]) {
             await gate.pass()
@@ -1092,7 +1092,7 @@ struct WorkspaceStorageTests {
         let client = NexoClient(channel: try service.connect()) { _ in }
         defer { client.close() }
         _ = try await client.request(
-            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Scene.grid), as: TerminalState.self
         )
         let first = Scene(service: service)
         let file = first.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
