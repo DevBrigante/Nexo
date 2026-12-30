@@ -233,6 +233,9 @@ struct AgentConnectionScreensTests {
                 if arguments.first == "plugin", arguments.dropFirst().first == "marketplace" {
                     startedInstall.continuation.yield()
                     for await _ in releaseInstall.stream { break }
+                    try? FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let json = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(claudeDir)\"}}}}\n"
+                    try? Data(json.utf8).write(to: settingsFile)
                     return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
                 }
                 if arguments.first == "plugin", arguments.dropFirst().first == "install" {
@@ -275,18 +278,19 @@ struct AgentConnectionScreensTests {
         })
         let dialog = try #require(scene.canvas.dialog)
 
-        // Arm a stale discover that starts while the install is still running.
-        blockNextSearch.withLock { $0 = true }
         dialog.buttons[1].onClick?()
         #expect(await waitUntil(.seconds(10)) {
             scene.canvas.agentConnectionPanel?.model.entries.first?.status == .installing
         })
         for await _ in startedInstall.stream { break }
 
-        // Close panel while command is running, then reopen so a stale discover starts before finish.
+        // Close panel while command is running, then reopen so a stale discover starts before finish. The install looked for the
+        // CLI before its command, so the next search is the one of that discover.
+        blockNextSearch.withLock { $0 = true }
         scene.controller.closeAgentConnectionPanel()
         #expect(scene.canvas.agentConnectionPanel == nil)
         #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) { blockNextSearch.withLock { !$0 } })
 
         // Finish the install while the stale discover is still blocked.
         releaseInstall.continuation.yield()
@@ -354,6 +358,7 @@ struct AgentConnectionScreensTests {
 
         let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
         scene.controller.environment.agentCLIRunner = runner
+        scene.controller.environment.channel = .production
         await scene.controller.start()
         defer { scene.controller.shutDown() }
 
