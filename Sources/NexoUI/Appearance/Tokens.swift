@@ -67,6 +67,8 @@ struct Tokens: Sendable {
     /// Of the box of a task, of the same one when it is done, and of the check in it.
     let noteBox, noteDoneBox, noteCheck: ColorValue
     let noteLine: ColorValue
+    /// Of a Markdown file in a card of its own, and beside what the disk has.
+    let editorPaper, editorBorder, draftPaper, diskPaper: ColorValue
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
@@ -146,7 +148,11 @@ struct Tokens: Sendable {
             noteBox: color(0xFFFAE5, 0x39311B),
             noteDoneBox: color(0x806318, 0x9A7430),
             noteCheck: color(0xFFFFFF, 0xFFFFFF),
-            noteLine: color(0xE6E7EB, 0x464A51)
+            noteLine: color(0xE6E7EB, 0x464A51),
+            editorPaper: color(0xFFFAE3, 0x39311B),
+            editorBorder: color(0xE9DFB3, 0x6A5A2C),
+            draftPaper: color(0xFFF7CE, 0x40371F),
+            diskPaper: color(0xF1F3F6, 0x1C1D20)
         )
     }
 }

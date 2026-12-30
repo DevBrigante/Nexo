@@ -2240,8 +2240,8 @@ final class CanvasController {
     }
 
     /// The note the commands are about.
-    var noteInUse: NoteFrameView? {
-        canvasView.isCovered || questions.isLeaving ? nil : elementInUse as? NoteFrameView
+    var noteInUse: PaperFrameView? {
+        canvasView.isCovered || questions.isLeaving ? nil : elementInUse as? PaperFrameView
     }
 
     func toggleEnlargedFocused() {

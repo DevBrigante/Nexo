@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// The text of a note. The first line is the title, and in a list of tasks each one of the others is a task. Only letters come
 /// in, from the keyboard or from outside.
@@ -24,7 +25,32 @@ final class NoteTextView: NSTextView {
     var onLeave: (() -> Void)?
     var onOpenLink: ((URL) -> Void)?
 
+    /// What changes from the paper on the canvas to the one that takes most of the window, and from a note to a file.
+    @MainActor struct Look {
+        /// Only what the file says it is has another look, and its first line is not always the title.
+        var isMarkdown = false
+        var textX = Metrics.Note.textX, textTop = Metrics.Note.textTop
+        var title = Fonts.noteTitle, text = Fonts.noteText
+        var linePitch = Metrics.Note.linePitch, titleSpacing = Metrics.Note.titleSpacing
+        var byteLimit = Note.byteLimit
+        /// In a card, and not in the paper of a note.
+        var isInCard = false
+
+        static var file: Look {
+            Look(isMarkdown: true, titleSpacing: Metrics.Note.fileTitleSpacing, byteLimit: MarkdownText.byteLimit)
+        }
+
+        static var editor: Look {
+            typealias E = Metrics.MarkdownEditor
+            return Look(
+                isMarkdown: true, textX: E.textX, textTop: E.textTop, title: Fonts.editorTitle, text: Fonts.editorText,
+                linePitch: E.linePitch, titleSpacing: E.titleSpacing, byteLimit: MarkdownText.byteLimit, isInCard: true
+            )
+        }
+    }
+
     private(set) var lines = TextLines("")
+    private var look = Look()
     private var tokens: Tokens
     private var isList = false
     private var done: Set<Int> = []
@@ -38,7 +64,8 @@ final class NoteTextView: NSTextView {
     private let history = UndoManager()
 
     /// AppKit makes the storage the owner of all the rest, this view included. Whoever makes this has to keep it.
-    init(storage: NSTextStorage, theme: Theme) {
+    init(storage: NSTextStorage, look: Look = Look(), theme: Theme) {
+        self.look = look
         tokens = .of(theme)
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -55,7 +82,7 @@ final class NoteTextView: NSTextView {
         isHorizontallyResizable = false
         autoresizingMask = [.width]
         maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textContainerInset = CGSize(width: Metrics.Note.textX, height: Metrics.Note.textTop)
+        textContainerInset = CGSize(width: look.textX, height: look.textTop)
         focusRingType = .none
         // What the person writes stays as they wrote it, and goes nowhere.
         isAutomaticQuoteSubstitutionEnabled = false
@@ -85,6 +112,7 @@ final class NoteTextView: NSTextView {
 
     /// Shows this text, which did not come from the keyboard. What could be undone was of the other one.
     func show(_ text: String) {
+        if look.isMarkdown { return showChange(to: text) }
         guard string != text else { return }
         isSettingText = true
         string = text
@@ -92,6 +120,53 @@ final class NoteTextView: NSTextView {
         history.removeAllActions()
         lines = TextLines(text)
         restyle()
+    }
+
+    /// Only the part that is another. The rest stays where the person was reading, and so does what they had selected.
+    private func showChange(to text: String) {
+        // Swift takes two ways of writing an accent for the same, and a file does not.
+        guard let textStorage, !(string as NSString).isEqual(to: text), let change = TextChange(from: string, to: text)
+        else { return }
+        let selected = selectedRange(), reading = placeOfReading(), isComposing = hasMarkedText()
+        isSettingText = true
+        if isComposing {
+            // The accent stays as a letter: what the input method would write next is of a place that is about to move.
+            unmarkText()
+            inputContext?.discardMarkedText()
+        }
+        textStorage.replaceCharacters(in: change.range, with: change.letters)
+        isSettingText = false
+        history.removeAllActions()
+        waiting = nil
+        lines = TextLines(text)
+        let new = NSRange(location: change.range.location, length: (change.letters as NSString).length)
+        restyle(isComposing ? 0...lines.count - 1 : lines.around(new))
+        let start = change.moved(selected.location), end = change.moved(NSMaxRange(selected))
+        setSelectedRange(NSRange(location: start, length: max(0, end - start)))
+        if let reading { goBack(to: change.moved(reading.place), above: reading.above) }
+    }
+
+    /// The first letter in view, and how much of its row is above the top. `nil` at the start, where the person sees what comes.
+    private func placeOfReading() -> (place: Int, above: CGFloat)? {
+        guard let layoutManager, let textContainer, visibleRect.minY > 0, textStorage?.length ?? 0 > 0 else { return nil }
+        let area = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let glyph = layoutManager.glyphRange(forBoundingRect: area, in: textContainer).location
+        guard glyph < layoutManager.numberOfGlyphs else { return nil }
+        let row = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return (layoutManager.characterIndexForGlyph(at: glyph), area.minY - row.minY)
+    }
+
+    private func goBack(to place: Int, above: CGFloat) {
+        guard let layoutManager, let textContainer, let clip = enclosingScrollView?.contentView, let length = textStorage?.length,
+              length > 0 else { return }
+        layoutManager.ensureLayout(for: textContainer)
+        sizeToFit()
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(place, length - 1))
+        let row = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        var area = clip.bounds
+        area.origin.y = row.minY + textContainerOrigin.y + above
+        clip.scroll(to: clip.constrainBoundsRect(area).origin)
+        enclosingScrollView?.reflectScrolledClipView(clip)
     }
 
     func show(isList: Bool, done: Set<Int>) {
@@ -111,28 +186,35 @@ final class NoteTextView: NSTextView {
         restyle()
     }
 
+    private var letters: ColorValue { look.isInCard ? tokens.text : tokens.noteText }
+
     private func showColors() {
-        insertionPointColor = tokens.noteText.ns
+        insertionPointColor = letters.ns
         // Links and tasks that are done have colors that would be hard to read on this one.
-        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns, .foregroundColor: tokens.noteText.ns]
+        selectedTextAttributes = [.backgroundColor: tokens.noteSelection.ns, .foregroundColor: letters.ns]
         // The rest of the look of a link is in the text, or it would go over the one of the selection.
         linkTextAttributes = [.cursor: NSCursor.pointingHand]
     }
 
-    private func attributes(of line: Int, isDone: Bool = false) -> [NSAttributedString.Key: Any] {
+    private func kind(of line: Int, in text: NSString) -> MarkdownLook {
+        if look.isMarkdown { return MarkdownLook(of: lines.range(of: line), in: text) }
+        return line == 0 ? .title : isList && done.contains(line) ? .done : .plain
+    }
+
+    private func attributes(of kind: MarkdownLook) -> [NSAttributedString.Key: Any] {
         typealias N = Metrics.Note
-        let paragraph = NSMutableParagraphStyle(), font = line == 0 ? Fonts.noteTitle : Fonts.noteText
-        if line == 0 {
-            paragraph.paragraphSpacing = N.titleSpacing
+        let paragraph = NSMutableParagraphStyle(), font = kind == .title ? look.title : look.text
+        if kind == .title {
+            paragraph.paragraphSpacing = look.titleSpacing
         } else {
-            paragraph.lineSpacing = Fonts.lineSpacing(for: font, pitch: N.linePitch)
+            paragraph.lineSpacing = Fonts.lineSpacing(for: font, pitch: look.linePitch)
             if isList {
                 paragraph.firstLineHeadIndent = N.taskIndent
                 paragraph.headIndent = N.taskIndent
                 paragraph.paragraphSpacing = N.taskPitch - N.linePitch
             }
         }
-        return [.font: font, .foregroundColor: (isDone ? tokens.noteFaint : tokens.noteText).ns, .paragraphStyle: paragraph]
+        return [.font: font, .foregroundColor: (kind == .done ? tokens.noteFaint : letters).ns, .paragraphStyle: paragraph]
     }
 
     private func restyle() { restyle(0...lines.count - 1) }
@@ -142,14 +224,15 @@ final class NoteTextView: NSTextView {
         guard !hasMarkedText() else { return waiting = NSRange(location: 0, length: textStorage.length) }
         let range = lines.range(of: changed)
         textStorage.beginEditing()
-        if changed.upperBound > 0 { textStorage.setAttributes(attributes(of: 1), range: range) }
-        if changed.lowerBound == 0 { textStorage.setAttributes(attributes(of: 0), range: lines.range(of: 0)) }
-        if isList {
-            for line in done where line > 0 && changed.contains(line) {
-                textStorage.setAttributes(attributes(of: line, isDone: true), range: lines.range(of: line))
-            }
+        let whole = textStorage.string as NSString
+        textStorage.setAttributes(attributes(of: .plain), range: range)
+        // Of a list only these may have another look, and it may have thousands of lines.
+        let others = look.isMarkdown ? Array(changed) : ([0] + done.filter { $0 > 0 }).filter(changed.contains)
+        for line in others {
+            let kind = kind(of: line, in: whole)
+            if kind != .plain { textStorage.setAttributes(attributes(of: kind), range: lines.range(of: line)) }
         }
-        var text = (textStorage.string as NSString).substring(with: range)
+        var text = whole.substring(with: range)
         // As AppKit has it, each step through the letters takes much longer.
         text.makeContiguousUTF8()
         for link in NoteLink.all(in: text) {
@@ -165,7 +248,7 @@ final class NoteTextView: NSTextView {
     }
 
     /// What is typed next has the look of the line it goes to, also when that is empty.
-    private func styleTyping() { typingAttributes = attributes(of: currentLine, isDone: isList && done.contains(currentLine)) }
+    private func styleTyping() { typingAttributes = attributes(of: kind(of: currentLine, in: string as NSString)) }
 
     // MARK: Lines
 
@@ -246,7 +329,8 @@ final class NoteTextView: NSTextView {
 
     private func fits(_ new: [String], in ranges: [NSValue], of text: NSString) -> Bool {
         let added = new.reduce(0) { $0 + $1.utf8.count }
-        guard added > 0, string.utf8.count + added > Note.byteLimit else { return true }
+        // A break may take two in a file.
+        guard added > 0, string.utf8.count + added * 2 + lines.count + 3 > look.byteLimit else { return true }
         let whole = NSMutableString(string: text as String)
         // From the end, so that the ranges to come stay where they are.
         for (range, new) in zip(ranges.map(\.rangeValue), new).sorted(by: { a, b in a.0.location > b.0.location }) {

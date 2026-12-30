@@ -11,6 +11,7 @@ class CanvasWindow: NSWindow {
     var onOpenFolder: (() -> Void)?
     /// ⇧⌘O
     var onSwitchProject: (() -> Void)?
+    var onOpenMarkdown: (() -> Void)?
     /// The red button asks to leave, and the window stays until that is decided.
     var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
@@ -239,7 +240,11 @@ class CanvasWindow: NSWindow {
     @objc func showNoteOptions(_ sender: Any?) {
         // The menu bar works with the pointer and with the keys.
         let isFromKeyboard = NSApplication.shared.currentEvent?.type == .keyDown
-        run { $0.noteInUse?.onAction?(.showOptions(fromKeyboard: isFromKeyboard)) }
+        run { $0.noteInUse?.showOptions(fromKeyboard: isFromKeyboard) }
+    }
+    @objc func openMarkdown(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onOpenMarkdown?()
     }
     @objc func toggleNoteTask(_ sender: Any?) {
         canvasView.shortcutUsed()
@@ -283,6 +288,8 @@ class CanvasWindow: NSWindow {
             return controller?.canReturnFocusToCanvas == true
         case #selector(showNoteOptions):
             return controller?.noteInUse?.hasOptions == true
+        case #selector(openMarkdown):
+            return onOpenMarkdown != nil && canvasView.takesCommands && controller?.isOnScreen == true
         case #selector(toggleNoteTask):
             return noteText?.isInTask == true
         case #selector(connectTerminal):

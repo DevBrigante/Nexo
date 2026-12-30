@@ -23,19 +23,22 @@ final class NotePaper: NSView {
     let placeholder: TextLabel
     private static let hint = "Escreva uma nota…"
     private let line = LineView()
+    private let look: NoteTextView.Look
     /// Owns the text view. See `NoteTextView.init`.
     private let storage = NSTextStorage()
     private var theme: Theme
     private var note: Note?
-    private var problem: NoteBook.Problem?
-    var isHeld = false { didSet { text.isEditable = !isHeld && problem == nil } }
-    private var isList: Bool { note?.kind == .tasks && problem == nil }
+    /// There is a text to see, and the person may change it.
+    private var isReadable = true, mayWrite = true
+    var isHeld = false { didSet { text.isEditable = isReadable && mayWrite && !isHeld } }
+    private var isList: Bool { note?.kind == .tasks && isReadable }
 
-    init(theme: Theme) {
+    init(look: NoteTextView.Look = NoteTextView.Look(), theme: Theme) {
         typealias N = Metrics.Note
         let tokens = Tokens.of(theme)
         self.theme = theme
-        text = NoteTextView(storage: storage, theme: theme)
+        self.look = look
+        text = NoteTextView(storage: storage, look: look, theme: theme)
         message = TextLabel(font: Fonts.noteText, color: tokens.noteText.ns, lines: 5)
         reminder = NoteLineButton(.clock, size: N.clock, x: N.clockX, textX: N.reminderX, font: Fonts.noteReminder, theme: theme)
         addButton = NoteLineButton(.plus, size: N.plus, x: N.plusX, textX: N.addX, font: Fonts.noteAction, theme: theme)
@@ -63,21 +66,27 @@ final class NotePaper: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ note: Note, problem: NoteBook.Problem?) {
-        self.note = note
-        self.problem = problem
-        message.text = switch problem {
+        let reason = switch problem {
         case .damaged: "O arquivo desta nota está danificado. Ele foi guardado como estava."
         case .unreadable: "O Mac não deixou ler esta nota. Nada foi apagado."
         case .newerVersion: "Esta nota é de uma versão mais nova do Nexo. Nada foi alterado."
         case .notReadYet, nil: ""
         }
-        message.isHidden = message.text.isEmpty
-        text.isEditable = problem == nil && !isHeld
+        show(note, reason: reason, isOpening: problem == .notReadYet)
+    }
+
+    /// `reason` is why there is no text to see.
+    func show(_ note: Note, reason: String = "", isOpening: Bool = false, mayWrite: Bool = true) {
+        self.note = note
+        self.mayWrite = mayWrite
+        isReadable = reason.isEmpty && !isOpening
+        message.text = reason
+        message.isHidden = reason.isEmpty
+        text.isEditable = isReadable && mayWrite && !isHeld
         text.show(note.text)
         text.show(isList: note.kind == .tasks, done: note.done)
-        let isOpening = problem == .notReadYet
         placeholder.text = isOpening ? "Abrindo a nota…" : Self.hint
-        placeholder.isHidden = !isOpening && (problem != nil || !text.string.isEmpty)
+        placeholder.isHidden = !isOpening && !(isReadable && mayWrite && text.string.isEmpty)
         let progress = note.progress
         count.text = progress.total > 0 ? "\(progress.done) / \(progress.total)" : ""
         count.accessibleText = progress.total > 0 ? "\(progress.done) de \(progress.total) concluídas" : nil
@@ -100,7 +109,7 @@ final class NotePaper: NSView {
     var buttons: [Clickable] { boxes + [reminder, addButton] }
 
     /// Where the text sets the cursor by itself.
-    func isText(at point: CGPoint) -> Bool { problem == nil && scrollView.frame.contains(point) }
+    func isText(at point: CGPoint) -> Bool { isReadable && scrollView.frame.contains(point) }
 
     // MARK: Scroll
 
@@ -132,7 +141,7 @@ final class NotePaper: NSView {
         addButton.place(midY: listMiddle, end: countX)
 
         let reminderBar = showsList ? N.reminderMiddle * 2 : N.reminderBar
-        let showsReminder = note?.reminder != nil && problem == nil && bottom - reminderBar >= N.minText
+        let showsReminder = note?.reminder != nil && isReadable && bottom - reminderBar >= N.minText
         if showsReminder { bottom -= reminderBar }
         reminder.isHidden = !showsReminder
         reminder.place(midY: bottom + N.reminderMiddle, end: end)
@@ -142,9 +151,11 @@ final class NotePaper: NSView {
         text.minSize = CGSize(width: 0, height: bottom)
         text.setFrameSize(CGSize(width: bounds.width, height: max(bottom, text.frame.height)))
         text.sizeToFit()
-        let width = max(0, bounds.width - N.textX * 2)
-        placeholder.place(x: N.placeholderX, midY: N.placeholderMiddle, width: max(0, end - N.placeholderX))
-        message.frame = CGRect(x: N.textX, y: N.textTop, width: width, height: message.height(forWidth: width))
+        let width = max(0, bounds.width - look.textX * 2), hintX = look.textX + N.placeholderX - N.textX
+        placeholder.place(
+            x: hintX, midY: look.textTop + N.placeholderMiddle - N.textTop, width: max(0, bounds.width - look.textX - hintX)
+        )
+        message.frame = CGRect(x: look.textX, y: look.textTop, width: width, height: message.height(forWidth: width))
         placeBoxes()
     }
 

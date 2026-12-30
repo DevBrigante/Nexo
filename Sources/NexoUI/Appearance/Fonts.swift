@@ -120,6 +120,15 @@ enum Fonts {
     static var noteCount: NSFont { inter(12, weight: 500) }
     static var noteReminder: NSFont { inter(13, weight: 400) }
     static var noteOption: NSFont { inter(14, weight: 500) }
+    static var editorPath: NSFont { mono(13, weight: 400) }
+    static var editorTitle: NSFont { inter(22, weight: 400) }
+    static var editorText: NSFont { inter(15, weight: 400) }
+    static var editorStatus: NSFont { inter(13, weight: 400) }
+    static var versionName: NSFont { inter(15, weight: 600) }
+    static var versionTitle: NSFont { inter(17, weight: 600) }
+    static var fileName: NSFont { inter(14, weight: 400) }
+    static var fileDetail: NSFont { inter(12, weight: 400) }
+    static var noFiles: NSFont { inter(16, weight: 600) }
     static var reminderHelp: NSFont { inter(13, weight: 500) }
     static var dueTitle: NSFont { inter(15, weight: 400) }
 

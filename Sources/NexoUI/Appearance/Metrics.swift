@@ -1241,6 +1241,8 @@ enum Metrics {
         /// From the title to what comes after it, and from one line to the next.
         static let titleSpacing: CGFloat = 19
         static let linePitch: CGFloat = 23
+        /// After a title in the middle of a file, which has its own empty lines.
+        static let fileTitleSpacing: CGFloat = 6
         /// From one task to the next.
         static let taskPitch: CGFloat = 32
         /// After the start of the text.
@@ -1270,6 +1272,123 @@ enum Metrics {
         static let reminderMiddle: CGFloat = 16
         /// What the text keeps before any of the two shows.
         static let minText: CGFloat = 40
+    }
+
+    /// A Markdown file in a card of its own. The Y of each thing counts from the top of the card, or from its bottom.
+    enum MarkdownEditor {
+        static let size = CGSize(width: 564, height: 590)
+        static let aboveMiddle: CGFloat = 7
+        /// While the window is wide enough.
+        static let right: CGFloat = 67
+        /// To the edges of a window that is too small for it.
+        static let margin: CGFloat = 12
+        static let titleX: CGFloat = 22
+        static let pathMiddle: CGFloat = 86.5
+        static let paperX: CGFloat = 23
+        static let paperTop: CGFloat = 118
+        static let paperBottom: CGFloat = 119
+        static let radius: CGFloat = 9
+        static let textX: CGFloat = 25
+        static let textTop: CGFloat = 25
+        static let titleSpacing: CGFloat = 8
+        static let linePitch: CGFloat = 28.5
+        static let statusX: CGFloat = 25
+        static let statusMiddle: CGFloat = 79.5
+        static let bar = CGSize(width: 224, height: 4)
+        static let barRight: CGFloat = 26
+        /// Nobody knows how far the disk is.
+        static let barProgress = 0.62
+        static let buttonsBottom: CGFloat = 26
+        static let buttonsRight: CGFloat = 24
+        static let buttonSpacing: CGFloat = 12
+        static let renameWidth: CGFloat = 155
+        static let openWidth: CGFloat = 144
+        static let backWidth: CGFloat = 157
+        static let actionWidth: CGFloat = 196
+    }
+
+    /// The Markdown files of a folder.
+    enum MarkdownList {
+        static let size = CGSize(width: 513, height: 447)
+        static let aboveMiddle: CGFloat = 9
+        static let titleX: CGFloat = 22
+        static let folderX: CGFloat = 23
+        static let folderMiddle: CGFloat = 91.5
+        static let rowsX: CGFloat = 18
+        static let rowsTop: CGFloat = 126
+        /// From the end of the rows to the bottom.
+        static let rowsBottom: CGFloat = 76
+        static let rowHeight: CGFloat = 57
+        static let rowStep: CGFloat = 63
+        static let rowRadius: CGFloat = 8
+        static let icon: CGFloat = 21
+        static let iconX: CGFloat = 12
+        static let nameX: CGFloat = 46
+        static let nameMiddle: CGFloat = 19
+        static let detailMiddle: CGFloat = 39.5
+        static let arrow: CGFloat = 16
+        /// From its left edge to the right edge of the row.
+        static let arrowInset: CGFloat = 31
+        static let emptyIcon: CGFloat = 38
+        static let emptyIconTop: CGFloat = 154
+        static let emptyMiddle: CGFloat = 233
+        static let emptyDetailMiddle: CGFloat = 260
+        /// From what is wrong to the bottom, above the buttons.
+        static let problemBottom: CGFloat = 74
+        static let buttonsBottom: CGFloat = 28
+        static let buttonsX: CGFloat = 23
+        static let otherWidth: CGFloat = 157
+        static let cancelWidth: CGFloat = 120
+    }
+
+    /// The name of a file, and for a copy also where it goes.
+    enum MarkdownName {
+        static let renameSize = CGSize(width: 421, height: 293)
+        static let copySize = CGSize(width: 503, height: 405)
+        static let renameAboveMiddle: CGFloat = 22
+        static let copyAboveMiddle: CGFloat = 4
+        static let titleX: CGFloat = 22
+        static let x: CGFloat = 24
+        static let labelAbove: CGFloat = 13
+        static let fieldHeight: CGFloat = 34
+        static let renameTop: CGFloat = 104
+        static let nameTop: CGFloat = 102
+        static let folderTop: CGFloat = 183
+        /// From the bottom of a field to the middle of what is wrong with it.
+        static let problemBelow: CGFloat = 14
+        static let renameHelpMiddle: CGFloat = 174
+        static let copyHelpMiddle: CGFloat = 266
+        static let renameButtonsBottom: CGFloat = 28
+        static let copyButtonsBottom: CGFloat = 32
+        static let buttonsRight: CGFloat = 24
+        static let buttonSpacing: CGFloat = 9
+        static let renameCancelWidth: CGFloat = 113
+        static let renameWidth: CGFloat = 161
+        static let copyCancelWidth: CGFloat = 126
+        static let copyWidth: CGFloat = 150
+    }
+
+    /// What the person wrote beside what the disk has.
+    enum MarkdownCompare {
+        static let size = CGSize(width: 789, height: 445)
+        static let aboveMiddle: CGFloat = 4
+        static let margin: CGFloat = 12
+        static let titleX: CGFloat = 25
+        static let nameMiddle: CGFloat = 101
+        static let columnsTop: CGFloat = 128
+        static let columnsBottom: CGFloat = 137
+        static let columnSpacing: CGFloat = 21
+        static let radius: CGFloat = 8
+        static let textInset = CGSize(width: 18, height: 21)
+        static let linePitch: CGFloat = 23
+        static let titleSpacing: CGFloat = 8
+        static let hintMiddle: CGFloat = 99
+        static let buttonsBottom: CGFloat = 26
+        static let buttonsRight: CGFloat = 25
+        static let buttonSpacing: CGFloat = 9
+        static let diskWidth: CGFloat = 183
+        static let keepWidth: CGFloat = 162
+        static let copyWidth: CGFloat = 219
     }
 
     /// Under a note, to choose what it is.
