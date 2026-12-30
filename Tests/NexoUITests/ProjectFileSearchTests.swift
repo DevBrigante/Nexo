@@ -70,7 +70,7 @@ struct ProjectFileSearchTests {
         var search = search(in: root)
         search.limits.results = 1
         let answer = await search.search("item", in: scope)
-        #expect(answer.files.map(\.name) == ["item"] && answer.limited)
+        #expect(answer.files.map(\.name) == ["item"] && answer.hasMoreMatches && !answer.limited)
         search.limits.entries = 1
         #expect(await search.search("absent", in: scope).limited)
         search.limits.timeout = .zero

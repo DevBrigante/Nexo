@@ -1103,6 +1103,51 @@ struct SearchAndMapTests {
         }
     }
 
+    @Test(arguments: [Metrics.minWindow, Metrics.window])
+    func existingRowsStayPutWhenFilesAndNoticeArrive(size: CGSize) async throws {
+        typealias P = Metrics.SearchPanel
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0...64 { try Data().write(to: folder.appending(path: "find-\(index).md")) }
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let items = (0..<3).map { index in
+            SearchItem(
+                target: .worktree("branch-\(index)"), kind: .worktree, icon: .symbol(.branch), title: "find-\(index)",
+                subtitleLeading: "Worktree", subtitleTrailing: "", searchableContext: nil, action: .area(UUID())
+            )
+        }
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: items, recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        model.fileScope = .init(folder: folder.path, name: "app", report: nil)
+        model.query = "find"
+        model.moveSelection(delta: 1)
+        func frames() -> [CGRect] {
+            func rows(_ view: NSView) -> [CGRect] {
+                if view is ClickArea, view.bounds.height == P.rowHeight {
+                    return [panel.convert(view.bounds, from: view)]
+                }
+                return view.subviews.flatMap { rows($0) }
+            }
+            scene.window.layoutIfNeeded()
+            return rows(panel).sorted { $0.minY < $1.minY }
+        }
+        try #require(await waitUntil { frames().count == items.count })
+        let before = frames(), top = panel.cardFrame.minY, scroll = model.scroll
+        #expect(top == (size == Metrics.minWindow ? P.margin : P.top))
+        model.fileScope = .init(folder: folder.path, name: "app", report: .noRepository)
+        try #require(await waitUntil { !model.isLoadingFiles && frames().count == items.count + 64 })
+        #expect(model.fileNotice?.isWarning == false && model.scroll == scroll)
+        #expect(model.selectedTarget == items[1].target && panel.cardFrame.minY == top)
+        #expect(Array(frames().prefix(items.count)) == before)
+        let listBottom = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+        let cut = try #require(frames().last { $0.minY < listBottom })
+        #expect(abs(cut.midY - listBottom) <= 1)
+    }
+
     @Test(arguments: [
         Metrics.window, Metrics.minWindow, CGSize(width: 700, height: 530), CGSize(width: 900, height: 577),
         CGSize(width: 800, height: 611), CGSize(width: 1400, height: 1000),

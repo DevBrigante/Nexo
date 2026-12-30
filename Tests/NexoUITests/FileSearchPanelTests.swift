@@ -118,15 +118,37 @@ struct FileSearchPanelTests {
         #expect(announcements.last == model.loadingTitle)
         try #require(await waitUntil { !model.isLoadingFiles })
         #expect(model.results.count == 64 && model.selectedTarget == model.results.first?.target)
-        #expect(model.partialTitle != nil && model.confirmTitle == "Mostrar no Finder")
+        #expect(model.fileNotice?.isWarning == false && model.confirmTitle == "Mostrar no Finder")
+        let notice = "Mostrando só 64 arquivos. Digite mais para achar os outros."
+        #expect(model.fileNotice?.text == notice)
+        #expect(model.focusOrder == [.field, .list, .close])
+        #expect(announcements.filter { $0.contains(notice) } == ["64 resultados. " + notice])
         model.query = "absent"
         try #require(await waitUntil { !model.isLoadingFiles })
-        #expect(model.results.isEmpty && model.partialTitle == nil && model.focusOrder.contains(.clearSearch))
+        #expect(model.results.isEmpty && model.fileNotice == nil && model.focusOrder.contains(.clearSearch))
         try FileManager.default.removeItem(at: folder)
         model.query = "main"
         try #require(await waitUntil { !model.isLoadingFiles })
-        #expect(model.partialTitle == "Uma pasta não pôde ser lida")
+        #expect(model.fileNotice?.text == "Uma pasta não pôde ser lida. Pode faltar algum arquivo.")
         #expect(model.results.map(\.title) == ["main", "main-extra"])
+    }
+
+    @Test func incompleteScanTakesPrecedenceOverTheDisplayCutoff() {
+        typealias Notice = SearchPanelModel.FileNotice
+        let cases: [(ProjectFileSearch.Results, String)] = [
+            (.init(unreadable: true), "Uma pasta não pôde ser lida. Pode faltar algum arquivo."),
+            (.init(limited: true), "A busca atingiu o limite de arquivos. Pode faltar algum."),
+            (.init(timedOut: true), "A busca de arquivos demorou demais. Pode faltar algum."),
+            (.init(unreadable: true, limited: true), "Parte dos arquivos ficou fora da busca."),
+        ]
+        for (result, text) in cases {
+            var both = result
+            both.hasMoreMatches = true
+            for answer in [result, both] {
+                #expect(Notice(answer)?.text == text && Notice(answer)?.isWarning == true)
+            }
+        }
+        #expect(Notice(.init()) == nil)
     }
 
     @Test func vanishedSelectionIsNeverReplacedByAFile() async throws {

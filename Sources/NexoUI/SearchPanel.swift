@@ -82,7 +82,25 @@ final class SearchPanelModel {
     }
     private(set) var results: [SearchItem] = []
     private(set) var isLoadingFiles = false
-    private(set) var partialTitle: String?
+    struct FileNotice {
+        let text: String
+        let isWarning: Bool
+
+        init?(_ answer: ProjectFileSearch.Results) {
+            isWarning = answer.unreadable || answer.limited || answer.timedOut
+            switch (answer.unreadable, answer.limited, answer.timedOut) {
+            case (true, false, false): text = "Uma pasta não pôde ser lida. Pode faltar algum arquivo."
+            case (false, true, false): text = "A busca atingiu o limite de arquivos. Pode faltar algum."
+            case (false, false, true): text = "A busca de arquivos demorou demais. Pode faltar algum."
+            case (false, false, false):
+                guard answer.hasMoreMatches else { return nil }
+                text = "Mostrando só \(answer.files.count) arquivos. Digite mais para achar os outros."
+            default: text = "Parte dos arquivos ficou fora da busca."
+            }
+        }
+    }
+
+    private(set) var fileNotice: FileNotice?
     @ObservationIgnored var fileScope: ProjectFileSearch.Scope? {
         didSet {
             if fileScope != oldValue && isSearching { refreshSearch(reset: false) }
@@ -145,7 +163,8 @@ final class SearchPanelModel {
     private var heightAroundRows: CGFloat {
         typealias P = Metrics.SearchPanel
         return P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
-            + (isSearching && partialTitle == nil ? P.listTop : P.recentHeaderHeight + P.recentListTop)
+            + (isSearching ? P.listTop : P.recentHeaderHeight + P.recentListTop)
+            + (fileNotice == nil ? 0 : P.noticeHeight)
     }
 
     /// With every row in view.
@@ -208,7 +227,7 @@ final class SearchPanelModel {
         cancelFileSearch()
         if reset { fileItems = matches(in: fileItems) }
         if fileScope == nil { fileItems = [] }
-        partialTitle = nil
+        fileNotice = nil
         results = matches(in: items) + fileItems
         if reset { canSelectFirstFile = results.isEmpty }
         isLoadingFiles = fileScope != nil && isSearching
@@ -228,15 +247,7 @@ final class SearchPanelModel {
     private func receiveFiles(_ answer: ProjectFileSearch.Results) {
         isLoadingFiles = false
         fileTask = nil
-        if answer.timedOut {
-            partialTitle = "A busca de arquivos demorou demais"
-        } else if answer.unreadable && answer.limited {
-            partialTitle = "Parte dos arquivos ficou fora da busca"
-        } else if answer.unreadable {
-            partialTitle = "Uma pasta não pôde ser lida"
-        } else if answer.limited {
-            partialTitle = "A busca atingiu o limite de arquivos"
-        }
+        fileNotice = FileNotice(answer)
         let incoming = answer.files.map { file in
             SearchItem(
                 target: .file(Data(file.path.utf8)), kind: .file, icon: .symbol(.folder), title: file.name,
@@ -348,8 +359,8 @@ final class SearchPanelModel {
         let count = results.count
         let countText = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
         let message: String
-        if let partialTitle {
-            message = count == 0 ? partialTitle : "\(partialTitle). \(countText)"
+        if let fileNotice {
+            message = "\(countText). \(fileNotice.text)"
         } else {
             message = count == 0 && isLoadingFiles ? loadingTitle : countText
         }
@@ -548,9 +559,10 @@ final class SearchPanelHostView: NSView {
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
         let width = min(P.width, max(0, area.width - P.margin * 2))
-        let height = model.height(fitting: max(0, area.height - P.margin * 2))
+        let available = min(P.maxHeight, max(0, area.height - P.margin * 2))
+        let height = model.height(fitting: available)
         let x = ((area.width - width) / 2).rounded()
-        let y = max(P.margin, min(P.top, (area.height - P.margin - height).rounded()))
+        let y = max(P.margin, min(P.top, (area.height - P.margin - available).rounded()))
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
@@ -589,6 +601,19 @@ private struct SearchPanelView: View {
             PanelDivider(color: tokens.frameBorder)
             searchFieldSection
             bodySection
+            if let notice = model.fileNotice {
+                PanelDivider(color: tokens.frameBorder)
+                    .accessibilityHidden(true)
+                Text(notice.text)
+                    .font(Fonts.searchHint.swiftUI)
+                    .foregroundStyle((notice.isWarning ? tokens.warning : tokens.secondary).swiftUI)
+                    .lineLimit(1)
+                    .frame(height: P.noticeTextHeight)
+                    .padding(.leading, P.footerLeading)
+                    .padding(.trailing, P.contentHorizontal)
+                    .padding(.top, P.noticeTop)
+                    .padding(.bottom, P.noticeBottom)
+            }
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -656,13 +681,7 @@ private struct SearchPanelView: View {
     @ViewBuilder
     private var bodySection: some View {
         if !model.isSearching {
-            headedList("Itens recentes", hint: "Comece pelo nome do arquivo, terminal ou branch.", items: model.recentItems)
-        } else if let title = model.partialTitle {
-            if model.results.isEmpty {
-                emptySection(title, hint: "Tente outro nome ou faça a busca novamente.")
-            } else {
-                headedList(title, hint: "Os resultados disponíveis continuam abaixo.", items: model.results)
-            }
+            recentSection
         } else if model.results.isEmpty {
             if model.isLoadingFiles {
                 emptySection(model.loadingTitle, hint: "Os terminais continuam em execução.")
@@ -685,22 +704,22 @@ private struct SearchPanelView: View {
         IndeterminateBar(tokens: tokens, maxWidth: P.progressWidth, segmentRatio: P.progressRatio)
     }
 
-    private func headedList(_ title: String, hint: String, items: [SearchItem]) -> some View {
+    private var recentSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title)
+            Text("Itens recentes")
                 .font(Fonts.searchSectionTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionTop)
-            Text(hint)
+            Text("Comece pelo nome do arquivo, terminal ou branch.")
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.leading, P.contentHorizontal + P.sectionLeading)
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionHintGap)
-            if !items.isEmpty {
-                resultsList(items, topPadding: P.recentListTop, leading: P.recentRowLeading, maxRowWidth: P.recentRowWidth)
+            if !model.recentItems.isEmpty {
+                resultsList(model.recentItems, topPadding: P.recentListTop, leading: P.recentRowLeading, maxRowWidth: P.recentRowWidth)
             } else {
                 Spacer(minLength: 0)
             }

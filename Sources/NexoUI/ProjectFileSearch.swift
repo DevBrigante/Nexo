@@ -38,6 +38,7 @@ struct ProjectFileSearch: Sendable {
         var unreadable = false
         var limited = false
         var timedOut = false
+        var hasMoreMatches = false
     }
 
     struct Limits: Sendable {
@@ -181,10 +182,8 @@ struct ProjectFileSearch: Sendable {
             let rank = query.rank(name: name, context: clean)
             #endif
             guard let rank else { return }
-            if matches.count == settings.limits.results, let last = matches.last, rank >= last.rank {
-                result.limited = true
-                return
-            }
+            // Confirm that at least one more matching file exists before reporting a display cutoff.
+            if result.hasMoreMatches, let last = matches.last, rank >= last.rank { return }
             if fromGit {
                 // Index entries can be absent on disk, or refer to submodules.
                 var info = stat()
@@ -199,7 +198,7 @@ struct ProjectFileSearch: Sendable {
             let index = matches.firstIndex { rank < $0.rank } ?? matches.count
             matches.insert((rank, file), at: index)
             if matches.count > settings.limits.results {
-                result.limited = true
+                result.hasMoreMatches = true
                 matches.removeLast()
             }
         }
