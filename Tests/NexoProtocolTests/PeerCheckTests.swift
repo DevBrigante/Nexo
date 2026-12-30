@@ -229,6 +229,32 @@ import Testing
         #expect(impostor.exitCode() == nil)
     }
 
+    /// What `nexo-mcp` looks at. The one that becomes the service leaves the socket as it was handed over, as the real one does
+    /// with what it does not know of. The other one takes it as its own.
+    @Test(arguments: [("inherited", false), ("write", true)])
+    func `an answer counts only from the expected program, in a socket that it opened`(role: String, isPeer: Bool) async throws {
+        let pair = try Pair(), folder = TestFolder.new()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let answer = folder.appending(path: "answer")
+        try AgentMessage.encode(.page(text: "falso", next: nil, wasCut: false)).encoded.write(to: answer)
+        let script = #"/bin/cat "$1" >&3; exec "$0" "$2" '?'"#
+        let impostor = try ChildProcess(
+            URL(filePath: "/bin/bash"), ["-c", script, program.path, answer.path, role], descriptors: [pair.far]
+        )
+        let near = dup(pair.near)
+        try #require(near >= 0)
+        let channel = Channel(descriptor: near, inputLimit: AgentMessage.answerLimit)
+        defer { channel.close() }
+        let frame = try #require(try await channel.next())
+        #expect(AgentMessage.readAnswer(frame) == .page(text: "falso", next: nil, wasCut: false))
+        // The hardest moment: whoever looks finds the expected program there.
+        try #require(await waitUntil { CodeHash.isExpected(hash, at: pair.near) })
+        #expect(channel.isPeer(running: hash) == isPeer)
+        #expect(!channel.isPeer(running: ownHash))
+        #expect(impostor.exitCode() == nil)
+    }
+
     @Test func `answering in the place of the expected program, which has the same socket, does not do`() async throws {
         let pair = try Pair()
         let nexo = try ChildProcess(program, ["write", "?"], descriptors: [pair.far])

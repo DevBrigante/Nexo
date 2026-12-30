@@ -154,6 +154,29 @@ private extension HelperServer {
         #expect(try exchange.answers.count == 3)
     }
 
+    /// All in one piece, and even with the same id: what is left of the first one does not touch the second.
+    @Test(arguments: [1, 2]) func `another call right behind a cancelled one is taken`(id: Int) async throws {
+        let isFirstOver = Mutex(false), output = Mutex(Data()), order = Mutex<[Int]>([])
+        let server = HelperServer(appVersion: "1", write: { line in output.withLock { $0 += line } }, ask: { _ in
+            let number = order.withLock { $0.append($0.count + 1); return $0.count }
+            guard number == 1 else { return isFirstOver.withLock { $0 } ? .success(.nothingEarlier) : .failure(.lost) }
+            // Takes a while to notice.
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
+            await Task { try? await Task.sleep(for: .milliseconds(50)) }.value
+            isFirstOver.withLock { $0 = true }
+            return .failure(.lost)
+        })
+        await server.say(call(1))
+        while order.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+        await server.say(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#, call(id), call(9))
+        await server.settle()
+        let answers = try output.withLock { $0 }.split(separator: UInt8(ascii: "\n")).map { try JSONDecoder().decode(JSONValue.self, from: $0) }
+        // The third one finds the second still there.
+        #expect(answers.map { $0["id"] } == [9, .integer(Int64(id))])
+        #expect(answers.map { $0["result"]?["isError"] } == [true, false])
+        #expect(order.withLock { $0 } == [1, 2])
+    }
+
     @Test func `too many calls stay here`() async throws {
         let exchange = Exchange(), server = exchange.server()
         for number in 0..<40 {

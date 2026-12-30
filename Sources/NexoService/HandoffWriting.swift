@@ -1,25 +1,24 @@
 import Foundation
 import NexoProtocol
 
-/// One conversation that goes, already found in the disk.
-struct ConversationSource: Equatable, Sendable {
+/// One conversation that goes, already found.
+struct ConversationSource: Sendable {
+    enum Content: Sendable {
+        case file(URL)
+        /// Of an agent that has no file to read, and answers about itself. Each part comes as the agent gives it, from the most
+        /// recent, and the cursor comes in the one before. Blocks its thread.
+        case parts(@Sendable (_ cursor: String?) throws -> Data)
+    }
+
     let agent: Agent
     let id: String
-    let file: URL
+    let content: Content
     let began: Date
 }
 
 struct HandoffFile: Equatable, Sendable {
     let path: String
     let isCommitted: Bool
-}
-
-/// All that goes in the text: what was said, the branch and the names of the files that changed.
-struct HandoffContents: Sendable {
-    /// From the oldest to the newest.
-    var sources: [ConversationSource]
-    var branch: String?
-    var files: [HandoffFile]
 }
 
 struct HandoffPage: Equatable, Sendable {
@@ -33,19 +32,17 @@ struct HandoffPage: Equatable, Sendable {
 /// The text that the person allows to go, whole and in memory. Whatever is said or changes after it was made is not in it. It
 /// never goes to the disk.
 struct HandoffPackage: Sendable {
-    static let limit = 256 << 10
-
-    /// In bytes of UTF-8.
-    var size: Int
     /// It did not fit, and the text only has the most recent part. The person hears of it in the question.
     var leftOutBeginning: Bool
-    /// The part after a cursor, with at most so many bytes. `nil` when there is no such place. Only from memory.
+    /// The part after a cursor, with at most so many bytes. `nil` when there is no such place. Only from memory, and all of them
+    /// together have at most 256 KiB of what was said.
     var page: @Sendable (_ cursor: String?, _ limit: Int) -> HandoffPage?
 }
 
 /// Reads the conversations and writes the text. `NexoHandoff` is who does it, and the service only knows this: a conversation
 /// that cannot be read is a refusal, and never a gap.
 protocol HandoffWriting: Sendable {
-    /// Blocks its thread, maybe for some seconds. Throws `conversationUnreadable`, with the agent it is of.
-    func prepare(_ contents: HandoffContents) throws(AgentFailure) -> HandoffPackage
+    /// All that goes in the text: what was said, from the oldest to the newest, the branch and the names of the files that
+    /// changed. Blocks its thread, maybe for some seconds. Throws `conversationUnreadable`, with the agent it is of.
+    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage
 }

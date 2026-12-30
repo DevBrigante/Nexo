@@ -17,7 +17,10 @@ public actor HelperServer {
     private let ask: Ask
     private let write: @Sendable (Data) -> Void
     private var reader = LineReader()
-    private var running: (id: JSONValue, task: Task<Void, Never>)?
+    private var running: (id: JSONValue, number: Int, task: Task<Void, Never>)?
+    private var lastNumber = 0
+    /// Was cancelled, and may still be letting go of the service.
+    private var leaving: Task<Void, Never>?
     private var calls: [ContinuousClock.Instant] = []
 
     public init(appVersion: String, write: @escaping @Sendable (Data) -> Void, ask: @escaping Ask) {
@@ -35,11 +38,8 @@ public actor HelperServer {
         }
     }
 
-    /// Nobody is there to hear anymore.
-    public func end() { running?.task.cancel() }
-
-    /// Until the call that is running ends. For the tests.
-    func settle() async { await running?.task.value }
+    /// Until the last call ends, also a cancelled one. For the tests.
+    func settle() async { await (running?.task ?? leaving)?.value }
 
     private func receive(line: Data) {
         guard line.contains(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") && $0 != UInt8(ascii: "\r") }) else { return }
@@ -75,6 +75,8 @@ public actor HelperServer {
     private func notice(_ method: String, _ parameters: JSONValue?) {
         guard method == "notifications/cancelled", let running, parameters?["requestId"] == running.id else { return }
         running.task.cancel()
+        leaving = running.task
+        self.running = nil
     }
 
     private func greeting(_ parameters: JSONValue?) -> JSONValue {
@@ -118,10 +120,15 @@ public actor HelperServer {
         calls.removeAll { now - $0 >= Self.callPeriod }
         guard calls.count < Self.callLimit else { return answer(id, Self.result(Texts.tooManyCalls, isError: true)) }
         calls.append(now)
-        running = (id, Task {
-            let found = await ask(.previousContext(cursor: cursor))
-            running = nil
+        lastNumber += 1
+        running = (id, lastNumber, Task { [number = lastNumber, leaving] in
+            // Its connection ends first, or the service would take this one for a second request at the same time.
+            await leaving?.value
             // Whoever cancelled does not expect an answer.
+            guard !Task.isCancelled else { return }
+            let found = await ask(.previousContext(cursor: cursor))
+            // The agent chooses the ids, and may repeat one.
+            if running?.number == number { running = nil }
             if !Task.isCancelled { answer(id, Self.result(found)) }
         })
     }

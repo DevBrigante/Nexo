@@ -7,22 +7,29 @@ import Testing
 
 /// Writes a text of two pages, in the place of the real reading. Each one says which writing it came from.
 private final class Writer: HandoffWriting {
-    private let state = Mutex<(contents: [HandoffContents], package: Result<HandoffPackage, AgentFailure>?)>(([], nil))
-    var contents: [HandoffContents] { state.withLock { $0.contents } }
-    var count: Int { contents.count }
+    struct Call: Sendable {
+        let sources: [ConversationSource], branch: String?, files: [HandoffFile]
+    }
+
+    private let state = Mutex<(calls: [Call], package: Result<HandoffPackage, AgentFailure>?)>(([], nil))
+    /// Happens during the writing.
+    let meanwhile = Mutex<(@Sendable () -> Void)?>(nil)
+    var calls: [Call] { state.withLock { $0.calls } }
+    var count: Int { calls.count }
     /// In the place of the two pages.
     func answer(_ package: Result<HandoffPackage, AgentFailure>?) { state.withLock { $0.package = package } }
 
-    func prepare(_ contents: HandoffContents) throws(AgentFailure) -> HandoffPackage {
+    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage {
         let (count, package) = state.withLock { state in
-            state.contents.append(contents)
-            return (state.contents.count, state.package)
+            state.calls.append(Call(sources: sources, branch: branch, files: files))
+            return (state.calls.count, state.package)
         }
+        meanwhile.withLock { $0 }?()
         return try package?.get() ?? Self.pages(count)
     }
 
     static func pages(_ count: Int, leftOutBeginning: Bool = false) -> HandoffPackage {
-        HandoffPackage(size: 100, leftOutBeginning: leftOutBeginning) { cursor, limit in
+        HandoffPackage(leftOutBeginning: leftOutBeginning) { cursor, limit in
             guard limit == 24_000 else { return nil }
             return switch cursor {
             case nil: HandoffPage(text: "O-QUE-FOI-DITO \(count)", next: "p2", wasCut: false)
@@ -75,7 +82,7 @@ private final class House: Sendable {
             conversations: { conversations in
                 if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }
                 return .success(conversations.map {
-                    ConversationSource(agent: $0.agent, id: $0.id, file: URL(filePath: "/a"), began: $0.began)
+                    ConversationSource(agent: $0.agent, id: $0.id, content: .file(URL(filePath: "/a")), began: $0.began)
                 })
             },
             files: { _, _, _, _ in facts.files.withLock { $0 } }
@@ -92,14 +99,14 @@ private final class House: Sendable {
     }
 
     /// Claude Code was in front, and then Codex.
-    func switchAgents(_ inbox: Inbox) async throws {
+    func switchAgents(_ inbox: Inbox, to run: ProcessRun = House.codex) async throws {
         let shell = factory.created[0]
-        for seen in [SeenAgent(agent: .claudeCode, run: Self.claude), SeenAgent(agent: .codex, run: Self.codex)] {
+        for seen in [SeenAgent(agent: .claudeCode, run: Self.claude), SeenAgent(agent: .codex, run: run)] {
             shell.putInFront(seen)
             shell.emit("x")
             try #require(await waitUntil { await inbox.states(self.terminal).last?.agent == seen.agent })
         }
-        recognize()
+        recognize(run)
     }
 
     func recognize(_ run: ProcessRun = House.codex, _ agent: Agent = .codex) {
@@ -160,9 +167,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(try await house.ask() == first())
         #expect(try await house.ask("p2") == second())
         #expect(await inbox.questions == [question])
-        let contents = house.writer.contents
-        #expect(contents.count == 1 && contents[0].sources.map(\.id) == [House.conversation])
-        #expect(contents[0].files.map(\.path) == ["novo.txt"])
+        let calls = house.writer.calls
+        #expect(calls.count == 1 && calls[0].sources.map(\.id) == [House.conversation])
+        #expect(calls[0].files.map(\.path) == ["novo.txt"])
         // Answered already.
         #expect(try await !client.answer(question, allow: true))
     }
@@ -273,7 +280,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         _ = try await second.request(.list, as: Session.self)
         #expect(try await house.question(other) == question)
         first.close()
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { await house.core.windowCount == 1 })
         #expect(await !other.hasSettled(question))
         second.close()
         #expect(try await answer == .refused(.noWindow))
@@ -297,7 +304,8 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     @Test func `a text nobody answers about, or uses, does not stay in memory`() async throws {
         var timing = ServiceCore.Timing()
         timing.handoffLimit = .milliseconds(100)
-        timing.handoffs.package = .milliseconds(600)
+        // Long enough for the question to be there first, also on a busy Mac.
+        timing.handoffs.package = .seconds(3)
         let house = House(timing: timing)
         let (client, inbox) = try await house.open()
         try await house.switchAgents(inbox)
@@ -327,12 +335,36 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         channel.send(try AgentMessage.encode(.previousContext(cursor: nil)))
         let question = try await house.question(inbox)
         channel.close()
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { await house.core.waiterCount == 0 })
         #expect(await !inbox.hasSettled(question))
         async let answer = house.ask()
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { await house.core.waiterCount == 1 })
         #expect(try await client.answer(question, allow: true))
         #expect(try await answer == first())
+    }
+
+    /// Its last look at the text comes after it was written, and there is nobody to ask for anymore.
+    @Test func `an agent that exits while its text is written leaves no question`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        let agent = Process()
+        agent.executableURL = URL(filePath: "/bin/sleep")
+        agent.arguments = ["60"]
+        try agent.run()
+        defer { agent.terminate() }
+        let run = try #require(ProcessRecord.read(agent.processIdentifier)).run
+        try await house.switchAgents(inbox, to: run)
+        house.writer.meanwhile.withLock {
+            $0 = {
+                kill(run.pid, SIGKILL)
+                while run.isAlive { usleep(1000) }
+            }
+        }
+        #expect(try await house.ask() == .refused(.unavailable))
+        #expect(house.writer.count == 1)
+        // Whatever the service had to tell came before this answer.
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.questions.isEmpty)
     }
 
     @Test func `a second request in the same connection ends it`() async throws {
@@ -391,9 +423,6 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         house.facts.files.withLock { $0 = .success(([], true)) }
         house.writer.answer(.failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)))
         #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
-        // More than one may have.
-        house.writer.answer(.success(HandoffPackage(size: HandoffPackage.limit + 1, leftOutBeginning: false) { _, _ in nil }))
-        #expect(try await house.ask() == .refused(.unavailable))
         #expect(await inbox.questions.isEmpty)
     }
 
@@ -417,7 +446,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let house = House()
         let (client, inbox) = try await house.open()
         try await house.switchAgents(inbox)
-        house.writer.answer(.success(HandoffPackage(size: 100, leftOutBeginning: false) { _, _ in
+        house.writer.answer(.success(HandoffPackage(leftOutBeginning: false) { _, _ in
             HandoffPage(text: String(repeating: "a", count: 65 << 10), next: nil, wasCut: false)
         }))
         async let answer = house.ask()

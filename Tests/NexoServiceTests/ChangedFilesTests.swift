@@ -11,6 +11,16 @@ import Testing
 
     private func write(_ text: String, _ path: String) throws { try Data(text.utf8).write(to: URL(filePath: path)) }
 
+    /// Another process writes it. A child that a test beside this one starts could keep it open for writing, and then it does not run.
+    private func writeProgram(_ text: String, _ path: String) throws {
+        let shell = Process()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text, path]
+        try shell.run()
+        shell.waitUntilExit()
+        try #require(shell.terminationStatus == 0)
+    }
+
     private func open(_ path: String) -> HandoffFile { HandoffFile(path: path, isCommitted: false) }
     private func committed(_ path: String) -> HandoffFile { HandoffFile(path: path, isCommitted: true) }
 
@@ -44,6 +54,23 @@ import Testing
         #expect(throws: AgentFailure(.filesUnreadable)) { try list(nexo, seconds: 0) }
     }
 
+    @Test func `an error about the last commit is not a repository without commits`() throws {
+        let repositories = try TestRepositories(), nexo = try repositories.repository("nexo")
+        let real = try #require(GitCommand()).executable
+        for (code, expected) in [(1, nil), (128, AgentFailure(.filesUnreadable))] {
+            let script = "\(repositories.folder)/git-\(code)"
+            try writeProgram("#!/bin/sh\nfor word; do [ \"$word\" != rev-parse ] || exit \(code); done\nexec '\(real)' \"$@\"\n", script)
+            let changed = ChangedFiles(git: GitCommand(executable: script), stop: GitCommand.Stop())
+            var failure: AgentFailure?
+            do throws(AgentFailure) {
+                _ = try changed.list(in: nexo, since: Date(timeIntervalSince1970: 0), until: .init(awakeFor: .seconds(30)))
+            } catch {
+                failure = error
+            }
+            #expect(failure == expected)
+        }
+    }
+
     @Test func `a repository without a commit still has changes`() throws {
         let repositories = try TestRepositories(), new = try repositories.create("new")
         try repositories.git(new, "init", "--quiet", "--initial-branch=main")
@@ -65,7 +92,7 @@ import Testing
         }
         // The same size, so that Git has to read it.
         try write("b\n", nexo + "/a.txt")
-        _ = try? list(nexo)
+        #expect(try list(nexo).files.contains(open("a.txt")))
         #expect(!FileManager.default.fileExists(atPath: mark))
     }
 

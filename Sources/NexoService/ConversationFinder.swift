@@ -54,7 +54,7 @@ struct ConversationFinder: Sendable {
             }
             if let file {
                 sources.append(ConversationSource(
-                    agent: conversation.agent, id: conversation.id, file: file, began: conversation.began
+                    agent: conversation.agent, id: conversation.id, content: .file(file), began: conversation.began
                 ))
             } else if conversation.hasStarted {
                 throw AgentFailure(.conversationUnreadable, agent: conversation.agent)

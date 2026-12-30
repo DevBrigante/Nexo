@@ -13,8 +13,8 @@ protocol TerminalProcess: AnyObject {
     func foreground() -> Foreground
     /// The process group in front. `nil` when the system does not tell.
     func foregroundGroup() -> pid_t?
-    /// The agent in front, and which process it is. `nil` without one, and when the system does not tell.
-    func agentInFront() -> SeenAgent?
+    /// What is in front and, when it is an agent, which process it is, all from one look of the system.
+    func look() -> (foreground: Foreground, agent: SeenAgent?)
     /// With the shell in front, the job it has in the background or suspended. `.shell` without any, and never for a helper
     /// of the shell or of its prompt.
     func background() -> Foreground
@@ -42,7 +42,7 @@ protocol TerminalProcess: AnyObject {
 /// For who has none to tell.
 extension TerminalProcess {
     func foregroundGroup() -> pid_t? { nil }
-    func agentInFront() -> SeenAgent? { nil }
+    func look() -> (foreground: Foreground, agent: SeenAgent?) { (foreground(), nil) }
     func jobs() -> Set<pid_t>? { [] }
     func readsKeys() -> Bool { true }
     func drain() {}
@@ -177,8 +177,10 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         _ = nexo_resize_pty(master, UInt16(grid.columns), UInt16(grid.rows))
     }
 
-    func foreground() -> Foreground {
-        Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
+    func foreground() -> Foreground { look().foreground }
+
+    func look() -> (foreground: Foreground, agent: SeenAgent?) {
+        Foreground.look(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
     }
 
     func foregroundGroup() -> pid_t? {
@@ -186,8 +188,6 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         let group = nexo_foreground_group(master)
         return group > 0 ? group : nil
     }
-
-    func agentInFront() -> SeenAgent? { foregroundGroup().flatMap(SeenAgent.inGroup) }
 
     func background() -> Foreground { exited ? .shell : .background(of: pid) }
 

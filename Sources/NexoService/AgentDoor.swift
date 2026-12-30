@@ -177,7 +177,7 @@ final class AgentDoor: Sendable {
                 await core.leaveHandoff(place)
                 return false
             }
-            try await core.askPerson(place, about: package, from: agents, to: caller.agent)
+            try await core.askPerson(place, asker, about: package, from: agents, to: caller.agent)
             return true
         } catch {
             await core.leaveHandoff(place)
@@ -199,9 +199,7 @@ final class AgentDoor: Sendable {
         let written = await onDisk(within: limits.writing) { [sources, limits] () -> Result<HandoffPackage, AgentFailure> in
             do throws(AgentFailure) {
                 let changed = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
-                let contents = HandoffContents(sources: conversations, branch: work.branch, files: changed.files)
-                var package = try writer.prepare(contents)
-                guard package.size <= HandoffPackage.limit else { throw AgentFailure(.unavailable) }
+                var package = try writer.prepare(sources: conversations, branch: work.branch, files: changed.files)
                 package.leftOutBeginning = package.leftOutBeginning || work.hasLostOldest
                 if !changed.isWhole {
                     package.page = { [page = package.page] cursor, limit in

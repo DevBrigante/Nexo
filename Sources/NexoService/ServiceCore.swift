@@ -586,6 +586,8 @@ public actor ServiceCore {
         var readingBranchOf: String?
         /// Counts these readings. The person may leave a folder and come back before the first one ends.
         var branchReading = 0
+        /// The one of the last `refresh`.
+        var agentInFront: SeenAgent?
         /// The agents that were in front, for as long as this service lives.
         var trail = AgentTrail()
         /// Of the one in front now.
@@ -622,7 +624,9 @@ public actor ServiceCore {
         func refresh() -> Bool {
             guard let process else { return false }
             let before = state
-            switch process.foreground() {
+            let look = process.look()
+            agentInFront = look.agent
+            switch look.foreground {
             case .shell:
                 // A hidden shell has no frame. Its warning also has to account for background jobs.
                 if kept != nil, case .program(let name, _) = process.background() {
@@ -1287,7 +1291,7 @@ public actor ServiceCore {
     /// Keeps who is in front and the conversation it is in. The last look comes after the last output, and so after the last
     /// change of conversation.
     private func follow(_ terminal: LiveTerminal) {
-        guard terminal.state.agent != nil, let seen = terminal.process?.agentInFront() else { return }
+        guard terminal.process != nil, let seen = terminal.agentInFront else { return }
         let id = terminal.state.id
         terminal.trail.note(seen, at: now(), .now)
         // The text was for the agent that was there before.
@@ -1373,8 +1377,12 @@ public actor ServiceCore {
     }
 
     /// The text is ready, and from here on it does not change. Returns with a yes.
-    func askPerson(_ place: UUID, about package: HandoffPackage, from agents: [Agent], to agent: Agent) async throws(AgentFailure) {
-        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+    func askPerson(
+        _ place: UUID, _ asker: HandoffAsker, about package: HandoffPackage, from agents: [Agent], to agent: Agent
+    ) async throws(AgentFailure) {
+        // Writing the text takes a while. Without who asked for it, there is nothing to ask the person.
+        _ = try live(asker)
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         guard hasWindowToAsk else { throw AgentFailure(.noWindow) }
         guard let question = desk.ask(place, about: package, from: agents, to: agent, at: .now) else {
             throw AgentFailure(.unavailable)
@@ -1430,6 +1438,9 @@ public actor ServiceCore {
     }
 
     private var hasWindowToAsk: Bool { windows.values.contains { $0.hasList } }
+    /// For the tests, which have to know when one came or left.
+    var windowCount: Int { windows.count }
+    var waiterCount: Int { waiters.count }
 
     private func answerHandoff(_ id: UUID, _ allow: Bool) -> Result<Done, NexoError> {
         endHandoffs(as: .unavailable) { !$0.run.isAlive }

@@ -152,7 +152,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _nextGroups.removeFirst()
         }
     }
-    func agentInFront() -> SeenAgent? { lock.withLock { _agentInFront } }
+    func look() -> (foreground: Foreground, agent: SeenAgent?) { (foreground(), lock.withLock { _agentInFront }) }
     func currentFolder() -> String? { folder }
     func folders() -> Set<String>? { programFolders.map { $0.union([folder]) } }
     func hidesInput() -> Bool { hidingInput }

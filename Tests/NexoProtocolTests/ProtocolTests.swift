@@ -242,7 +242,9 @@ import Testing
         for event in [
             Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
             .replacementRefused, .changed(state), .handoffSettled(UUID()),
-            .handoffAsked(HandoffQuestion(id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex)),
+            .handoffAsked(HandoffQuestion(
+                id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex, leftOutBeginning: true
+            )),
         ] {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }

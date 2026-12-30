@@ -60,10 +60,10 @@ public struct SeenAgent: Equatable, Sendable {
         self.run = run
     }
 
-    /// `nil` without one in the group.
-    public static func inGroup(_ group: pid_t) -> SeenAgent? {
-        guard let found = AgentRecognizer.find(in: SeenProcess.members(of: group), invokedName: ProgramName.invokedName),
+    /// `nil` without one among these, and when it has exited.
+    init?(among members: [SeenProcess]) {
+        guard let found = AgentRecognizer.find(in: members, invokedName: ProgramName.invokedName),
               let record = ProcessRecord.read(found.pid) else { return nil }
-        return SeenAgent(agent: found.agent, run: record.run)
+        self.init(agent: found.agent, run: record.run)
     }
 }

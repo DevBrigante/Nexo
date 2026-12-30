@@ -25,11 +25,11 @@ struct ChangedFiles: GitWorker {
                 in: folder, until: deadline, limit: Self.limit, settings: off
             )
             let open = Self.uncommitted(inStatus: status.data)
-            let hasCommits = try ask(
-                ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: folder, until: deadline, settings: off
-            ).code == 0
+            let head = try ask(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: folder, until: deadline, settings: off)
+            // Any other answer is an error, and not a repository without commits.
+            guard head.isYesOrNo else { throw WorktreeProblem.other }
             var committed: [String] = []
-            if hasCommits {
+            if head.code == 0 {
                 // By the first parent, and without the merges: what came from other branches is not of this terminal. Without the
                 // zone Git guesses what the number is, and may take it for now.
                 let log = try demand(

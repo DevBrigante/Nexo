@@ -1,7 +1,9 @@
 #if DEBUG
 import Dispatch
 import Foundation
+import NexoProcess
 import NexoProtocol
+import Synchronization
 
 /// How the tests start the service. None of this exists in the app.
 extension Server {
@@ -14,7 +16,8 @@ extension Server {
     /// depend on where the Mac is plugged. All of them come before `--shell`.
     ///
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones of
-    /// Claude Code in `home`, and the text only has their names.
+    /// Claude Code in `home`, and the text only has their names. The file `known` in the folder of the service has the number of
+    /// the last process whose conversation the terminal already keeps.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {
@@ -38,7 +41,7 @@ extension Server {
         let finder = value(of: "--agents").map { ConversationFinder(home: URL(filePath: $0, directoryHint: .isDirectory)) }
         let core = ServiceCore(
             shell: { shell }, store: store, onFinish: { exit(0) }, power: power,
-            findConversation: (finder ?? .ofAccount()).current()
+            findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current()
         )
         if let finder {
             guard let address = ServiceAddress.given(), (try? address.prepareFolder()) != nil,
@@ -74,12 +77,26 @@ extension Server {
     }
 }
 
+/// A process is only looked at again once the terminal kept what came of the last look.
+private func telling(_ find: @escaping ConversationFinding) -> ConversationFinding {
+    let found = Mutex<Set<pid_t>>([])
+    return { seen in
+        let pid = seen.run.pid
+        if found.withLock({ $0.contains(pid) }), let file = ServiceAddress.given()?.folder.appending(path: "known") {
+            try? Data("\(pid)\n".utf8).write(to: file, options: .atomic)
+        }
+        let reading = await find(seen)
+        if case .found = reading { found.withLock { _ = $0.insert(pid) } }
+        return reading
+    }
+}
+
 /// Writes which conversations, branch and files came to it, and nothing that is in them.
 private struct NamesOnly: HandoffWriting {
-    func prepare(_ contents: HandoffContents) throws(AgentFailure) -> HandoffPackage {
-        let sources = contents.sources.map { "\($0.agent.rawValue) \($0.id)" }
-        let text = (sources + [contents.branch ?? "-"] + contents.files.map(\.path)).joined(separator: "\n")
-        return HandoffPackage(size: text.utf8.count, leftOutBeginning: false) { cursor, _ in
+    func prepare(sources: [ConversationSource], branch: String?, files: [HandoffFile]) throws(AgentFailure) -> HandoffPackage {
+        let names = sources.map { "\($0.agent.rawValue) \($0.id)" }
+        let text = (names + [branch ?? "-"] + files.map(\.path)).joined(separator: "\n")
+        return HandoffPackage(leftOutBeginning: false) { cursor, _ in
             cursor == nil ? HandoffPage(text: text, next: nil, wasCut: false) : nil
         }
     }

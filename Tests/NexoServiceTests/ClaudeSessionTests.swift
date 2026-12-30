@@ -9,6 +9,8 @@ import Testing
 private final class Home {
     let url = TestFolder.new("home")
     let project: String
+    /// Without links, as the paths come back.
+    let settings: String
     let run = ProcessRun(pid: 4321, seconds: 1_798_588_800, microseconds: 250_000)
     static let id = "11111111-2222-3333-4444-555555555555"
 
@@ -18,6 +20,9 @@ private final class Home {
             try FileManager.default.createDirectory(at: url.appending(path: folder), withIntermediateDirectories: true)
         }
         try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+        let real = try #require(realpath(url.path + "/.claude", nil))
+        defer { free(real) }
+        settings = String(cString: real)
     }
 
     deinit { try? FileManager.default.removeItem(at: url) }
@@ -33,7 +38,7 @@ private final class Home {
 
     @discardableResult
     func addConversation(_ id: String = Home.id, in name: String? = nil) throws -> URL {
-        let folder = url.appending(path: ".claude/projects").appending(path: name ?? ClaudeSession.projectName(project))
+        let folder = URL(filePath: settings).appending(path: "projects").appending(path: name ?? ClaudeSession.projectName(project))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: "\(id).jsonl")
         try Data("{}\n".utf8).write(to: file)
@@ -88,8 +93,17 @@ private final class Home {
         let zone = try #require(TimeZone(identifier: "America/Sao_Paulo"))
         func isStart(_ text: String) -> Bool? { ClaudeSession.isStart(ClaudeSession.Start(text), of: run, zone: zone) }
         #expect(isStart("Wed Dec 30 00:00:00 2026") == true && isStart("Tue Dec 29 21:00:00 2026") == true)
-        #expect(isStart("ter. 29 dez. 21:00:00 2026\n") == true)
         #expect(isStart("Tue Dec 29 21:00:01 2026") == false && isStart("Tue Dec 29 00:00:00 2026") == false)
+        // The month counts too, and one that nobody knows is no answer.
+        #expect(isStart("Sun Nov 29 21:00:00 2026") == false && isStart("Xxx Yyy 29 21:00:00 2026") == nil)
+        #expect(isStart("29 21:00:00 2026") == nil)
+        for (text, language) in [
+            ("ter. 29 dez. 21:00:00 2026\n", "pt_BR"), ("Ter 29 Dez 21:00:00 2026", "pt_BR"), ("mar. 29 déc. 21:00:00 2026", "fr_FR"),
+            ("Di 29 Dez 21:00:00 2026", "de_DE"),
+        ] {
+            let languages = [Locale(identifier: "en_US_POSIX"), Locale(identifier: language)]
+            #expect(ClaudeSession.isStart(ClaudeSession.Start(text), of: run, zone: zone, languages: languages) == true, "\(text)")
+        }
         #expect(isStart("Tue Dec 29 2026") == nil && isStart("21:00:00") == nil)
     }
 
@@ -98,6 +112,11 @@ private final class Home {
         try home.write(folder: home.url.path)
         #expect(home.find() == .failure(.otherFolder))
         #expect(throws: Never.self) { _ = try home.find(in: home.url.path + "/.").get() }
+        // Two that are not there are not the same one.
+        try home.write(folder: "/nowhere/a")
+        for folder in ["/nowhere/a", "/nowhere/b", home.project] { #expect(home.find(in: folder) == .failure(.otherFolder)) }
+        try home.write()
+        #expect(home.find(in: "/nowhere/a") == .failure(.otherFolder))
         for id in ["../../etc/passwd", "", "11111111-2222-3333-4444-55555555555/"] {
             try home.write(id: id)
             #expect(home.find() == .failure(.unknownFormat))
@@ -124,9 +143,51 @@ private final class Home {
         #expect(home.find() == .failure(.unreadable))
     }
 
+    /// What is on the other side has everything in its place, and is not looked at.
+    @Test(arguments: ["sessions", "projects", nil]) func `no folder is reached through a link`(name: String?) throws {
+        let home = try Home()
+        try home.write()
+        try home.addConversation()
+        try #require(try home.find().get().conversation != nil)
+        let link = home.settings + "/" + (name ?? "projects/" + ClaudeSession.projectName(home.project))
+        try FileManager.default.moveItem(atPath: link, toPath: home.url.path + "/elsewhere")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: home.url.path + "/elsewhere")
+        #expect(home.find() == .failure(.unreadable))
+        guard name != "sessions" else { return }
+        for folder in [home.project, nil] {
+            // Not even as if it had no conversation.
+            #expect(throws: ClaudeSession.Failure.unreadable) { _ = try ClaudeSession.conversation(Home.id, in: folder, home: home.url) }
+        }
+    }
+
+    @Test func `a link in the place of the conversation is not one without anything said`() throws {
+        let home = try Home(), file = try home.addConversation(), elsewhere = home.url.appending(path: "elsewhere.jsonl")
+        try FileManager.default.moveItem(at: file, to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+        #expect(throws: ClaudeSession.Failure.unreadable) { _ = try ClaudeSession.conversation(Home.id, in: home.project, home: home.url) }
+    }
+
+    /// For who keeps the settings in a folder that goes to other computers.
+    @Test func `the folder of Claude Code itself may be a link`() throws {
+        let home = try Home(), real = home.settings.replacing("/.claude", with: "/synced")
+        try home.write()
+        try home.addConversation()
+        try FileManager.default.moveItem(atPath: home.settings, toPath: real)
+        try FileManager.default.createSymbolicLink(atPath: home.settings, withDestinationPath: real)
+        let found = try home.find().get()
+        #expect(found.conversation?.path == "\(real)/projects/\(ClaudeSession.projectName(home.project))/\(Home.id).jsonl")
+        // And not to a folder of someone else.
+        try FileManager.default.removeItem(atPath: home.settings)
+        try FileManager.default.createSymbolicLink(atPath: home.settings, withDestinationPath: "/")
+        #expect(home.find() == .failure(getuid() == 0 ? .missing : .unreadable))
+    }
+
     @Test func `the conversation is found wherever it began, and two with its name are a doubt`() throws {
         let home = try Home()
         #expect(ClaudeSession.projectName("/Volumes/a/Meu.projeto_1/ação😀") == "-Volumes-a-Meu-projeto-1-a--o--")
+        // A file among the folders is nothing.
+        try Data().write(to: URL(filePath: home.settings + "/projects/.DS_Store"))
+        #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url) == nil)
         let far = try home.addConversation(in: "-somewhere-else")
         #expect(try ClaudeSession.conversation(Home.id, in: home.project, home: home.url)?.path == far.path)
         #expect(try ClaudeSession.conversation(Home.id, in: nil, home: home.url)?.path == far.path)
@@ -163,6 +224,11 @@ private final class Home {
         #expect(throws: AgentFailure(.conversationUnreadable, agent: .claudeCode)) { try finder.sources(of: [past(hasStarted: true)]) }
         #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try finder.sources(of: [past(.codex, hasStarted: true)]) }
         let file = try home.addConversation()
-        #expect(try finder.sources(of: [past(hasStarted: true)]).map(\.file.path) == [file.path])
+        let sources = try finder.sources(of: [past(hasStarted: true)])
+        guard sources.count == 1, case .file(let found) = sources[0].content else {
+            Issue.record("no file")
+            return
+        }
+        #expect(found.path == file.path)
     }
 }

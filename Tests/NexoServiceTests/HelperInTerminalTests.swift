@@ -41,7 +41,7 @@ struct HelperInTerminalTests {
 
     private var environment: [String: String] { ["NEXO_HOME": service.base.path] }
 
-    private func open() async throws -> TerminalState {
+    private func open(_ terminal: TerminalID) async throws -> TerminalState {
         _ = try await window.client.request(.list, as: Session.self)
         // Wide, so that no line of an answer is broken.
         let state = try await window.client.request(
@@ -53,7 +53,7 @@ struct HelperInTerminalTests {
         return state
     }
 
-    private func isInFront(_ agent: Agent?) async throws -> Bool {
+    private func isInFront(_ agent: Agent?, of terminal: TerminalID) async throws -> Bool {
         try await waitUntil {
             try await window.client.request(.list, as: Session.self).terminals.contains { $0.id == terminal && $0.agent == agent }
         }
@@ -62,7 +62,7 @@ struct HelperInTerminalTests {
     /// Claude Code runs for a while and says which conversation it is in, as the real one does.
     private func runClaude(under shell: pid_t) async throws {
         window.sendInput(terminal, "\(agents.bin)/claude\n")
-        try #require(try await isInFront(.claudeCode))
+        try #require(try await isInFront(.claudeCode, of: terminal))
         let jobs = Foreground.jobs(of: shell) ?? []
         try #require(jobs.count == 1)
         let run = try #require(ProcessRecord.read(jobs.first ?? 0)?.run)
@@ -76,20 +76,29 @@ struct HelperInTerminalTests {
         ]
         try JSONSerialization.data(withJSONObject: record)
             .write(to: URL(filePath: "\(settings)/sessions/\(run.pid).json"), options: .atomic)
-        // The service looks at it every couple of seconds, and tells nobody that it did.
-        try await Task.sleep(for: .seconds(7))
+        let known = service.base.appending(path: "service/known")
+        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(run.pid)\n" })
         window.sendInput(terminal, "\u{03}")
-        try #require(try await isInFront(nil))
+        try #require(try await isInFront(nil, of: terminal))
+    }
+
+    /// The real helper, called by a program that stands for Codex.
+    private func runCodex(in terminal: TerminalID) async throws {
+        window.sendInput(terminal, "NEXO_HOME='\(service.base.path)' '\(agents.nativeCodex)' --child '\(helper.path)'\n")
+        try #require(try await isInFront(.codex, of: terminal))
+        window.sendInput(terminal, Self.call + "\n")
+    }
+
+    private func hasAsked() async -> Bool {
+        await window.inbox.events.contains { if case .handoffAsked = $0 { true } else { false } }
     }
 
     @Test(arguments: [true, false])
     func `the next agent gets the earlier work only with a yes`(allows: Bool) async throws {
-        let state = try await open()
+        let state = try await open(terminal)
         try await runClaude(under: state.pid)
 
-        window.sendInput(terminal, "NEXO_HOME='\(service.base.path)' '\(agents.nativeCodex)' --child '\(helper.path)'\n")
-        try #require(try await isInFront(.codex))
-        window.sendInput(terminal, Self.call + "\n")
+        try await runCodex(in: terminal)
         var asked: HandoffQuestion?
         _ = await waitUntil {
             for case .handoffAsked(let question) in await window.inbox.events { asked = question }
@@ -97,8 +106,6 @@ struct HelperInTerminalTests {
         }
         let question = try #require(asked)
         #expect(question.terminal == terminal && question.from == [.claudeCode] && question.to == .codex)
-        // Longer than an answer would take to come out by itself.
-        try await Task.sleep(for: .milliseconds(500))
         let isEarly = await window.text(terminal).contains(Self.conversation)
         #expect(!isEarly, "it went out before the answer")
 
@@ -111,7 +118,21 @@ struct HelperInTerminalTests {
             #expect(!isOut, "it went out with a no")
         }
         window.sendInput(terminal, "\u{03}")
-        #expect(try await isInFront(nil))
+        #expect(try await isInFront(nil, of: terminal))
+        withExtendedLifetime(service) {}
+    }
+
+    /// The same folder and the same person, and another terminal.
+    @Test func `an agent in the terminal next to it gets nothing of this one`() async throws {
+        let state = try await open(terminal), neighbor = TerminalID()
+        _ = try await open(neighbor)
+        try await runClaude(under: state.pid)
+        try await runCodex(in: neighbor)
+        #expect(await window.saw(neighbor, "conversa de outro agente antes desta neste terminal"), "another answer came")
+        let isOut = await window.text(neighbor).contains(Self.conversation), isAsked = await hasAsked()
+        #expect(!isOut && !isAsked)
+        window.sendInput(neighbor, "\u{03}")
+        #expect(try await isInFront(nil, of: neighbor))
         withExtendedLifetime(service) {}
     }
 
@@ -119,7 +140,7 @@ struct HelperInTerminalTests {
     private var asking: String { "(echo '\(Self.call)'; sleep 5) | NEXO_HOME='\(service.base.path)' '\(helper.path)'" }
 
     @Test func `outside an agent, or outside the terminals, nobody is asked and nothing comes`() async throws {
-        let state = try await open()
+        let state = try await open(terminal)
         try await runClaude(under: state.pid)
 
         let refusal = "reconheceu este agente"
@@ -127,7 +148,7 @@ struct HelperInTerminalTests {
         #expect(isRefusedInShell)
         let outside = try await run("/bin/sh", ["-c", asking])
         #expect(outside.code == 0 && outside.output.contains(refusal))
-        let isAsked = await window.inbox.events.contains { if case .handoffAsked = $0 { true } else { false } }
+        let isAsked = await hasAsked()
         #expect(!isAsked)
         withExtendedLifetime(service) {}
     }

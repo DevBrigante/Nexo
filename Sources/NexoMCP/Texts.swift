@@ -40,7 +40,7 @@ enum Texts {
         case .conversationUnknown: "O Nexo não conseguiu descobrir qual foi a conversa \(earlier) neste terminal. Nada foi enviado."
         case .conversationUnreadable: "O Nexo não conseguiu ler a conversa \(earlier) por inteiro. Nada foi enviado."
         case .filesUnreadable: "O Nexo não conseguiu listar os arquivos alterados. Nada foi enviado."
-        case .cursorExpired: "Este cursor não vale mais. Peça de novo sem cursor, e a pessoa confirma outra vez."
+        case .cursorExpired: "Este cursor não vale mais. Peça de novo sem cursor. O Nexo pode pedir a confirmação da pessoa outra vez."
         case .unavailable: "O Nexo não conseguiu atender agora. Nada foi enviado."
         case .serviceEnding: "O Nexo está fechando. Nada foi enviado."
         }

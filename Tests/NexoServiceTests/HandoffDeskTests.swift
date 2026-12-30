@@ -12,9 +12,9 @@ import Testing
         HandoffAsker(terminal: terminal ?? self.terminal, order: 1, run: ProcessRun(pid: pid_t(number), seconds: 1, microseconds: 0))
     }
 
-    /// Tells itself apart by its size.
-    private func package(_ size: Int = 1, leftOutBeginning: Bool = false) -> HandoffPackage {
-        HandoffPackage(size: size, leftOutBeginning: leftOutBeginning) { _, _ in nil }
+    /// Tells itself apart by its text.
+    private func package(_ text: String = "1", leftOutBeginning: Bool = false) -> HandoffPackage {
+        HandoffPackage(leftOutBeginning: leftOutBeginning) { _, _ in HandoffPage(text: text, next: nil, wasCut: false) }
     }
 
     private func start(_ desk: HandoffDesk, _ asker: HandoffAsker, waiter: UUID = UUID(), at second: Int = 0) -> HandoffDesk.Start {
@@ -23,21 +23,21 @@ import Testing
 
     /// A question that waits.
     private func ask(
-        _ desk: HandoffDesk, _ asker: HandoffAsker, size: Int = 1, waiter: UUID = UUID(), at second: Int = 0
+        _ desk: HandoffDesk, _ asker: HandoffAsker, text: String = "1", waiter: UUID = UUID(), at second: Int = 0
     ) throws -> HandoffQuestion {
         #expect(start(desk, asker, waiter: waiter, at: second) == .prepare)
-        return try #require(desk.ask(waiter, about: package(size), from: [.claudeCode], to: .codex, at: now + .seconds(second)))
+        return try #require(desk.ask(waiter, about: package(text), from: [.claudeCode], to: .codex, at: now + .seconds(second)))
     }
 
     @Test func `a yes is for that process and that text, as many times as it asks`() throws {
         let desk = HandoffDesk(), waiter = UUID()
-        let question = try ask(desk, asker(), size: 7, waiter: waiter)
+        let question = try ask(desk, asker(), text: "7", waiter: waiter)
         #expect(question.terminal == terminal && question.from == [.claudeCode] && question.to == .codex)
         #expect(desk.questions == [question] && desk.package(for: asker(), at: now) == nil)
         #expect(desk.answer(question.id, allow: true, at: now) == HandoffDesk.Settled(id: question.id, waiter: waiter))
         #expect(desk.questions.isEmpty)
         for _ in 0..<2 {
-            #expect(desk.package(for: asker(), at: now)?.size == 7 && start(desk, asker()) == .allowed)
+            #expect(desk.package(for: asker(), at: now)?.page(nil, 1)?.text == "7" && start(desk, asker()) == .allowed)
         }
         // Even with nobody to ask.
         #expect(desk.start(asker(), hasWindow: false, waiter: UUID(), at: now).start == .allowed)
@@ -81,7 +81,7 @@ import Testing
 
     @Test func `the same question goes on, and another process takes its place`() throws {
         let desk = HandoffDesk(), waiter = UUID()
-        let question = try ask(desk, asker(), size: 7, waiter: waiter)
+        let question = try ask(desk, asker(), text: "7", waiter: waiter)
         // Somebody waits, whoever it is.
         for other in [asker(), asker(2)] { #expect(start(desk, other) == .refused(.alreadyAsking)) }
         desk.leave(waiter)

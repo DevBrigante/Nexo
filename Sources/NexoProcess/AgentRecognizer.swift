@@ -72,17 +72,31 @@ public enum Foreground: Equatable, Sendable {
 
     /// `shell` is the process the terminal opened, as `name`, and `group` asks which one the terminal has in front.
     public static func read(shell: pid_t, openedAs name: String, group: () -> pid_t) -> Foreground {
+        look(shell: shell, openedAs: name, group: group).foreground
+    }
+
+    /// The same, and which process the agent is.
+    public static func look(
+        shell: pid_t, openedAs name: String, group: () -> pid_t
+    ) -> (foreground: Foreground, agent: SeenAgent?) {
         for attempt in 0..<3 {
             // The program may have just exited, and the shell takes the terminal back in a moment.
             if attempt > 0 { usleep(1000) }
             let group = group()
-            if group == shell { return ProgramName.occupant(of: shell, openedAs: name) }
-            let found = decide(group: group, shell: shell, members: SeenProcess.members(of: group))
-            if found != .unknown { return found }
+            if group == shell {
+                let found = ProgramName.occupant(of: shell, openedAs: name)
+                // Only with `exec` is there an agent in the place of the shell, and it may still be a process that this one started.
+                return (found, found.agent == nil ? nil : SeenAgent(among: SeenProcess.members(of: shell)))
+            }
+            let members = SeenProcess.members(of: group)
+            let found = decide(group: group, shell: shell, members: members)
+            if found != .unknown { return (found, found.agent == nil ? nil : SeenAgent(among: members)) }
         }
         // A shell on its way out runs nothing anymore.
-        return ProgramName.hasExited(shell) ? .shell : .unknown
+        return (ProgramName.hasExited(shell) ? .shell : .unknown, nil)
     }
+
+    private var agent: Agent? { if case .program(_, let agent) = self { agent } else { nil } }
 
     /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell.
     public static func jobs(of shell: pid_t) -> Set<pid_t>? {

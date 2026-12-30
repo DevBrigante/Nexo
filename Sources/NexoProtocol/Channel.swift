@@ -248,12 +248,15 @@ public final class Channel: @unchecked Sendable {
         }
     }
 
-    /// Whether macOS confirms that who used the other side last runs this code.
+    /// Whether macOS confirms that who used the other side last runs this code, and that this very program opened it. Without the
+    /// second, another one could write here and then become the expected one with `exec`.
     func isPeer(running code: CodeHash) -> Bool {
         lock.withLock {
             var identity = audit_token_t()
             guard !closed, nexo_peer_token(descriptor, &identity) == 0 else { return false }
-            return code.isRunning(in: identity)
+            let peer = ProcessToken(identity)
+            // The last look is for what may have changed since the first.
+            return peer.opened(peerOf: descriptor) && code.isRunning(in: identity) && ProcessToken(peerOf: descriptor) == peer
         }
     }
 
