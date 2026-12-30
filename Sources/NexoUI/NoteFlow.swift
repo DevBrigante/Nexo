@@ -104,7 +104,7 @@ final class NoteFlow {
     /// Nobody would find again what is written in a project that gets another id the next time.
     private func mayWrite(in project: UUID, telling: Bool = false) -> Bool {
         guard let window, !window.isLasting(project) else { return true }
-        if telling { notices.notify(.newerList, isAnswer: true) }
+        if telling { notices.notify(.newerList, asked: notices.offers) }
         return false
     }
 

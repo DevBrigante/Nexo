@@ -11,7 +11,8 @@ import NexoProtocol
 final class CanvasController {
     private(set) var workspace: Workspace
     /// A terminal did not open, and the reason may be the folder.
-    var onOpenFailed: (() async -> Void)?
+    /// With what `NoticeBoard.offers` was when the person drew.
+    var onOpenFailed: ((Int) async -> Void)?
     /// The shell of a terminal did not come back, and this looks at its folder. When macOS does not let Nexo in, whoever
     /// answers tells the person. `nil` when there is nothing to say yet.
     var onShellFailed: ((_ folder: String) async -> FolderReport?)?
@@ -436,11 +437,11 @@ final class CanvasController {
             guard element == .terminal else { return self.addElement(element, at: frame, in: destination.area) }
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
-            let choice = self.keyboardChoice
+            let choice = self.keyboardChoice, asked = self.notices.offers
             // From now on: a reading of the worktrees may come before the task starts.
             let id = TerminalID()
             self.opening[id] = destination
-            Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice) }
+            Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice, asked: asked) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.canCreate = { [weak self] choice in
@@ -1547,7 +1548,7 @@ final class CanvasController {
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(
         _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
-        choice: Int
+        choice: Int, asked: Int
     ) async {
         defer {
             opening[id] = nil
@@ -1564,7 +1565,7 @@ final class CanvasController {
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect() else { return }
         guard isStillThere(destination) else {
-            if isActive { notices.notify(.destinationChanged) }
+            if isActive { notices.notify(.destinationChanged, asked: asked) }
             return
         }
 
@@ -1581,10 +1582,10 @@ final class CanvasController {
             guard connection.client === client else { return }
             switch error as? NexoError {
             case .channelClosed: connection.lost()
-            case .destinationChanged: if isActive { notices.notify(.destinationChanged) }
+            case .destinationChanged: if isActive { notices.notify(.destinationChanged, asked: asked) }
             // The folder of the worktree was gone before the release.
-            case .invalidFolder where destination.area != nil: if isActive { notices.notify(.destinationChanged) }
-            default: await onOpenFailed?()
+            case .invalidFolder where destination.area != nil: if isActive { notices.notify(.destinationChanged, asked: asked) }
+            default: await onOpenFailed?(asked)
             }
             // What the person saw may be old.
             if destination.area != nil { worktrees.refresh() }

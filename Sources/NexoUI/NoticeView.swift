@@ -467,9 +467,9 @@ final class NoticeBoard {
     /// The one with which the person can take a note back now. For a note without a file there is no other way.
     private var offer: CanvasNotice? { temporary.flatMap { $0.isOffer && has($0) ? $0 : nil } }
 
-    /// The most recent notice shows. The others come back when it leaves. While the person can take a note back, only what says
-    /// why something they do now cannot be done, with `isAnswer`, shows before that ends.
-    func notify(_ notice: CanvasNotice, isAnswer: Bool = false) {
+    /// The most recent notice shows. The others come back when it leaves. While the person can take a note back, only the
+    /// answer to what they did after that shows before it ends. See `notifyInTurn` for `asked`.
+    func notify(_ notice: CanvasNotice, asked: Int? = nil) {
         let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice || $0.givesWay }
@@ -484,7 +484,7 @@ final class NoticeBoard {
             if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
             return show()
         }
-        if !isAnswer, let offer, offer != notice, let index = notices.firstIndex(of: offer) {
+        if asked != offers, let offer, offer != notice, let index = notices.firstIndex(of: offer) {
             notices.insert(notice, at: index)
             if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
             return show()
@@ -575,9 +575,9 @@ final class NoticeBoard {
         if let temporary { dismiss(temporary) }
     }
 
-    /// Another project comes to the screen, and these are about what was there.
+    /// Another project comes to the screen, and these are about what was there. The result of looking for updates is not.
     func leaveProject() {
-        waiting = []
+        waiting.removeAll { if case .update = $0 { false } else { true } }
         dismissTemporary()
     }
 
