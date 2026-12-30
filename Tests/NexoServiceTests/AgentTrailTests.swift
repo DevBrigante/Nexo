@@ -177,6 +177,18 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(trail.unfollowed(before: [run(9)]).isEmpty)
     }
 
+    @Test func `a terminal tells which conversations of Codex it had, and when`() {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, found(1), to: &trail)
+        trail.see(nil, at: day.addingTimeInterval(61), start + .seconds(61)) { _ in false }
+        add(.claudeCode, 2, at: 100, found(2), to: &trail)
+        add(.codex, 3, at: 200, .doubtful, to: &trail)
+        let codexes = trail.codexes(until: day.addingTimeInterval(300))
+        #expect(codexes.map(\.run) == [run(1), run(3)] && codexes.map(\.conversation) == [id(1), nil])
+        #expect(codexes.map(\.time.upperBound) == [day.addingTimeInterval(61), day.addingTimeInterval(300)])
+        #expect(codexes.allSatisfy { $0.time.lowerBound == $0.run.start })
+    }
+
     @Test func `the work in a conversation began with the first Codex that was in it`() {
         func past(_ number: Int, _ second: Int, _ agent: Agent = .codex) -> PastConversation {
             PastConversation(agent: agent, id: id(number), folder: nil, hasStarted: false, began: day.addingTimeInterval(Double(second)))
@@ -387,6 +399,51 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         var info = stat()
         info.st_size = size
         return SessionMark(info)
+    }
+
+    /// There is no file: its server says when each turn began.
+    @Test func `a conversation of Codex goes up to when it left, and with the clock set back nobody can tell`() throws {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, found(1), to: &trail)
+        #expect(try trail.conversations(before: []).map(\.end) == [.open])
+        leave(&trail, at: 61)
+        #expect(trail.leftAgents().isEmpty)
+        #expect(try trail.conversations(before: []).map(\.end) == [.before(day.addingTimeInterval(61))])
+        // Someone else may have gone on with it at a time that had already been.
+        var late = trail
+        late.see(nil, at: day.addingTimeInterval(30), start + .seconds(100)) { _ in false }
+        #expect(refusal(late) == AgentFailure(.conversationUnreadable, agent: .codex))
+        // It came back in the same terminal, and is there.
+        add(.codex, 2, at: 100, found(1), to: &trail)
+        #expect(try trail.conversations(before: []).map(\.end) == [.open])
+    }
+
+    @Test func `nobody tells apart what two Codexes said in the same conversation at the same time`() throws {
+        var trail = AgentTrail(), next = AgentTrail(), later = AgentTrail()
+        add(.codex, 1, at: 0, found(1), to: &trail)
+        leave(&trail, at: 61)
+        func neighbor(_ second: Int, _ trail: inout AgentTrail) throws -> ConversationUse {
+            let run = ProcessRun(pid: 7, seconds: 1_800_000_000 + Int64(second), microseconds: 0), date = day.addingTimeInterval(Double(second))
+            trail.note(SeenAgent(agent: .codex, run: run), at: date, start + .seconds(second))
+            trail.know(found(1), of: run, at: date)
+            return try #require(trail.use(of: run))
+        }
+        #expect(try !trail.share(neighbor(70, &later)))
+        #expect(refusal(trail) == nil)
+        #expect(try trail.share(neighbor(50, &next)))
+        #expect(refusal(trail) == AgentFailure(.conversationUnreadable, agent: .codex))
+    }
+
+    @Test func `where Codex keeps its conversations is asked once, and goes with the time that nobody followed`() {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, nil, to: &trail)
+        add(.claudeCode, 2, at: 100, found(2), to: &trail)
+        #expect(trail.needsHome(of: run(1)) && !trail.needsHome(of: run(2)) && !trail.needsHome(of: run(3)))
+        trail.knowHome("/homes/a", of: run(1))
+        trail.knowHome(nil, of: run(1))
+        #expect(!trail.needsHome(of: run(1)))
+        add(.codex, 3, at: 200, found(1), to: &trail)
+        #expect(trail.unfollowed(before: [run(9)]).map(\.home) == ["/homes/a"])
     }
 
     @Test func `a conversation goes up to where it was when its agent left, and without that it does not go`() throws {

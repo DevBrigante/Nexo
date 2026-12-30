@@ -56,6 +56,10 @@ import Testing
         #expect(socket.find() == place)
         socket.clean()
         #expect(socket.find() == place)
+        // Codex makes the link after the socket, and anyone may take it away.
+        unlink(socket.path)
+        socket.clean()
+        #expect(access(place, F_OK) == 0)
         close(listener)
         socket.clean()
         #expect(CodexSocket.all(in: folder).isEmpty && access(place, F_OK) != 0)

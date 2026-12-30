@@ -9,8 +9,32 @@ final class CodexConnection {
         case lost, late, invalid
         /// The answer has more than the limit.
         case tooLarge
-        /// The server answered with an error. `isUnknown` when it does not know what was asked.
-        case refused(isUnknown: Bool)
+        /// The server answered with an error.
+        case refused(Refusal)
+    }
+
+    enum Refusal: Equatable {
+        /// It does not know what was asked.
+        case unknown
+        /// Nothing was said yet in that conversation, and so it is written nowhere.
+        case notWritten
+        /// It neither has it open nor finds it written.
+        case missing
+        /// Nothing can be told from this one.
+        case other
+
+        /// By what Codex says. There is one code for all of these.
+        init(code: Int?, _ text: String) {
+            if code == -32601 || text.contains("unknown variant") {
+                self = .unknown
+            } else if code == -32600, text.contains("is not materialized yet") {
+                self = .notWritten
+            } else if code == -32600, text.hasPrefix("thread not loaded: ") || text.hasPrefix("no rollout found for thread id ") {
+                self = .missing
+            } else {
+                self = .other
+            }
+        }
     }
 
     enum Way {
@@ -88,8 +112,8 @@ final class CodexConnection {
         for (method, params) in asked {
             do throws(Failure) {
                 _ = try call(method, params)
-            } catch .refused(let isUnknown) {
-                if isUnknown { return false }
+            } catch .refused(let reason) {
+                if reason == .unknown { return false }
             }
         }
         return true
@@ -123,16 +147,18 @@ final class CodexConnection {
             var params = Self.turns(of: id, limit: 1)
             params["itemsView"] = "notLoaded"
             return try (call("thread/turns/list", params)["data"] as? [Any])?.isEmpty == false
-        } catch .refused {
-            // Nothing of it was written yet.
+        } catch .refused(.notWritten) {
             return false
+        } catch .refused {
+            // There may be something, and whoever reads it hears what is wrong.
+            return true
         }
     }
 
-    /// The conversations that changed from this second on, and since when each one is there. The server also says how each one
-    /// starts, and that goes nowhere.
-    func changed(since: Int64) throws(Failure) -> [(id: String, began: Int64)] {
-        var found: [(String, Int64)] = []
+    /// The conversations that changed from this second on, since when each one is there, and where. The server also says how each
+    /// one starts, and that goes nowhere.
+    func changed(since: Int64) throws(Failure) -> [(id: String, began: Int64, folder: String?)] {
+        var found: [(String, Int64, String?)] = []
         for isArchived in [false, true] {
             var params = Self.changed(isArchived: isArchived), isOver = false
             for _ in 0..<20 where !isOver {
@@ -146,7 +172,7 @@ final class CodexConnection {
                         isOver = true
                         break
                     }
-                    found.append((id, began))
+                    found.append((id, began, thread["cwd"] as? String))
                 }
                 params["cursor"] = page["nextCursor"] as? String
                 if params["cursor"] == nil { isOver = true }
@@ -165,11 +191,11 @@ final class CodexConnection {
     }
 
     /// Whether something was asked in this one in these seconds, without looking at what. `nil` when it does not say of all of them
-    /// when they were.
+    /// when they were. They come in the order they were written, and the clock may have been set in between: all of them are seen.
     func hasWork(in id: String, _ time: ClosedRange<Int64>) throws(Failure) -> Bool? {
         var params = Self.turns(of: id, limit: 100), isSure = true
         params["itemsView"] = "notLoaded"
-        for _ in 0..<100 {
+        while true {
             let page = try call("thread/turns/list", params)
             guard let turns = page["data"] as? [[String: Any]] else { throw .invalid }
             for turn in turns {
@@ -178,25 +204,48 @@ final class CodexConnection {
                     continue
                 }
                 if time.contains(start) { return true }
-                // From here on, all of them are older.
-                if start < time.lowerBound { return isSure ? false : nil }
             }
             guard let cursor = page["nextCursor"] as? String else { return isSure ? false : nil }
             params["cursor"] = cursor
         }
-        throw .tooLarge
     }
 
-    /// A part of the conversation, from the newest, as the server gives it.
-    func turns(of id: String, after cursor: String?, limit: Int, bytes: Int) throws(Failure) -> (page: Data, isLast: Bool) {
+    struct Part {
+        let page: Data
+        let isLast: Bool
+        /// Whether there is one turn in it, and whether one was left out.
+        let hasTurns: Bool, leftOut: Bool
+    }
+
+    /// A part of the conversation, from the newest, as the server gives it, without the turns that began after `end`. One that does
+    /// not say when it began is of before only when it was written before one that is: `isBefore` is for the parts that came first.
+    func turns(
+        of id: String, after cursor: String?, limit: Int, bytes: Int, until end: Int64? = nil, isBefore: Bool = false
+    ) throws(Failure) -> Part {
         var params = Self.turns(of: id, limit: limit)
         params["cursor"] = cursor
-        let page = try call("thread/turns/list", params, limit: bytes)
+        var page = try call("thread/turns/list", params, limit: bytes)
+        guard var turns = page["data"] as? [Any] else { throw .invalid }
+        let count = turns.count
+        if let end {
+            var kept: [Any] = []
+            for turn in turns {
+                if let start = ((turn as? [String: Any])?["startedAt"] as? NSNumber)?.int64Value {
+                    if start > end { continue }
+                } else if kept.isEmpty, !isBefore {
+                    throw .invalid
+                }
+                kept.append(turn)
+            }
+            turns = kept
+            page["data"] = kept
+        }
         // Codex does not escape them either, and a page that fit has to fit again for whoever reads it.
-        guard page["data"] is [Any], let data = try? JSONSerialization.data(withJSONObject: page, options: .withoutEscapingSlashes)
-        else { throw .invalid }
+        guard let data = try? JSONSerialization.data(withJSONObject: page, options: .withoutEscapingSlashes) else { throw .invalid }
         guard data.count <= bytes else { throw .tooLarge }
-        return (data, page["nextCursor"] as? String == nil)
+        return Part(
+            page: data, isLast: page["nextCursor"] as? String == nil, hasTurns: !turns.isEmpty, leftOut: turns.count < count
+        )
     }
 
     private static func turns(of id: String, limit: Int) -> [String: Any] {
@@ -218,8 +267,7 @@ final class CodexConnection {
             guard answer["method"] == nil, answer["id"] as? Int == last else { continue }
             if let result = answer["result"] as? [String: Any] { return result }
             guard let error = answer["error"] as? [String: Any] else { throw .invalid }
-            let text = error["message"] as? String ?? ""
-            throw .refused(isUnknown: error["code"] as? Int == -32601 || text.contains("unknown variant"))
+            throw .refused(Refusal(code: error["code"] as? Int, error["message"] as? String ?? ""))
         }
     }
 

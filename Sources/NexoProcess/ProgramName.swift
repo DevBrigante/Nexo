@@ -247,19 +247,30 @@ public enum ProgramName {
     /// separated by zero. The alignment is computed, not skipped: the invoked name may be empty, and skipping
     /// the zeros would let the next argument pass for a name.
     static func split(_ block: UnsafeRawBufferPointer, limit: Int = .max) -> [String] {
-        let header = MemoryLayout<Int32>.size
-        guard block.count > header else { return [] }
-        let count = block.loadUnaligned(as: Int32.self)
-        let path = (block[header...].firstIndex(of: 0) ?? block.count) - header
-        var i = header + (path / 8 + 1) * 8
-
         var arguments: [String] = []
-        while arguments.count < min(Int(count), limit), i < block.count {
-            let end = block[i...].firstIndex(of: 0) ?? block.count
-            arguments.append(String(decoding: block[i..<end], as: UTF8.self))
-            i = end + 1
-        }
+        _ = walk(block, limit: limit) { arguments.append(String(decoding: $0, as: UTF8.self)) }
         return arguments
+    }
+
+    /// Where the variables start, right after the last argument. `nil` when not all of them are there.
+    static func endOfArguments(in block: UnsafeRawBufferPointer) -> Int? { walk(block) { _ in } }
+
+    private static func walk(
+        _ block: UnsafeRawBufferPointer, limit: Int = .max, _ visit: (Slice<UnsafeRawBufferPointer>) -> Void
+    ) -> Int? {
+        let header = MemoryLayout<Int32>.size
+        guard block.count > header else { return nil }
+        let count = min(Int(block.loadUnaligned(as: Int32.self)), limit)
+        let path = (block[header...].firstIndex(of: 0) ?? block.count) - header
+        var i = header + (path / 8 + 1) * 8, seen = 0
+        while seen < count {
+            guard i < block.count else { return nil }
+            let end = block[i...].firstIndex(of: 0) ?? block.count
+            visit(block[i..<end])
+            i = end + 1
+            seen += 1
+        }
+        return i
     }
 
     private static func text(_ bytes: [CChar]) -> String {

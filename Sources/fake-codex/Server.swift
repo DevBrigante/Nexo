@@ -120,7 +120,7 @@ final class Server: @unchecked Sendable {
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
             return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
         case "thread/turns/list":
-            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
             Home.log("turns \(id) \(isWhole ? "full" : "short") \(said.count)")
             let turns: [[String: Any]] = said.enumerated().reversed().map { index, text in
@@ -136,7 +136,7 @@ final class Server: @unchecked Sendable {
             let kept: [[String: Any]] = params["archived"] as? Bool == true ? [] : Home.sessions.compactMap { id in
                 guard let one = Home.session(id), let began = one["began"] as? Int else { return nil }
                 let said = one["said"] as? [String] ?? [], changed = (one["times"] as? [Int])?.last ?? began
-                return ["id": id, "preview": said.first ?? "", "createdAt": began, "updatedAt": changed]
+                return ["id": id, "preview": said.first ?? "", "createdAt": began, "updatedAt": changed, "cwd": one["cwd"] ?? ""]
             }
             Home.log("list \(getpid()) \(kept.count)")
             return .success(["data": kept.sorted { $0["updatedAt"] as! Int > $1["updatedAt"] as! Int }, "nextCursor": NSNull()])

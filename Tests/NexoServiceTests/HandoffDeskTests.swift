@@ -213,7 +213,9 @@ import Testing
         let desk = HandoffDesk(), waiter = UUID()
         #expect(start(desk, asker(), waiter: waiter) == .prepare)
         let agents: [Agent] = [.claudeCode, .antigravity, .claudeCode]
-        let question = try #require(desk.ask(waiter, about: package(leftOutBeginning: true), from: agents, to: .codex, at: now))
-        #expect(question.from == [.claudeCode, .antigravity] && question.leftOutBeginning)
+        var package = package(leftOutBeginning: true)
+        package.otherCodex = .possible
+        let question = try #require(desk.ask(waiter, about: package, from: agents, to: .codex, at: now))
+        #expect(question.from == [.claudeCode, .antigravity] && question.leftOutBeginning && question.otherCodex == .possible)
     }
 }

@@ -170,6 +170,10 @@ final class DialogView: ModalView {
             size.height = layoutUpdate(updateBody, width: width, maxHeight: maxHeight)
         } else if !paragraphs.isEmpty {
             size.height = max(size.height, (layoutParagraphs(width: width) + bottomChrome).rounded())
+            let excess = size.height - (bounds.height - Metrics.AgentDialog.minMargin * 2)
+            if excess > 0 {
+                size.height = (layoutParagraphs(width: width, lift: min(excess, D.crowdedLift)) + bottomChrome).rounded()
+            }
         } else if let blocksView {
             let blockMaxHeight = max(0, bounds.height - Metrics.AgentDialog.minMargin * 2)
             blocksView.measure(width: width)
@@ -224,7 +228,7 @@ final class DialogView: ModalView {
             size.height = max(size.height, textEnd + bottomChrome)
         }
         let cardX = ((bounds.width - size.width) / 2).rounded()
-        let verticalMargin = blocksView != nil && size.height > bounds.height - D.margin * 2
+        let verticalMargin = (blocksView != nil || !paragraphs.isEmpty) && size.height > bounds.height - D.margin * 2
             ? Metrics.AgentDialog.minMargin : D.margin
         let minY = verticalMargin, maxY = max(verticalMargin, bounds.height - verticalMargin - size.height)
         let centeredY = min(max(minY, ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded()), maxY)
@@ -253,11 +257,11 @@ final class DialogView: ModalView {
     }
 
     /// One below the other, from the first line. Returns where the last one ends.
-    private func layoutParagraphs(width: CGFloat) -> CGFloat {
+    private func layoutParagraphs(width: CGFloat, lift: CGFloat = 0) -> CGFloat {
         typealias D = Metrics.Dialog
         func height(_ label: TextLabel) -> CGFloat { CGFloat(label.lineCount(forWidth: width)) * D.paragraphPitch }
-        text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: height(text))
-        var y = max(shape.secondaryY, text.frame.maxY + shape.lineSpacing), end = text.frame.maxY
+        text.frame = CGRect(x: D.margin, y: shape.textY - lift, width: width, height: height(text))
+        var y = max(shape.secondaryY - lift, text.frame.maxY + shape.lineSpacing), end = text.frame.maxY
         for (label, isCommand) in paragraphs {
             if isCommand {
                 let line = label.font.pointSize * Metrics.Text.lineHeight

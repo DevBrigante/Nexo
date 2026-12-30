@@ -8,6 +8,14 @@ public enum HandoffHead: Codable, Hashable, Sendable {
     case commit(String)
 }
 
+/// A conversation of Codex that stays, of the same folder and of the same time as one that goes. Nobody can tell whether it was of
+/// this terminal.
+public enum OtherCodex: String, Codable, CaseIterable, Sendable {
+    case known
+    /// Codex did not say whether there was one.
+    case possible
+}
+
 /// Before what was said to the agents of a terminal goes to the next one there, which is of another company. The text is already
 /// written and does not change anymore, and it is not in here: it leaves the service only with a yes, and only to that agent.
 public struct HandoffQuestion: Codable, Equatable, Sendable {
@@ -22,14 +30,19 @@ public struct HandoffQuestion: Codable, Equatable, Sendable {
     public var head: HandoffHead?
     /// Only the most recent part fits, and the beginning stays.
     public var leftOutBeginning: Bool
+    public var otherCodex: OtherCodex?
 
-    public init(id: UUID, terminal: TerminalID, from: [Agent], to: Agent, head: HandoffHead? = nil, leftOutBeginning: Bool) {
+    public init(
+        id: UUID, terminal: TerminalID, from: [Agent], to: Agent, head: HandoffHead? = nil, leftOutBeginning: Bool,
+        otherCodex: OtherCodex? = nil
+    ) {
         self.id = id
         self.terminal = terminal
         self.from = from
         self.to = to
         self.head = head
         self.leftOutBeginning = leftOutBeginning
+        self.otherCodex = otherCodex
     }
 }
 

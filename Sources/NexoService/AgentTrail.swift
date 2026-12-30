@@ -5,8 +5,10 @@ import NexoProtocol
 /// A conversation of an earlier agent of the terminal. Only which one it is: nothing that was said in it is kept.
 struct PastConversation: Equatable, Sendable {
     enum End: Equatable, Sendable {
-        /// The agent is still there, or keeps its conversations in no file. All of it counts.
+        /// The agent is still there. All of it counts.
         case open
+        /// When the agent left. Of Codex, whose server says when each turn began.
+        case before(Date)
         /// How far the file went when the agent left. `nil` when there was none.
         case at(SessionMark?)
     }
@@ -132,6 +134,9 @@ struct AgentTrail: Sendable {
         var isDoubtful = false
         /// It asked for something here, and only does it in a conversation.
         var isTalking = false
+        /// Of Codex: where it keeps its conversations. `nil` when the system did not tell.
+        var home: String?
+        var wasHomeRead = false
     }
 
     private var entries: [Entry] = []
@@ -205,9 +210,18 @@ struct AgentTrail: Sendable {
         entries[i].ending = ending
     }
 
-    /// Of this process. `nil` when it is in none that is kept in a file.
+    /// Asked once, while it is there: nobody tells it later, and it does not change.
+    func needsHome(of run: ProcessRun) -> Bool { entries.contains { $0.run == run && $0.agent == .codex && !$0.wasHomeRead } }
+
+    mutating func knowHome(_ home: String?, of run: ProcessRun) {
+        guard needsHome(of: run), let i = entries.firstIndex(where: { $0.run == run }) else { return }
+        entries[i].wasHomeRead = true
+        entries[i].home = home
+    }
+
+    /// Of this process. `nil` when it is in none that is known.
     func use(of run: ProcessRun) -> ConversationUse? {
-        entries.first { $0.run == run && $0.isInFile }.flatMap { entry in
+        entries.first { $0.run == run }.flatMap { entry in
             entry.conversation.map { ConversationUse(agent: entry.agent, id: $0.id, from: entry.since, to: entry.gone) }
         }
     }
@@ -377,10 +391,16 @@ struct AgentTrail: Sendable {
         return (began, entry.gone)
     }
 
-    /// `nil` without a conversation, and for one that left and whose file could not be seen right after that.
+    /// `nil` without a conversation, and for one that left and nobody can tell up to where it went: its file could not be seen right
+    /// after that, or the clock was set back and the times say nothing.
     private func past(_ entry: Entry) -> PastConversation? {
         guard var past = whole(entry) else { return nil }
-        guard entry.gone != nil, entry.isInFile else { return past }
+        guard let gone = entry.gone else { return past }
+        guard entry.isInFile else {
+            guard time(of: entry).ended == gone else { return nil }
+            past.end = .before(gone)
+            return past
+        }
         guard case .file(let mark) = entry.ending else { return nil }
         past.end = .at(mark)
         return past
@@ -413,8 +433,16 @@ struct AgentTrail: Sendable {
         guard !later.isEmpty else { return nil }
         return UnfollowedCodex(
             began: min(entry.began, entry.run.start), ended: min(entry.ended ?? next.began, next.began), mayHaveHidden: !isQuiet(entry),
-            later: later
+            home: entry.home, later: later
         )
+    }
+
+    /// While each Codex was here, and its conversation, when that is known.
+    func codexes(until now: Date) -> [(run: ProcessRun, conversation: String?, time: ClosedRange<Date>)] {
+        entries.filter { $0.agent == .codex }.map { entry in
+            let began = min(entry.began, entry.run.start)
+            return (entry.run, entry.isDoubtful ? nil : entry.conversation?.id, began...max(began, entry.ended ?? now))
+        }
     }
 
     private func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }

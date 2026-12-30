@@ -35,6 +35,8 @@ struct CodexDoor: Sendable {
                 guard let record = ProcessRecord.read(server), record.parent == keeper.pid, record.terminal == nil else {
                     throw AgentFailure(.unrecognized)
                 }
+                // It takes a while, and whoever watches over it may be killed meanwhile.
+                guard await core.startCodex(name, keeper: keeper, server: record.run) else { throw AgentFailure(.unavailable) }
                 let found = await check(codex, link.name, record.run)
                 // Whoever asked already opened Codex without this.
                 guard !Task.isCancelled else { throw AgentFailure(.unavailable) }

@@ -301,9 +301,10 @@ public enum HandoffText {
         sources: [HandoffSource],
         branch: String?,
         commit: String? = nil,
-        files: [ChangedFile]
+        files: [ChangedFile],
+        other: OtherConversation? = nil
     ) throws(HandoffFailure) -> PreparedHandoff {
-        try prepare(sources: sources, branch: branch, commit: commit, files: files, limits: .standard)
+        try prepare(sources: sources, branch: branch, commit: commit, files: files, other: other, limits: .standard)
     }
 
     static func prepare(
@@ -311,9 +312,17 @@ public enum HandoffText {
         branch: String?,
         commit: String? = nil,
         files: [ChangedFile],
+        other: OtherConversation? = nil,
         limits: HandoffLimits
     ) throws(HandoffFailure) -> PreparedHandoff {
         var notices: [String] = []
+        switch other {
+        case .known(let name):
+            notices.append("Aviso: outra conversa do \(name) teve trabalho nesta pasta no mesmo período e ficou de fora. Ela pode ser deste terminal.")
+        case .possible(let name):
+            notices.append("Aviso: pode haver outra conversa do \(name) desta pasta, do mesmo período, que ficou de fora.")
+        case nil: break
+        }
         var branchLine: String?
         if let branch {
             let clean = TextSanitizer.sanitizeSingleLine(branch)

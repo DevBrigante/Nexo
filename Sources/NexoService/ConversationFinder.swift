@@ -12,7 +12,7 @@ typealias LeftAgentLooking = @Sendable (LeftAgent) async -> AgentTrail.Ending?
 ///
 /// Claude Code leaves in a file which one it is in. Antigravity tells the service by itself, and here is only where that one is.
 /// Codex is known only when it was opened with `nexo codex`: then its own server is who has the conversation. Of any other Codex
-/// nothing is known, and a request about it is refused.
+/// nothing is known until a later one of those tells of it: see `UnfollowedCodex`.
 struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
@@ -91,9 +91,10 @@ struct ConversationFinder: Sendable {
                 if conversation.agent == .codex, let codex, let link = conversation.codex {
                     // The server does not answer about one where nothing was said.
                     guard conversation.hasStarted else { continue }
-                    sources.append(ConversationSource(
-                        agent: .codex, id: conversation.id, content: codex.content(of: conversation.id, in: link), began: conversation.began
-                    ))
+                    var end: Date?
+                    if case .before(let date) = conversation.end { end = date }
+                    let content = codex.content(of: conversation.id, in: link, until: end)
+                    sources.append(ConversationSource(agent: .codex, id: conversation.id, content: content, began: conversation.began))
                     continue
                 }
                 guard let file = try part(of: conversation, isOver) else { continue }
