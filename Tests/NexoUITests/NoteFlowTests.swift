@@ -270,9 +270,13 @@ struct NoteFlowTests {
         let desk = await NoteDesk(), note = try desk.draw(), id = note.elementID, disk = SlowDisk()
         desk.write("um", in: note)
         let again = await NoteDesk(after: desk, disk: disk)
+        let waiting = try #require(again.notes.first), notes = again.scene.controller.notes
         #expect(await again.scene.controller.quit())
+        try #require(notes.isReading)
         await disk.answer()
-        #expect(again.onDisk(id)?.text == "um")
+        // The late answer comes all the way, and nobody is there for it.
+        try #require(await waitUntil { !notes.isReading })
+        #expect(waiting.problem == .notReadYet && waiting.text.string.isEmpty && again.onDisk(id)?.text == "um")
     }
 
     @Test func `each project has its notes, and tells of its reminders from the other one`() async throws {

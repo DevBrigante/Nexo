@@ -143,17 +143,21 @@ import Testing
 }
 
 @Suite struct NoteLinkTimeTests {
-    /// Each one fills a note. Nothing of this takes a second, and one that looks back at each letter takes many minutes.
+    /// With 16 times the text, going through it once takes 16 times as long, and looking back at each letter 256 times. Only
+    /// the best of some tries counts, because the other tests share the Mac.
     @Test(.timeLimit(.minutes(1)), arguments: [
         "(", ")", "()", "http://", "http://a.b)", "http://a.b/( ", "h", "://", ".", "http://a.b/ ", "http://a.b\n",
     ])
     func `a whole note of anything is gone through once`(piece: String) {
-        let count = Note.byteLimit / piece.utf8.count
-        for text in [String(repeating: piece, count: count), "http://a.b/" + String(repeating: piece, count: count)] {
-            var found = 0
-            let time = ContinuousClock().measure { found = NoteLink.all(in: text).count }
-            #expect(time < .seconds(10), "\(piece)")
-            #expect(found <= count + 1)
+        for start in ["", "http://a.b/"] {
+            func time(ofBytes size: Int, tries: Int) -> Duration {
+                let count = size / piece.utf8.count, text = start + String(repeating: piece, count: count)
+                return (0..<tries).map { _ in
+                    ContinuousClock().measure { #expect(NoteLink.all(in: text).count <= count + 1) }
+                }.min()!
+            }
+            let short = time(ofBytes: Note.byteLimit / 64, tries: 8), long = time(ofBytes: Note.byteLimit / 4, tries: 3)
+            #expect(long < short * 128, "\(piece)")
         }
     }
 
