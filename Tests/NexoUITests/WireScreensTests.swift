@@ -261,6 +261,30 @@ struct WireScreensTests {
         #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.canvas.wireViews.isEmpty })
     }
 
+    /// A notice takes the room of the panel in a short window.
+    @Test func `what was said of a wire leaves when a panel opens, and what happens in the panel is still told`() async throws {
+        let pair = try await Pair(), scene = pair.scene
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.click(at: scene.shown(534, 244))
+        #expect(scene.notice == "Escolha outro terminal para conectar.")
+        // There the second terminal is out of the window, and the keyboard gets to it.
+        let join = try #require(pair.canvas.wiring.onDrop)
+        join(pair.claude.elementID, pair.codex.elementID)
+        #expect(pair.form != nil && scene.notice == nil)
+        try pair.act(.connect)
+        #expect(await waitUntil { scene.notice?.hasPrefix("Conectados.") == true })
+        let wire = try #require(pair.saved.first).id
+        scene.controller.wires.open(wire)
+        #expect(pair.title == "Conversa" && scene.notice == nil)
+        #expect(pair.canvas.wirePanel?.frame.height == 352)
+        pair.wires.change(wire, access: .paused)
+        #expect(scene.notice == nil && pair.canvas.wirePanel?.frame.height == 352)
+        pair.wires.canGoOn = false
+        try pair.act(.goOn)
+        #expect(await waitUntil { scene.notice == "Não foi possível tirar o cabo da pausa. Tente de novo." })
+        #expect(pair.model != nil)
+    }
+
     // MARK: Conversation
 
     @Test func `the conversation goes along with the question, and nothing comes over what the person does`() async throws {
@@ -550,6 +574,7 @@ struct WireScreensTests {
             pair.scene.controller.wires.open(wire)
             pair.scene.window.layoutIfNeeded()
             let panel = try #require(pair.canvas.wirePanel), tokens = Tokens.of(theme == .aqua ? .light : .dark)
+            #expect(pair.scene.notice == nil, "\(theme.rawValue) \(size)")
             #expect(panel.frame == frame, "\(theme.rawValue) \(size)")
             let shot = try pair.scene.screenshot()
             // "Continuar", and "Desconectar" beside it.

@@ -215,6 +215,8 @@ final class WireFlow {
         } else {
             let model = WirePanelModel(theme: canvasView.theme, route: route, page: page) { [weak self] in self?.act($0) }
             model.onAnnounce = { [weak self] in self?.environment().announce($0) }
+            // What was said of a wire before this one has nothing to add, and in a short window it takes the room of the panel.
+            notices.dismiss { $0.isAboutWire && !$0.givesWay }
             canvasView.show(sidePanel: WirePanelHostView(model: model))
         }
         guard before != page else { return }
