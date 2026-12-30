@@ -116,7 +116,7 @@ final class MarkdownFlow {
     /// Nobody would find the draft again in a project that gets another id the next time.
     private func mayWrite(in project: UUID, telling: Bool = false) -> Bool {
         guard let window, !window.isLasting(project) else { return true }
-        if telling { notices.notify(.newerList) }
+        if telling { notices.notify(.newerList, isAnswer: true) }
         return false
     }
 
@@ -712,6 +712,7 @@ final class MarkdownFlow {
     private func takeOff(_ id: UUID, of project: UUID) {
         guard mayAct else { return }
         guard let document = document(id, in: project) else { return removeFrame(id, of: project) }
+        let asked = notices.offers
         Task { [weak self] in
             if document.note.isEdited { await document.save().value }
             guard let self, mayAct, window?.projectOnScreen == project else { return }
@@ -720,7 +721,9 @@ final class MarkdownFlow {
             guard document.note.needsDraft else { return remove(document, of: project) }
             let name = document.reference.name
             // It is only late: the person did not decide anything else.
-            if document.note.toSave != nil, document.note.failure == nil { return tell(.notRemoved(name)) }
+            if document.note.toSave != nil, document.note.failure == nil {
+                return notices.notifyInTurn(.markdown(.notRemoved(name)), asked: asked)
+            }
             ask(.markdownRemoval(name, isEdited: document.note.isEdited, document.note.trouble)) { [weak self] in
                 switch $0 {
                 case 1: self?.remove(document, of: project)

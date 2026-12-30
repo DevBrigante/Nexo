@@ -502,7 +502,7 @@ final class WorkspaceController {
         closeSearchPanel()
         closeMapPanel()
         closeAgentConnectionPanel()
-        notices.dismissTemporary()
+        notices.leaveProject()
         canvasView.show(welcome: nil)
         isShowingProject = true
         // All in the same turn: no key and no text arrives in between.
@@ -1128,7 +1128,7 @@ final class WorkspaceController {
     /// changes.
     func locate(_ id: UUID) async {
         // What identifies the project may be only in the list that could not be read, and without it no folder is accepted.
-        guard readListAgain() else { return notices.notify(.listNotSaved) }
+        guard readListAgain() else { return notices.notify(.listNotSaved, isAnswer: true) }
         guard let workspace = list.workspace(id) else { return }
         let folder = await pick(
             message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
@@ -1995,7 +1995,7 @@ extension WorkspaceController: UpdateWindow {
 
     func updateResult(_ result: UpdateNotice) {
         guard dataAccess != nil else { return }
-        notices.notifyForAMoment(.update(result))
+        notices.notifyInTurn(.update(result), asked: nil)
     }
 
     private func resumeUpdates() {
