@@ -246,15 +246,20 @@ final class AgentDoor: Sendable {
         let work = try await core.earlierWork(for: caller, asker)
         guard !work.conversations.isEmpty || !work.silent.isEmpty || !work.unfollowed.isEmpty else { return nil }
         earlier = work.conversations.map(\.agent) + work.unfollowed.map { _ in .codex }
-        let (past, other) = try await follow(work)
-        guard !past.isEmpty || !work.silent.isEmpty else { return nil }
+        let (past, other, isMissing) = try await follow(work)
+        // Without a question, nobody else would say it.
+        func nothing() throws(AgentFailure) -> HandoffPackage? {
+            if isMissing { throw AgentFailure(.conversationUnknown, agent: .codex) }
+            return nil
+        }
+        guard !past.isEmpty || !work.silent.isEmpty else { return try nothing() }
         let stop = GitCommand.Stop(), search = GitCommand.Deadline(limits.search, on: clock)
         defer { stop.ask() }
         let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent, search, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
         earlier = conversations.map(\.agent)
-        guard let began = conversations.map(\.began).min() else { return nil }
+        guard let began = conversations.map(\.began).min() else { return try nothing() }
 
         let deadline = GitCommand.Deadline(limits.writing, on: clock)
         let written = await onDisk(within: limits.writing) { [sources, limits, clock] () -> Result<HandoffPackage, AgentFailure> in
@@ -281,12 +286,12 @@ final class AgentDoor: Sendable {
         let package = try (written ?? .failure(AgentFailure(.notGathered))).get()
         // One where nothing was said is no work of anyone.
         earlier = conversations.indices.filter { !package.emptySources.contains($0) }.map { conversations[$0].agent }
-        return earlier.isEmpty ? nil : package
+        return earlier.isEmpty ? try nothing() : package
     }
 
     /// The conversations of the earlier agents, also since when nobody followed the ones of Codex.
-    private func follow(_ work: ServiceCore.EarlierWork) async throws(AgentFailure) -> ([PastConversation], OtherCodex?) {
-        guard !work.unfollowed.isEmpty else { return (work.conversations, nil) }
+    private func follow(_ work: ServiceCore.EarlierWork) async throws(AgentFailure) -> ([PastConversation], OtherCodex?, isMissing: Bool) {
+        guard !work.unfollowed.isEmpty else { return (work.conversations, nil, false) }
         let passages = work.unfollowed
         let asked = UnfollowedWork(
             passages: passages, folder: work.folder, going: Set(work.conversations.filter { $0.agent == .codex }.map(\.id)),
@@ -298,7 +303,7 @@ final class AgentDoor: Sendable {
         let found = await onDisk(within: limits.unfollowed + .seconds(1)) { [sources] in sources.unfollowed(asked, deadline, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let followed = try (found ?? .failure(AgentFailure(.notGathered))).get()
-        return (work.conversations.joining(passages, followed.conversations), followed.other)
+        return (work.conversations.joining(passages, followed.conversations), followed.other, followed.isMissing)
     }
 
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {

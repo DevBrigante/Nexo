@@ -757,11 +757,11 @@ let dark = Palette(
         #expect(await waitUntil { ProgramName.occupant(of: exited, openedAs: "zsh") == .shell })
     }
 
-    private func block(_ path: String, _ arguments: [String]) -> [UInt8] {
+    private func block(_ path: String, _ arguments: [String], _ variables: [String] = ["VARIABLE=do-not-inherit"]) -> [UInt8] {
         var bytes = withUnsafeBytes(of: Int32(arguments.count)) { Array($0) }
         let padded = Array(path.utf8) + Array(repeating: 0, count: 8 - path.utf8.count % 8)
         bytes += padded
-        for text in arguments + ["VARIABLE=do-not-inherit"] { bytes += Array(text.utf8) + [0] }
+        for text in arguments + variables { bytes += Array(text.utf8) + [0] }
         return bytes
     }
 
@@ -771,6 +771,20 @@ let dark = Palette(
             #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0) } == arguments)
             #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0, limit: 1) } == [arguments[0]])
         }
+    }
+
+    /// As Codex itself chooses it. An argument may look like a variable.
+    @Test func `the folder of a Codex comes from its variables, and from nothing else`() {
+        func folder(_ variables: [String], _ arguments: [String] = ["codex", "CODEX_HOME=/no", ""]) -> String? {
+            block("/bin/codex", arguments, variables).withUnsafeBytes { CodexFolder.find(in: $0) }
+        }
+        #expect(folder(["A=1", "HOME=/people/a", "CODEX_HOME=/homes/a", "CODEX_HOME=/homes/b"]) == "/homes/a")
+        #expect(folder(["XCODEX_HOME=/no", "CODEX_HOME=", "HOME=/people/a", "HOME=/no"]) == "/people/a/.codex")
+        // It was not said, it is not whole, or the system told nothing after the arguments.
+        #expect(folder(["A=1"]) == nil && folder(["HOME=/people/a", "CODEX_HOME=homes/a"]) == nil && folder([]) == nil)
+        // After the variables there are things of the system.
+        #expect(folder(["A=1", "", "HOME=/no"]) == nil)
+        #expect(block("/bin/codex", ["codex", "-m"]).prefix(24).withUnsafeBytes { CodexFolder.find(in: $0) } == nil)
     }
 
     @Test func `reads the real process by the name of the link, not of the executable`() throws {

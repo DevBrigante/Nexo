@@ -728,7 +728,8 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         private let folder = TestFolder.new("codex")
         private let count = Mutex<Int32>(0)
 
-        init() throws {
+        /// `home` is where the plain ones keep their conversations, when it is not in the same folder as the linked one.
+        init(home: String? = nil) throws {
             var timing = ServiceCore.Timing()
             timing.shortestAgent = .zero
             house = House(timing: timing)
@@ -749,6 +750,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
                     var work = work
                     work.passages = work.passages.map { passage in
                         var passage = passage
+                        passage.home = home ?? path
                         passage.later = passage.later.map { var past = $0; past.codex = link; return past }
                         return passage
                     }
@@ -774,6 +776,9 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
                 server.conversations[id]?.times.append(now)
             }
         }
+
+        /// Something was said in it, some time ago.
+        func keep(_ id: String) { server.conversations[id] = .init(times: [1000]) }
 
         /// `nexo codex resume`, and the conversation. Nothing is asked in it.
         func resume(_ id: String, _ inbox: Inbox) async throws {
@@ -858,6 +863,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
     @Test(arguments: [true, false]) func `the conversation that is known of another terminal is not another one`(hasWork: Bool) async throws {
         let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
         try await codexes.plain(hasWork ? Self.work : nil, inbox: inbox)
+        if !hasWork { codexes.keep(Self.work) }
         // While it is still here.
         try await codexes.workElsewhere(in: Self.otherWork, client, inbox)
         try await codexes.claude(inbox)
@@ -875,6 +881,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let codexes = try Codexes(), house = codexes.house, (client, inbox) = try await house.open()
         try await house.bringToFront(.claudeCode, House.claude, inbox)
         try await codexes.plain(hasWork ? Self.work : nil, inbox: inbox)
+        codexes.keep(Self.otherWork)
         try await Task.sleep(for: .milliseconds(2100))
         func ask(in id: String) async throws -> AgentAnswer? {
             house.facts.codexes.withLock { $0[House.codex] = .found(id: id, folder: "/a", hasStarted: true) }
@@ -889,6 +896,28 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         #expect(question.from == [.claudeCode] && question.to == .codex)
         #expect(try await client.answer(question, allow: true))
         #expect(try await answer == first())
+    }
+
+    /// `CODEX_HOME=… codex`, and later `nexo codex`, which knows nothing of it.
+    @Test func `a plain Codex of another folder holds nothing, and what may be missing is never silent`() async throws {
+        let codexes = try Codexes(home: "/elsewhere"), house = codexes.house, (client, inbox) = try await house.open()
+        try await codexes.plain(Self.work, inbox: inbox)
+        func askAsCodex() async throws -> AgentAnswer? {
+            house.facts.codexes.withLock { $0[House.codex] = .found(id: Self.otherWork, folder: "/a", hasStarted: true) }
+            try await house.bringToFront(.codex, House.codex, inbox)
+            house.recognize()
+            return try await house.ask()
+        }
+        codexes.keep(Self.otherWork)
+        // There is nothing else, and so no question where to say it.
+        #expect(try await askAsCodex() == .refused(.conversationUnknown, agent: .codex))
+        try await house.bringToFront(.claudeCode, House.claude, inbox)
+        async let answer = askAsCodex()
+        let question = try await house.question(inbox)
+        #expect(question.from == [.claudeCode] && question.otherCodex == .possible)
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        #expect(house.writer.calls.map(\.other) == [.possible])
     }
 
     @Test func `the first agent of a terminal finds nothing before it`() async throws {

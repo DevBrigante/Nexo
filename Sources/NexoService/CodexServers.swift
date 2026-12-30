@@ -136,6 +136,8 @@ struct CodexServers: Sendable {
     var startReader: @Sendable (CodexHome, Reader, Int32) -> ProcessRun? = Self.startReader
     /// Whether this process is the one that watches over a server.
     var isKeeper: @Sendable (pid_t) -> Bool = { ProcessRecord.program(of: $0)?.hasSuffix("/nexo-cli") == true }
+    /// Where a Codex that is running, linked or not, keeps its conversations.
+    var folderOf: @Sendable (ProcessRun) -> String? = { CodexFolder.read(of: $0) }
     private let checked = Checked()
     /// For the tests, which have to know when the terminal keeps this conversation, and whether something was said in it.
     var isKept: @Sendable (_ id: String, _ hasStarted: Bool) -> Void = { _, _ in }
@@ -301,9 +303,10 @@ struct CodexServers: Sendable {
 
     // MARK: What was said
 
-    /// Reads one conversation, part by part. Ends what it started with the last part, and in any case with this content.
-    func content(of id: String, in link: CodexLink) -> ConversationSource.Content {
-        let reading = Reading(servers: self, id: id, link: link)
+    /// Reads one conversation, part by part. Ends what it started with the last part, and in any case with this content. With `end`,
+    /// only what had begun by then: someone may have gone on with it in another place.
+    func content(of id: String, in link: CodexLink, until end: Date? = nil) -> ConversationSource.Content {
+        let reading = Reading(servers: self, id: id, link: link, last: end?.second)
         return .parts { cursor, deadline, stop in try reading.page(after: cursor, until: deadline, stop: stop) }
     }
 
@@ -318,28 +321,43 @@ struct CodexServers: Sendable {
         private let servers: CodexServers
         private let id: String
         private let link: CodexLink
+        /// The second when the agent left.
+        private let last: Int64?
         private let current = Mutex<Open?>(nil)
+        /// What the parts until now had.
+        private let seen = Mutex((hasTurns: false, leftOut: false))
 
-        init(servers: CodexServers, id: String, link: CodexLink) {
+        init(servers: CodexServers, id: String, link: CodexLink, last: Int64?) {
             self.servers = servers
             self.id = id
             self.link = link
+            self.last = last
         }
 
         deinit { end() }
 
         func page(after cursor: String?, until deadline: Deadline, stop: Stop) throws -> Data {
+            if cursor == nil { seen.withLock { $0 = (false, false) } }
             for (attempt, turns) in CodexServers.turnsInPage.enumerated() {
                 do throws(CodexConnection.Failure) {
                     let connection = try open(until: deadline, stop: stop)
-                    let (page, isLast) = try connection.turns(
-                        of: id, after: cursor, limit: turns, bytes: CodexServers.largestPage
+                    let part = try connection.turns(
+                        of: id, after: cursor, limit: turns, bytes: CodexServers.largestPage, until: last,
+                        isBefore: seen.withLock { $0.hasTurns }
                     )
-                    if isLast { end() }
-                    return page
+                    let all = seen.withLock {
+                        $0 = ($0.hasTurns || part.hasTurns, $0.leftOut || part.leftOut)
+                        return $0
+                    }
+                    guard part.isLast else { return part.page }
+                    end()
+                    // Something was said here, and all that is there came later.
+                    guard all.hasTurns || !all.leftOut else { throw .invalid }
+                    return part.page
                 } catch {
                     // The rest of the answer is still on its way, and nothing else fits there.
                     end()
+                    if error == .refused(.notWritten) { return Data(#"{"data":[]}"#.utf8) }
                     guard error == .tooLarge, attempt + 1 < CodexServers.turnsInPage.count else { throw error }
                 }
             }

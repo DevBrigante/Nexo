@@ -37,6 +37,7 @@ public actor ServiceCore {
     /// The same, with the little time that the service has when it leaves.
     private var lastCodexes: Set<String> = []
     private var pendingCodexEnds = 0
+    private let codexHomes = FreshReadings<ProcessRun, String?>(queue: DispatchQueue(label: "nexo.codex-home", attributes: .concurrent))
     private let codexReadings = FreshReadings<CodexLink.Look, CodexServers.Found>(
         queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
     )
@@ -1347,6 +1348,10 @@ public actor ServiceCore {
 
     private func findConversation(of seen: SeenAgent, in terminal: LiveTerminal) async {
         let isFollowed = codex != nil && seen.agent == .codex, start = now()
+        if let codex, terminal.trail.needsHome(of: seen.run),
+           let home = await codexHomes.read(seen.run, within: .seconds(1), { codex.folderOf(seen.run) }) {
+            terminal.trail.knowHome(home, of: seen.run)
+        }
         let reading = isFollowed ? await findCodexConversation(of: seen, in: terminal) : await findConversation(seen)
         terminal.trail.know(reading, of: seen.run, at: start)
         if isFollowed, case .found(let id, _, let hasStarted) = reading { codex?.isKept(id, hasStarted) }

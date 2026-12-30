@@ -509,6 +509,54 @@ final class CodexInTerminalTests {
         window.sendInput(terminal, "\u{03}")
     }
 
+    /// The one that is linked later keeps its conversations in another folder, and can tell nothing of that one.
+    @Test func `a plain Codex of another folder holds nothing, and the person hears that one may be missing`() async throws {
+        let elsewhere = home + "/elsewhere", terminal = try await open()
+        for folder in ["sessions", "tmp"] {
+            try FileManager.default.createDirectory(atPath: elsewhere + "/" + folder, withIntermediateDirectories: true)
+        }
+        try await startCodex(in: terminal, "CODEX_HOME='\(elsewhere)' codex", isLinked: false)
+        let run = try #require(ProcessRecord.read(Foreground.jobs(of: try await shell(of: terminal))?.first ?? 0)?.run)
+        #expect(CodexFolder.read(of: run) == CodexHome.realFolder(elsewhere))
+        try await codex("new \(first)", in: terminal)
+        try await codex("say \(said)", in: terminal)
+        try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
+        try await leaveCodex(terminal)
+        try await startCodex(in: terminal)
+        try await talk(saidLater, in: second, of: terminal)
+        try await leaveCodex(terminal)
+        try await askAgainAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(question.from == [.codex] && question.to == .claudeCode && question.otherCodex == .possible)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        // What was typed for the fake one is on the screen too.
+        let counts = await [count(said, in: terminal), count(saidLater, in: terminal)]
+        #expect(counts == [1, 2])
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    /// Its conversation goes on in the terminal next to it, and that part is not of this one.
+    @Test func `what was said after Codex left, in another terminal, does not go with its conversation`() async throws {
+        let terminal = try await open(), neighbor = try await open()
+        try await startCodex(in: terminal)
+        try await talk(said, in: first, of: terminal)
+        try await leaveCodex(terminal)
+        // Codex only says the second.
+        try await Task.sleep(for: .seconds(2))
+        try await startCodex(in: neighbor, "nexo codex resume")
+        try await talk(saidLater, in: first, of: neighbor)
+        try await askAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(question.from == [.codex])
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        let counts = await [count(said, in: terminal), count(saidLater, in: terminal)]
+        #expect(counts == [2, 0])
+        window.sendInput(terminal, "\u{03}")
+        try await leaveCodex(neighbor)
+    }
+
     /// As the window says when `codex` opens where another agent worked.
     @Test func `a plain Codex that was open for nothing does not hold the work of the one before it`() async throws {
         let terminal = try await open()

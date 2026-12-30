@@ -10,6 +10,8 @@ struct UnfollowedCodex: Equatable, Sendable {
     let ended: Date
     /// It may have been in one that is written nowhere, and then finding none proves nothing.
     let mayHaveHidden: Bool
+    /// Where it kept its conversations. `nil` when the system did not tell.
+    var home: String?
     /// The conversations that were known of a Codex after it in this terminal, from the newest. Also the one of who asks.
     var later: [PastConversation]
 }
@@ -30,6 +32,8 @@ struct FollowedWork: Equatable, Sendable {
     var conversations: [Set<String>]
     /// One that stays, and may have been of one of them too.
     var other: OtherCodex?
+    /// Nobody can tell of one of them: no Codex after it is known to keep its conversations in the same folder.
+    var isMissing = false
 }
 
 extension [PastConversation] {
@@ -48,21 +52,29 @@ extension [PastConversation] {
 
 extension CodexServers {
     /// The conversations that each one was in, by the time of what was asked in them. An empty one was open for nothing: no
-    /// conversation of that folder of Codex had any work meanwhile. Throws when that cannot be told: a gap is never silent.
+    /// conversation of that folder of Codex had any work meanwhile. Throws when that cannot be told: a gap is never silent. One of
+    /// another folder, or of nobody knows which, holds nothing back, and the person hears that something may be missing.
     func follow(_ work: UnfollowedWork, until deadline: Deadline, stop: Stop) throws(AgentFailure) -> FollowedWork {
         let asking = Asking(work: work, servers: self, deadline: deadline, stop: stop)
         defer { asking.end() }
-        var found: [Set<String>] = []
+        var found: [Set<String>] = [], isMissing = false
         for passage in work.passages {
             let own: Set<String>?
             do throws(CodexConnection.Failure) { own = try asking.conversations(of: passage) } catch {
                 throw AgentFailure(error == .late ? .notGathered : .conversationUnreadable, agent: .codex)
             }
+            if own?.isEmpty != false, !passage.hasKnownHome {
+                isMissing = true
+                found.append([])
+                continue
+            }
             guard let own else { throw AgentFailure(.conversationUnknown, agent: .codex) }
             found.append(own)
         }
         // Only now: it refuses nothing, and may take all the time that is left.
-        return FollowedWork(conversations: found, other: asking.other(than: found))
+        return FollowedWork(
+            conversations: found, other: asking.other(than: found) ?? (isMissing ? .possible : nil), isMissing: isMissing
+        )
     }
 
     /// One server for each folder of Codex, for all that is asked.
@@ -89,7 +101,7 @@ extension CodexServers {
         func conversations(of passage: UnfollowedCodex) throws(CodexConnection.Failure) -> Set<String>? {
             let time = passage.time
             var own: Set<String> = [], isSure = !passage.mayHaveHidden, folders: [String: CodexConnection] = [:]
-            for past in passage.later {
+            for past in passage.laterAtHome {
                 guard let link = past.codex, let home = link.home else { throw .invalid }
                 let connection = try connection(of: link, home)
                 folders[home.folder.path] = connection
@@ -100,8 +112,8 @@ extension CodexServers {
                     case nil: isSure = false
                     }
                 } catch {
-                    // Nothing of it was written yet.
-                    guard case .refused = error else { throw error }
+                    // One where nothing was said is written nowhere, and only the server that has it open knows of it.
+                    guard error == .refused(.notWritten) || error == .refused(.missing) && !past.hasStarted else { throw error }
                 }
             }
             if !own.isEmpty { return own }
@@ -125,7 +137,7 @@ extension CodexServers {
             for (passage, own) in zip(work.passages, found) where !own.isEmpty {
                 let time = passage.time, going = work.going.union(passage.later.map(\.id))
                 let folders = Set([work.folder] + passage.later.filter { own.contains($0.id) }.compactMap(\.folder))
-                for home in Set(passage.later.compactMap { $0.codex?.home?.folder.path }) {
+                for home in Set(passage.laterAtHome.compactMap { $0.codex?.home?.folder.path }) {
                     guard let connection = open[home]?.connection else { continue }
                     do throws(CodexConnection.Failure) {
                         for other in try connection.changed(since: time.lowerBound)
@@ -158,8 +170,7 @@ extension CodexServers {
                     case nil: isSure = false
                     }
                 } catch {
-                    guard case .refused = error else { throw error }
-                    isSure = false
+                    guard error == .refused(.notWritten) else { throw error }
                 }
             }
             return isSure ? false : nil
@@ -188,13 +199,24 @@ extension CodexServers {
 
 extension UnfollowedCodex {
     fileprivate var time: ClosedRange<Int64> { (began...max(began, ended)).inSeconds }
+
+    /// Without the ones that are kept in another folder: what was asked there was asked of another Codex.
+    fileprivate var laterAtHome: [PastConversation] {
+        guard let home else { return later }
+        return later.filter { past in past.codex?.home.map { $0.folder.path == home } ?? true }
+    }
+
+    fileprivate var hasKnownHome: Bool { home != nil && !laterAtHome.isEmpty }
+}
+
+extension Date {
+    /// The server tells no less than that.
+    var second: Int64 { Int64(timeIntervalSince1970.rounded(.down)) }
 }
 
 extension ClosedRange<Date> {
-    /// All the seconds that it touches: the server tells no less than that.
-    fileprivate var inSeconds: ClosedRange<Int64> {
-        Int64(lowerBound.timeIntervalSince1970.rounded(.down))...Int64(upperBound.timeIntervalSince1970.rounded(.up))
-    }
+    /// All the seconds that it touches, and none that began after it.
+    fileprivate var inSeconds: ClosedRange<Int64> { lowerBound.second...upperBound.second }
 }
 
 extension ClosedRange<Int64> {

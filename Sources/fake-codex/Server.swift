@@ -120,7 +120,7 @@ final class Server: @unchecked Sendable {
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
             return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
         case "thread/turns/list":
-            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
+            guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
             Home.log("turns \(id) \(isWhole ? "full" : "short") \(said.count)")
             let turns: [[String: Any]] = said.enumerated().reversed().map { index, text in

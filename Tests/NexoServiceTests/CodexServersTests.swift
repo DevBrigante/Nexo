@@ -20,6 +20,8 @@ final class ScriptedServer: @unchecked Sendable {
         var isArchived = false
         /// The one it says it is.
         var answersAs: String?
+        /// Nothing was said yet, and it is only in the memory of the server.
+        var isUnwritten = false
     }
 
     enum Manner {
@@ -41,6 +43,8 @@ final class ScriptedServer: @unchecked Sendable {
     var conversations: [String: Conversation] = [:]
     var loaded: [String]?
     var unknownMethods: Set<String> = []
+    /// What it says when it cannot read.
+    var brokenMethods: Set<String> = []
     /// Happens before the answer to each one.
     var onAsked: @Sendable (_ method: String) -> Void = { _ in }
 
@@ -107,6 +111,14 @@ final class ScriptedServer: @unchecked Sendable {
             }
             if unknownMethods.contains(method) {
                 say(["id": id, "error": ["code": -32600, "message": "Invalid request: unknown variant `\(method)`"]])
+            } else if brokenMethods.contains(method) {
+                say(["id": id, "error": ["code": -32603, "message": "failed to read thread: stream did not contain valid UTF-8"]])
+            } else if method == "thread/turns/list", let asked = (asked["params"] as? [String: Any])?["threadId"] as? String,
+                      conversations[asked]?.isUnwritten != false {
+                let isOpen = conversations[asked] != nil
+                say(["id": id, "error": ["code": -32600, "message": isOpen
+                        ? "thread \(asked) is not materialized yet; thread/turns/list is unavailable before first user message"
+                        : "thread not loaded: \(asked)"]])
             } else if let result = answer(method, asked["params"] as? [String: Any] ?? [:]) {
                 say(["id": id, "result": result], inPieces: true)
             } else {
@@ -461,6 +473,17 @@ private let start = String(first.prefix(29))
         #expect(asked.allSatisfy { ($0["params"] as? [String: Any])?["itemsView"] as? String == "notLoaded" })
     }
 
+    /// Whoever reads it hears what is wrong. With nothing, it would be left out.
+    @Test func `a conversation that the server cannot read may have something, and one that is written nowhere has nothing`() throws {
+        live.brokenMethods = ["thread/turns/list"]
+        #expect(try find() == .found(id: first, folder: "/a", hasStarted: true))
+        #expect(throws: CodexConnection.Failure.refused(.other)) { try pages(of: link()) }
+        live.brokenMethods = []
+        live.conversations[first]?.isUnwritten = true
+        #expect(try find() == .found(id: first, folder: "/a", hasStarted: false))
+        #expect(try pages(of: link()).isEmpty)
+    }
+
     @Test func `two that start in the same way, or one that is written nowhere, are a doubt`() throws {
         live.conversations[twin] = .init()
         #expect(try find() == .doubtful)
@@ -499,9 +522,10 @@ private let start = String(first.prefix(29))
     // MARK: What was said
 
     private func pages(
-        _ id: String = first, of link: CodexLink, within limit: Duration = .seconds(10), stop: GitCommand.Stop = .init()
+        _ id: String = first, of link: CodexLink, until end: Date? = nil, within limit: Duration = .seconds(10),
+        stop: GitCommand.Stop = .init()
     ) throws -> [String] {
-        guard case .parts(let part) = servers().content(of: id, in: link) else { return [] }
+        guard case .parts(let part) = servers().content(of: id, in: link, until: end) else { return [] }
         let deadline = GitCommand.Deadline(awakeFor: limit)
         var said: [String] = [], cursor: String?
         repeat {
@@ -542,6 +566,26 @@ private let start = String(first.prefix(29))
         #expect(await areGone(readers))
     }
 
+    /// Someone went on with it in another terminal.
+    @Test(arguments: [true, false]) func `of a conversation that Codex left, only what had begun by then is read`(isOpen: Bool) async throws {
+        let server = isOpen ? live : disk, link = try link(isOpen: isOpen)
+        func pages(_ times: [Int], until end: Double = 110.2) throws -> [String] {
+            server.conversations[first] = .init(turns: times.indices.map(String.init), times: times)
+            return try self.pages(of: link, until: Date(timeIntervalSince1970: end))
+        }
+        #expect(try pages([105, 120]) == ["0"])
+        #expect(try pages([105, 110, 111]) == ["1", "0"])
+        // More than one page of the ones that came later.
+        #expect(try pages([105, 106] + Array(repeating: 120, count: 50)) == ["1", "0"])
+        // All of it is of later, and something was said here.
+        #expect(throws: CodexConnection.Failure.invalid) { try pages([111, 120]) }
+        // Without a time, only the ones that were written before one of before are known to be of before.
+        server.conversations[first] = .init(turns: ["a", "b", "c"], times: [105])
+        #expect(throws: CodexConnection.Failure.invalid) { try self.pages(of: link, until: Date(timeIntervalSince1970: 110)) }
+        #expect(try self.pages(of: link) == ["c", "b", "a"])
+        #expect(await areGone(readers))
+    }
+
     @Test func `a large conversation comes in smaller parts, and one that does not fit is a refusal`() async throws {
         let large = String(repeating: "a", count: 3 << 20)
         disk.conversations[first]?.turns = (0..<8).map { "\($0)" + large }
@@ -563,6 +607,14 @@ private let start = String(first.prefix(29))
         }
         let all = [past(.antigravity, id), past(.codex, first, try link()), past(.antigravity, id)]
         let sources = try finder.sources(of: all)
+        // As the agent left it.
+        disk.conversations[first] = .init(turns: ["um", "dois"], times: [100, 200])
+        var left = past(.codex, first, try link(isOpen: false))
+        left.end = .before(Date(timeIntervalSince1970: 150))
+        if case .parts(let part) = try finder.sources(of: [left])[0].content {
+            let page = try JSONSerialization.jsonObject(with: part(nil, .init(awakeFor: .seconds(10)), .init())) as? [String: Any]
+            #expect((page?["data"] as? [[String: Any]])?.map { $0["text"] as? String } == ["um"])
+        }
         #expect(sources.map(\.agent) == [.antigravity, .codex, .antigravity] && sources.map(\.id) == [id, first, id])
         let isFromServer = sources.map { if case .parts = $0.content { true } else { false } }
         #expect(isFromServer == [false, true, false])
@@ -610,7 +662,7 @@ private let start = String(first.prefix(29))
             server.conversations[first]?.answersAs = other
             #expect(throws: CodexConnection.Failure.invalid) { try pages(of: link(isOpen: isOpen)) }
             server.conversations[first] = nil
-            #expect(throws: CodexConnection.Failure.refused(isUnknown: false)) { try pages(of: link(isOpen: isOpen)) }
+            #expect(throws: CodexConnection.Failure.refused(.other)) { try pages(of: link(isOpen: isOpen)) }
             #expect(!server.methods.contains("thread/turns/list"))
         }
         #expect(await areGone(readers))
@@ -656,10 +708,13 @@ private let start = String(first.prefix(29))
 
     // MARK: Whose the time was that nobody followed
 
-    private func passage(_ time: ClosedRange<Int>, mayHaveHidden: Bool = false, later: [String] = [first], in link: CodexLink) -> UnfollowedCodex {
-        func date(_ second: Int) -> Date { Date(timeIntervalSince1970: Double(second)) }
-        return UnfollowedCodex(
-            began: date(time.lowerBound), ended: date(time.upperBound), mayHaveHidden: mayHaveHidden,
+    /// Of one that kept its conversations in the same folder.
+    private func passage(
+        _ time: ClosedRange<Double>, mayHaveHidden: Bool = false, later: [String] = [first], in link: CodexLink
+    ) -> UnfollowedCodex {
+        UnfollowedCodex(
+            began: Date(timeIntervalSince1970: time.lowerBound), ended: Date(timeIntervalSince1970: time.upperBound),
+            mayHaveHidden: mayHaveHidden, home: link.home?.folder.path,
             later: later.map { PastConversation(agent: .codex, id: $0, folder: nil, hasStarted: true, began: .now, codex: link) }
         )
     }
@@ -673,6 +728,73 @@ private let start = String(first.prefix(29))
     }
 
     private static let unknown = AgentFailure(.conversationUnknown, agent: .codex)
+    private static let unreadable = AgentFailure(.conversationUnreadable, agent: .codex)
+
+    /// Codex says the second when something was asked, without the rest of it.
+    @Test func `a second that began after Codex left is not of it, and the times may be out of order`() throws {
+        let link = try link()
+        live.conversations = [first: .init(times: [111])]
+        #expect(try conversations(passage(100...110.2, in: link)) == [[]])
+        #expect(throws: Self.unknown) { try conversations(passage(100...110.2, mayHaveHidden: true, in: link)) }
+        live.conversations[first]?.times = [110]
+        #expect(try conversations(passage(100...110.2, in: link)) == [[first]])
+        // From the newest: 140, 90, 105.
+        live.conversations[first] = .init(turns: ["a", "b", "c"], times: [105, 90, 140])
+        #expect(try conversations(passage(100...110, in: link)) == [[first]])
+        // Many pages after it, or many before it.
+        for times in [[105] + Array(repeating: 90, count: 250), Array(repeating: 140, count: 250) + [105]] {
+            live.conversations[first] = .init(turns: times.map(String.init), times: times)
+            #expect(try conversations(passage(100...110, in: link)) == [[first]])
+        }
+        // Without the time to see all of them, nobody can tell.
+        live.conversations[first]?.times = Array(repeating: 90, count: 251)
+        live.onAsked = { if $0 == "thread/turns/list" { usleep(150_000) } }
+        #expect(throws: AgentFailure(.notGathered, agent: .codex)) {
+            try conversations(passage(100...110, in: link), within: .milliseconds(300))
+        }
+    }
+
+    @Test func `only a conversation where nothing was said yet has no work, and any other refusal is one`() throws {
+        let link = try link()
+        func passage(_ hasStarted: Bool = true) -> UnfollowedCodex {
+            var passage = self.passage(100...110, in: link)
+            passage.later[0].hasStarted = hasStarted
+            return passage
+        }
+        live.conversations = [first: .init(isUnwritten: true)]
+        #expect(try conversations(passage()) == [[]])
+        // The one that is only on the disk of another server. With something said in it, it was there.
+        live.conversations = [:]
+        #expect(try conversations(passage(false)) == [[]])
+        #expect(throws: Self.unreadable) { try conversations(passage()) }
+        live.conversations = [first: .init(times: [500]), other: .init(times: [105])]
+        live.brokenMethods = ["thread/turns/list"]
+        #expect(throws: Self.unreadable) { try conversations(passage()) }
+        // Of the others of that folder too.
+        live.brokenMethods = []
+        live.onAsked = { [live] in if $0 == "thread/list" { live.brokenMethods = ["thread/turns/list"] } }
+        #expect(throws: Self.unreadable) { try conversations(passage()) }
+    }
+
+    /// With `CODEX_HOME`, each one may keep its conversations in a folder of its own.
+    @Test func `a server only tells of a Codex of its own folder, and of any other the person hears that one may be missing`() throws {
+        let link = try link(), missing = FollowedWork(conversations: [[]], other: .possible, isMissing: true)
+        func follow(_ home: String?, mayHaveHidden: Bool = false) throws -> FollowedWork {
+            var passage = passage(100...110, mayHaveHidden: mayHaveHidden, in: link)
+            passage.home = home
+            return try self.follow(UnfollowedWork(passages: [passage], folder: "/a"))
+        }
+        // Nothing was asked in that time.
+        live.conversations = [first: .init(times: [500])]
+        #expect(try follow(home) == FollowedWork(conversations: [[]]))
+        #expect(try follow("/elsewhere") == missing && follow(nil) == missing)
+        #expect(throws: Self.unknown) { try follow(home, mayHaveHidden: true) }
+        #expect(try follow("/elsewhere", mayHaveHidden: true) == missing && follow(nil, mayHaveHidden: true) == missing)
+        // Something was, and that is of someone else when the folder is another.
+        live.conversations[first]?.times = [105]
+        #expect(try follow(home) == FollowedWork(conversations: [[first]]) && follow(nil) == FollowedWork(conversations: [[first]]))
+        #expect(try follow("/elsewhere") == missing)
+    }
 
     @Test(arguments: [true, false]) func `the time of what was asked says which conversation it was`(isOpen: Bool) async throws {
         let link = try link(isOpen: isOpen), server = isOpen ? live : disk
@@ -821,6 +943,12 @@ private let start = String(first.prefix(29))
     private let me = ProcessRecord.read(getpid())!.run
     private var sleeping: [ProcessRun] = []
     private let end = End()
+    private let homes = Homes()
+
+    /// The ones that someone asked about.
+    private final class Homes: Sendable {
+        let asked = Mutex<[ProcessRun]>([])
+    }
 
     /// What there was when the service left.
     private final class End: Sendable {
@@ -837,6 +965,10 @@ private let start = String(first.prefix(29))
         live.conversations = [first: .init(), other: .init()]
         var servers = CodexServers(folder: folder)
         servers.connect = { _ in live.connect() }
+        servers.folderOf = { [homes] run in
+            homes.asked.withLock { $0.append(run) }
+            return nil
+        }
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60),
             onFinish: { end.finish() }, power: FakePower(),
@@ -914,6 +1046,24 @@ private let start = String(first.prefix(29))
         let name = try #require(await core.openCodex(at: .init(terminal: terminal, shell: shell, run: sleeper())))
         #expect(try await link(name, keeper: sleeper(), server: sleeper()))
         #expect(await core.codex(named: old)?.isUnchecked == false)
+    }
+
+    /// Only while it runs can the system tell, and it is always the same.
+    @Test func `the service asks once where each Codex keeps its conversations, and of no other agent`() async throws {
+        let (client, inbox) = try window(core)
+        defer { withExtendedLifetime(client) {} }
+        _ = try await client.request(.list, as: Session.self)
+        _ = try await NexoServiceTests.open(client, terminal)
+        let runs = try [sleeper(), sleeper(), sleeper()]
+        for (agent, run) in zip([Agent.codex, .claudeCode, .codex], runs) {
+            factory.created[0].putInFront(SeenAgent(agent: agent, run: run))
+            for _ in 0..<5 {
+                look()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(await waitUntil { await inbox.states(terminal).last?.agent == agent })
+        }
+        #expect(await waitUntil { homes.asked.withLock { $0 } == [runs[0], runs[2]] })
     }
 
     @Test func `a Codex that is linked says nothing of one that was opened after it`() async throws {
