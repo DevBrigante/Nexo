@@ -59,7 +59,7 @@ extension Server {
             guard let address = ServiceAddress.given(),
                   let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
             let heard = address.folder.appending(path: "heard")
-            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder), onNotice: { id in
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder, helper: helperBeside()), onNotice: { id in
                 try? Data("\(id.uuidString.lowercased())\n".utf8).write(to: heard, options: .atomic)
             })
             accept(from: listener) { await door.receive($0) }

@@ -62,7 +62,8 @@ enum Texts {
         case .queueFull:
             "Há perguntas demais esperando o \(agent?.displayName ?? "outro agente"). Nada foi enviado. Espere as respostas antes de perguntar "
                 + "de novo."
-        case .questionUnknown: "O Nexo não tem essa pergunta para você. Ela pode ter saído quando a pessoa desligou os terminais."
+        case .questionUnknown:
+            "O Nexo não tem essa pergunta para você nesta conversa. Ela é de outra conversa, ou saiu quando a pessoa desligou os terminais."
         case .alreadyAnswered: "Essa pergunta já foi respondida. A primeira resposta é a que vale."
         }
     }
@@ -147,6 +148,11 @@ enum Texts {
                 "A pergunta espera a pessoa: foram muitas mensagens seguidas entre você e o \(who) sem ela, e a troca está em pausa. Conte isso a "
                     + "ela. A pergunta sai quando ela continuar a troca no Nexo ou enviar algo em um dos dois terminais. \(later)",
             ]
+        case .waiting(.openElsewhere):
+            return [
+                "A pergunta espera, porque a conversa do \(who) também está aberta em outro terminal, e não dá para saber qual dos dois "
+                    + "receberia. Conte isso à pessoa: a pergunta sai quando ela fechar um deles. \(later)",
+            ]
         case .delivered: return ["O \(who) recebeu a pergunta e ainda não respondeu. \(later)"]
         case .unanswered(let reason):
             let why = switch reason {
@@ -163,7 +169,7 @@ enum Texts {
             let why = switch reason {
             case .canceled: "a pessoa cancelou"
             case .timedOut: "ela esperou 30 minutos na fila"
-            case .conversationChanged: "ele mudou de conversa"
+            case .conversationChanged: "a conversa em um dos dois terminais mudou antes de ela sair"
             case .notAllowed: "a pessoa não permite mais que você pergunte a ele"
             case .refused: "a versão dele não aceita perguntas do Nexo"
             }

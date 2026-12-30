@@ -107,13 +107,15 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case notListening
         /// The wire is paused.
         case paused
+        /// Its conversation is also open in another terminal, and nobody could tell which of the two would hear it.
+        case openElsewhere
     }
 
     public enum Undelivered: String, Codable, CaseIterable, Sendable {
         case canceled
         /// The half hour went by.
         case timedOut
-        /// The person went to another conversation there.
+        /// The person went to another conversation, where it was asked or where it would go.
         case conversationChanged
         /// This direction is not allowed anymore.
         case notAllowed

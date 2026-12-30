@@ -258,7 +258,7 @@ private extension HelperServer {
             texts.insert(text)
         }
         #expect(try await said(.waiting(.paused))[0].hasPrefix("A pergunta espera a pessoa"))
-        #expect(texts.count == 4 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
+        #expect(texts.count == AgentQuestion.Waiting.allCases.count + 1 + AgentQuestion.Unanswered.allCases.count + AgentQuestion.Undelivered.allCases.count)
     }
 
     @Test func `a connection that falls does not say that nothing went`() async throws {

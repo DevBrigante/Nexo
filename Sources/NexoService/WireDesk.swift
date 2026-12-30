@@ -68,7 +68,9 @@ final class WireDesk {
         /// Of all the ones that were asked.
         let number: Int
         let end: ContinuousClock.Instant
-        /// The one that the other agent was in when this question was first about to go.
+        /// The one that it was asked in. `nil` when nobody could tell, and then it is of the process, whatever conversation it goes to.
+        let asker: String?
+        /// The one that the other agent was in when this question was first about to go. No question goes without it.
         var conversation: String?
         /// It is on its way, and nobody can tell yet whether it got there.
         var isLeaving = false
@@ -213,23 +215,31 @@ final class WireDesk {
         }
     }
 
-    /// The questions that got to this one and that it did not answer.
-    func received(by who: HandoffAsker) -> [(question: AgentQuestion, from: Other)] {
-        inOrder.filter { $0.to.who == who && !$0.isWaiting && !$0.isAnswered && $0.question.deliveredAt != nil }.compactMap { entry in
+    /// The questions that got to this one, in the conversation that it is in, and that it did not answer.
+    func received(by who: HandoffAsker, in conversation: String?) -> [(question: AgentQuestion, from: Other)] {
+        inOrder.filter {
+            $0.to.who == who && !$0.isWaiting && !$0.isAnswered && $0.question.deliveredAt != nil && Self.isSame($0.conversation, conversation)
+        }.compactMap { entry in
             others(than: who).first { $0.wire == entry.question.wire }.map { (entry.question, $0) }
         }
     }
 
-    /// A question that this one asked.
-    func asked(_ id: UUID, by who: HandoffAsker) -> (question: AgentQuestion, to: Other)? {
-        guard let entry = entries[id], entry.from.who == who, let other = others(than: who).first(where: { $0.wire == entry.question.wire })
-        else { return nil }
+    /// A question that this one asked, in the conversation that it is in.
+    func asked(_ id: UUID, by who: HandoffAsker, in conversation: String?) -> (question: AgentQuestion, to: Other)? {
+        guard let entry = entries[id], entry.from.who == who, entry.asker == nil || Self.isSame(entry.asker, conversation),
+              let other = others(than: who).first(where: { $0.wire == entry.question.wire }) else { return nil }
         return (entry.question, other)
+    }
+
+    /// Codex only shows how the id of its conversation starts. One that is not known is not the same as any.
+    private static func isSame(_ one: String?, _ other: String?) -> Bool {
+        guard let one, let other, !one.isEmpty, !other.isEmpty else { return false }
+        return one.hasPrefix(other) || other.hasPrefix(one)
     }
 
     /// `text` has nothing to clean anymore. Returns the question, which waits.
     func ask(
-        _ who: HandoffAsker, wire: UUID?, text: String, on date: Date, at now: ContinuousClock.Instant
+        _ who: HandoffAsker, in conversation: String?, wire: UUID?, text: String, on date: Date, at now: ContinuousClock.Instant
     ) throws(AgentFailure) -> UUID {
         let allowed = lines.filter { $0.isAllowed(who) && (wire == nil || $0.wire.id == wire) }
         guard let line = allowed.first else { throw AgentFailure(.notConnected) }
@@ -248,7 +258,8 @@ final class WireDesk {
             state: .waiting(state(line).isPaused ? .paused : .busy)
         )
         entries[question.id] = Entry(
-            question: question, from: line.first.who == who ? line.first : line.second, to: other, number: lastNumber, end: now + limits.time
+            question: question, from: line.first.who == who ? line.first : line.second, to: other, number: lastNumber, end: now + limits.time,
+            asker: conversation
         )
         if let index = lines.firstIndex(where: { $0.wire.id == line.wire.id }) {
             lines[index].lastNumber += 1
@@ -268,9 +279,13 @@ final class WireDesk {
         return false
     }
 
-    /// Also after the time, after the turn and in a pause: whatever comes is of that question, and nothing is asked again.
-    func answer(_ id: UUID, by who: HandoffAsker, text: String, on date: Date, at now: ContinuousClock.Instant) throws(AgentFailure) {
-        guard let entry = entries[id], entry.to.who == who, entry.isLeaving || entry.question.deliveredAt != nil else {
+    /// Also after the time, after the turn and in a pause: whatever comes from the conversation that got it is of that question, and
+    /// nothing is asked again.
+    func answer(
+        _ id: UUID, by who: HandoffAsker, in conversation: String?, text: String, on date: Date, at now: ContinuousClock.Instant
+    ) throws(AgentFailure) {
+        guard let entry = entries[id], entry.to.who == who, entry.isLeaving || entry.question.deliveredAt != nil,
+              Self.isSame(entry.conversation, conversation) else {
             throw AgentFailure(.questionUnknown)
         }
         guard !entry.isAnswered else { throw AgentFailure(.alreadyAnswered) }
@@ -293,6 +308,9 @@ final class WireDesk {
 
     // MARK: On the way
 
+    /// Who asked what waits for this one.
+    func askers(of who: HandoffAsker) -> Set<WireParty> { Set(entries.values.filter { $0.to.who == who && $0.isWaiting }.map(\.from)) }
+
     /// The ones that have a question to get, or one to answer.
     var expected: Set<WireParty> { Set(entries.values.filter(\.isOpen).map(\.to)) }
 
@@ -313,9 +331,11 @@ final class WireDesk {
         }
     }
 
-    /// Right before it leaves. False when it is not to be sent anymore.
-    func begin(_ id: UUID) -> Bool {
-        guard let entry = entries[id], entry.isWaiting, next(for: entry.to.who)?.question.id == id else { return false }
+    /// Right before it leaves, for the conversation that is there. False when it is not to be sent anymore.
+    func begin(_ id: UUID, in conversation: String) -> Bool {
+        guard let entry = entries[id], entry.isWaiting, next(for: entry.to.who)?.question.id == id,
+              entry.conversation == nil || Self.isSame(entry.conversation, conversation) else { return false }
+        entries[id]?.conversation = conversation
         entries[id]?.isLeaving = true
         return true
     }
@@ -353,14 +373,18 @@ final class WireDesk {
         tellReason(in: entry.question.wire)
     }
 
-    /// The conversation that this agent is in now. What waited for another one does not go to it.
+    /// The conversation that this agent is in now. What waited for another one does not go to it, and what another one asked does not
+    /// go anywhere: there would be nobody to read the answer.
     func isIn(_ conversation: String, _ who: HandoffAsker) {
+        for entry in inOrder where entry.from.who == who && entry.isWaiting && !entry.isLeaving {
+            if let asker = entry.asker, !Self.isSame(asker, conversation) { settle(entry.question.id, .notDelivered(.conversationChanged)) }
+        }
         for (id, entry) in entries where entry.to.who == who && entry.isOpen && !entry.isLeaving {
             guard let before = entry.conversation else {
                 entries[id]?.conversation = conversation
                 continue
             }
-            guard before != conversation else { continue }
+            guard !Self.isSame(before, conversation) else { continue }
             settle(id, entry.isWaiting ? .notDelivered(.conversationChanged) : .unanswered(.conversationChanged))
         }
     }
@@ -388,18 +412,18 @@ final class WireDesk {
         entries[id]?.question.state = state
         if let entry = entries[id] {
             news.append(.question(entry.question))
-            trim(entry.question.wire)
+            trim(entry.question.wire, except: id)
         }
     }
 
-    /// The oldest ones that are over go first.
-    private func trim(_ wire: UUID) {
+    /// The oldest ones that are over go first. Not the one that just changed: nobody read it yet, and it may be an old one that was
+    /// answered late.
+    private func trim(_ wire: UUID, except changed: UUID) {
         guard let index = lines.firstIndex(where: { $0.wire.id == wire }) else { return }
         while true {
             let all = lines[index].questions.compactMap { entries[$0] }
             guard all.count > limits.kept || all.reduce(0, { $0 + $1.bytes }) > limits.keptBytes,
-                  // The last one just got here, and nobody read it yet.
-                  let oldest = all.dropLast().first(where: { !$0.isOpen && !$0.isLeaving }) else { return }
+                  let oldest = all.first(where: { !$0.isOpen && !$0.isLeaving && $0.question.id != changed }) else { return }
             entries[oldest.question.id] = nil
             lines[index].questions.removeAll { $0 == oldest.question.id }
         }
