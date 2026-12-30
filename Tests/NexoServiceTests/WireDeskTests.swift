@@ -636,6 +636,18 @@ import Testing
         #expect(desk.next(for: codex.who)?.question.id == next && !desk.isReady(next))
     }
 
+    @Test func `an answer that waited for a window is gone with the wire, also when the same two are connected again`() throws {
+        let wire = try connect(claude, codex), answered = try ask(claude)
+        deliver(answered)
+        desk.hide([wire])
+        try answer(answered, by: codex)
+        #expect(desk.disconnect(wire) == WireCut())
+        desk.hide([])
+        #expect(!desk.isReady(answered) && desk.asked(answered, by: claude.who, in: "a") == nil)
+        _ = try connect(claude, codex)
+        #expect(desk.asked(answered, by: claude.who, in: "a") == nil)
+    }
+
     /// The oldest of all is the one that just got what everyone waited for.
     @Test func `a late answer to an old question is not thrown away to make room`() throws {
         var limits = WireDesk.Limits()

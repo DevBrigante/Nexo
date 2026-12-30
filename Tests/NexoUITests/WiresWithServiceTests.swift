@@ -570,6 +570,21 @@ struct GroupsWithServiceTests {
         _ = try? await asking.value
     }
 
+    @Test func `the answer of who was taken out meanwhile does not go, and the ones of the others do`() async throws {
+        let house = try await House(terminals: 3), scene = house.scene, group = try await scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        let questions = [try await house.receive(as: 1), try await house.receive(as: 2)]
+        try await house.goAway()
+        for (caller, answer) in zip(house.callers[1...], zip(questions, ["Sai.", "Fica."])) {
+            try await house.core.answer(caller, answer.0, answer.1)
+        }
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.remove(house.callers[1].terminal.value))
+        try #require(await waitUntil { scene.savedGroups.first?.members.count == 2 })
+        try await house.comeBack()
+        #expect(await House.heard(asking) == ["Fica."])
+    }
+
     @Test func `who asked and was taken out meanwhile does not get the answers that waited for the window`() async throws {
         let house = try await House(terminals: 3), scene = house.scene, group = try await scene.groupBoth()
         let asking = house.askAll(group, "Alguém mexeu?", by: 2)

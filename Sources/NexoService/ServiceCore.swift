@@ -2118,10 +2118,12 @@ public actor ServiceCore {
         tellWires()
         // The person may take long, and hears of it from the agent.
         let asked = try questions(id, of: who, in: conversation)
-        guard asked.contains(where: { $0.state.isOpen && $0.state != .waiting(.paused) }) else { return asked }
+        guard asked.contains(where: { $0.state.isOpen && $0.state != .waiting(.paused) }) else {
+            return try give(id, to: who, in: conversation)
+        }
         await waitForAnswer(to: id)
         if Task.isCancelled { _ = wires.cancel(id, as: .askerGaveUp) }
-        return try questions(id, of: who, in: conversation)
+        return try give(id, to: who, in: conversation)
     }
 
     private func ask(
@@ -2144,9 +2146,16 @@ public actor ServiceCore {
     func readAnswer(_ caller: AgentCaller, to id: UUID) async throws(AgentFailure) -> AgentAnswer {
         let (who, conversation) = try await place(of: caller)
         if try questions(id, of: who, in: conversation).contains(where: \.state.isOpen) { await waitForAnswer(to: id) }
-        let asked = try questions(id, of: who, in: conversation)
+        let asked = try give(id, to: who, in: conversation)
         guard asked.count == 1, let one = asked.first else { return .askedAll(asked) }
         return .asked(one)
+    }
+
+    /// The same as `questions`, on its way to the one who asked. Not when nobody waits for it anymore.
+    private func give(_ id: UUID, to who: HandoffAsker, in conversation: String?) throws(AgentFailure) -> [AskedQuestion] {
+        let asked = try questions(id, of: who, in: conversation)
+        if !Task.isCancelled { wires.heard(id) }
+        return asked
     }
 
     private func questions(_ id: UUID, of who: HandoffAsker, in conversation: String?) throws(AgentFailure) -> [AskedQuestion] {
