@@ -11,6 +11,8 @@ enum NoteNotice: Equatable, Sendable {
     /// These have what they had before the last thing that was written.
     case recovered(Int)
     case damaged(Int)
+    /// The rest of these notes is there.
+    case remindersLost(Int)
     /// The system did not let Nexo read them.
     case unreadable
     case newer
@@ -34,6 +36,8 @@ enum NoteNotice: Equatable, Sendable {
         case .recovered(let count): "\(count) notas voltaram como estavam na gravação anterior."
         case .damaged(1): "Não foi possível ler uma nota. O arquivo foi preservado."
         case .damaged(let count): "Não foi possível ler \(count) notas. Os arquivos foram preservados."
+        case .remindersLost(1): "Um lembrete não pôde ser lido. O texto foi preservado."
+        case .remindersLost(let count): "\(count) lembretes não puderam ser lidos. O texto foi preservado."
         case .unreadable: "O Mac não deixou ler as notas. Nada foi apagado."
         case .newer: "Algumas notas são de uma versão mais nova do Nexo."
         case .full: "Esta nota chegou ao limite de 256 KB. O texto novo não entrou."
@@ -47,7 +51,7 @@ enum NoteNotice: Equatable, Sendable {
         switch self {
         case .removed, .tasksDone, .reminderDone, .reminderRemoved, .postponed, .damagedRemoved: .neutral
         case .recovered, .full, .linkNotOpened: .warning
-        case .damaged, .unreadable, .newer, .notSaved, .otherNotSaved: .error
+        case .damaged, .remindersLost, .unreadable, .newer, .notSaved, .otherNotSaved: .error
         }
     }
 
@@ -56,7 +60,7 @@ enum NoteNotice: Equatable, Sendable {
         case .removed, .tasksDone, .reminderDone, .reminderRemoved: "Desfazer"
         case .postponed: "Alterar"
         case .unreadable, .notSaved, .otherNotSaved: "Tentar de novo"
-        case .recovered, .damaged, .newer: "Voltar"
+        case .recovered, .damaged, .remindersLost, .newer: "Voltar"
         case .damagedRemoved, .full, .linkNotOpened: nil
         }
     }

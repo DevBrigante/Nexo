@@ -243,12 +243,48 @@ private struct Files {
         #expect(files.folder.read(files.id) == .damaged)
     }
 
-    @Test func `a file with the content of another note, or a day that does not exist, is damaged`() throws {
+    @Test func `a file with the content of another note is damaged`() throws {
         let files = Files()
         try files.put("{\"version\":1,\"id\":\"\(UUID())\",\"kind\":\"text\",\"text\":\"a\"}", in: files.current)
         #expect(files.folder.read(files.id) == .damaged)
-        try files.folder.write(Note(id: files.id, reminder: NoteReminder(at: WallTime(year: 2027, month: 2, day: 30))))
-        #expect(files.folder.read(files.id) == .damaged)
+    }
+
+    @Test(arguments: [
+        ("month", "2", "day", "30"), ("month", "13", "day", "1"), ("month", "0", "day", "-1"),
+        ("year", "9223372036854775807", "hour", "9"), ("year", "-9223372036854775808", "minute", "9223372036854775807"),
+        ("year", "1e300", "day", "1"), ("day", "9223372036854775807", "month", "-9223372036854775808"), ("hour", "\"9\"", "day", "1"),
+    ])
+    func `a time that is not one takes only the reminder, and its file stays`(change: (String, String, String, String)) throws {
+        let files = Files()
+        var time = ["year": "2027", "month": "1", "day": "4", "hour": "9", "minute": "0"]
+        time[change.0] = change.1
+        time[change.2] = change.3
+        let wrong = "{" + time.map { "\"\($0)\":\($1)" }.joined(separator: ",") + "}"
+        let right = #"{"year":2027,"month":1,"day":4,"hour":9,"minute":0}"#
+        for place in ["start", "occurrence", "next"] {
+            let times = ["start", "occurrence", "next"].map { "\"\($0)\":\($0 == place ? wrong : right)" }.joined(separator: ",")
+            let file = "{\"version\":1,\"id\":\"\(files.id)\",\"kind\":\"reminder\",\"text\":\"a\\nb\",\"reminder\":{"
+                + times + #","repetition":"daily","alsoOnMac":true,"wasTold":false}}"#
+            try files.put(file, in: files.current)
+            #expect(files.folder.read(files.id) == .withoutReminder(files.note("a\nb")))
+            try files.folder.write(files.note("c"))
+            let kept = try FileManager.default.contentsOfDirectory(at: files.place, includingPropertiesForKeys: nil)
+            #expect(files.folder.read(files.id) == .current(files.note("c")) && kept.contains { files.text($0) == file })
+        }
+        // The same file with nothing wrong in it, so that this looks at what it says it does.
+        try files.put("{\"version\":1,\"id\":\"\(files.id)\",\"kind\":\"reminder\",\"text\":\"a\",\"reminder\":{"
+            + "\"start\":\(right),\"occurrence\":\(right),\"next\":\(right),"
+            + "\"repetition\":\"daily\",\"alsoOnMac\":true,\"wasTold\":false}}", in: files.current)
+        let reminder = NoteReminder(at: wall0(1, 4, 9), repeating: .daily, alsoOnMac: true)
+        #expect(files.folder.read(files.id) == .current(Note(id: files.id, kind: .reminder, text: "a", reminder: reminder)))
+    }
+
+    @Test func `numbers that are not of a line mark nothing`() throws {
+        let files = Files(), done = "[-9223372036854775808,-1,0,1,2,9223372036854775807]"
+        try files.put(
+            "{\"version\":1,\"id\":\"\(files.id)\",\"kind\":\"tasks\",\"text\":\"a\\nb\",\"done\":\(done)}", in: files.current
+        )
+        #expect(files.folder.read(files.id) == .current(Note(id: files.id, kind: .tasks, text: "a\nb", done: [1])))
     }
 
     @Test(arguments: [true, false])
@@ -399,6 +435,14 @@ private struct Files {
         let book = NoteBook(folder: files.folder)
         #expect(book.read()?.recovered == 1 && book.note(files.id)?.text == "um" && book.hasUnsaved)
         #expect(book.save() && files.text(files.corrupted) == "{")
+    }
+
+    @Test func `a note whose reminder says nothing goes on without it, and the person is told`() throws {
+        let files = Files(), lost = NoteReminder(at: WallTime(year: 2027, month: 2, day: 30))
+        try files.folder.write(Note(id: files.id, text: "a", reminder: lost))
+        let written = try #require(files.text(files.current)), book = NoteBook(folder: files.folder)
+        #expect(book.read()?.reminders == 1 && book.note(files.id) == files.note("a") && book.hasUnsaved)
+        #expect(book.save() && files.text(files.corrupted) == written)
     }
 
     @Test func `a note without a place is missed only if there is something in it`() throws {

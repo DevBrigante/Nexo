@@ -11,6 +11,8 @@ public final class NoteBook {
     /// What there is to tell about the files, once.
     public struct Findings: Equatable, Sendable {
         public var recovered = 0
+        /// The rest of the note is there.
+        public var reminders = 0
         public var damaged = 0
         public var unreadable = 0
         public var newer = 0
@@ -56,6 +58,10 @@ public final class NoteBook {
             // The damaged file goes aside with the next write.
             unsaved.insert(id)
             findings.recovered += 1
+        case .withoutReminder(let note):
+            notes[id] = note
+            unsaved.insert(id)
+            findings.reminders += 1
         case .damaged:
             problems[id] = .damaged
             findings.damaged += 1
@@ -144,9 +150,10 @@ public final class NoteBook {
 
     /// The ones to tell now, from the oldest to the newest.
     public func due(at now: WallTime) -> [Note] {
-        notes.values.filter { $0.reminder?.isDue(at: now) == true }.sorted {
-            ($0.reminder!.next, $0.id.uuidString) < ($1.reminder!.next, $1.id.uuidString)
-        }
+        notes.values.compactMap { note in note.reminder.map { (note: note, reminder: $0) } }
+            .filter { $0.reminder.isDue(at: now) }
+            .sorted { ($0.reminder.next, $0.note.id.uuidString) < ($1.reminder.next, $1.note.id.uuidString) }
+            .map(\.note)
     }
 
     /// The first time to come.

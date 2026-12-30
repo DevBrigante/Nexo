@@ -18,7 +18,9 @@ public struct WallTime: Codable, Hashable, Comparable, Sendable {
 
     private init(sameAs date: Date) {
         let parts = Self.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        self.init(year: parts.year!, month: parts.month!, day: parts.day!, hour: parts.hour!, minute: parts.minute!)
+        self.init(
+            year: parts.year ?? 0, month: parts.month ?? 0, day: parts.day ?? 0, hour: parts.hour ?? 0, minute: parts.minute ?? 0
+        )
     }
 
     /// Days and hours are all of the same length in it.
@@ -30,11 +32,14 @@ public struct WallTime: Codable, Hashable, Comparable, Sendable {
 
     /// Where it would be if the wall were in Greenwich. Only for counting from one to another.
     private var counted: Date {
-        Self.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        Self.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute)) ?? .distantPast
     }
 
-    /// There is no February 30.
-    public var isValid: Bool { (1970...9999).contains(year) && WallTime(sameAs: counted) == self }
+    /// There is no February 30. The numbers may be any, and the calendar only gets the ones it can count with.
+    public var isValid: Bool {
+        (1970...9999).contains(year) && (1...12).contains(month) && (1...31).contains(day) && (0..<24).contains(hour)
+            && (0..<60).contains(minute) && WallTime(sameAs: counted) == self
+    }
 
     public static func < (a: WallTime, b: WallTime) -> Bool {
         (a.year, a.month, a.day, a.hour, a.minute) < (b.year, b.month, b.day, b.hour, b.minute)
@@ -53,7 +58,7 @@ public struct WallTime: Codable, Hashable, Comparable, Sendable {
 
     /// In a month without this day, the last one it has.
     public func adding(months: Int) -> WallTime {
-        WallTime(sameAs: Self.calendar.date(byAdding: .month, value: months, to: counted)!)
+        WallTime(sameAs: Self.calendar.date(byAdding: .month, value: months, to: counted) ?? .distantFuture)
     }
 
     /// Of the calendar, whatever the hours.

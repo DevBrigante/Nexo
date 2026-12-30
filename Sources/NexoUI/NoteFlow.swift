@@ -106,6 +106,7 @@ final class NoteFlow {
         if let found = findings.removeValue(forKey: project) {
             if found.newer > 0 { notices.notify(.notes(.newer)) }
             if found.recovered > 0 { notices.notify(.notes(.recovered(found.recovered))) }
+            if found.reminders > 0 { notices.notify(.notes(.remindersLost(found.reminders))) }
             if found.damaged > 0 { notices.notify(.notes(.damaged(found.damaged))) }
         }
         if book.isUnreadable { notices.notify(.notes(.unreadable)) }

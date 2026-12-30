@@ -6,6 +6,8 @@ public enum NoteReadResult: Equatable, Sendable {
     case current(Note)
     /// The file is damaged or gone, and this is what it had before the last write.
     case recovered(Note)
+    /// Only the time of its reminder says nothing.
+    case withoutReminder(Note)
     /// Nothing in it can be used.
     case damaged
     /// The system refused to read what may be a good note, also after a few tries.
@@ -53,8 +55,8 @@ public struct NotesFolder: Sendable {
     private enum Contents {
         case missing
         case unreadable
-        /// `nil` when it is a link, not a file, or too large.
-        case damaged(Data?)
+        /// No data when it is a link, not a file, or too large. The note is what can still be used of it.
+        case damaged(Data?, Note? = nil)
         case newer
         case valid(Note, Data)
 
@@ -83,15 +85,28 @@ public struct NotesFolder: Sendable {
         case .unreadable: return .unreadable
         case .valid(let note, _): return .current(note)
         case .missing: isMissing = true
-        case .damaged: isMissing = false
+        case .damaged(_, let note?): return .withoutReminder(note)
+        case .damaged(_, nil): isMissing = false
         }
         switch examine(previous(id), of: id, retry: mayRetry) {
         case .newer: return .newerVersion
         case .unreadable: return .unreadable
-        case .valid(let note, _): return .recovered(note)
+        case .valid(let note, _), .damaged(_, let note?): return .recovered(note)
         case .missing where isMissing: return .missing
-        case .missing, .damaged: return .damaged
+        case .missing, .damaged(_, nil): return .damaged
         }
+    }
+
+    /// What is wrong in it takes nothing else of the note along.
+    private struct Reminder: Codable {
+        var value: NoteReminder?
+
+        init(_ value: NoteReminder) { self.value = value }
+        init(from decoder: any Decoder) throws {
+            let found = try? NoteReminder(from: decoder)
+            value = found?.isValid == true ? found : nil
+        }
+        func encode(to encoder: any Encoder) throws { try value.encode(to: encoder) }
     }
 
     private struct Body: Codable {
@@ -100,7 +115,7 @@ public struct NotesFolder: Sendable {
         var kind: Note.Kind
         var text: String
         var done: [Int]?
-        var reminder: NoteReminder?
+        var reminder: Reminder?
     }
 
     private func examine(_ name: String, of id: UUID, retry: () -> Bool = { false }) -> Contents {
@@ -115,11 +130,11 @@ public struct NotesFolder: Sendable {
         let decoder = JSONDecoder()
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > StorageFileVersion.notes { return .newer }
-        guard let body = try? decoder.decode(Body.self, from: data), body.id == id, body.reminder?.isValid != false
-        else { return .damaged(data) }
-        return .valid(
-            Note(id: id, kind: body.kind, text: body.text, done: Set(body.done ?? []), reminder: body.reminder), data
-        )
+        guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
+        var note = Note(id: id, kind: body.kind, text: body.text, done: Set(body.done ?? []), reminder: body.reminder?.value)
+        guard body.reminder != nil, note.reminder == nil else { return .valid(note, data) }
+        if note.kind == .reminder { note.kind = .text }
+        return .damaged(data, note)
     }
 
     // MARK: Writing
@@ -128,7 +143,7 @@ public struct NotesFolder: Sendable {
     public func write(_ note: Note) throws(NotSaved) {
         let body = Body(
             version: StorageFileVersion.notes, id: note.id, kind: note.kind, text: note.text,
-            done: note.done.isEmpty ? nil : note.done.sorted(), reminder: note.reminder
+            done: note.done.isEmpty ? nil : note.done.sorted(), reminder: note.reminder.map(Reminder.init)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -148,9 +163,9 @@ public struct NotesFolder: Sendable {
                 case .missing, .damaged, .valid: break
                 }
                 // A copy: without space on the disk, nothing leaves its place.
-                if case .damaged(let bytes?) = existing {
+                if case .damaged(let bytes?, _) = existing {
                     try copyAside(current(note.id), bytes)
-                } else if case .damaged(nil) = existing {
+                } else if case .damaged(nil, _) = existing {
                     try setAside(current(note.id))
                 }
             }

@@ -536,7 +536,8 @@ struct NoteFlowTests {
         scene.window.setContentSize(Metrics.minWindow)
         for notice in [
             NoteNotice.removed, .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
-            .recovered(12), .damaged(1), .damaged(12), .unreadable, .newer, .full, .notSaved, .linkNotOpened,
+            .recovered(12), .damaged(1), .damaged(12), .remindersLost(1), .remindersLost(12), .unreadable, .newer, .full, .notSaved,
+            .linkNotOpened,
         ] {
             scene.canvas.show(notice: .notes(notice))
             scene.window.layoutIfNeeded()
