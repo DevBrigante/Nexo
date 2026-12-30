@@ -34,10 +34,8 @@ struct SegmentedChoice<Value: Hashable>: View {
                     .lineLimit(1)
                     .padding(.horizontal, Metrics.Choice.segmentPadding)
                     .frame(maxHeight: .infinity)
-                    .background { if isChosen { Color.clear.surface(.raised, theme: tokens.theme) } }
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.clickable)
+            .buttonStyle(SurfaceButtonStyle(kind: isChosen ? .raised : nil, theme: tokens.theme))
             .onHover { isHovered = $0 }
             .accessibilityAddTraits(isChosen ? .isSelected : [])
         }

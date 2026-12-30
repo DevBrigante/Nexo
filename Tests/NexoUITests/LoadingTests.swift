@@ -386,7 +386,7 @@ struct ScreenPolishTests {
         let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
         version.frame = CGRect(origin: .zero, size: Metrics.window)
         version.layout()
-        #expect(abs(version.card.frame.width - 619) <= 2, "\(version.card.frame.width)")
+        #expect(abs(version.card.frame.width - 615) <= 2, "\(version.card.frame.width)")
         // The ones on the canvas are lighter.
         for style in [ActionButton.Style.canvas, .canvasPrimary] {
             #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))

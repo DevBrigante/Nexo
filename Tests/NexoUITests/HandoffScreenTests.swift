@@ -96,9 +96,9 @@ struct HandoffScreenTests {
             design(.handoff(question(isLong: true)), [2, 2, 3, 2, 1], send, 390, 341),
             design(.handoff(question(mayMiss: [.codex])), [2, 3, 3, 2, 1], send, 410, 359),
             design(.handoff(question(isLong: true, mayMiss: [.codex, .antigravity])), [2, 2, 3, 3, 2, 1], send, 459, 402),
-            design(.codex(.connect), [2, 1, 2, 2], low: [2, 1, 3, 3], copy, 327, 321),
+            design(.codex(.connect), [2, 1, 2, 2], low: [2, 1, 2, 3], copy, 327, 303),
             design(.codex(.start(from: .claudeCode)), [2, 1, 2, 1, 3], copy, 376, 328),
-            design(.codex(.recognize(to: .claudeCode)), [1, 2, 2, 1, 2], low: [1, 2, 2, 1, 3], copy, 356, 328),
+            design(.codex(.recognize(to: .claudeCode)), [1, 2, 2, 1, 2], copy, 356, 310),
         ]
     }
 

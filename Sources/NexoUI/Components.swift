@@ -351,7 +351,7 @@ final class RoundButton: Clickable {
         self.style = style
         tokens = .of(theme)
         focusOutline = FocusOutline(color: tokens.accent.ns, gap: Metrics.Button.ringGap)
-        face = SurfaceView(Self.kind(style, isOpen: false), theme: theme)
+        face = SurfaceView(Self.kind(style, isRaised: false), theme: theme)
         super.init(label: label)
         focusOutline.isHidden = true
         for view in [focusOutline, face, drawing] { addSubview(view) }
@@ -365,10 +365,10 @@ final class RoundButton: Clickable {
         }
     }
 
-    private static func kind(_ style: Style, isOpen: Bool) -> Surface.Kind {
+    private static func kind(_ style: Style, isRaised: Bool) -> Surface.Kind {
         switch style {
         case .create: .create
-        case .rail: isOpen ? .raised : .railButton
+        case .rail: isRaised ? .raised : .railButton
         case .send: .primary
         }
     }
@@ -385,8 +385,9 @@ final class RoundButton: Clickable {
     override func enabledChanged() { showLook() }
 
     private func showLook() {
-        face.kind = Self.kind(style, isOpen: isOpen)
-        face.state = look
+        // Under the pointer one of the rail rises, and that is all that changes in it. Pressed, it stays up and gets darker.
+        face.kind = Self.kind(style, isRaised: isOpen || look != .normal)
+        face.state = style == .rail && !isOpen && look == .hovered ? .normal : look
         face.isEnabled = isEnabled
         drawing.alphaValue = isEnabled ? 1 : Surface.disabledOpacity
         drawing.needsDisplay = true

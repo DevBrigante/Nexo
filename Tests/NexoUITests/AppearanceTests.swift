@@ -96,6 +96,9 @@ struct ContrastTests {
             ("cancel in a conversation", t.blue, t.dialogBackground),
             ("problem of a wire", t.warning, t.dialogBackground),
             ("question that was not delivered", t.error, t.dialogBackground),
+            ("on a wire", t.wireText, t.wire),
+            ("on a paused wire", t.wireText, t.wirePaused),
+            ("on a wire that may type", t.wireTypingText, t.wireTyping),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -124,6 +127,10 @@ struct ContrastTests {
             ("box to check", t.checkBoxBorder, t.dialogBackground),
             ("ring of the keyboard", t.accent, t.dialogBackground),
             ("ring of the keyboard on the canvas", t.accent, t.canvas),
+            ("switch that is off", t.trackBorder, t.dialogBackground),
+            ("wire", t.wire, t.canvas),
+            ("paused wire", t.wirePaused, t.canvas),
+            ("wire that may type", t.wireTyping, t.canvas),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
@@ -182,20 +189,24 @@ struct FontTests {
     }
 
     /// SwiftTerm gets the bold this way.
-    private var terminalBold: NSFont { NSFontManager.shared.convert(Fonts.terminal, toHaveTrait: .boldFontMask) }
+    private func bold(_ font: NSFont) -> NSFont { NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+    private var terminalBold: NSFont { bold(Fonts.terminal) }
 
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
         for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
-            #expect(font.familyName?.hasPrefix("Inter") == true)
+            #expect(font.familyName?.hasPrefix("Instrument Sans") == true)
         }
-        #expect(Fonts.terminal.familyName == "JetBrains Mono")
-        for font in [Fonts.terminal, terminalBold] {
+        #expect(Fonts.terminal.familyName == "Geist Mono" && Fonts.terminalReserve.familyName == "JetBrains Mono")
+        for (font, name) in [
+            (Fonts.terminal, Fonts.monoFile), (terminalBold, Fonts.monoFile),
+            (Fonts.terminalReserve, Fonts.reserveFile), (bold(Fonts.terminalReserve), Fonts.reserveFile),
+        ] {
             let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
             // Apart from the macro, which would write the folder of the project in the log.
             let isFromTheApp = file != nil
-                && file?.resolvingSymlinksInPath().path == Resources.url(Fonts.monoFile)?.resolvingSymlinksInPath().path
+                && file?.resolvingSymlinksInPath().path == Resources.url(name)?.resolvingSymlinksInPath().path
             #expect(isFromTheApp)
         }
     }
@@ -217,13 +228,16 @@ struct FontTests {
             return inside
         }
         #expect(area(terminalBold) > area(Fonts.terminal))
+        #expect(area(bold(Fonts.terminalReserve)) > area(Fonts.terminalReserve))
     }
 
     @Test("the mono cell is 8.1 wide", arguments: [400.0, 700.0])
     func cell(weight: Double) {
-        let font = Fonts.mono(13.5, weight: weight)
-        for text in ["a", "M", "--", "=>", "!=", "ção"] {
-            #expect(abs(glyphs(text, font).width - 8.1 * Double(text.count)) < 0.001, "\(text)")
+        for file in [Fonts.monoFile, Fonts.reserveFile] {
+            let font = Fonts.mono(13.5, weight: weight, file: file)
+            for text in ["a", "M", "--", "=>", "!=", "ção"] {
+                #expect(abs(glyphs(text, font).width - 8.1 * Double(text.count)) < 0.001, "\(text) of \(file)")
+            }
         }
     }
 

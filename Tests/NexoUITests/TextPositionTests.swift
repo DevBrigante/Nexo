@@ -13,7 +13,7 @@ struct TextPositionTests {
 
     /// Where the letters sit in a text of the design. `top` is the one of its box, which is 1.25 times as tall as the letter.
     private func line(_ top: CGFloat, _ size: CGFloat, isMono: Bool = false) -> CGFloat {
-        let (above, below): (CGFloat, CGFloat) = isMono ? (1.02, 0.3) : (0.96875, 0.2412)
+        let (above, below): (CGFloat, CGFloat) = isMono ? (1.005, 0.295) : (0.97, 0.25)
         return top + size * (1.25 + above - below) / 2
     }
 
@@ -554,8 +554,8 @@ struct TextPositionTests {
         scene.canvas.show(dialog: dialog)
         var image = try scene.screenshot(pixelsPerPoint: scale)
         #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 372)
-        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 708.
-        for (top, expected) in [(372, 643), (392, 671)] as [(Int, CGFloat)] {
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 695.
+        for (top, expected) in [(372, 631.5), (392, 659.75)] as [(Int, CGFloat)] {
             let last = (347 * scale..<770 * scale).last { x in
                 ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
             }
@@ -604,7 +604,7 @@ struct TextPositionTests {
 
     @Test(arguments: [1, 2])
     func `the letters are drawn on their line, and on whole pixels`(scale: Int) throws {
-        let scene = Scene(), label = TextLabel("HHH", font: Fonts.frameTitle, color: .black)
+        let scene = Scene(), label = TextLabel("HHH", font: Fonts.alertText, color: .black)
         scene.window.scale = CGFloat(scale)
         scene.canvas.addSubview(label)
         label.place(x: 300, midY: 317, width: 60)
