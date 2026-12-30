@@ -100,6 +100,7 @@ struct ContrastTests {
             ("reminder of a note", t.noteAccent, t.notePaper),
             ("link in a note", t.blue, t.notePaper),
             ("delete a note", t.error, t.dialogBackground),
+            ("place of a reminder that is due", t.secondary, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -133,8 +134,10 @@ struct ContrastTests {
             ("check mark", t.primaryButtonText, t.primaryButtonBackground),
             ("checked box", t.primaryButtonBackground, t.dialogBackground),
             ("note header", t.noteAccent, t.noteHeader),
-            ("done task", t.noteCheck, t.noteAccent),
+            ("done task", t.noteCheck, t.noteDoneBox),
             ("box of a task", t.noteAccent, t.notePaper),
+            ("edge of the box of a task", t.noteAccent, t.noteBox),
+            ("options of a note", t.secondary, t.dialogBackground),
             ("reminder that is due", t.noteAccent, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {

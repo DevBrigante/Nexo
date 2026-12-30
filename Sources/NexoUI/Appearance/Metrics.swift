@@ -1235,6 +1235,9 @@ enum Metrics {
         static let textX: CGFloat = 20
         /// From the header to the letters.
         static let textTop: CGFloat = 18.5
+        /// Of what shows before anything is written, beside the insertion point.
+        static let placeholderX: CGFloat = 29
+        static let placeholderMiddle: CGFloat = 33.5
         /// From the title to what comes after it, and from one line to the next.
         static let titleSpacing: CGFloat = 19
         static let linePitch: CGFloat = 23
@@ -1251,6 +1254,8 @@ enum Metrics {
         static let listBar: CGFloat = 50
         /// From its top to the middle of the button.
         static let listMiddle: CGFloat = 23.5
+        /// From where the count starts to the right edge, while it fits there.
+        static let countInset: CGFloat = 61
         static let lineInset: CGFloat = 18
         static let plus: CGFloat = 15
         static let plusX: CGFloat = 19

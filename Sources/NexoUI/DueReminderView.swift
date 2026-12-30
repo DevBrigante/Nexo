@@ -83,7 +83,7 @@ final class DueReminderView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         typealias R = Metrics.DueReminder
-        drawCard(bounds, radius: R.radius, background: tokens.dialogBackground.ns, border: tokens.dialogBorder.ns)
+        drawCard(bounds, radius: R.radius, background: tokens.toolbarBackground.ns, border: tokens.frameBorder.ns)
         Icon.bell.draw(
             in: CGRect(x: R.iconX, y: R.titleMiddle - R.icon / 2, width: R.icon, height: R.icon), color: tokens.noteAccent.ns
         )

@@ -118,9 +118,9 @@ final class NotePaper: NSView {
         for view in [line, addButton, count] { view.isHidden = !showsList }
         let end = bounds.width - N.textX, listMiddle = bottom + N.listMiddle
         line.frame = CGRect(x: N.lineInset, y: bottom, width: max(0, bounds.width - N.lineInset * 2), height: Metrics.border)
-        let countWidth = count.naturalWidth
-        count.place(x: end - countWidth, midY: listMiddle, width: countWidth)
-        addButton.place(midY: listMiddle, end: end - countWidth)
+        let countWidth = count.naturalWidth, countX = min(bounds.width - N.countInset, end - countWidth)
+        count.place(x: countX, midY: listMiddle, width: countWidth)
+        addButton.place(midY: listMiddle, end: countX)
 
         let reminderBar = showsList ? N.reminderMiddle * 2 : N.reminderBar
         let showsReminder = note?.reminder != nil && message.isHidden && bottom - reminderBar >= N.minText
@@ -134,7 +134,7 @@ final class NotePaper: NSView {
         text.setFrameSize(CGSize(width: bounds.width, height: max(bottom, text.frame.height)))
         text.sizeToFit()
         let width = max(0, bounds.width - N.textX * 2)
-        placeholder.place(x: N.textX, midY: N.textTop + Fonts.naturalLineHeight(of: Fonts.noteTitle) / 2, width: width)
+        placeholder.place(x: N.placeholderX, midY: N.placeholderMiddle, width: max(0, end - N.placeholderX))
         message.frame = CGRect(x: N.textX, y: N.textTop, width: width, height: message.height(forWidth: width))
         placeBoxes()
     }
@@ -192,7 +192,7 @@ final class TaskBox: Clickable {
         typealias N = Metrics.Note
         let area = CGRect(x: (bounds.width - N.box) / 2, y: (bounds.height - N.box) / 2, width: N.box, height: N.box)
         drawCard(
-            area, radius: N.boxRadius, background: (isDone ? tokens.noteAccent : tokens.noteBox).ns,
+            area, radius: N.boxRadius, background: (isDone ? tokens.noteDoneBox : tokens.noteBox).ns,
             border: (isEnabled ? tokens.noteAccent : tokens.noteFaint).ns
         )
         if isDone { Icon.check.draw(in: area, color: tokens.noteCheck.ns) }

@@ -64,8 +64,8 @@ struct Tokens: Sendable {
     let noteFaint: ColorValue
     /// Of its icons and of what can be done in it.
     let noteAccent: ColorValue
-    /// Of the box of a task, and of the check in it.
-    let noteBox, noteCheck: ColorValue
+    /// Of the box of a task, of the same one when it is done, and of the check in it.
+    let noteBox, noteDoneBox, noteCheck: ColorValue
     let noteLine: ColorValue
 
     static func of(_ theme: Theme) -> Tokens {
@@ -136,16 +136,17 @@ struct Tokens: Sendable {
             wireTargetFill: AlphaColor(color: areaFill, alpha: 0.031),
             wireSignBorder: color(0xFFFFFF, 0x141518),
             wireSignIdle: color(0x65696F, 0x65696F),
-            notePaper: color(0xFFF4BC, 0x332D17),
-            noteBorder: color(0xEDDE94, 0x4F4623),
-            noteHeader: color(0xFFEB99, 0x403818),
-            noteText: color(0x493A0C, 0xF3E9C2),
-            noteSelection: color(0xFFDF70, 0x5C4F1E),
-            noteFaint: color(0x7A6C3A, 0xB5A97C),
-            noteAccent: color(0x806318, 0xE6C660),
-            noteBox: color(0xFFFAE5, 0x262110),
-            noteCheck: color(0xFFFFFF, 0x332D17),
-            noteLine: color(0xE6E7EB, 0x4F4623)
+            notePaper: color(0xFFF4BC, 0x40371F),
+            noteBorder: color(0xEDDE94, 0x6A5A2C),
+            noteHeader: color(0xFFEB99, 0x55451F),
+            noteText: color(0x493A0C, 0xFFEDB6),
+            noteSelection: color(0xFFDF70, 0x6A5A2C),
+            noteFaint: color(0x7B6C3E, 0xC2AE78),
+            noteAccent: color(0x806318, 0xFFDF8B),
+            noteBox: color(0xFFFAE5, 0x39311B),
+            noteDoneBox: color(0x806318, 0x9A7430),
+            noteCheck: color(0xFFFFFF, 0xFFFFFF),
+            noteLine: color(0xE6E7EB, 0x464A51)
         )
     }
 }
