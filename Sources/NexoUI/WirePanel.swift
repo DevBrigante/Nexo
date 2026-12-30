@@ -208,14 +208,8 @@ private struct WirePanelView: View {
                 route
                 divider
             }
-            Text(WireText.paused)
-                .text(look.agentFont, tokens.warning)
-                .advance(look.titleAdvance, look.agentFont)
+            ConversationPause(reason: WireText.paused, look: look, tokens: tokens)
                 .padding(.top, isShort ? look.pausedTop : look.contentTop)
-            Text(WireText.howToGoOn)
-                .text(look.noteFont, tokens.secondary)
-                .advance(look.optionNoteAdvance, look.noteFont)
-            divider
         }
     }
 
@@ -228,7 +222,7 @@ private struct WirePanelView: View {
                 Text(model.route.target).lineLimit(1)
             }
             .text(look.agentFont, tokens.text)
-            .advance(look.nameAdvance, look.agentFont)
+            .frame(height: look.nameAdvance, alignment: .topLeading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.route.spokenName)
             Text(verbatim: model.route.fittedPlace(within: look.room, look.placeFont))
@@ -237,7 +231,7 @@ private struct WirePanelView: View {
                 .truncationMode(.middle)
                 .help(model.route.place)
                 .accessibilityLabel(model.route.place)
-                .advance(look.placeAdvance, look.placeFont)
+                .frame(height: look.placeAdvance, alignment: .topLeading)
         }
         .padding(.top, look.routeTop)
     }

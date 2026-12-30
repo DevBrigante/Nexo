@@ -306,20 +306,23 @@ struct GroupCanvasTests {
         let team = try await Team(), scene = team.scene, node = try await team.make(), id = node.group.id
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let tokens = Tokens.of(theme)
-        /// Beside the text, and above it.
-        func colors() throws -> [ColorValue] {
-            let image = try scene.screenshot(pixelsPerPoint: 2), area = node.frame
-            return [image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)), image.color(Int(area.midX * 2), Int(area.minY * 2) + 6)]
+        // Beside the text, and above it, in the full canvas.
+        func expectColor(_ color: ColorValue) throws {
+            let image = try scene.screenshot(pixelsPerPoint: 2), area = scene.canvas.convert(node.bounds, from: node)
+            #expect(area == node.frame && area.height == 42)
+            #expect(image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)).isClose(color))
+            #expect(image.color(Int(area.midX * 2), Int(area.minY * 2) + 6).isClose(color))
         }
-        func isClose(_ colors: [ColorValue], _ background: ColorValue) -> Bool { colors.allSatisfy { $0.isClose(background) } }
         let width = node.frame.width
-        #expect(isClose(try colors(), tokens.wire))
+        try expectColor(tokens.wire)
         team.groups.change(id) { $0.isPaused = true }
-        #expect(isClose(try colors(), tokens.wirePaused) && node.group.suffix == " · Em pausa" && node.frame.width == width)
+        try expectColor(tokens.wirePaused)
+        #expect(node.group.suffix == " · Em pausa" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: false) })
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais, em pausa")
         team.groups.ledger = GroupLedger()
-        #expect(isClose(try colors(), tokens.wirePaused) && team.looks == [.inactive] && node.group.suffix == " · 2")
+        try expectColor(tokens.wirePaused)
+        #expect(team.looks == [.inactive] && node.group.suffix == " · 2" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: true) })
     }
 
@@ -765,7 +768,6 @@ struct GroupPanelTests {
         }
         fill(1...12)
         team.groups.change(id) { $0.isPaused = true }
-        let tokens = Tokens.of(.light)
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
             scene.controller.groups.open(id)
@@ -775,15 +777,10 @@ struct GroupPanelTests {
             fill(1...1)
             #expect(await isAtEnd() && height > before + 1, "\(size)")
             // The first line of the reason, and the divider that the messages go by.
-            let panel = try #require(team.canvas.groupPanel).frame
+            let panel = try #require(team.canvas.groupPanel)
             let look = Metrics.WirePanel.of(windowHeight: size.height), group = Metrics.GroupPanel.of(look)
             let reason = Int(look.modal.header + group.top), divider = reason + Int(look.titleAdvance + look.optionNoteAdvance)
-            #expect(await waitUntil {
-                guard let shot = try? scene.screenshot() else { return false }
-                func color(_ x: Int, _ y: Int) -> ColorValue { shot.color(Int(panel.minX) + x, Int(panel.minY) + y) }
-                return [30, 200, 400].allSatisfy { color($0, divider).isClose(tokens.dialogBorder) }
-                    && (reason..<reason + 18).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
-            }, "\(size)")
+            try scene.expectPause(in: panel, reason: reason, divider: divider)
             scene.esc()
         }
     }

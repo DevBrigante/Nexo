@@ -155,7 +155,8 @@ final class NotePaper: NSView {
         text.sizeToFit()
         let width = max(0, bounds.width - look.textX * 2), hintX = look.textX + N.placeholderX - N.textX
         placeholder.place(
-            x: hintX, midY: look.textTop + N.placeholderMiddle - N.textTop, width: max(0, bounds.width - look.textX - hintX)
+            x: hintX, midY: look.textTop + N.placeholderMiddle - N.textTop, width: max(0, bounds.width - look.textX - hintX),
+            isExact: true
         )
         message.frame = CGRect(x: look.textX, y: look.textTop, width: width, height: message.height(forWidth: width))
         placeBoxes()

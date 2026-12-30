@@ -103,14 +103,9 @@ private struct GroupPanelView: View {
     private var isPaused: Bool { if case .conversation(let conversation) = model.page { conversation.isPaused } else { false } }
 
     /// Why nothing goes by is always in view, as in the conversation of a wire.
-    @ViewBuilder
     private var fixedTop: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(GroupText.paused).text(look.agentFont, tokens.warning).advance(look.titleAdvance, look.agentFont)
-            Text(WireText.howToGoOn).text(look.noteFont, tokens.secondary).advance(look.optionNoteAdvance, look.noteFont)
-        }
-        .padding(.top, group.top)
-        divider
+        ConversationPause(reason: GroupText.paused, look: look, tokens: tokens)
+            .padding(.top, group.top)
     }
 
     @ViewBuilder

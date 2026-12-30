@@ -125,6 +125,25 @@ struct SidePanelCard<Target: Hashable, Fixed: View, Content: View, Buttons: View
 /// Where the content ends, with the room below it.
 private struct ContentEnd: Hashable {}
 
+/// These two lines stay above the messages. Their slots keep the divider in place regardless of how SwiftUI rounds the font height.
+struct ConversationPause: View {
+    let reason: String
+    let look: Metrics.WirePanel
+    let tokens: Tokens
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(reason)
+                .text(look.agentFont, tokens.warning)
+                .frame(height: look.titleAdvance, alignment: .topLeading)
+            Text(WireText.howToGoOn)
+                .text(look.noteFont, tokens.secondary)
+                .frame(height: look.optionNoteAdvance, alignment: .topLeading)
+            PanelDivider(color: tokens.dialogBorder)
+        }
+    }
+}
+
 extension View {
     /// From the top of this text to the top of what comes next. SwiftUI makes a text as tall as whole points, and with a fraction
     /// left in each one, what is below several of them would be a point too low.
