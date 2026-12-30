@@ -29,8 +29,9 @@ public struct Note: Equatable, Sendable, Identifiable {
     /// With nothing to keep.
     public var isBlank: Bool { text.allSatisfy(\.isWhitespace) && reminder == nil }
 
-    /// Without what surrounds it. Empty when nothing was written on the first line.
-    public var title: String { String(lines[0]).trimmingCharacters(in: .whitespaces) }
+    /// Always one line, without what surrounds it. Empty when nothing was written there. It is as the person wrote it: whoever
+    /// shows it out of the note cleans it, as any other name.
+    public var title: String { text.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces) }
 
     /// There is always the one of the title.
     public var lines: [Substring] { text.split(separator: "\n", omittingEmptySubsequences: false) }
@@ -126,16 +127,36 @@ public struct NoteLink: Equatable, Sendable {
         guard text.contains("://") else { return [] }
         let scalars = text.unicodeScalars
         var links: [NoteLink] = [], place = scalars.startIndex
+        // One of these changes how all that comes after it in the line reads.
+        var isLineClear = true
         while place < scalars.endIndex {
             guard let address = afterScheme(in: scalars[place...]) else {
+                let scalar = scalars[place]
+                if scalar == "\n" { isLineClear = true } else if isUnseen(scalar) { isLineClear = false }
                 scalars.formIndex(after: &place)
                 continue
             }
             let start = place
             place = scalars[address...].firstIndex(where: endsAddress) ?? scalars.endIndex
-            if let link = link(in: text, start..<place) { links.append(link) }
+            isLineClear = isLineClear && !scalars[start..<place].contains(where: isUnseen)
+            if isLineClear, let link = link(in: text, start..<place) { links.append(link) }
         }
         return links
+    }
+
+    /// It takes no place, or changes the direction of the others. A tab is a space, and the sign that makes an emoji of a letter
+    /// is part of it.
+    private static func isUnseen(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == "\t" || scalar == "\u{FE0F}" { return false }
+        return [.format, .control].contains(scalar.properties.generalCategory) || scalar.properties.isDefaultIgnorableCodePoint
+    }
+
+    /// Letters that are read from the right, which move the rest of an address around.
+    private static func isFromRight(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
+        default: false
+        }
     }
 
     private static func afterScheme(in text: Substring.UnicodeScalarView) -> String.Index? {
@@ -161,8 +182,7 @@ public struct NoteLink: Equatable, Sendable {
         }
         let range = whole.lowerBound..<end, address = String(scalars[range])
         guard address.utf8.count <= byteLimit,
-              // One of these changes how the rest reads.
-              address.unicodeScalars.allSatisfy({ ![.format, .control].contains($0.properties.generalCategory) }),
+              !address.unicodeScalars.contains(where: { isFromRight($0) || $0 == "\u{FE0F}" }),
               let url = URL(string: address), let host = url.host(), !host.isEmpty,
               // What comes before an @ looks like the site, and is not.
               url.user() == nil, url.password() == nil

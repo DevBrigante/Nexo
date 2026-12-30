@@ -18,6 +18,11 @@ import Testing
         #expect(Note(id: UUID()).title.isEmpty && Note(id: UUID()).lines.count == 1)
     }
 
+    @Test(arguments: ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}", "\u{0B}"])
+    func `the title is one line, whatever ends it`(end: String) {
+        #expect(note(" Título \(end)resto").title == "Título" && note("\(end)resto").title.isEmpty)
+    }
+
     @Test func `an empty line is not a task, and does not count`() {
         var note = note("Título\num\n\n  \ndois", done: [1])
         #expect(note.progress == (1, 2))
@@ -85,6 +90,11 @@ import Testing
         ("file:///etc/hosts javascript://x ssh://a.example mailto:someone", []),
         ("https://known.example@localhost/", []), ("https:// https://", []),
         ("https://a.example/\u{202E}gpj.exe", []), ("www.a.example", []),
+        // What is not seen, or changes the direction, anywhere before the end of it in the same line.
+        ("\u{202E}veja https://a.example", []), ("a\u{200B}b https://a.example", []), ("https://a.exa\u{2060}mple", []),
+        ("https://a.example/\u{3164}x", []), ("https://a.example/\u{34F}x", []), ("https://a.example/\u{FE0F}x", []),
+        ("https://a.example/\u{5D0}/b", []), ("https://a.example \u{2066}x https://b.example", ["https://a.example"]),
+        ("\u{202E}a\nhttps://a.example", ["https://a.example"]), ("❤️\t\u{5D0} https://a.example", ["https://a.example"]),
     ] as [(String, [String])])
     func `only an address of the web that says where it goes is a link`(text: String, links: [String]) {
         let found = NoteLink.all(in: text)
@@ -315,6 +325,14 @@ private struct Files {
             + "\"repetition\":\"daily\",\"alsoOnMac\":true,\"wasTold\":false}}", in: files.current)
         let reminder = NoteReminder(at: wall0(1, 4, 9), repeating: .daily, alsoOnMac: true)
         #expect(files.folder.read(files.id) == .current(Note(id: files.id, kind: .reminder, text: "a", reminder: reminder)))
+    }
+
+    @Test(arguments: [#"\r\n"#, #"\r"#]) func `the lines of a file are the same with any line ending`(end: String) throws {
+        let files = Files(), text = ["T", "a", "b"].joined(separator: end)
+        try files.put(
+            "{\"version\":1,\"id\":\"\(files.id)\",\"kind\":\"tasks\",\"text\":\"\(text)\",\"done\":[2]}", in: files.current
+        )
+        #expect(files.folder.read(files.id) == .current(Note(id: files.id, kind: .tasks, text: "T\na\nb", done: [2])))
     }
 
     @Test func `numbers that are not of a line mark nothing`() throws {

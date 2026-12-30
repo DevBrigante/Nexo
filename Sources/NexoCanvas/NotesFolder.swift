@@ -131,7 +131,9 @@ public struct NotesFolder: Sendable {
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > StorageFileVersion.notes { return .newer }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
-        var note = Note(id: id, kind: body.kind, text: body.text, done: Set(body.done ?? []), reminder: body.reminder?.value)
+        // Nexo writes no other line endings, and somebody else may have been here.
+        let text = Note.clean(body.text)
+        var note = Note(id: id, kind: body.kind, text: text, done: Set(body.done ?? []), reminder: body.reminder?.value)
         guard body.reminder != nil, note.reminder == nil else { return .valid(note, data) }
         if note.kind == .reminder { note.kind = .text }
         return .damaged(data, note)

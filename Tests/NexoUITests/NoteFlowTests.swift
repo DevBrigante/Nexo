@@ -471,6 +471,20 @@ struct NoteFlowTests {
         #expect(desk.mac.titles == (allows ? ["Título"] : []) && desk.due != nil)
     }
 
+    @Test func `a title leaves the note as one line, without what is not seen`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.scene.clipboard.text = "\u{200B} \u{202E}Ligar\u{200B} para\u{2028}resto"
+        note.text.paste(nil)
+        note.tools.buttons[2].onClick?()
+        try #require(desk.reminderDialog).box.onClick?()
+        try #require(await waitUntil { desk.reminderDialog?.confirmButton.isEnabled == true })
+        try desk.remind(in: 10)
+        desk.pass(minutes: 10)
+        #expect(desk.mac.titles == ["Ligar para"] && desk.due?.title.text == "Ligar para")
+        #expect(note.searchItem(in: nil)?.title == "Ligar para")
+        #expect(desk.scene.announcements.contains("Lembrete: Ligar para"))
+    }
+
     @Test func `a time that was, or that is not one, does not leave the form`() async throws {
         let desk = await NoteDesk(), note = try desk.draw()
         try desk.pick(.addReminder, in: note)

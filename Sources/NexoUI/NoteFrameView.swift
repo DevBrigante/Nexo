@@ -126,14 +126,14 @@ final class NoteFrameView: ElementFrameView {
 
     override var spokenName: String {
         guard problem == nil else { return "Nota que não pôde ser lida" }
-        let title = CleanName.clean(note.title), progress = note.progress
+        let title = note.shownTitle, progress = note.progress
         let count = note.kind == .tasks && progress.total > 0 ? "\(progress.done) de \(progress.total) concluídas" : nil
         let time = note.reminder == nil ? nil : paper.reminder.text
         return [note.kind.name, title.isEmpty ? "sem título" : title, count, time].compactMap(\.self).joined(separator: ", ")
     }
 
     override func searchItem(in place: String?) -> SearchItem? {
-        let title = CleanName.clean(note.title)
+        let title = note.shownTitle
         return SearchItem(
             target: .element(elementID), kind: .element, icon: .symbol(note.kind.icon),
             title: problem != nil ? spokenName : title.isEmpty ? "Nota sem título" : title,
@@ -207,6 +207,12 @@ final class NoteFrameView: ElementFrameView {
             in: CGRect(x: N.iconX, y: (N.header - N.icon) / 2, width: N.icon, height: N.icon), color: tokens.noteAccent.ns
         )
     }
+}
+
+extension Note {
+    /// The title for everywhere that is not the note itself: the card and the form of a reminder, the search, VoiceOver and the
+    /// notifications of the Mac.
+    var shownTitle: String { CleanName.clean(title).trimmingCharacters(in: .whitespaces) }
 }
 
 extension Note.Kind {

@@ -353,7 +353,7 @@ final class NoteFlow {
 
     /// Nothing else of the note leaves the window, and not much of a title that is a whole text.
     private static func title(of note: Note) -> String {
-        let title = CleanName.clean(note.title)
+        let title = note.shownTitle
         return title.isEmpty ? "Nota sem título" : title
     }
 
@@ -435,7 +435,7 @@ final class NoteFlow {
         weak var shown: ReminderDialog?
         let environment = environment(), before = note.reminder
         let dialog = ReminderDialog(
-            about: CleanName.clean(note.title), before, now: { [environment] in WallTime(environment.now(), in: environment.timeZone()) },
+            about: note.shownTitle, before, now: { [environment] in WallTime(environment.now(), in: environment.timeZone()) },
             clipboard: environment.clipboard, theme: canvasView.theme
         ) { [weak self] answer in
             self?.questions.answer(0, from: shown)
