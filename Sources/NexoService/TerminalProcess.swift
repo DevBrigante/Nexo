@@ -13,6 +13,8 @@ protocol TerminalProcess: AnyObject {
     func foreground() -> Foreground
     /// The process group in front. `nil` when the system does not tell.
     func foregroundGroup() -> pid_t?
+    /// What is in front and, when it is an agent, which process it is, all from one look of the system.
+    func look() -> (foreground: Foreground, agent: SeenAgent?)
     /// With the shell in front, the job it has in the background or suspended. `.shell` without any, and never for a helper
     /// of the shell or of its prompt.
     func background() -> Foreground
@@ -40,6 +42,7 @@ protocol TerminalProcess: AnyObject {
 /// For who has none to tell.
 extension TerminalProcess {
     func foregroundGroup() -> pid_t? { nil }
+    func look() -> (foreground: Foreground, agent: SeenAgent?) { (foreground(), nil) }
     func jobs() -> Set<pid_t>? { [] }
     func readsKeys() -> Bool { true }
     func drain() {}
@@ -174,8 +177,10 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         _ = nexo_resize_pty(master, UInt16(grid.columns), UInt16(grid.rows))
     }
 
-    func foreground() -> Foreground {
-        Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
+    func foreground() -> Foreground { look().foreground }
+
+    func look() -> (foreground: Foreground, agent: SeenAgent?) {
+        Foreground.look(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
     }
 
     func foregroundGroup() -> pid_t? {
@@ -195,14 +200,14 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     /// The shell, or the program that took its place.
     private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }
 
-    func currentFolder() -> String? { Self.folder(of: pid) }
+    func currentFolder() -> String? { ProcessRecord.folder(of: pid) }
 
     func folders() -> Set<String>? {
         var programs = [pid_t](repeating: 0, count: 1024), folders: Set<String> = []
         let count = nexo_shell_programs(pid, &programs, Int32(programs.count))
         guard count >= 0 else { return nil }
         for program in (exited ? [] : [pid]) + programs.prefix(Int(count)) {
-            guard let folder = Self.folder(of: program) else {
+            guard let folder = ProcessRecord.folder(of: program) else {
                 // It has just exited.
                 if errno == ESRCH { continue }
                 return nil
@@ -210,12 +215,6 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
             folders.insert(folder)
         }
         return folders
-    }
-
-    private static func folder(of pid: pid_t) -> String? {
-        var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
-        return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 
     /// Once the shell exits, its number may belong to another process.

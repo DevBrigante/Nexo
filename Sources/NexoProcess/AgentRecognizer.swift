@@ -30,6 +30,11 @@ enum AgentRecognizer {
     /// The shallowest one in the tree wins, so a `codex` that Claude Code calls does not take its place. `invokedName` is
     /// asked only when the system name says nothing.
     static func recognize(_ group: [SeenProcess], invokedName: (pid_t) -> String?) -> Agent? {
+        find(in: group, invokedName: invokedName)?.agent
+    }
+
+    /// The same, with the process it is.
+    static func find(in group: [SeenProcess], invokedName: (pid_t) -> String?) -> (agent: Agent, pid: pid_t)? {
         let parents = Dictionary(group.map { ($0.pid, $0.parent) }) { first, _ in first }
         func depth(_ process: SeenProcess) -> Int {
             var depth = 0, next = process.parent
@@ -44,10 +49,15 @@ enum AgentRecognizer {
             .sorted { ($0.depth, $0.process.pid) < ($1.depth, $1.process.pid) }
         for (_, process) in ordered {
             if let agent = process.systemName.flatMap({ names[$0] }) ?? invokedName(process.pid).flatMap({ names[$0] }) {
-                return agent
+                return (agent, process.pid)
             }
         }
         return nil
+    }
+
+    /// Of one process, whatever is around it.
+    static func agent(in pid: pid_t) -> Agent? {
+        ProgramName.systemName(pid).flatMap { names[$0] } ?? ProgramName.invokedName(pid).flatMap { names[$0] }
     }
 }
 
@@ -62,17 +72,31 @@ public enum Foreground: Equatable, Sendable {
 
     /// `shell` is the process the terminal opened, as `name`, and `group` asks which one the terminal has in front.
     public static func read(shell: pid_t, openedAs name: String, group: () -> pid_t) -> Foreground {
+        look(shell: shell, openedAs: name, group: group).foreground
+    }
+
+    /// The same, and which process the agent is.
+    public static func look(
+        shell: pid_t, openedAs name: String, group: () -> pid_t
+    ) -> (foreground: Foreground, agent: SeenAgent?) {
         for attempt in 0..<3 {
             // The program may have just exited, and the shell takes the terminal back in a moment.
             if attempt > 0 { usleep(1000) }
             let group = group()
-            if group == shell { return ProgramName.occupant(of: shell, openedAs: name) }
-            let found = decide(group: group, shell: shell, members: SeenProcess.members(of: group))
-            if found != .unknown { return found }
+            if group == shell {
+                let found = ProgramName.occupant(of: shell, openedAs: name)
+                // Only with `exec` is there an agent in the place of the shell, and it may still be a process that this one started.
+                return (found, found.agent == nil ? nil : SeenAgent(among: SeenProcess.members(of: shell)))
+            }
+            let members = SeenProcess.members(of: group)
+            let found = decide(group: group, shell: shell, members: members)
+            if found != .unknown { return (found, found.agent == nil ? nil : SeenAgent(among: members)) }
         }
         // A shell on its way out runs nothing anymore.
-        return ProgramName.hasExited(shell) ? .shell : .unknown
+        return (ProgramName.hasExited(shell) ? .shell : .unknown, nil)
     }
+
+    private var agent: Agent? { if case .program(_, let agent) = self { agent } else { nil } }
 
     /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell.
     public static func jobs(of shell: pid_t) -> Set<pid_t>? {

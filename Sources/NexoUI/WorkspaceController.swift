@@ -19,10 +19,17 @@ final class WorkspaceController {
     /// For those that may still be waiting for something when the window is gone.
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
     private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
-    private lazy var questions = QuestionBoard(canvasView: canvasView)
+    private(set) lazy var questions = QuestionBoard(canvasView: canvasView)
+    private(set) lazy var agentConnection = AgentConnectionController(
+        canvasView: canvasView, questions: questions, environment: settings
+    )
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
+    )
+    /// What the agents ask for, and what the person hears of it.
+    private(set) lazy var handoffs = HandoffFlow(
+        connection: connection, questions: questions, notices: notices, clipboard: { [shared] in shared.environment.clipboard }
     )
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
@@ -100,8 +107,11 @@ final class WorkspaceController {
         canvasView.onDismissSearch = { [weak self] in self?.closeSearchPanel() }
         canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
         canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
+        canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
+        canvasView.onDismissAgentConnectionPanel = { [weak self] in self?.closeAgentConnectionPanel() }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
+        canvasView.onInput = { [weak self] in self?.handoffs.personActed() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.terminalsChanged() }
@@ -132,6 +142,16 @@ final class WorkspaceController {
         notices.onTemporaryGone = { [weak self] notice in
             if case .update(.done) = notice { self?.updates?.updateNoticeDismissed() }
             self?.active.tellFailureLater()
+        }
+        handoffs.window = self
+        handoffs.onRefused = { [weak self] in self?.agentConnection.record($0) }
+        connection.onCodexNotice = { [weak self] notice in
+            switch notice {
+            case .canContinue(let terminal, let agent): self?.handoffs.offerCodex(in: terminal, from: agent)
+            case .notRecognized(let terminal, let asker, let isChecked):
+                self?.agentConnection.record(HandoffRefusal(terminal: terminal, from: [.codex], to: asker, reason: .unknown))
+                self?.handoffs.codexNotRecognized(in: terminal, askedBy: asker, isChecked: isChecked)
+            }
         }
         if let updates {
             updates.window = self
@@ -250,6 +270,7 @@ final class WorkspaceController {
         canvasView.isOpeningData = true
         guard await openData(clock: environment.silenceClock) else { return }
         connection.openings.read()
+        agentConnection.syncInstalledPluginsOnLaunch()
         canvasView.isOpeningData = false
         defer {
             questions.onAvailable = { [weak self] in self?.resumeOpeningOrUpdates() }
@@ -301,6 +322,8 @@ final class WorkspaceController {
             active.resumeRestoreChoice()
             return
         }
+        // An agent waits for its answer, and an update does not.
+        handoffs.resume()
         updates?.opened()
         resumeUpdates()
     }
@@ -352,6 +375,7 @@ final class WorkspaceController {
         }
         syncWorkspaceUI(syncPanels: !showedTerminals)
         refreshGit(of: workspace.id, readAfter: earlier)
+        handoffs.resume()
         resumeUpdates()
     }
 
@@ -369,6 +393,7 @@ final class WorkspaceController {
             closeWorktreePanel()
             closeSearchPanel()
             closeMapPanel()
+            closeAgentConnectionPanel()
             active.worktrees.leave()
             connection.close()
             questions.answer(nil)
@@ -379,6 +404,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         active.restoreGrid()
         // Without the service nobody knows yet whether the files may change, and `quit` already saved what it could.
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
@@ -426,6 +452,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         notices.dismissTemporary()
         canvasView.show(welcome: nil)
         isShowingProject = true
@@ -441,6 +468,7 @@ final class WorkspaceController {
         refreshGit(of: id, readAfter: reading)
         syncWorkspaceUI(syncPanels: false)
         saveList()
+        handoffs.resume()
         resumeUpdates()
     }
 
@@ -469,10 +497,12 @@ final class WorkspaceController {
 
     private func showRecentOnly() {
         isShowingProject = false
+        handoffs.projectWillChange()
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         active.deactivate()
         showWelcome(.recentOnly(list.workspaces))
     }
@@ -505,6 +535,7 @@ final class WorkspaceController {
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
@@ -528,7 +559,7 @@ final class WorkspaceController {
                 self?.active.choose(worktree)
             }
         )
-        model.onEdit = { [weak updates] in updates?.edited() }
+        model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
@@ -593,6 +624,7 @@ final class WorkspaceController {
     /// waits for another reading.
     private func terminalsChanged() {
         active.updateRecoveryNotice()
+        handoffs.terminalsChanged()
         let failed = Set(connection.terminals.filter { $0.situation == .shellFailed }.map(\.id))
         let new = failed.subtracting(failedShells)
         failedShells = failed
@@ -638,6 +670,7 @@ final class WorkspaceController {
         closePanel()
         closeSearchPanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let model = WorktreePanelModel(
             theme: canvasView.theme,
             report: active.worktrees.report,
@@ -696,6 +729,7 @@ final class WorkspaceController {
         closePanel()
         closeWorktreePanel()
         closeMapPanel()
+        closeAgentConnectionPanel()
         let (items, recent) = buildSearchItems()
         let model = SearchPanelModel(
             theme: canvasView.theme,
@@ -710,7 +744,7 @@ final class WorkspaceController {
                 self?.closeSearchPanel()
             }
         )
-        model.onEdit = { [weak updates] in updates?.edited() }
+        model.onEdit = { [weak questions] in questions?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         let panel = SearchPanelHostView(model: model)
         panel.clipboard = environment.clipboard
@@ -782,6 +816,7 @@ final class WorkspaceController {
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
+        closeAgentConnectionPanel()
         let snapshot = active.mapSnapshot()
         let model = MapPanelModel(
             theme: canvasView.theme,
@@ -822,6 +857,28 @@ final class WorkspaceController {
 
     func closeMapPanel() {
         canvasView.show(mapPanel: nil)
+    }
+
+    func toggleAgentConnectionPanel() {
+        if canvasView.agentConnectionPanel != nil {
+            closeAgentConnectionPanel()
+        } else {
+            openAgentConnectionPanel()
+        }
+    }
+
+    @discardableResult
+    func openAgentConnectionPanel() -> Bool {
+        guard isShowingProject, canvasView.canOpenAgentConnectionPanel else { return false }
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
+        return agentConnection.open()
+    }
+
+    func closeAgentConnectionPanel() {
+        agentConnection.close()
     }
 
     private func syncSearchPanel() {
@@ -980,6 +1037,7 @@ final class WorkspaceController {
         stopWaiting?()
         stopWaiting = nil
         canvasView.isChangingWorkspace = changingWorkspace
+        handoffs.projectWillChange()
         stopOpeningIndicator()
         if !changingWorkspace { active.resumeMissingReopen() }
         return choice
@@ -1699,6 +1757,9 @@ final class WorkspaceController {
         case .merged(let request):
             notices.dismiss(notice)
             active.comparer.open(request)
+        case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
+        case .handoffRefused: handoffs.dismiss(notice)
+        case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         default: notices.dismiss(notice)
         }
     }
@@ -1708,6 +1769,35 @@ extension TerminalState {
     /// In the folder of this project, or below it. By bytes: an accent after the slash joins it in one character.
     func isInFolder(of workspace: Workspace) -> Bool {
         folder == workspace.folder || folder.utf8.starts(with: (workspace.folder + "/").utf8)
+    }
+}
+
+extension WorkspaceController: HandoffWindow {
+    var projectOnScreen: UUID? { activeWorkspaceID }
+
+    func name(ofProject id: UUID) -> String? { list.workspace(id)?.name }
+
+    var terminalInFocus: TerminalID? { canvasView.frameViews.first(where: \.isFocused)?.id }
+
+    var canTellAboutHandoff: Bool { canAskAboutHandoff(isExpected: false) && !canvasView.isCovered }
+
+    func canAskAboutHandoff(isExpected: Bool) -> Bool {
+        guard dataAccess != nil, isShowingProject, !canvasView.isOpeningData, active.isOnScreen, !active.isLoading,
+              !active.awaitingRestoreChoice, questions.canAsk, !isPicking, !isChoosingLayout, canvasView.modal == nil,
+              canvasView.loading == nil, canvasView.openingView == nil, canvasView.window?.attachedSheet == nil
+        else { return false }
+        return isExpected ? !canvasView.isChangingWorkspace : !canvasView.isBusy
+    }
+
+    func bringToFocus(_ terminal: TerminalID) -> Bool {
+        guard connection.client != nil, active.isOnScreen, canvasView.frameView(terminal) != nil else { return false }
+        // Under one of these no terminal gets the keyboard.
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        closeAgentConnectionPanel()
+        active.bringIntoUse(terminal.value)
+        return terminalInFocus == terminal
     }
 }
 
@@ -1722,7 +1812,8 @@ extension WorkspaceController: UpdateWindow {
         guard dataAccess != nil, !canvasView.isOpeningData, !active.awaitingRestoreChoice,
               questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
               canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
-              canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil
+              canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil,
+              canvasView.agentConnectionPanel == nil
         else { return false }
         // Keep the resolution alive underneath an update question. All other questions go first.
         guard let modal = canvasView.modal else { return true }

@@ -1110,7 +1110,11 @@ struct WorktreeRemovalScreensTests {
     @Test func `leaving while nobody answers for a removal asks nothing about it`() async throws {
         let scene = try await start(), remover = scene.remover
         try await endHalfway(scene) { removals.change { $0.isOffline = true } }
-        try #require(await waitUntil { scene.controller.connection.client == nil && !remover.isRemoving })
+        // Halfway through coming back, what it asks is about the service that does not answer.
+        try #require(await waitUntil {
+            scene.controller.connection.client == nil && !remover.isRemoving && scene.canvas.notice?.notice == .noService
+        })
+        #expect(scene.canvas.modal == nil)
         let quitting = Task { await scene.controller.quit() }
         #expect(await quitting.value)
         await scene.project.finishTelling()

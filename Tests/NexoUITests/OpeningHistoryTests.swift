@@ -1,6 +1,7 @@
 import Foundation
 import NexoProtocol
 import NexoStorage
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 

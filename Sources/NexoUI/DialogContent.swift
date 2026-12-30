@@ -55,8 +55,25 @@ struct DialogContent {
         case loss(warning: String?)
     }
 
+    enum Paragraph: Equatable {
+        /// `spoken` is for VoiceOver, with the whole name, when the text has it shortened.
+        case support(String, spoken: String? = nil)
+        /// To run in a terminal, in a line of its own.
+        case command(String)
+    }
+
+    enum Block: Equatable, Sendable {
+        case strong(String)
+        case support(String)
+        case mono([String])
+    }
+
     var allowsProjectSwitch = false
+    /// Below `text`, in the place of `secondary` and `note`, when there are more than two or a command among them.
+    var paragraphs: [Paragraph] = []
     var updateBody: UpdateBody?
+    /// Structured text and monospace command blocks used by CLI confirmation dialogs (`cliAsk`, `cliAskAgy`, `cliRemove`).
+    var blocks: [Block] = []
     var layout = Layout.alert
     var title: String
     /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the other texts.
@@ -66,7 +83,7 @@ struct DialogContent {
     var textLines = Metrics.Dialog.textLines
     /// One row per running program, shown below `text` when non-empty.
     var programs: [ProgramList.Item] = []
-    var secondary: String
+    var secondary = ""
     var secondaryLeadIn: String?
     var spokenSecondary: String?
     /// One more line, below the secondary text.
@@ -76,6 +93,8 @@ struct DialogContent {
     var hidesAreas = false
     /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.
     var buttons: [Button]
+    /// A yes sends something out of the Mac. See `Clickable.needsOwnClick`.
+    var sends = false
     /// The question goes away if this terminal ends.
     var terminal: TerminalID?
 }

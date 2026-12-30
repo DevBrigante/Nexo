@@ -29,6 +29,9 @@ int nexo_reads_keys(int master);
 int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
                         const int *inherited, int count, pid_t *pid);
 
+/// The same, with 0 and 1 on `standard`, for a program that is talked to by them. 2 stays on /dev/null, and nothing is inherited.
+int nexo_spawn_answering(const char *path, char *const argv[], char *const envp[], int standard, pid_t *pid);
+
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
 int nexo_peer_token(int descriptor, audit_token_t *token);
@@ -37,6 +40,19 @@ int nexo_peer_token(int descriptor, audit_token_t *token);
 int nexo_peer_opened_socket(int descriptor, pid_t peer);
 /// 1 also when the system does not tell.
 int nexo_is_traced(pid_t pid);
+
+/// A process as it is now, all from one look of the system. The number may be of another process later, and only together with
+/// when it started does it tell which one this is.
+struct nexo_process {
+    pid_t pid, parent;
+    int64_t start_seconds;
+    int32_t start_microseconds;
+    /// Of its controlling terminal, and -1 without one.
+    int32_t terminal;
+};
+/// Works for the processes of any user. With ESRCH the process has exited, even if nobody has noticed it yet.
+int nexo_read_process(pid_t pid, struct nexo_process *found);
+
 /// Puts /dev/null in the place of 0, 1 and 2 when they are sockets, so that this process never uses one it did not open.
 int nexo_drop_standard_sockets(void);
 
@@ -53,6 +69,8 @@ int nexo_group_members(pid_t group, pid_t *members, int capacity);
 pid_t nexo_parent(pid_t pid);
 /// With ESRCH the process has exited.
 int nexo_process_folder(pid_t pid, char *folder, size_t size);
+/// The executable that is running, wherever a link to it is.
+int nexo_process_path(pid_t pid, char *path, size_t size);
 int nexo_system_name(pid_t pid, char *name, size_t size);
 /// Copies argc (int) followed by the executable path and the arguments, the way the system stores them.
 /// May contain secrets: the caller must erase `block` right after extracting the name.

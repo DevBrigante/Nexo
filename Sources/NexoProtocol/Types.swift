@@ -35,7 +35,10 @@ import Foundation
 /// 25: `countLocalFiles` reads only the source branch, and the list also tells which folder it read.
 /// 26: the service locks and checks the version of the data before opening them, and does not start on data of a newer version.
 /// 27: `listKeeping` lists saved terminals without restoring their text or starting their shells. Live jobs keep running.
-public let protocolVersion = 27
+/// 28: agents have a socket of their own, `handoffAsked` and `handoffSettled` tell of what one of them waits for,
+/// `answerHandoff` is what the person says to it, and `handoffRefused` tells of what could not even be asked.
+/// `nexo codex` links a Codex to its terminal through that same socket, and `codex` tells of one that is not linked.
+public let protocolVersion = 28
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -254,6 +257,14 @@ public enum Event: Codable, Equatable, Sendable {
     /// A window of another build asked the service to end, and something is open that it had not seen, or that cannot be told
     /// apart. Nothing ended. Goes only to windows of another build, and does not say what is open.
     case replacementRefused
+    /// An agent waits for the person. Goes to every window, and again to one that asks for the list while it is open.
+    case handoffAsked(HandoffQuestion)
+    /// Nobody waits for the answer to this question anymore: it was given, or the agent or its terminal is gone.
+    case handoffSettled(UUID)
+    /// Nothing went to an agent, and nobody was asked. Goes to every window, and not again for each time the agent insists.
+    case handoffRefused(HandoffRefusal)
+    /// Goes to every window that has the list.
+    case codex(CodexNotice)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

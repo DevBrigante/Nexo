@@ -657,7 +657,8 @@ final class CanvasController {
             updateSecureInput()
             if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
-        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
+        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
+             .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .disconnected: break
         }
     }
 
@@ -1216,13 +1217,19 @@ final class CanvasController {
 
     // MARK: Search and map
 
-    /// Opens an element chosen from search: brings it into view and focuses it, activating its area.
+    /// Opens an element chosen from search, and says which one it is.
     func openElementFromSearch(_ id: UUID) {
         guard isActive, let frameView = canvasView.elementView(id) else { return }
+        bringIntoUse(id)
+        environment().announce(frameView.spokenName)
+    }
+
+    /// Brings an element into view and focuses it, activating its area.
+    func bringIntoUse(_ id: UUID) {
+        guard isActive, canvasView.elementView(id) != nil else { return }
         if canvasView.enlarged != nil, canvasView.enlarged?.elementID != id { leaveEnlarged() }
         focus(id)
         setCamera(model.cameraShowing(terminal: id, in: canvasView.bounds.size))
-        environment().announce(frameView.spokenName)
     }
 
     /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any element.
@@ -1638,7 +1645,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
-        frameView.surface.screen.onTyping = { [weak questions] in questions?.updates?.edited() }
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -1752,8 +1759,12 @@ final class CanvasController {
         state.delayTask?.cancel()
         state.limitTask?.cancel()
         loading = nil
-        if state.isShown { canvasView.show(loading: nil) }
+        // Whoever waits for the terminals hears of it either way.
+        if state.isShown { canvasView.show(loading: nil) } else if isActive { tellFailureLater() }
     }
+
+    /// The text of some terminals is still on its way, and the loading view may still come over the canvas.
+    var isLoading: Bool { loading != nil }
 
     // MARK: Terminals without a shell
 
@@ -2301,7 +2312,7 @@ final class CanvasController {
 
     /// The views are in place.
     private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
-        questions.updates?.edited()
+        questions.edited()
         fitGrids(change)
         save()
         showSelection()

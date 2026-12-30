@@ -55,6 +55,12 @@ public enum NexoApp {
             .resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "nexo-service")
     }
 
+    /// The MCP helper packaged beside `Nexo` and `nexo-service`.
+    static var mcpHelperExecutable: URL {
+        (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0]))
+            .resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "nexo-mcp")
+    }
+
     public static func run() {
         // Holding a key repeats the letter instead of opening the accent list, as in every terminal.
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
@@ -102,6 +108,12 @@ public enum NexoApp {
             about,
             .separator(),
         ] + updateItems + [
+            NSMenuItem(
+                title: "Conexão entre agentes…",
+                action: #selector(CanvasWindow.toggleAgentConnectionPanel),
+                keyEquivalent: ""
+            ),
+            .separator(),
             NSMenuItem(title: "Ocultar \(channel.name)", action: #selector(NSApplication.hide), keyEquivalent: "h"),
             .separator(),
             NSMenuItem(title: "Encerrar \(channel.name)", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
@@ -171,7 +183,9 @@ public enum NexoApp {
                 appVersion: appVersion,
                 connectIfRunning: { try await launcher.connectIfRunning() },
                 quit: { NSApplication.shared.terminate(nil) },
-                activate: { NSApplication.shared.activate() }
+                activate: { NSApplication.shared.activate() },
+                channel: .current,
+                mcpHelperExecutable: mcpHelperExecutable
             ), updates: NexoApp.updates(for: .current, updates))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
             window.onOpenFolder = { [weak controller] in

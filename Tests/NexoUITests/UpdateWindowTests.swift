@@ -31,7 +31,8 @@ struct UpdateWindowTests {
         await scene.controller.start()
         defer { scene.controller.shutDown() }
         let items = NexoApp.menu(channel: .production).items.first?.submenu?.items ?? []
-        #expect(items.filter { !$0.isSeparatorItem }.map(\.title) == ["Sobre o Nexo", "Ocultar Nexo", "Encerrar Nexo"])
+        #expect(items.filter { !$0.isSeparatorItem }.map(\.title)
+            == ["Sobre o Nexo", "Conexão entre agentes…", "Ocultar Nexo", "Encerrar Nexo"])
         #expect(scene.controller.updates == nil && scene.canvas.dialog == nil)
     }
 
@@ -46,11 +47,16 @@ struct UpdateWindowTests {
             #expect(titles == [
                 "Sobre o Nexo", "",
                 "Buscar atualizações…", "Buscar atualizações automaticamente", "",
+                "Conexão entre agentes…", "",
                 "Ocultar Nexo", "", "Encerrar Nexo",
             ])
             #expect(NexoApp.updates(for: channel, engine.flow) === engine.flow)
         } else {
-            #expect(titles == ["Sobre o \(channel.name)", "", "Ocultar \(channel.name)", "", "Encerrar \(channel.name)"])
+            #expect(titles == [
+                "Sobre o \(channel.name)", "",
+                "Conexão entre agentes…", "",
+                "Ocultar \(channel.name)", "", "Encerrar \(channel.name)",
+            ])
             #expect(NexoApp.updates(for: channel, engine.flow) == nil)
         }
     }

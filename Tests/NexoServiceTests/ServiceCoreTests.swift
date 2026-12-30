@@ -18,6 +18,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _inForeground = Foreground.shell
     private var _foregroundGroup: pid_t?
     private var _nextGroups: [pid_t] = []
+    private var _agentInFront: SeenAgent?
     private var _inBackground = false
     private var _job = Foreground.shell
     private var _jobs: Set<pid_t>? = []
@@ -57,6 +58,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var group: pid_t? {
         get { lock.withLock { _foregroundGroup } }
         set { lock.withLock { _foregroundGroup = newValue } }
+    }
+    /// Which process the agent in front is. The service hears only of the ones that the test gives a process.
+    func putInFront(_ seen: SeenAgent?) {
+        lock.withLock { _agentInFront = seen }
+        inForeground = seen.map { .program(name: $0.agent.displayName, agent: $0.agent) } ?? .shell
     }
     /// The next answers about the group, one each, before `group` again.
     func answerGroups(_ groups: [pid_t]) { lock.withLock { _nextGroups = groups } }
@@ -146,6 +152,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _nextGroups.removeFirst()
         }
     }
+    func look() -> (foreground: Foreground, agent: SeenAgent?) { (foreground(), lock.withLock { _agentInFront }) }
     func currentFolder() -> String? { folder }
     func folders() -> Set<String>? { programFolders.map { $0.union([folder]) } }
     func hidesInput() -> Bool { hidingInput }

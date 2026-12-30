@@ -1,5 +1,6 @@
 import Foundation
 import NexoProtocol
+import NexoTestSupport
 @testable import NexoUI
 import NexoUpdate
 import Testing

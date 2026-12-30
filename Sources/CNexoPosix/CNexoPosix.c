@@ -112,8 +112,8 @@ int nexo_reads_keys(int master) {
     return tcgetattr(master, &mode) != 0 || (mode.c_lflag & ICANON) == 0;
 }
 
-int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
-                        const int *inherited, int count, pid_t *pid) {
+static int spawn_in_own_session(const char *path, char *const argv[], char *const envp[], int standard,
+                                const int *inherited, int count, pid_t *pid) {
     // To high numbers first: an inherited descriptor may sit exactly where another one has to go.
     enum { MAX_INHERITED = 8 };
     int high[MAX_INHERITED];
@@ -127,8 +127,13 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
     posix_spawnattr_t attributes;
     posix_spawn_file_actions_init(&actions);
     posix_spawnattr_init(&attributes);
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    if (standard >= 0) {
+        posix_spawn_file_actions_adddup2(&actions, standard, 0);
+        posix_spawn_file_actions_adddup2(&actions, standard, 1);
+    } else {
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    }
     posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
     for (int i = 0; i < count; i++) posix_spawn_file_actions_adddup2(&actions, high[i], 3 + i);
 
@@ -146,6 +151,20 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
     for (int i = 0; i < count; i++) close(high[i]);
     errno = reason;
     return reason == 0 ? 0 : -1;
+}
+
+int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
+                        const int *inherited, int count, pid_t *pid) {
+    return spawn_in_own_session(path, argv, envp, -1, inherited, count, pid);
+}
+
+int nexo_spawn_answering(const char *path, char *const argv[], char *const envp[], int standard, pid_t *pid) {
+    // The first copy would close it for the second one.
+    if (standard < 3) {
+        errno = EBADF;
+        return -1;
+    }
+    return spawn_in_own_session(path, argv, envp, standard, NULL, 0, pid);
 }
 
 int nexo_peer_uid(int descriptor, uid_t *uid) {
@@ -216,6 +235,21 @@ int nexo_is_traced(pid_t pid) {
     return process_record(pid, &info) != 0 || (info.kp_proc.p_flag & P_TRACED) != 0;
 }
 
+int nexo_read_process(pid_t pid, struct nexo_process *found) {
+    struct kinfo_proc info;
+    if (process_record(pid, &info) != 0) return -1;
+    if (info.kp_proc.p_stat == SZOMB || (info.kp_proc.p_flag & P_WEXIT) != 0) {
+        errno = ESRCH;
+        return -1;
+    }
+    found->pid = info.kp_proc.p_pid;
+    found->parent = info.kp_eproc.e_ppid;
+    found->start_seconds = info.kp_proc.p_starttime.tv_sec;
+    found->start_microseconds = info.kp_proc.p_starttime.tv_usec;
+    found->terminal = info.kp_eproc.e_tdev;
+    return 0;
+}
+
 int nexo_drop_standard_sockets(void) {
     for (int descriptor = 0; descriptor < 3; descriptor++) {
         struct stat info;
@@ -279,6 +313,20 @@ int nexo_process_folder(pid_t pid, char *folder, size_t size) {
     if (info.pvi_cdir.vip_path[0] != 0 && strlcpy(folder, info.pvi_cdir.vip_path, size) < size) return 0;
     errno = EIO;
     return -1;
+}
+
+int nexo_process_path(pid_t pid, char *path, size_t size) {
+    // The function wants room for the longest one, and answers zero when it fails.
+    char found[PROC_PIDPATHINFO_MAXSIZE];
+    int length = proc_pidpath(pid, found, sizeof found);
+    if (length <= 0) return -1;
+    if ((size_t)length >= size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(path, found, (size_t)length);
+    path[length] = 0;
+    return 0;
 }
 
 int nexo_system_name(pid_t pid, char *name, size_t size) {

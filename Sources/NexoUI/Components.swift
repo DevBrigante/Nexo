@@ -201,6 +201,11 @@ class Clickable: NSView {
     private var areasBeforeMove: [NSTrackingArea] = []
     /// In window points, while the pointer is over this area, even if something covers it.
     private var pointer: CGPoint?
+    /// What it does cannot be taken back. The click that brings the window to the front does not press it, and neither does the
+    /// second one of a double click.
+    var needsOwnClick = false
+    /// The press that is being released started here. What came under the pointer meanwhile does not answer for it.
+    private var isPressed = false
 
     init(label: String) {
         super.init(frame: .zero)
@@ -216,7 +221,7 @@ class Clickable: NSView {
     func enabledChanged() {}
 
     override var isFlipped: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !needsOwnClick }
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
@@ -257,20 +262,26 @@ class Clickable: NSView {
         pointerMoved(to: point.flatMap { area.contains(convert($0, from: nil)) ? $0 : nil })
     }
 
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) {
+        isPressed = window != nil && (!needsOwnClick || event.clickCount < 2)
+    }
 
     override func mouseUp(with event: NSEvent) {
+        defer { isPressed = false }
+        guard isPressed, window != nil else { return }
         if isEnabled, isCovered?() != true, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard isEnabled, isCovered?() != true else { return false }
+        guard window != nil, isEnabled, isCovered?() != true else { return false }
         onClick?()
         return true
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Its press ends with it: the release may come after it is back.
+        if window == nil { isPressed = false }
         // A view that leaves the window is not told that the pointer left.
         if window == nil, !isMovingLayer { pointerMoved(to: nil) }
         if window != nil, isMovingLayer {
@@ -406,7 +417,9 @@ final class ActionButton: Clickable {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard event.charactersIgnoringModifiers == " " else { return super.keyDown(with: event) }
+        // With one of these it is a shortcut of someone else.
+        guard event.charactersIgnoringModifiers == " ", event.modifierFlags.isDisjoint(with: [.control, .option, .command])
+        else { return super.keyDown(with: event) }
         // Held down, it may be of what was here before.
         if !event.isARepeat, isEnabled { onClick?() }
     }

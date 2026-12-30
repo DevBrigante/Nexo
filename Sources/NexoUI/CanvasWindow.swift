@@ -194,6 +194,7 @@ class CanvasWindow: NSWindow {
 
     /// Whether the event ends here, before any view sees it.
     func keeps(_ event: NSEvent) -> Bool {
+        if [.leftMouseDown, .rightMouseDown, .keyDown].contains(event.type) { canvasView.onInput?() }
         if event.type == .leftMouseDown, zone(at: event.locationInWindow) != .canvas {
             // The release goes with it, even if the last move of the window never told of its own.
             titleBarPress = .none
@@ -238,6 +239,11 @@ class CanvasWindow: NSWindow {
         if canvasView.canOpenWorktreePanel { canvasView.onToggleWorktreePanel?() }
     }
 
+    @objc func toggleAgentConnectionPanel(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        if canvasView.canOpenAgentConnectionPanel { canvasView.onToggleAgentConnectionPanel?() }
+    }
+
     @objc func performNoticeAction(_ sender: Any?) {
         canvasView.shortcutUsed()
         canvasView.visibleNoticeButton?.onClick?()
@@ -272,6 +278,8 @@ class CanvasWindow: NSWindow {
             return canvasView.canSwitchProject
         case #selector(toggleWorktreePanel):
             return canvasView.canOpenWorktreePanel && canvasView.onToggleWorktreePanel != nil
+        case #selector(toggleAgentConnectionPanel):
+            return canvasView.canOpenAgentConnectionPanel && canvasView.onToggleAgentConnectionPanel != nil
         case #selector(performNoticeAction):
             if let button = canvasView.visibleNoticeButton {
                 menuItem.title = button.label.text

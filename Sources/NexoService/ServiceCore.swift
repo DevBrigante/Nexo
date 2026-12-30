@@ -25,6 +25,22 @@ public actor ServiceCore {
     private let maker: WorktreeMaker
     private let comparer: WorktreeComparer
     private let integrator: WorktreeIntegrator
+    private let findConversation: ConversationFinding
+    private let lookAtLeft: LeftAgentLooking
+    /// `nil` without a folder for them, and then no Codex is linked.
+    nonisolated let codex: CodexServers?
+    /// By name. Each one stays for as long as its terminal, or its server.
+    private var codexes: [String: CodexLink] = [:]
+    private var openedCodexes = 0
+    /// The servers that nobody looks after anymore and are being ended.
+    private var endingCodexes: Set<String> = []
+    /// The same, with the little time that the service has when it leaves.
+    private var lastCodexes: Set<String> = []
+    private var pendingCodexEnds = 0
+    private let codexHomes = FreshReadings<ProcessRun, String?>(queue: DispatchQueue(label: "nexo.codex-home", attributes: .concurrent))
+    private let codexReadings = FreshReadings<CodexLink.Look, CodexServers.Found>(
+        queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
+    )
     private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
@@ -60,6 +76,10 @@ public actor ServiceCore {
     private var lastOpening = 0
     /// How many times one waited. For the tests, which have to know when.
     private(set) var waitsForOpenings = 0
+    /// What the agents ask the person for, and who waits for each answer.
+    private let desk: HandoffDesk
+    private var waiters: [UUID: (answer: CheckedContinuation<Result<Void, AgentFailure>, Never>, limit: Task<Void, Never>)] = [:]
+    private var packageEnd: Task<Void, Never>?
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
 
@@ -94,6 +114,12 @@ public actor ServiceCore {
         var localFilesLimit = Duration.seconds(10 * 60)
         /// How long a removal waits for the shells on their way. macOS may be asking the person about a folder.
         var openingLimit = Duration.seconds(45)
+        /// How long an agent waits for the person. Whoever started it gives up on it after 3 minutes, and everything else that
+        /// the request needs has to fit in them too.
+        var handoffLimit = Duration.seconds(140)
+        /// An agent that was here for less than this, and never said a conversation, had none.
+        var shortestAgent = AgentTrail.shortest
+        var handoffs = HandoffDesk.Limits()
     }
 
     /// Without a `store`, everything stays in memory.
@@ -118,7 +144,10 @@ public actor ServiceCore {
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
         maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
         comparer: WorktreeComparer = WorktreeComparer(git: GitCommand()),
-        integrator: WorktreeIntegrator? = nil
+        integrator: WorktreeIntegrator? = nil,
+        findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current(),
+        lookAtLeft: @escaping LeftAgentLooking = ConversationFinder.ofAccount().leftAgents(),
+        codex: CodexServers? = nil
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -134,6 +163,10 @@ public actor ServiceCore {
         self.maker = maker
         self.comparer = comparer
         self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
+        self.findConversation = findConversation
+        self.lookAtLeft = lookAtLeft
+        self.codex = codex
+        desk = HandoffDesk(limits: timing.handoffs)
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -155,6 +188,8 @@ public actor ServiceCore {
         let channel: Channel
         var attached: Set<TerminalID> = []
         var versionMismatch = false
+        /// It asked for the terminals, and shows what is asked about them.
+        var hasList = false
         /// Attached, but without output until their snapshot goes out. One at a time and in this order, so that none waits
         /// forever, no matter how many there are or how much they print.
         var awaitingSnapshot: [TerminalID] = []
@@ -227,6 +262,7 @@ public actor ServiceCore {
         localFiles.cancel(channel)
         windows[key] = nil
         comparer.cancel(connection: key)
+        if !hasWindowToAsk { settle(desk.endQuestions(), as: .noWindow) }
         checkIdle()
     }
 
@@ -432,6 +468,8 @@ public actor ServiceCore {
                 send(answer, call.n, window)
                 didFinishOpening(opening)
             }
+        case .answerHandoff(let id, let allow):
+            send(answerHandoff(id, allow), call.n, window)
         }
     }
 
@@ -500,6 +538,8 @@ public actor ServiceCore {
         if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
         if hasTextToRemove { send(.textRemoval(done: false), window) }
+        window.hasList = true
+        for question in desk.questions { send(.handoffAsked(question), window) }
     }
 
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
@@ -567,6 +607,16 @@ public actor ServiceCore {
         var readingBranchOf: String?
         /// Counts these readings. The person may leave a folder and come back before the first one ends.
         var branchReading = 0
+        /// The one of the last `refresh`.
+        var agentInFront: SeenAgent?
+        /// The agents that were in front, for as long as this service lives.
+        var trail = AgentTrail()
+        /// Of the one in front now.
+        var isFindingConversation = false
+        /// The last one that came with the output, until someone looks at it.
+        var newTitle: String?
+        /// The person was already told that Codex could go on with the work here.
+        var hasOfferedCodex = false
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -584,6 +634,7 @@ public actor ServiceCore {
 
         func resetEmulator(_ palette: Palette?) {
             emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
+            emulator.onTitle = { [weak self] in self?.newTitle = $0 }
         }
 
         /// The branch belongs to the folder before, and so does the one still being read, even with no window to ask for
@@ -599,7 +650,9 @@ public actor ServiceCore {
         func refresh() -> Bool {
             guard let process else { return false }
             let before = state
-            switch process.foreground() {
+            let look = process.look()
+            agentInFront = look.agent
+            switch look.foreground {
             case .shell:
                 // A hidden shell has no frame. Its warning also has to account for background jobs.
                 if kept != nil, case .program(let name, _) = process.background() {
@@ -761,6 +814,7 @@ public actor ServiceCore {
                 terminal.kept = terminal.entry
                 terminal.textSave?.cancel()
                 terminal.textSave = nil
+                endHandoffs(as: .noWindow) { $0.terminal == state.id }
             } else {
                 if terminal.kept != nil {
                     terminal.kept = nil
@@ -877,6 +931,7 @@ public actor ServiceCore {
         guard let terminal = terminals[id] else { return }
         guard terminal.isUntouched || terminal.kept != nil else { return remove(id, terminating: false) }
         linger(terminal)
+        endHandoffs(as: .unavailable) { $0.terminal == id }
         terminal.isUntouched = false
         terminal.process = nil
         terminal.state.pid = 0
@@ -1062,6 +1117,10 @@ public actor ServiceCore {
         let forWindows = terminal.emulator.feed(bytes)
         send(output: forWindows, of: id)
         textChanged(terminal)
+        if let title = terminal.newTitle {
+            terminal.newTitle = nil
+            titleChanged(title, in: terminal)
+        }
         // Who asks for a password hides it before the question, and the window has to know before the first key.
         if let hidesInput = terminal.process?.hidesInput(), hidesInput != terminal.state.hidesInput {
             terminal.state.hidesInput = hidesInput
@@ -1138,6 +1197,8 @@ public actor ServiceCore {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
         linger(terminal)
+        endHandoffs(as: .unavailable) { $0.terminal == id }
+        desk.forget(id)
         if terminating {
             terminate(terminal)
             forget([id])
@@ -1146,6 +1207,13 @@ public actor ServiceCore {
             Task {
                 try? await Task.sleep(for: timing.exitDelay)
                 forgetExited([id])
+            }
+        }
+        if codexes.values.contains(where: { $0.terminal == id }) {
+            Task {
+                // By then the interface is gone too.
+                try? await Task.sleep(for: timing.endLimit, clock: .suspending)
+                tendCodexes()
             }
         }
         updatePower()
@@ -1227,9 +1295,12 @@ public actor ServiceCore {
             guard let terminal = terminals[id] else { continue }
             if refresh(terminal) { notify(.changed(terminal.state)) }
             if terminal.state.program != nil { quietSince = nil }
+            follow(terminal)
             // Without a window, only the program matters, and it is no reason to keep going to the disk.
             if !windows.isEmpty { readBranch(terminal) }
         }
+        endHandoffs(as: .unavailable) { !$0.run.isAlive }
+        tendCodexes()
         updatePower()
     }
 
@@ -1250,6 +1321,438 @@ public actor ServiceCore {
             guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
             terminal.state.branch = branch
             notify(.changed(terminal.state))
+        }
+    }
+
+    // MARK: What an agent asks for
+
+    /// Keeps who is in front and the conversation it is in. The last look comes after the last output, and so after the last
+    /// change of conversation.
+    private func follow(_ terminal: LiveTerminal) {
+        terminal.trail.see(terminal.process == nil ? nil : terminal.agentInFront?.run, at: now(), .now)
+        let left = terminal.trail.leftAgents()
+        if !left.isEmpty { Task { await look(at: left, of: terminal) } }
+        guard terminal.process != nil, let seen = terminal.agentInFront else { return }
+        let id = terminal.state.id
+        tellAgain(with: seen, in: terminal)
+        terminal.trail.note(seen, at: now(), .now)
+        // The text was for the agent that was there before.
+        endHandoffs(as: .unavailable) { $0.terminal == id && $0.run != seen.run }
+        offerCodex(seen, in: terminal)
+        guard !terminal.isFindingConversation else { return }
+        terminal.isFindingConversation = true
+        Task {
+            await findConversation(of: seen, in: terminal)
+            terminal.isFindingConversation = false
+        }
+    }
+
+    /// With Antigravity opened again the person did what they were told to, and hears again of what is still missing.
+    private func tellAgain(with seen: SeenAgent, in terminal: LiveTerminal) {
+        if seen.agent == .antigravity, !terminal.trail.has(seen.run) { desk.tellAgain(terminal.state.id) }
+    }
+
+    private func findConversation(of seen: SeenAgent, in terminal: LiveTerminal) async {
+        let isFollowed = codex != nil && seen.agent == .codex, start = now()
+        if let codex, terminal.trail.needsHome(of: seen.run),
+           let home = await codexHomes.read(seen.run, within: .seconds(1), { codex.folderOf(seen.run) }) {
+            terminal.trail.knowHome(home, of: seen.run)
+        }
+        let reading = isFollowed ? await findCodexConversation(of: seen, in: terminal) : await findConversation(seen)
+        terminal.trail.know(reading, of: seen.run, at: start)
+        if isFollowed, case .found(let id, _, let hasStarted) = reading { codex?.isKept(id, hasStarted) }
+        compareUse(of: seen.run, in: terminal)
+    }
+
+    /// The same conversation may be open in more than one terminal, and then nobody can tell what was said in each.
+    private func compareUse(of run: ProcessRun, in terminal: LiveTerminal) {
+        guard let use = terminal.trail.use(of: run) else { return }
+        for other in terminals.values where other !== terminal && other.trail.share(use) { terminal.trail.share(use.id, of: run) }
+    }
+
+    /// Right after each one left. From then on, its conversation may go on in another place.
+    private func look(at left: [LeftAgent], of terminal: LiveTerminal) async {
+        await withTaskGroup(of: (LeftAgent, AgentTrail.Ending?).self) { group in
+            for one in left { group.addTask { [lookAtLeft] in (one, await lookAtLeft(one)) } }
+            for await (one, ending) in group {
+                if let ending { terminal.trail.settle(one, ending) }
+            }
+        }
+    }
+
+    /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
+    /// requests, asks for nothing and gets nothing. Any other agent that says it is one inside of which someone ran the hook, and
+    /// one Antigravity inside another would speak for the wrong one.
+    func hear(_ conversation: UUID, hasStarted: Bool, from caller: AgentCaller) throws(AgentFailure) {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard caller.agent == .antigravity, caller.isDirect, let terminal = terminals[caller.terminal],
+              terminal.process?.pid == caller.shell.pid else { throw AgentFailure(.unrecognized) }
+        let id = conversation.uuidString.lowercased()
+        let isListening = desk.admitNotice(caller.terminal, at: .now)
+        let seen = SeenAgent(agent: caller.agent, run: caller.run)
+        tellAgain(with: seen, in: terminal)
+        // The hook is who asked. Between it and the agent there may be a shell of its own.
+        terminal.trail.hear(
+            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run, isListening: isListening, from: seen, at: now(), .now
+        )
+        guard isListening else { throw AgentFailure(.tooMany) }
+        compareUse(of: caller.run, in: terminal)
+    }
+
+    /// Who an agent has to descend from. The ones set aside too: that nobody can see them is an answer, and not a doubt.
+    func shells() -> [AgentCaller.Shell] {
+        terminals.values.compactMap { terminal in
+            terminal.process.map { AgentCaller.Shell(terminal: terminal.state.id, pid: $0.pid) }
+        }
+    }
+
+    /// The terminal that the agent was recognized in, still the same one and with its shell.
+    private func terminal(of asker: HandoffAsker) -> LiveTerminal? {
+        terminals[asker.terminal].flatMap { $0.order == asker.order && $0.process != nil ? $0 : nil }
+    }
+
+    /// Counts the request, whatever comes of it.
+    func admit(_ caller: AgentCaller) throws(AgentFailure) -> HandoffAsker {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard let terminal = terminals[caller.terminal], terminal.process?.pid == caller.shell.pid else {
+            throw AgentFailure(.unrecognized)
+        }
+        guard desk.admit(caller.terminal, at: .now) else { throw AgentFailure(.tooMany) }
+        return HandoffAsker(terminal: caller.terminal, order: terminal.order, run: caller.run)
+    }
+
+    /// True with a yes, also after waiting for the one of a question that was already open. False when there is no text yet, and
+    /// then `place` is where to bring it.
+    func startHandoff(_ asker: HandoffAsker, _ place: UUID) async throws(AgentFailure) -> Bool {
+        let terminal = try live(asker)
+        let (start, replaced) = desk.start(asker, hasWindow: terminal.kept == nil && hasWindowToAsk, waiter: place, at: .now)
+        settle([replaced].compactMap(\.self), as: .unavailable)
+        switch start {
+        case .allowed: return true
+        case .prepare: return false
+        case .refused(let reason): throw AgentFailure(reason)
+        case .joined:
+            try await waitForPerson(place).get()
+            return true
+        }
+    }
+
+    private func live(_ asker: HandoffAsker) throws(AgentFailure) -> LiveTerminal {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard let terminal = terminal(of: asker), asker.run.isAlive else { throw AgentFailure(.unavailable) }
+        return terminal
+    }
+
+    struct EarlierWork: Sendable {
+        /// From the oldest to the newest.
+        let conversations: [PastConversation]
+        /// Where there may have been one that nobody knows.
+        let silent: [SilentSession]
+        /// Of these, the Codex that came later can tell.
+        let unfollowed: [UnfollowedCodex]
+        /// Whether the conversation of who asks is still known after it leaves for another agent. Of a plain Codex it is not.
+        let canComeBack: Bool
+        /// There were others before, and nobody remembers them.
+        let hasLostOldest: Bool
+        let folder: String
+    }
+
+    /// What was said in this terminal before who asks. Still nothing of it was read.
+    func earlierWork(for caller: AgentCaller, _ asker: HandoffAsker) async throws(AgentFailure) -> EarlierWork {
+        let terminal = try live(asker), seen = SeenAgent(agent: caller.agent, run: caller.run)
+        // It may have asked before anyone looked, and in the same conversation as an earlier one.
+        terminal.trail.note(seen, at: now(), .now)
+        terminal.trail.heard(from: seen.run)
+        await findConversation(of: seen, in: terminal)
+        // The one before may have left just now.
+        terminal.trail.see(seen.run, at: now(), .now)
+        await look(at: terminal.trail.leftAgents(again: true), of: terminal)
+        guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
+        return EarlierWork(
+            conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent)
+                .map { opened($0, in: terminal) },
+            silent: terminal.trail.silent(before: caller.chain),
+            unfollowed: terminal.trail.unfollowed(before: caller.chain, shortest: timing.shortestAgent).map { passage in
+                var passage = passage
+                passage.later = passage.later.map { opened($0, in: terminal) }
+                return passage
+            },
+            canComeBack: caller.agent != .codex || terminal.trail.use(of: caller.run) != nil,
+            hasLostOldest: terminal.trail.hasLostOldest,
+            folder: terminal.state.folder
+        )
+    }
+
+    /// The text is ready, and from here on it does not change. Returns with a yes.
+    func askPerson(
+        _ place: UUID, _ asker: HandoffAsker, about package: HandoffPackage, from agents: [Agent], to agent: Agent
+    ) async throws(AgentFailure) {
+        // Writing the text takes a while. Without who asked for it, there is nothing to ask the person.
+        _ = try live(asker)
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+        guard hasWindowToAsk else { throw AgentFailure(.noWindow) }
+        guard let question = desk.ask(place, about: package, from: agents, to: agent, at: .now) else {
+            throw AgentFailure(.unavailable)
+        }
+        for window in windows.values where window.hasList { send(.handoffAsked(question), window) }
+        expirePackages()
+        try await waitForPerson(place).get()
+    }
+
+    /// Right after the question, with nothing to wait for in between: an answer has to find who waits for it. Cancelling the task
+    /// leaves the question on the screen.
+    private func waitForPerson(_ place: UUID) async -> Result<Void, AgentFailure> {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { answer in
+                waiters[place] = (answer, Task {
+                    try? await Task.sleep(for: timing.handoffLimit)
+                    if !Task.isCancelled { leaveHandoff(place) }
+                })
+            }
+        } onCancel: {
+            Task { await self.leaveHandoff(place) }
+        }
+    }
+
+    /// Whoever is in this place does not wait anymore.
+    func leaveHandoff(_ place: UUID) {
+        desk.leave(place)
+        resume(place, .failure(AgentFailure(.noAnswer)))
+    }
+
+    /// With no text there is no question, and only this tells the person that an agent asked.
+    func tellRefusal(_ failure: AgentFailure, of asker: HandoffAsker, from earlier: [Agent], to agent: Agent) {
+        guard hasWindowToAsk, (try? live(asker)) != nil,
+              let refusal = desk.refusal(failure, of: asker, from: earlier, to: agent, at: .now) else { return }
+        if codex != nil, refusal.reason == .unknown, refusal.from == [.codex] {
+            let isUnchecked = codexes.values.contains { $0.terminal == asker.terminal && $0.isUnchecked }
+            return tell(.notRecognized(asker.terminal, askedBy: agent, isChecked: !isUnchecked))
+        }
+        for window in windows.values where window.hasList { send(.handoffRefused(refusal), window) }
+    }
+
+    // MARK: Codex opened with `nexo codex`
+
+    private func tell(_ notice: CodexNotice) {
+        for window in windows.values where window.hasList { send(.codex(notice), window) }
+    }
+
+    /// The one of this process, or of who started it: Codex may be opened by one or more programs that install it, as `npm` and
+    /// `mise`.
+    private func link(of seen: SeenAgent, in terminal: LiveTerminal) -> CodexLink? {
+        guard seen.agent == .codex else { return nil }
+        let id = terminal.state.id
+        return codexes.values.first {
+            $0.terminal == id && ($0.interface == seen.run || ProcessRecord.descends(seen.run.pid, from: $0.interface))
+        }
+    }
+
+    func linkedCodexes() -> [LinkedCodex] {
+        codexes.values.compactMap { link in
+            guard let server = link.server, terminals[link.terminal]?.process != nil else { return nil }
+            return LinkedCodex(terminal: link.terminal, interface: link.interface, server: server)
+        }
+    }
+
+    /// The program in this place is about to become Codex. The name is of its server, and of nothing else.
+    func openCodex(at place: AgentCaller.Place) -> String? {
+        guard phase != .ending, codex != nil, let terminal = terminals[place.terminal], terminal.process?.pid == place.shell.pid,
+              place.run.isAlive else { return nil }
+        // It asked before, and gave up on the answer.
+        for old in codexes.values where old.interface == place.run && old.servers.isEmpty { codexes[old.name] = nil }
+        let name = CodexSocket.newName()
+        openedCodexes += 1
+        codexes[name] = CodexLink(name: name, terminal: place.terminal, interface: place.run, order: openedCodexes)
+        return name
+    }
+
+    func codex(named name: String) -> CodexLink? { codexes[name] }
+
+    /// This one is about to have this server, which nobody checked. Nothing is linked by it.
+    func startCodex(_ name: String, keeper: ProcessRun, server: ProcessRun) -> Bool {
+        guard phase != .ending, let link = codexes[name], link.keeper == nil || link.keeper == keeper,
+              link.starting == nil || link.starting?.keeper == keeper || link.starting?.server.isAlive != true else { return false }
+        if link.server != server { codexes[name]?.starting = .init(server: server, keeper: keeper) }
+        endingCodexes.remove(name)
+        return true
+    }
+
+    /// The server of this one answers. It may be another one, in the place of one that crashed.
+    func linkCodex(_ name: String, keeper: ProcessRun, server: ProcessRun, program: CodexHome.Place) -> Bool {
+        guard phase != .ending, let link = codexes[name], terminals[link.terminal] != nil, link.interface.isAlive, server.isAlive,
+              keeper.isAlive, link.keeper == nil || link.keeper == keeper, link.program == nil || link.program == program
+        else { return false }
+        // The screen still has to connect to this one.
+        if link.server != server { codexes[name]?.hasTitle = false }
+        codexes[name]?.keeper = keeper
+        codexes[name]?.server = server
+        codexes[name]?.program = program
+        if link.starting?.server == server { codexes[name]?.starting = nil }
+        endingCodexes.remove(name)
+        // The person did what they were told to, and hears again of what is still missing.
+        desk.tellAgain(link.terminal)
+        // What is there now does work. One that was opened later says something of its own.
+        for other in codexes.values where other.terminal == link.terminal && other.order <= link.order {
+            codexes[other.name]?.isUnchecked = false
+        }
+        return true
+    }
+
+    /// It opens without a server, and what is said to it stays unknown.
+    func giveUpCodex(_ name: String) {
+        guard codexes[name]?.server == nil else { return }
+        codexes[name]?.isUnchecked = true
+    }
+
+    /// Only of a Codex that is linked and in front. Another program could write the same, and so it is only where to look: the
+    /// server of this very terminal has to have that conversation open.
+    private func titleChanged(_ title: String, in terminal: LiveTerminal) {
+        guard let start = CodexLink.start(inTitle: title), let group = terminal.process?.foregroundGroup() else { return }
+        let id = terminal.state.id
+        guard let link = codexes.values.first(where: {
+            $0.terminal == id && $0.server != nil && $0.interface.isAlive && getpgid($0.interface.pid) == group
+        }) else { return }
+        codexes[link.name]?.hasTitle = true
+        guard link.titleStart != start else { return }
+        codexes[link.name]?.titleStart = start
+        // If Codex leaves before anyone looks, the one from before is not what it was in.
+        for run in [link.interface, terminal.agentInFront?.run].compactMap(\.self) {
+            terminal.trail.leftConversation(of: run) { $0.hasPrefix(start) }
+        }
+    }
+
+    private func findCodexConversation(of seen: SeenAgent, in terminal: LiveTerminal) async -> AgentTrail.Reading {
+        while let codex, let link = link(of: seen, in: terminal), let start = link.titleStart {
+            // Nothing else about it changes, and there is no reason to ask every time.
+            if let known = link.current, known.hasStarted, known.id.hasPrefix(start) {
+                return .found(id: known.id, folder: known.folder, hasStarted: true)
+            }
+            guard link.hasScreen else {
+                // Its server crashed. The screen goes on in the same conversation. One where nothing was said may be gone with the
+                // server, and whether something was said since is asked when it is read.
+                guard let known = link.current, known.id.hasPrefix(start) else { return .nothing }
+                return .found(id: known.id, folder: known.folder, hasStarted: known.hasStarted)
+            }
+            let look = CodexLink.Look(name: link.name, start: start, server: link.server)
+            let found = await codexReadings.read(look, within: .milliseconds(1500)) {
+                codex.find(start, in: link, until: .init(awakeFor: .milliseconds(1500)))
+            } ?? .init(reading: .nothing)
+            let reading = found.reading
+            guard let now = codexes[link.name], now.interface.isInFront else { return .nothing }
+            // The person went to another one meanwhile.
+            guard now.titleStart == start else { continue }
+            if case .found(let id, let folder, let hasStarted) = reading {
+                guard id.hasPrefix(start) else { return .nothing }
+                codexes[link.name]?.current = .init(id: id, folder: folder, hasStarted: hasStarted)
+                codexes[link.name]?.conversations.insert(id)
+                codexes[link.name]?.home = found.home
+            }
+            return reading
+        }
+        return .nothing
+    }
+
+    /// With how to read it, when it is of a Codex.
+    private func opened(_ conversation: PastConversation, in terminal: LiveTerminal) -> PastConversation {
+        guard conversation.agent == .codex else { return conversation }
+        let id = terminal.state.id
+        let links = codexes.values.filter { $0.terminal == id && $0.conversations.contains(conversation.id) }
+            .sorted { $0.order > $1.order }
+        var conversation = conversation
+        // The one that is still there answers for it, and then the last one that was opened.
+        conversation.codex = links.first { $0.interface.isAlive } ?? links.first
+        return conversation
+    }
+
+    /// The person opened a Codex that Nexo does not follow, where another agent worked.
+    private func offerCodex(_ seen: SeenAgent, in terminal: LiveTerminal) {
+        let id = terminal.state.id
+        guard codex != nil, seen.agent == .codex, !terminal.hasOfferedCodex, terminal.kept == nil, hasWindowToAsk,
+              // Where that version does not link, there would be nothing to do.
+              !codexes.values.contains(where: { $0.terminal == id && $0.isUnchecked }), link(of: seen, in: terminal) == nil,
+              let agent = terminal.trail.work(before: seen.run) else { return }
+        terminal.hasOfferedCodex = true
+        tell(.canContinue(id, from: agent))
+    }
+
+    /// Whoever watches over a server ends it with its Codex, and takes away what it left. If that one was killed, it is up to the
+    /// service, once for each.
+    private func tendCodexes() {
+        for link in codexes.values {
+            let isOver = !link.interface.isAlive, isEmpty = !link.servers.contains(where: \.isAlive)
+            // Codex goes on with a server that nobody watches over, unless it was never linked: then it opened without it.
+            if !link.servers.isEmpty, isOver || isEmpty || link.server == nil, !link.isWatched, endingCodexes.insert(link.name).inserted {
+                end(link, isLast: false)
+            }
+            // Of the others, there is something to read or to say.
+            if isOver, isEmpty, terminals[link.terminal] == nil || link.conversations.isEmpty && !link.isUnchecked {
+                codexes[link.name] = nil
+                endingCodexes.remove(link.name)
+            }
+        }
+    }
+
+    /// The service is leaving, and nobody else would end these. The others have who does it, as soon as Codex is gone.
+    private func endLastCodexes() {
+        for link in codexes.values where !link.isWatched && link.servers.contains(where: \.isAlive) {
+            if lastCodexes.insert(link.name).inserted { end(link, isLast: true) }
+        }
+    }
+
+    private func end(_ link: CodexLink, isLast: Bool) {
+        pendingCodexEnds += 1
+        Task {
+            await codex?.endAbandoned(link, isLast: isLast)
+            pendingCodexEnds -= 1
+        }
+    }
+
+    private func resume(_ place: UUID, _ result: Result<Void, AgentFailure>) {
+        guard let (answer, limit) = waiters.removeValue(forKey: place) else { return }
+        limit.cancel()
+        answer.resume(returning: result)
+    }
+
+    /// Right before a part of it leaves. `nil` without a yes that still holds.
+    func package(for asker: HandoffAsker) -> HandoffPackage? {
+        guard (try? live(asker)) != nil else { return nil }
+        return desk.package(for: asker, at: .now)
+    }
+
+    /// None stays in memory past its time.
+    private func expirePackages() {
+        guard packageEnd == nil else { return }
+        packageEnd = Task {
+            while let end = desk.nextEnd {
+                // Only the end of the service cancels it, and by then nothing is left here.
+                do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+                settle(desk.expire(at: .now), as: .unavailable)
+            }
+            packageEnd = nil
+        }
+    }
+
+    private var hasWindowToAsk: Bool { windows.values.contains { $0.hasList } }
+    /// For the tests, which have to know when one came or left.
+    var windowCount: Int { windows.count }
+    var waiterCount: Int { waiters.count }
+
+    private func answerHandoff(_ id: UUID, _ allow: Bool) -> Result<Done, NexoError> {
+        endHandoffs(as: .unavailable) { !$0.run.isAlive }
+        guard let settled = desk.answer(id, allow: allow, at: .now) else { return .failure(.tooLate) }
+        notify(.handoffSettled(settled.id))
+        if let place = settled.waiter { resume(place, allow ? .success(()) : .failure(AgentFailure(.denied))) }
+        return .success(Done())
+    }
+
+    private func endHandoffs(as reason: AgentRefusal, where isOver: (HandoffAsker) -> Bool) {
+        settle(desk.end(where: isOver), as: reason)
+    }
+
+    private func settle(_ settled: [HandoffDesk.Settled], as reason: AgentRefusal) {
+        for one in settled {
+            notify(.handoffSettled(one.id))
+            if let waiter = one.waiter { resume(waiter, .failure(AgentFailure(reason))) }
         }
     }
 
@@ -1589,6 +2092,9 @@ public actor ServiceCore {
     /// back.
     private func closeShells() {
         phase = .ending
+        endHandoffs(as: .serviceEnding) { _ in true }
+        packageEnd?.cancel()
+        packageEnd = nil
         maker.stop()
         comparer.stop()
         integrator.stop()
@@ -1612,11 +2118,14 @@ public actor ServiceCore {
         // The clock of the changes too: with the Mac asleep, no time passes for either.
         var deadline = SuspendingClock.now + timing.endLimit
         while true {
+            // Who watches over one may be killed until the very end.
+            endLastCodexes()
             if maker.isWriting {
                 // What comes after it, such as its answer, gets the whole time again.
                 deadline = .now + timing.endLimit
             } else {
                 let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || pendingChanges > 0 || comparer.isWorking
+                    || pendingCodexEnds > 0
                     || windows.values.contains { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }
                 guard isWaiting, SuspendingClock.now < deadline else { return }
             }

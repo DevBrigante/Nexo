@@ -31,7 +31,7 @@ final class FrontWindow: NSWindow {
         let item = try #require(NexoApp.menu(channel: channel).items.first), menu = try #require(item.submenu)
         #expect(item.title == channel.name && menu.title == channel.name)
         #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-            == ["Sobre o \(channel.name)", "Ocultar \(channel.name)", "Encerrar \(channel.name)"])
+            == ["Sobre o \(channel.name)", "Conexão entre agentes…", "Ocultar \(channel.name)", "Encerrar \(channel.name)"])
     }
 
     /// The version and the build are the ones of the `Info.plist`, which macOS reads.
@@ -116,6 +116,10 @@ final class FrontWindow: NSWindow {
     }
 
     // MARK: The program
+
+    @Test func `the service looks for the plugin by the name that it is installed with`() {
+        for channel in AppChannel.allCases { #expect(channel.pluginName == channel.agentIdentity.pluginName) }
+    }
 
     private func answers(_ program: URL, to channel: AppChannel) async throws -> Bool {
         let nexo = try ChildProcess(program, ["--check-channel", channel.rawValue])

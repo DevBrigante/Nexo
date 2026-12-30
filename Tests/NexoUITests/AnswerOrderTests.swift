@@ -149,6 +149,38 @@ struct AnswerOrderTests {
         #expect(connection.terminals == [second])
     }
 
+    /// The service tells the open ones again with each list.
+    @Test func `the questions of the agents stay until someone answers, and one answer goes out for each`() async throws {
+        let questions = (0..<3).map { _ in
+            HandoffQuestion(id: UUID(), terminal: TerminalID(), from: [.claudeCode], to: .codex, leftOutBeginning: false)
+        }
+        service.script.withLock { $0.behindList = questions.map { .handoffAsked($0) } }
+        let scene = Scene(connect: service.connect)
+        await scene.controller.start()
+        let connection = scene.controller.connection, changes = Record<Int>()
+        #expect(await waitUntil { connection.handoffs == questions })
+        connection.onHandoffsChange = { [weak connection] in changes.add(connection?.handoffs.count ?? -1) }
+
+        // This one was over somewhere else.
+        service.script.withLock { $0.behindList.append(.handoffSettled(questions[1].id)) }
+        await connection.refreshTerminals { true }
+        #expect(await waitUntil { connection.handoffs == [questions[0], questions[2]] })
+        #expect(changes.all == [2])
+
+        service.script.withLock { $0.behindList = [] }
+        connection.answer(questions[0], allow: true)
+        connection.answer(questions[0], allow: false)
+        connection.answer(questions[1], allow: true)
+        #expect(connection.handoffs == [questions[2]])
+        let client = try #require(connection.client)
+        _ = try await client.request(.clock, as: Int.self)
+        #expect(service.script.withLock { $0.handoffAnswers } == [questions[0].id: true])
+
+        scene.controller.shutDown()
+        #expect(connection.handoffs.isEmpty)
+        #expect(changes.all == [2, 1, 0])
+    }
+
     /// Out of view nothing else asks the service about it, and it would count as open for as long as the window lives.
     @Test(arguments: [true, false])
     func `a terminal that exits right behind its opening leaves nothing`(isInView: Bool) async throws {

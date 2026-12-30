@@ -347,7 +347,7 @@ final class UpdateFlow {
                 state = .waiting(package, review.deferred())
                 return
             }
-            if review.checksRecentEdit, let lastEdit, now() - lastEdit < .seconds(3) {
+            if review.checksRecentEdit, let lastEdit, now() - lastEdit < QuestionBoard.writingPause {
                 var ready = package
                 ready.retained = true
                 state = .ready(ready)
