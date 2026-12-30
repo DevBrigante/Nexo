@@ -540,10 +540,21 @@ struct WireScreensTests {
             (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou ou foi fechado."),
             (.delivered, nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
             (.delivered, codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.unanswered(.timedOut), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
+            (.unanswered(.timedOut), codex, "Entregue às 14:36. O Codex não está mais aberto."),
+            (.unanswered(.turnEnded), nil, "Entregue às 14:36. Um dos agentes mudou ou foi fechado antes da resposta."),
+            (.unanswered(.turnEnded), claude, "Entregue às 14:36. O Claude Code não está mais aberto."),
         ] as [(AgentQuestion.State, TerminalID?, String)] {
             let message = messages(state, .over(left: left))[0]
             #expect(message.note == note && message.tone == .failure && !message.canCancel)
         }
+        // The answer went with the wire, and nobody can read it anymore.
+        for access in [.over(left: nil), .over(left: codex)] as [WireState.Access] {
+            #expect(messages(.answered("Sim.", at: AgentQuestion.at(15, 12), isLate: true), access).map(\.note) == [nil, nil])
+        }
+        #expect(messages(.answered("Sim.", at: AgentQuestion.at(15, 12), isLate: true), .paused).last?.note != nil)
+        #expect(messages(.unanswered(.conversationChanged), .over(left: codex))[0].note
+            == "Entregue às 14:36. O Codex mudou de conversa sem responder.")
     }
 
     @Test func `a claude code that ended no turn yet says when it gets the question`() {

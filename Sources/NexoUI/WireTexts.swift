@@ -156,7 +156,7 @@ struct WireMessage: Equatable, Identifiable {
                 id: ID(question: question.id, isAnswer: false), sender: asker.alone, time: WireText.time(question.askedAt),
                 text: WireText.clean(question.text)
             )
-            if case .over(let left) = state.access, question.state.isOpen {
+            if case .over(let left) = state.access, question.mayStillChange {
                 let who = left.map { $0 == question.from ? asker : answerer }
                 asked.note = WireText.over(question, left: who)
                 asked.tone = .failure
@@ -172,8 +172,19 @@ struct WireMessage: Equatable, Identifiable {
             return [asked, WireMessage(
                 id: ID(question: question.id, isAnswer: true), sender: answerer.alone, time: WireText.time(date),
                 text: WireText.clean(text),
-                note: isLate ? "Chegou depois de 30 minutos. Peça ao \(asker.named) para ler a resposta." : nil
+                // With the wire, the service forgot the answer too.
+                note: isLate && state.isAllowed ? "Chegou depois de 30 minutos. Peça ao \(asker.named) para ler a resposta." : nil
             )]
+        }
+    }
+}
+
+private extension AgentQuestion {
+    /// While the wire is there, something else may come of it.
+    var mayStillChange: Bool {
+        switch state {
+        case .waiting, .delivered, .unanswered(.timedOut), .unanswered(.turnEnded): true
+        case .unanswered, .answered, .notDelivered: false
         }
     }
 }
@@ -232,7 +243,7 @@ enum WireText {
 
     /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
     fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
-        let isDelivered = question.state == .delivered
+        let isDelivered = if case .waiting = question.state { false } else { true }
         let reason = left.map { "O \($0.named) não está mais aberto." }
             ?? "Um dos agentes mudou ou foi fechado\(isDelivered ? " antes da resposta" : "")."
         return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
