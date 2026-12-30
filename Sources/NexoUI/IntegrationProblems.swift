@@ -5,8 +5,11 @@ extension WorktreePresentation {
     /// Keep the surrounding words intact when the branch needs shortening.
     @MainActor
     static func fittingBranch(_ branch: String, between prefix: String, and suffix: String, width: CGFloat, font: NSFont) -> String {
+        let name = cleanBranch(branch), whole = prefix + name + suffix
+        // Rounding the words and the name separately can cost a point even when the whole label fits.
+        if (whole as NSString).size(withAttributes: [.font: font]).width.rounded(.up) <= width { return whole }
         let words = ((prefix + suffix) as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
-        return prefix + fitMiddle(cleanBranch(branch), width: width - words, font: font) + suffix
+        return prefix + fitMiddle(name, width: width - words, font: font) + suffix
     }
 }
 

@@ -141,7 +141,7 @@ struct WorkspaceScreensTests {
         #expect(!scene.canvas.emptyCanvasView.isHidden)
         #expect(scene.canvas.emptyCanvasView.title.text == "app-pedidos")
         #expect(scene.canvas.emptyCanvasView.path.text.hasSuffix("app-pedidos"))
-        #expect(scene.canvas.emptyCanvasView.hint.text == "Clique no ícone de terminal e desenhe a área no canvas.")
+        #expect(scene.canvas.emptyCanvasView.hint.text == "Aperte + e desenhe onde o terminal vai ficar.")
 
         // Choosing the active folder again shows alreadyOpen with "Ver projetos", which opens the panel.
         scene.picker.answers = [appFolder]
@@ -1086,7 +1086,7 @@ struct WorkspaceScreensTests {
     private func waitUntilShown(_ color: ColorValue, in panel: NSView, _ scene: Scene) async throws -> Bool {
         for _ in 0..<100 {
             scene.window.layoutIfNeeded()
-            let row = find(in: panel.frame, try scene.screenshot()) { $0.isClose(color) }
+            let row = selection(color, in: panel.frame, try scene.screenshot())
             if let row, row.height >= 55 { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -1330,8 +1330,9 @@ struct WorkspaceScreensTests {
         await choosing.value
         #expect(frameView.isFocused)
 
-        // Without a terminal in use, none gets it.
-        scene.click(at: CGPoint(x: 700, y: 700))
+        // Click the empty desk, clear of the "Ver projetos" action on the notice.
+        scene.click(at: Scene.empty)
+        #expect(!frameView.isFocused && scene.canvas.workspacePanel == nil)
         _ = try openPanel()
         scene.key("\r", code: 36)
         #expect(!frameView.isFocused && scene.window.firstResponder === scene.canvas)
@@ -1701,7 +1702,12 @@ struct WorkspaceScreensTests {
         scene.canvas.show(opening: opening)
         if !noticeFirst { scene.canvas.show(notice: .noService) }
         scene.window.layoutIfNeeded()
-        let notice = try #require(scene.canvas.notice), shared = notice.frame.intersection(opening.frame)
+        let notice = try #require(scene.canvas.notice)
+        #expect(opening.frame.maxY < notice.frame.minY)
+        // Force an overlap to exercise the stacking order even with the shorter card.
+        notice.setFrameOrigin(CGPoint(x: opening.frame.midX - notice.frame.width / 2, y: opening.frame.midY))
+        scene.window.layoutIfNeeded()
+        let shared = notice.frame.intersection(opening.frame)
         try #require(!shared.isEmpty)
         #expect(reaches(opening, scene, middle(shared)))
 
@@ -2362,15 +2368,37 @@ struct WorkspaceScreensTests {
         return try #require(found)
     }
 
-    private func find(in area: CGRect, _ image: NSBitmapImageRep, where matches: (ColorValue) -> Bool) -> CGRect? {
+    private func find(
+        in area: CGRect, _ image: NSBitmapImageRep, minimumCoverage: CGFloat = 0, where matches: (ColorValue) -> Bool
+    ) -> CGRect? {
         let scale = CGFloat(image.pixelsWide) / image.size.width
+        let columns = Int(area.minX * scale)..<Int(area.maxX * scale)
+        let minimum = max(1, Int(CGFloat(columns.count) * minimumCoverage))
         var found = CGRect.null
         for y in Int(area.minY * scale)..<Int(area.maxY * scale) {
-            for x in Int(area.minX * scale)..<Int(area.maxX * scale) where matches(image.color(x, y)) {
-                found = found.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: 1 / scale, height: 1 / scale))
+            var first = columns.upperBound, last = columns.lowerBound, count = 0
+            for x in columns where matches(image.color(x, y)) {
+                first = min(first, x)
+                last = x
+                count += 1
+            }
+            if count >= minimum {
+                found = found.union(CGRect(
+                    x: CGFloat(first) / scale, y: CGFloat(y) / scale, width: CGFloat(last - first + 1) / scale, height: 1 / scale
+                ))
             }
         }
         return found.isNull ? nil : found
+    }
+
+    /// A row covers most of the list. Smaller controls such as "Limpar filtro" share its fill.
+    private func selection(_ color: ColorValue, in area: CGRect, _ image: NSBitmapImageRep) -> CGRect? {
+        find(in: area, image, minimumCoverage: 0.5) { $0.isClose(color) }
+    }
+
+    private func selectedRow(in panel: NSView, _ image: NSBitmapImageRep, _ tokens: Tokens) throws -> CGRect {
+        let inside = panel.frame.insetBy(dx: 2, dy: 2)
+        return try #require(selection(tokens.selectedRowBackground, in: inside, image))
     }
 
     /// For the darkest pixel of a dark text. The strokes of a light weight may have none with all of the color, and up to 5% of
@@ -2517,7 +2545,7 @@ struct WorkspaceScreensTests {
         let panel = showPanel([makeProject("/tmp/app-pedidos"), makeProject("/tmp/biblioteca")], in: scene)
         #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 269))
         var image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 364, 136, 392, 60))
+        #expect(isAt(try selectedRow(in: panel, image, tokens), 364, 136, 392, 60))
         let field = try #require(panel.filterField)
         #expect(abs(scene.center(field).y - 103) <= 1)
         // The front of the folder has the whole color.
@@ -2570,7 +2598,7 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 440))
         var image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 364, 136, 392, 60))
+        #expect(isAt(try selectedRow(in: panel, image, tokens), 364, 136, 392, 60))
         let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 318, width: 410, height: 16), image)
         #expect(isAt(line, 364, 326, 392, 1), "\(line)")
         let title = try place(in: CGRect(x: 366, y: 332, width: 380, height: 34), image, where: isInk)
@@ -2579,7 +2607,7 @@ struct WorkspaceScreensTests {
         panel.model.selectedID = projects[3].id
         scene.window.layoutIfNeeded()
         image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 364, 367, 392, 60))
+        #expect(isAt(try selectedRow(in: panel, image, tokens), 364, 367, 392, 60))
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
@@ -2633,7 +2661,7 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         #expect(panel.frame == CGRect(x: 706, y: 62, width: 398, height: 277))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 716, 72, 378, 60))
+        #expect(isAt(try selectedRow(in: panel, image, tokens), 716, 72, 378, 60))
         // The menu of the second one is open.
         let ends = ([132, 192, 269] as [CGFloat]).map { CGRect(x: 1042, y: $0 + 4, width: 46, height: 52) }
         #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 1050, 145, 34, 34))
@@ -2673,7 +2701,7 @@ struct WorkspaceScreensTests {
             for _ in 0..<(row == 367 ? 3 : 1) { panel.model.moveSelection(delta: 1) }
             scene.window.layoutIfNeeded()
             let image = try scene.screenshot(pixelsPerPoint: 2)
-            #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 364, row, 392, 60))
+            #expect(isAt(try selectedRow(in: panel, image, tokens), 364, row, 392, 60))
             // The line above the title of the section, and the title.
             let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 318, width: 410, height: 16), image)
             #expect(isAt(line, 364, 326, 392, 1), "\(line)")
@@ -2699,7 +2727,7 @@ struct WorkspaceScreensTests {
 
         func selectedRow() throws -> CGRect? {
             scene.window.layoutIfNeeded()
-            return find(in: list, try scene.screenshot(pixelsPerPoint: 2)) { $0.isClose(tokens.selectedRowBackground) }
+            return selection(tokens.selectedRowBackground, in: list, try scene.screenshot(pixelsPerPoint: 2))
         }
         func expectFirstRow(_ filter: String) throws {
             let bar = try setScrollBar(alwaysShown: barAlwaysShown, in: panel)
@@ -2824,7 +2852,7 @@ struct WorkspaceScreensTests {
         // Beside the arrow.
         #expect(bar.bounds.contains(bar.runningDot.frame) && bar.runningDot.frame.size == CGSize(width: 6, height: 6))
 
-        // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
+        // The bar and the first project are clickable. The padding of the card has the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))
         #expect(NSCursor.current == .pointingHand)
 
@@ -2832,7 +2860,11 @@ struct WorkspaceScreensTests {
         let panel = try #require(scene.canvas.workspacePanel)
         scene.window.layoutIfNeeded()
         NSCursor.iBeam.set()
-        scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(panel)))
+        let project = CGPoint(x: panel.frame.midX, y: panel.frame.minY + 100)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, project))
+        #expect(NSCursor.current == .pointingHand)
+        let padding = CGPoint(x: panel.frame.midX, y: panel.frame.minY + 6)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, padding))
         #expect(NSCursor.current == .arrow)
         scene.esc()
 

@@ -22,6 +22,11 @@ struct TextPositionTests {
         line(middle - size * 1.25 / 2, size, isMono: isMono)
     }
 
+    /// Outside centered controls the top of the line box falls on a whole point.
+    private func alignedLine(middle: CGFloat, _ size: CGFloat, isMono: Bool = false) -> CGFloat {
+        line((middle - size * 1.25 / 2).rounded(.down), size, isMono: isMono)
+    }
+
     private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
 
     @Test func `the texts of the bars, the frame and the notice sit where the design has them`() async throws {
@@ -38,13 +43,13 @@ struct TextPositionTests {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
-            ("project", try #require(scene.canvas.workspaceStrip.openTab).name, line(middle: 34, 15)),
-            ("worktree", scene.canvas.worktreeBar.name, line(middle: 34, 15)),
+            ("project", try #require(scene.canvas.workspaceStrip.openTab).name, alignedLine(middle: 34, 15)),
+            ("worktree", scene.canvas.worktreeBar.name, alignedLine(middle: 34, 15)),
             ("scale", percentage, line(middle: scene.canvas.zoomControls.frame.midY, 15)),
             ("shell", frameView.name, line(middle: frame.minY + 28, 16)),
             // The footer starts 34 points above the end of the frame.
             ("folder", frameView.folder, line(middle: frame.maxY - 34 + 15, 12.5)),
-            ("notice", notice.text, line(middle: 720, 15)), ("action", action, line(middle: 720, 14)),
+            ("notice", notice.text, alignedLine(middle: 720, 15)), ("action", action, line(middle: 720, 14)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
         }
@@ -190,7 +195,7 @@ struct TextPositionTests {
                     continue
                 }
                 let place = card.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
-                #expect(place.x == x && isClose(place.y, line(middle: middle, size)), "\(text): \(place) of \(middle)")
+                #expect(place.x == x && isClose(place.y, alignedLine(middle: middle, size)), "\(text): \(place) of \(middle)")
             }
         }
         var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
@@ -248,7 +253,7 @@ struct TextPositionTests {
             ("1 de 1 arquivo selecionado", 28, 301, 13.5),
         ], in: files.card)
         #expect(files.route.text == "main   →   feat/exportar" && files.route.frame.minX == 28)
-        #expect(isClose(files.route.baseline, line(middle: 91, 13.5, isMono: true)))
+        #expect(isClose(files.route.baseline, alignedLine(middle: 91, 13.5, isMono: true)))
         #expect(files.card.frame == CGRect(x: 273, y: 191, width: 575, height: 399), "\(files.card.frame)")
         #expect(files.confirmButton.frame.maxX == 547 && files.backButton.frame.maxX == files.confirmButton.frame.minX - 10)
         #expect(files.backButton.frame.minY == 329 && files.line.frame.minY == 172 && files.hosting.frame.minY == 114)
@@ -408,7 +413,7 @@ struct TextPositionTests {
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
         #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 49)
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(middle: 720, 15)))
+        #expect(isClose(notice.frame.minY + notice.text.baseline, alignedLine(middle: 720, 15)))
         #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 14)))
         #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.inter(14, weight: 600))
 
@@ -611,13 +616,18 @@ struct TextPositionTests {
         // One word for each line, in letters that end where the line does.
         dialog.secondary.text = Array(repeating: String(repeating: "H", count: 25), count: 2).joined(separator: " ")
         image = try scene.screenshot(pixelsPerPoint: scale)
-        // The box of each line, on the screen. Half way from the letters to the card counts as a letter.
-        for top in [372, 392] {
+        // AppKit rounds the line height up before adding the fractional spacing between lines.
+        let font = Fonts.inter(15, weight: 400)
+        let natural = font.ascender - font.descender + font.leading
+        let pitch = natural.rounded(.up) + (20 - natural)
+        let first = 372 + font.ascender.rounded(.up)
+        for (index, top) in [372, 392].enumerated() {
             let last = ((top * scale)..<((top + 20) * scale)).last { y in
                 (347 * scale..<383 * scale).contains { image.color($0, y).r < 176 }
             }
             let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
-            #expect(isClose(end, line(CGFloat(top), 15)), "\(end) of \(line(CGFloat(top), 15))")
+            let expected = first + CGFloat(index) * pitch
+            #expect(isClose(end, expected), "\(end) of \(expected)")
         }
     }
 

@@ -949,7 +949,10 @@ struct KeyboardAccessibilityTests {
         let scene = Scene(), panel = try await open(kind, in: scene)
         let field = try #require(panel.field())
         let text = scene.canvas.convert(field.bounds, from: field)
-        let margin = CGPoint(x: text.minX - 5, y: text.midY), empty = CGPoint(x: text.minX, y: text.midY - 40)
+        let margin = CGPoint(x: text.minX - 5, y: text.midY)
+        let card = scene.canvas.searchPanel?.cardFrame ?? panel.host.frame
+        // Above the field, inside the card's top padding.
+        let empty = CGPoint(x: text.minX, y: card.minY + 6)
         scene.key("a")
         for (count, point) in [margin, empty].enumerated() {
             await settle(scene)

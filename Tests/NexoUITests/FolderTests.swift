@@ -852,7 +852,7 @@ struct FolderDialogTests {
         let tokens = Tokens.of(theme)
         func ring() throws -> ColorValue {
             let image = try scene.screenshot(), frame = scene.canvas.convert(dialog.confirmButton.bounds, from: dialog.confirmButton)
-            #expect(Surface.of(.primary, theme).paints(image.color(Int(frame.minX) + 10, Int(frame.midY))))
+            #expect(Surface.of(.primary, theme, options: .current).paints(image.color(Int(frame.minX) + 10, Int(frame.midY))))
             return image.color(Int(frame.midX), Int(frame.minY) - 3)
         }
         #expect(Surface.of(.menu, theme).paints(try ring()))

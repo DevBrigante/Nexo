@@ -944,6 +944,7 @@ struct SearchAndMapTests {
         scene.esc()
         scene.key("\u{1B}", code: 53, isRepeat: true)
         #expect(!scene.canvas.isToolActive && scene.canvas.mapPanel === map)
+        #expect(!terminal.isFocused)
 
         // Holding Esc to close the map does not leak Esc into the terminal that regains focus.
         scene.esc()

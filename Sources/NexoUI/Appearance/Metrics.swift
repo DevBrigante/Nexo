@@ -954,9 +954,10 @@ enum Metrics {
                 emptyTop + CGFloat(titleLines) * emptyTitleLine + SearchPanel.emptyTextGap + emptyTextLine + emptyButtonTop
                     + Button.smallHeight + emptyBottom
             }
+            var progressHeight: CGFloat { isCompact ? Opening.barHeight : Progress.height }
             /// With a title, a text and the bar.
             var loadingHeight: CGFloat {
-                emptyTop + emptyTitleLine + SearchPanel.emptyTextGap + emptyTextLine + progressTop + Opening.barHeight
+                emptyTop + emptyTitleLine + SearchPanel.emptyTextGap + emptyTextLine + progressTop + progressHeight
                     + progressBottom
             }
             /// With "Itens recentes" and what to type, when nothing was opened yet.

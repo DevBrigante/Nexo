@@ -356,7 +356,7 @@ struct ScreenPolishTests {
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
         let primary = scene.canvas.convert(dialog.buttons[1].bounds, from: dialog.buttons[1])
-        #expect(Surface.of(.primary, theme).paints(image.color(Int(primary.minX) + 8, Int(primary.midY))))
+        #expect(Surface.of(.primary, theme, options: .current).paints(image.color(Int(primary.minX) + 8, Int(primary.midY))))
 
         // Focusing the primary button draws a visible blue ring separated from the button fill.
         scene.key("\t", code: 48)

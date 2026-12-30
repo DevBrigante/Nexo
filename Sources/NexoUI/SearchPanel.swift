@@ -736,7 +736,7 @@ private struct SearchPanelView: View {
         } else if model.results.isEmpty {
             if model.isLoadingFiles {
                 said(model.loadingTitle, lines: 1, text: SearchPanelModel.loadingHint) {
-                    progress
+                    progress(height: layout.progressHeight)
                         .padding(.top, layout.progressTop)
                         .padding(.bottom, layout.progressBottom)
                 }
@@ -752,7 +752,7 @@ private struct SearchPanelView: View {
                 .overlay(alignment: .top) {
                     if model.isLoadingFiles {
                         // Between the field and the first row.
-                        progress
+                        progress(height: Metrics.Opening.barHeight)
                             .padding(.horizontal, layout.rowPadding)
                             .offset(y: -(layout.listTop + Metrics.Opening.barHeight) / 2)
                     }
@@ -760,8 +760,8 @@ private struct SearchPanelView: View {
         }
     }
 
-    private var progress: some View {
-        IndeterminateBar(tokens: tokens, maxWidth: .infinity, segmentRatio: P.progressRatio)
+    private func progress(height: CGFloat) -> some View {
+        IndeterminateBar(tokens: tokens, maxWidth: .infinity, segmentRatio: P.progressRatio, height: height)
     }
 
     private var recentSection: some View {
