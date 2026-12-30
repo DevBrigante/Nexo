@@ -17,7 +17,7 @@ extension Server {
     ///
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones in
     /// `home`. The file `known` in the folder of the service has the number of the last process that the service found a conversation
-    /// for, and the terminal already keeps.
+    /// for, and the terminal already keeps. The file `heard` has the last conversation that a hook said and the terminal kept.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {
@@ -41,12 +41,16 @@ extension Server {
         let finder = value(of: "--agents").map { ConversationFinder(home: URL(filePath: $0, directoryHint: .isDirectory)) }
         let core = ServiceCore(
             shell: { shell }, store: store, onFinish: { exit(0) }, power: power,
-            findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current()
+            findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current(),
+            lookAtLeft: (finder ?? .ofAccount()).leftAgents()
         )
         if let finder {
             guard let address = ServiceAddress.given(), (try? address.prepareFolder()) != nil,
                   let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
-            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder))
+            let heard = address.folder.appending(path: "heard")
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder), onNotice: { id in
+                try? Data("\(id.uuidString.lowercased())\n".utf8).write(to: heard, options: .atomic)
+            })
             accept(from: listener) { await door.receive($0) }
         }
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))

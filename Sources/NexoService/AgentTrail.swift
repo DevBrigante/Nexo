@@ -4,6 +4,13 @@ import NexoProtocol
 
 /// A conversation of an earlier agent of the terminal. Only which one it is: nothing that was said in it is kept.
 struct PastConversation: Equatable, Sendable {
+    enum End: Equatable, Sendable {
+        /// The agent is still there, or keeps its conversations in no file. All of it counts.
+        case open
+        /// How far the file went when the agent left. `nil` when there was none.
+        case at(SessionMark?)
+    }
+
     let agent: Agent
     let id: String
     /// Where the agent was.
@@ -11,6 +18,18 @@ struct PastConversation: Equatable, Sendable {
     /// Something was said in it, and there has to be a file.
     let hasStarted: Bool
     let began: Date
+    var end = End.open
+}
+
+/// The conversations that the Antigravity of another terminal said were its own, and since when and until when it was there.
+struct ConversationClaim: Equatable, Sendable {
+    let ids: Set<String>
+    let from: Date
+    let to: Date
+
+    func explains(_ trace: AntigravitySession.Trace) -> Bool {
+        ids.contains(trace.id) && from <= trace.changed && trace.changed <= to
+    }
 }
 
 /// An Antigravity that was here for a while and never said a conversation. It had none, or its hook did not run: only the disk can
@@ -19,8 +38,29 @@ struct SilentSession: Equatable, Sendable {
     let agent: Agent
     let run: ProcessRun
     let began: Date
-    /// The first look that did not find it in front. `nil` while nobody looked.
+    /// The first look that found it gone. `nil` while it is there.
     let ended: Date?
+    /// The conversations that changed meanwhile and nobody explained, when that was already looked at.
+    var traces: [AntigravitySession.Trace]?
+    var claims: [ConversationClaim] = []
+}
+
+/// An agent that left, and of which something has to be seen in the disk before anyone else goes on with it.
+struct LeftAgent: Equatable, Sendable {
+    let run: ProcessRun
+    /// `nil` for one that never said any.
+    let conversation: PastConversation?
+    let began: Date
+    let gone: Date
+}
+
+/// Which conversation an agent has, and since when at the latest.
+struct ConversationUse: Equatable, Sendable {
+    let agent: Agent
+    let id: String
+    let from: Date
+    /// The first look that found the agent gone.
+    let to: Date?
 }
 
 /// The agents that were in the foreground of one terminal, in order, and the conversation of each one. Only in memory, for as
@@ -36,21 +76,41 @@ struct AgentTrail: Sendable {
         case doubtful
     }
 
+    /// What the disk had when an agent left.
+    enum Ending: Equatable, Sendable {
+        /// `nil` when there was no file.
+        case file(SessionMark?)
+        /// Of one that said nothing: the conversations that may have changed while it was there.
+        case silent([AntigravitySession.Trace])
+    }
+
     static let limit = 32
     /// Whoever leaves before this and never had a conversation only ran a command, as `claude --version`.
     static let shortest = Duration.seconds(5)
+    /// Past this, what an agent says is not of someone else for sure.
+    private static let maxClaims = 1000
 
-    private struct Entry: Sendable {
+    fileprivate struct Entry: Sendable {
         let agent: Agent
         let run: ProcessRun
         let began: Date
         let first: ContinuousClock.Instant
         var last: ContinuousClock.Instant
-        /// Since when it is not in front, by the first look that did not find it there.
-        var ended: Date?
+        /// The first look that found that the process had exited.
+        var gone: Date?
+        /// `nil` until the disk was looked at after that.
+        var ending: Ending?
+        var wasLookedAt = false
         /// With `/clear` the same process goes to another one, and only the last one counts.
         var conversation: (id: String, folder: String?, hasStarted: Bool)?
-        /// When the hook that said this conversation started.
+        /// Since when at the latest it is in this one, and when that was last seen.
+        var since: Date
+        var confirmed: Date?
+        /// The ones that an agent of another terminal had at the same time. What each one said is mixed in the file.
+        var shared: Set<String> = []
+        /// All the ones that its hook said.
+        var claimed: Set<String> = []
+        /// When the last hook started, of the ones whose order is known.
         var said: Date?
         var isDoubtful = false
         /// It asked for something here, and only does it in a conversation.
@@ -60,44 +120,118 @@ struct AgentTrail: Sendable {
     private var entries: [Entry] = []
     /// The first ones made room for others.
     private(set) var hasLostOldest = false
+    /// The last look at the clock, and at one that nobody sets.
+    private var clock: (date: Date, now: ContinuousClock.Instant)?
+    /// The clock was set back, and a time up to this one may be of before or after that.
+    private var unsure: Date?
+
+    /// Without this, a hook from before the clock was set back would pass for the last one.
+    private mutating func look(_ date: Date, _ now: ContinuousClock.Instant) {
+        if let clock {
+            let expected = clock.date.addingTimeInterval((now - clock.now) / .seconds(1))
+            if date < expected.addingTimeInterval(-1) { unsure = max(unsure ?? expected, expected) }
+        }
+        clock = (date, now)
+    }
 
     mutating func note(_ seen: SeenAgent, at date: Date, _ now: ContinuousClock.Instant) {
+        look(date, now)
         if entries.last?.run == seen.run {
             entries[entries.count - 1].last = now
-            entries[entries.count - 1].ended = nil
+            entries[entries.count - 1].isBack()
             return
         }
         if let i = entries.firstIndex(where: { $0.run == seen.run }) {
             // It was suspended, and is back.
             var entry = entries.remove(at: i)
             entry.last = now
-            entry.ended = nil
+            entry.isBack()
             entries.append(entry)
             return
         }
-        entries.append(Entry(agent: seen.agent, run: seen.run, began: date, first: now, last: now))
+        entries.append(Entry(agent: seen.agent, run: seen.run, began: date, first: now, last: now, since: seen.run.start))
         if entries.count > Self.limit {
             entries.removeFirst()
             hasLostOldest = true
         }
     }
 
-    /// Who is in front now, if anyone.
-    mutating func see(_ inFront: ProcessRun?, at date: Date) {
-        for i in entries.indices where entries[i].run != inFront && entries[i].ended == nil { entries[i].ended = date }
+    /// Who is in front now, if anyone. The others may have left.
+    mutating func see(
+        _ inFront: ProcessRun?, at date: Date, _ now: ContinuousClock.Instant, isAlive: (ProcessRun) -> Bool = { $0.isAlive }
+    ) {
+        look(date, now)
+        for i in entries.indices where entries[i].run != inFront && entries[i].gone == nil && !isAlive(entries[i].run) {
+            entries[i].gone = date
+        }
+    }
+
+    /// The ones that left and nobody looked at yet. `again` also has the ones where that failed.
+    mutating func leftAgents(shortest: Duration = shortest, again: Bool = false) -> [LeftAgent] {
+        entries.indices.compactMap { i in
+            let entry = entries[i]
+            guard let gone = entry.gone, entry.ending == nil, again || !entry.wasLookedAt, entry.isInFile,
+                  entry.conversation != nil || isSilent(entry, shortest) else { return nil }
+            entries[i].wasLookedAt = true
+            let (began, ended) = time(of: entry)
+            return LeftAgent(
+                run: entry.run, conversation: whole(entry), began: began, gone: entry.conversation == nil ? ended ?? gone : gone
+            )
+        }
+    }
+
+    mutating func settle(_ left: LeftAgent, _ ending: Ending) {
+        guard let i = entries.firstIndex(where: { $0.run == left.run }), entries[i].gone != nil,
+              entries[i].conversation?.id == left.conversation?.id else { return }
+        entries[i].ending = ending
+    }
+
+    /// Of this process. `nil` when it is in none that is kept in a file.
+    func use(of run: ProcessRun) -> ConversationUse? {
+        entries.first { $0.run == run && $0.isInFile }.flatMap { entry in
+            entry.conversation.map { ConversationUse(agent: entry.agent, id: $0.id, from: entry.since, to: entry.gone) }
+        }
+    }
+
+    /// Whether an agent here had this conversation at the same time. From then on nobody can tell who said what in it.
+    mutating func share(_ use: ConversationUse) -> Bool {
+        var isShared = false
+        for i in entries.indices where entries[i].agent == use.agent && entries[i].conversation?.id == use.id
+            && entries[i].since < use.to ?? .distantFuture && use.from < entries[i].gone ?? .distantFuture {
+            entries[i].shared.insert(use.id)
+            isShared = true
+        }
+        return isShared
+    }
+
+    mutating func share(_ id: String, of run: ProcessRun) {
+        if let i = entries.firstIndex(where: { $0.run == run }) { entries[i].shared.insert(id) }
+    }
+
+    var claims: [ConversationClaim] {
+        entries.filter { !$0.claimed.isEmpty }.map {
+            ConversationClaim(ids: $0.claimed, from: $0.run.start, to: $0.gone ?? .distantFuture)
+        }
     }
 
     mutating func heard(from run: ProcessRun) {
         if let i = entries.firstIndex(where: { $0.run == run }) { entries[i].isTalking = true }
     }
 
-    mutating func know(_ reading: Reading, of run: ProcessRun) {
+    mutating func know(_ reading: Reading, of run: ProcessRun, at date: Date = .now) {
         guard let i = entries.firstIndex(where: { $0.run == run }) else { return }
         switch reading {
         case .found(let id, let folder, let hasStarted):
             // The file may leave the disk later, and then something is missing.
             let hadStarted = entries[i].conversation.map { $0.id == id && $0.hasStarted } ?? false
+            if let known = entries[i].conversation, known.id != id {
+                // It went there after it was last seen in the other one.
+                entries[i].since = entries[i].confirmed ?? entries[i].since
+                entries[i].ending = nil
+                entries[i].wasLookedAt = false
+            }
             entries[i].conversation = (id, folder, hasStarted || hadStarted)
+            entries[i].confirmed = date
             entries[i].isDoubtful = false
         case .nothing: break
         case .doubtful: entries[i].isDoubtful = true
@@ -107,43 +241,54 @@ struct AgentTrail: Sendable {
     /// The agent says by itself which one it is in, and that may come before anyone saw it in front. It does not change who was
     /// there last: one that is in the background speaks too.
     ///
-    /// What counts is when each `hook` started, and not when it got here: one with more to read comes after a later one.
+    /// What counts is when each `hook` started, and not when it got here: one with more to read comes after a later one. One that
+    /// cannot be put in order, or that nobody listened to, leaves a doubt until a later one.
     mutating func hear(
-        _ id: String, hasStarted: Bool, by hook: ProcessRun, from seen: SeenAgent, at date: Date, _ now: ContinuousClock.Instant
+        _ id: String, hasStarted: Bool, by hook: ProcessRun, isListening: Bool = true, from seen: SeenAgent, at date: Date,
+        _ now: ContinuousClock.Instant
     ) {
+        look(date, now)
         if !entries.contains(where: { $0.run == seen.run }) { note(seen, at: date, now) }
         guard let i = entries.firstIndex(where: { $0.run == seen.run }) else { return }
-        let isSame = entries[i].conversation?.id == id
-        // One that started after this very moment is of before the clock went back, and says nothing of the order.
-        if let last = entries[i].said, last <= date {
-            if hook.start < last {
-                if isSame, hasStarted { entries[i].conversation?.hasStarted = true }
-                return
-            }
-            if hook.start == last, !isSame || entries[i].isDoubtful {
-                entries[i].isDoubtful = true
+        if entries[i].claimed.count < Self.maxClaims { entries[i].claimed.insert(id) }
+        let start = hook.start, isSame = entries[i].conversation?.id == id
+        if isSame, hasStarted { entries[i].conversation?.hasStarted = true }
+        // From before the clock went back, and nobody saw that.
+        if start > date { unsure = max(unsure ?? start, start) }
+        if let unsure, start <= unsure {
+            if !isSame { entries[i].isDoubtful = true }
+            return
+        }
+        if let last = entries[i].said {
+            if start < last { return }
+            if start == last {
+                if !isSame { entries[i].isDoubtful = true }
                 return
             }
         }
-        entries[i].said = hook.start
-        know(.found(id: id, folder: nil, hasStarted: hasStarted), of: seen.run)
-    }
-
-    /// The agent said this one, and nobody listened. It may have been the last.
-    mutating func miss(_ id: String, from run: ProcessRun) {
-        guard let i = entries.firstIndex(where: { $0.run == run }), entries[i].conversation?.id != id else { return }
-        entries[i].isDoubtful = true
+        let earlier = entries[i].said
+        entries[i].said = start
+        guard isListening else {
+            if !isSame { entries[i].isDoubtful = true }
+            return
+        }
+        know(.found(id: id, folder: nil, hasStarted: hasStarted), of: seen.run, at: start)
+        // Nothing goes to the file before the first thing that is sent, and the hook runs right then. Without that hook, it may have
+        // been there since the one before.
+        if !isSame { entries[i].since = hasStarted ? earlier ?? seen.run.start : start }
     }
 
     /// From the oldest to the newest, each conversation once, where it was last used. Without the one of who asks, whose
     /// processes are `chain`, also when it was already open before in this terminal. Throws when it cannot tell all of them:
     /// what is left out in silence would pass for nothing. The ones of `silent` are not here.
+    ///
+    /// Each one goes up to where it was when its last agent here left. Someone may have gone on with it in another place.
     func conversations(before chain: [ProcessRun], shortest: Duration = shortest) throws(AgentFailure) -> [PastConversation] {
         let asking = entries.last { chain.contains($0.run) }
         var found: [PastConversation] = []
         for entry in entries.reversed() where !chain.contains(entry.run) {
             guard let conversation = entry.conversation, !entry.isDoubtful else {
-                if Self.isQuiet(entry), entry.agent == .antigravity || entry.last - entry.first < shortest { continue }
+                if isQuiet(entry), entry.agent == .antigravity || entry.last - entry.first < shortest { continue }
                 throw AgentFailure(.conversationUnknown, agent: entry.agent)
             }
             if let asking, asking.agent == entry.agent, asking.conversation?.id == conversation.id { continue }
@@ -152,26 +297,67 @@ struct AgentTrail: Sendable {
                 let newest = found[i]
                 found[i] = PastConversation(
                     agent: newest.agent, id: newest.id, folder: newest.folder,
-                    hasStarted: newest.hasStarted || conversation.hasStarted, began: entry.began
+                    hasStarted: newest.hasStarted || conversation.hasStarted, began: entry.began, end: newest.end
                 )
                 continue
             }
-            found.append(PastConversation(
-                agent: entry.agent, id: conversation.id, folder: conversation.folder, hasStarted: conversation.hasStarted,
-                began: entry.began
-            ))
+            guard !entry.shared.contains(conversation.id), let past = past(entry) else {
+                throw AgentFailure(.conversationUnreadable, agent: entry.agent)
+            }
+            found.append(past)
         }
         return found.reversed()
     }
 
-    /// The ones that nobody can tell apart from an Antigravity whose hook did not run.
+    /// The ones that nobody can tell apart from an Antigravity whose hook did not run. One that was seen to have had nothing is not
+    /// a doubt anymore, whatever changes later.
     func silent(before chain: [ProcessRun], shortest: Duration = shortest) -> [SilentSession] {
-        entries.filter {
-            !chain.contains($0.run) && $0.agent == .antigravity && Self.isQuiet($0) && $0.last - $0.first >= shortest
-        }.map {
-            SilentSession(agent: $0.agent, run: $0.run, began: min($0.began, $0.run.start), ended: $0.ended)
+        entries.filter { !chain.contains($0.run) && isSilent($0, shortest) }.compactMap { entry in
+            var traces: [AntigravitySession.Trace]?
+            if case .silent(let seen) = entry.ending { traces = seen }
+            guard traces?.isEmpty != true else { return nil }
+            let (began, ended) = time(of: entry)
+            return SilentSession(agent: entry.agent, run: entry.run, began: began, ended: ended, traces: traces)
         }
     }
 
-    private static func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }
+    /// All the time there is, when the clock was set back meanwhile.
+    private func time(of entry: Entry) -> (began: Date, ended: Date?) {
+        let began = min(entry.began, entry.run.start)
+        if let unsure, unsure >= began { return (.distantPast, .distantFuture) }
+        return (began, entry.gone)
+    }
+
+    /// `nil` without a conversation, and for one that left and whose file could not be seen right after that.
+    private func past(_ entry: Entry) -> PastConversation? {
+        guard var past = whole(entry) else { return nil }
+        guard entry.gone != nil, entry.isInFile else { return past }
+        guard case .file(let mark) = entry.ending else { return nil }
+        past.end = .at(mark)
+        return past
+    }
+
+    private func whole(_ entry: Entry) -> PastConversation? {
+        entry.conversation.map {
+            PastConversation(agent: entry.agent, id: $0.id, folder: $0.folder, hasStarted: $0.hasStarted, began: entry.began)
+        }
+    }
+
+    private func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }
+
+    private func isSilent(_ entry: Entry, _ shortest: Duration) -> Bool {
+        entry.agent == .antigravity && isQuiet(entry) && entry.last - entry.first >= shortest
+    }
+}
+
+private extension AgentTrail.Entry {
+    /// Codex answers about its conversations by itself.
+    var isInFile: Bool { agent != .codex }
+
+    /// Whoever is in front did not leave.
+    mutating func isBack() {
+        gone = nil
+        ending = nil
+        wasLookedAt = false
+    }
 }

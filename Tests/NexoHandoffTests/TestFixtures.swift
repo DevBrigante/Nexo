@@ -14,8 +14,8 @@ func opened(_ file: URL) throws -> FileHandle {
 }
 
 extension HandoffSource.Kind {
-    static func claude(file: URL) -> Self { .claude { try opened(file) } }
-    static func antigravity(file: URL) -> Self { .antigravity { try opened(file) } }
+    static func claude(file: URL, until: Int64? = nil) -> Self { .claude(open: { try opened(file) }, until: until) }
+    static func antigravity(file: URL, until: Int64? = nil) -> Self { .antigravity(open: { try opened(file) }, until: until) }
 }
 
 extension ConversationReader {

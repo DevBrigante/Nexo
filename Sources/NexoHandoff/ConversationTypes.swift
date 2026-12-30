@@ -38,18 +38,21 @@ public struct CodexTurnsRequest: Equatable, Sendable {
 /// One conversation source in chronological order of agent switches (oldest first, most recent last).
 public struct HandoffSource: Sendable {
     public enum Kind: Sendable {
-        /// `open` gives the file to read, and is called once.
-        case claude(open: @Sendable () throws -> FileHandle)
-        case antigravity(open: @Sendable () throws -> FileHandle)
+        /// `open` gives the file to read, and is called once. Only the whole lines up to `until` count, or all of it.
+        case claude(open: @Sendable () throws -> FileHandle, until: Int64? = nil)
+        case antigravity(open: @Sendable () throws -> FileHandle, until: Int64? = nil)
         case codex(fetchPage: @Sendable (CodexTurnsRequest) throws -> Data)
     }
 
     public let agentName: String
     public let kind: Kind
+    /// The agent said that a turn ended in it. Then nothing to read is a failure, and not a conversation where nothing was said.
+    public let hasSpeech: Bool
 
-    public init(agentName: String, kind: Kind) {
+    public init(agentName: String, kind: Kind, hasSpeech: Bool = false) {
         self.agentName = agentName
         self.kind = kind
+        self.hasSpeech = hasSpeech
     }
 }
 

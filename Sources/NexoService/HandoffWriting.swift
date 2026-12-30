@@ -17,6 +17,8 @@ struct ConversationSource: Sendable {
     let id: String
     let content: Content
     let began: Date
+    /// A turn ended in it, and then nothing to read is a failure.
+    var hasSpeech = false
 }
 
 struct HandoffFile: Equatable, Sendable {

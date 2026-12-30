@@ -66,14 +66,17 @@ public enum ClaudeSession {
 
     /// `nil` when there is none with this name, and never when there may be one that cannot be read. `folder` is where it most
     /// likely is. The path that comes has no links.
-    public static func conversation(_ id: String, in folder: String?, home: URL) throws(Failure) -> SessionFile? {
+    public static func conversation(
+        _ id: String, in folder: String?, home: URL, isOver: () -> Bool = { false }
+    ) throws(Failure) -> SessionFile? {
         guard let id = UUID(exactly: id) else { throw .unknownFormat }
         let name = id.uuidString.lowercased() + ".jsonl"
         guard let projects = try OwnFolder.settings(".claude", in: home)?.folder("projects") else { return nil }
         if let folder, let found = try projects.folder(projectName(folder))?.file(name) { return found }
         // It stays where it began when the session goes to another folder, and a long name is cut in a way that only Claude knows.
         var found: [SessionFile] = [], isUncertain = false
-        for project in try projects.contents(limit: maxProjects) where !projects.hasFile(project) {
+        for project in try projects.folders(limit: maxProjects, isOver: isOver) {
+            guard !isOver() else { throw .unreadable }
             do throws(Failure) {
                 if let file = try projects.folder(project)?.file(name) { found.append(file) }
             } catch {

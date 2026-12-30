@@ -26,6 +26,7 @@ public actor ServiceCore {
     private let comparer: WorktreeComparer
     private let integrator: WorktreeIntegrator
     private let findConversation: ConversationFinding
+    private let lookAtLeft: LeftAgentLooking
     private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
@@ -130,7 +131,8 @@ public actor ServiceCore {
         maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
         comparer: WorktreeComparer = WorktreeComparer(git: GitCommand()),
         integrator: WorktreeIntegrator? = nil,
-        findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current()
+        findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current(),
+        lookAtLeft: @escaping LeftAgentLooking = ConversationFinder.ofAccount().leftAgents()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -147,6 +149,7 @@ public actor ServiceCore {
         self.comparer = comparer
         self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
         self.findConversation = findConversation
+        self.lookAtLeft = lookAtLeft
         desk = HandoffDesk(limits: timing.handoffs)
         self.git = git
         self.idleTimeout = idleTimeout
@@ -1293,7 +1296,9 @@ public actor ServiceCore {
     /// Keeps who is in front and the conversation it is in. The last look comes after the last output, and so after the last
     /// change of conversation.
     private func follow(_ terminal: LiveTerminal) {
-        terminal.trail.see(terminal.process == nil ? nil : terminal.agentInFront?.run, at: now())
+        terminal.trail.see(terminal.process == nil ? nil : terminal.agentInFront?.run, at: now(), .now)
+        let left = terminal.trail.leftAgents(shortest: timing.shortestAgent)
+        if !left.isEmpty { Task { await look(at: left, of: terminal) } }
         guard terminal.process != nil, let seen = terminal.agentInFront else { return }
         let id = terminal.state.id
         terminal.trail.note(seen, at: now(), .now)
@@ -1308,8 +1313,34 @@ public actor ServiceCore {
     }
 
     private func findConversation(of seen: SeenAgent, in terminal: LiveTerminal) async {
-        let reading = await findConversation(seen)
-        terminal.trail.know(reading, of: seen.run)
+        let start = now(), reading = await findConversation(seen)
+        terminal.trail.know(reading, of: seen.run, at: start)
+        compareUse(of: seen.run, in: terminal)
+    }
+
+    /// The same conversation may be open in more than one terminal, and then nobody can tell what was said in each.
+    private func compareUse(of run: ProcessRun, in terminal: LiveTerminal) {
+        guard let use = terminal.trail.use(of: run) else { return }
+        for other in terminals.values where other !== terminal && other.trail.share(use) { terminal.trail.share(use.id, of: run) }
+    }
+
+    /// Right after each one left. From then on, its conversation may go on in another place.
+    private func look(at left: [LeftAgent], of terminal: LiveTerminal) async {
+        await withTaskGroup(of: (LeftAgent, AgentTrail.Ending?).self) { group in
+            for one in left { group.addTask { [lookAtLeft] in (one, await lookAtLeft(one)) } }
+            for await (one, ending) in group {
+                guard var ending else { continue }
+                if case .silent(let traces) = ending {
+                    let claims = claims(outside: terminal)
+                    ending = .silent(traces.filter { trace in !claims.contains { $0.explains(trace) } })
+                }
+                terminal.trail.settle(one, ending)
+            }
+        }
+    }
+
+    private func claims(outside terminal: LiveTerminal) -> [ConversationClaim] {
+        terminals.values.filter { $0 !== terminal }.flatMap(\.trail.claims)
     }
 
     /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is counted apart from the
@@ -1320,15 +1351,14 @@ public actor ServiceCore {
         guard caller.agent == .antigravity, caller.isDirect, let terminal = terminals[caller.terminal],
               terminal.process?.pid == caller.shell.pid else { throw AgentFailure(.unrecognized) }
         let id = conversation.uuidString.lowercased()
-        guard desk.admitNotice(caller.terminal, at: .now) else {
-            terminal.trail.miss(id, from: caller.run)
-            throw AgentFailure(.tooMany)
-        }
+        let isListening = desk.admitNotice(caller.terminal, at: .now)
         // The hook is who asked. Between it and the agent there may be a shell of its own.
         terminal.trail.hear(
-            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run,
+            id, hasStarted: hasStarted, by: caller.chain.first ?? caller.run, isListening: isListening,
             from: SeenAgent(agent: caller.agent, run: caller.run), at: now(), .now
         )
+        guard isListening else { throw AgentFailure(.tooMany) }
+        compareUse(of: caller.run, in: terminal)
     }
 
     /// Who an agent has to descend from. The ones set aside too: that nobody can see them is an answer, and not a doubt.
@@ -1392,10 +1422,19 @@ public actor ServiceCore {
         terminal.trail.note(seen, at: now(), .now)
         terminal.trail.heard(from: seen.run)
         await findConversation(of: seen, in: terminal)
+        // The one before may have left just now.
+        terminal.trail.see(seen.run, at: now(), .now)
+        await look(at: terminal.trail.leftAgents(shortest: timing.shortestAgent, again: true), of: terminal)
         guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
+        let claims = claims(outside: terminal)
         return EarlierWork(
             conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent),
-            silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent), hasLostOldest: terminal.trail.hasLostOldest,
+            silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent).map { session in
+                var session = session
+                session.claims = claims
+                return session
+            },
+            hasLostOldest: terminal.trail.hasLostOldest,
             folder: terminal.state.folder
         )
     }

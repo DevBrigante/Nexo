@@ -378,16 +378,19 @@ public enum HandoffText {
             let conv: Conversation
             do {
                 switch source.kind {
-                case .claude(let open):
-                    conv = try ConversationReader.claude(OpenedRegularFile(open), speechBudget: remaining, limits: limits)
-                case .antigravity(let open):
-                    conv = try ConversationReader.antigravity(OpenedRegularFile(open), speechBudget: remaining, limits: limits)
+                case .claude(let open, let until):
+                    conv = try ConversationReader.claude(OpenedRegularFile(open, until: until), speechBudget: remaining, limits: limits)
+                case .antigravity(let open, let until):
+                    conv = try ConversationReader.antigravity(OpenedRegularFile(open, until: until), speechBudget: remaining, limits: limits)
                 case .codex(let fetchPage): conv = try ConversationReader.codex(fetchPage: fetchPage, speechBudget: remaining, limits: limits)
                 }
             } catch let failure {
                 throw .sourceFailed(agentName: displayAgent, failure: failure)
             }
 
+            if source.hasSpeech, conv.entries.isEmpty, !conv.hasOlderUnread, !conv.hitReadByteLimit {
+                throw .sourceFailed(agentName: displayAgent, failure: .missing)
+            }
             if conv.isEmpty { emptySources.insert(place) }
             if conv.hitReadByteLimit {
                 leftOutBeginning = true; budgetExhausted = true

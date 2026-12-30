@@ -139,7 +139,7 @@ private final class Home {
 
     @Test func `a conversation belongs to the time it was there and changed, and one that nobody can date is a doubt`() {
         func trace(_ born: Double, _ changed: Double) -> AntigravitySession.Trace {
-            .init(born: Date(timeIntervalSince1970: born), changed: Date(timeIntervalSince1970: changed))
+            .init(id: "", born: Date(timeIntervalSince1970: born), changed: Date(timeIntervalSince1970: changed))
         }
         let start = Date(timeIntervalSince1970: 100), end = Date(timeIntervalSince1970: 200)
         for (born, changed, may) in [
@@ -188,7 +188,9 @@ private final class Home {
         let home = try Home(), brain = home.settings + "/antigravity-cli/brain"
         try Data().write(to: URL(filePath: brain + "/.DS_Store"))
         #expect(try home.traces().get().count == 1)
-        #expect(try home.traces(limit: 2).get().count == 1 && home.traces(limit: 1) == .failure(.unreadable))
+        // What is no folder is no conversation, and does not count for the limit.
+        #expect(try home.traces(limit: 1).get().map(\.id) == [Home.id])
+        #expect(home.traces(limit: 0) == .failure(.unreadable))
         // A conversation without anything yet.
         try FileManager.default.createDirectory(atPath: brain + "/22222222-2222-3333-4444-555555555555", withIntermediateDirectories: false)
         #expect(try home.traces().get().count == 1)
@@ -209,6 +211,146 @@ private final class Home {
             _ = try ConversationFinder(home: home.url).sources(
                 of: [], silent: [SilentSession(agent: .antigravity, run: run, began: .now, ended: .now)]
             )
+        }
+    }
+
+    /// Whoever asked is not there anymore, and the place in the disk is for others.
+    @Test func `the look at the conversations stops as soon as its time is over`() throws {
+        let home = try Home(), finder = ConversationFinder(home: home.url)
+        for number in 10..<60 { try home.add("000000\(number)-2222-3333-4444-555555555555", born: .now, changed: .now) }
+        var looks = 0
+        #expect(throws: SessionFailure.unreadable) {
+            _ = try AntigravitySession.traces(home: home.url) {
+                looks += 1
+                return looks > 5
+            }
+        }
+        #expect(looks == 6)
+        // In the middle of the conversations too, after all the names.
+        looks = 0
+        #expect(throws: SessionFailure.unreadable) {
+            _ = try AntigravitySession.traces(home: home.url) {
+                looks += 1
+                return looks > 60
+            }
+        }
+        #expect(looks == 61)
+        let session = SilentSession(agent: .antigravity, run: Self.gone, began: .now, ended: .now)
+        #expect(throws: AgentFailure(.notGathered)) { try finder.sources(of: [], silent: [session]) { true } }
+        let left = LeftAgent(run: Self.gone, conversation: nil, began: .now, gone: .now)
+        #expect(finder.ending(of: left) { true } == nil)
+        // As the door asks for it.
+        let found = AgentDoor.Sources.local(finder).conversations([], [session], .init(awakeFor: .zero), GitCommand.Stop())
+        #expect(throws: AgentFailure(.notGathered)) { try found.get() }
+        let stop = GitCommand.Stop()
+        stop.ask()
+        #expect(throws: AgentFailure(.notGathered)) {
+            try AgentDoor.Sources.local(finder).conversations([], [session], .init(awakeFor: .seconds(60)), stop).get()
+        }
+    }
+
+    // MARK: Up to where it was
+
+    private static let gone = ProcessRun(pid: 999_997, seconds: 1, microseconds: 0)
+
+    private func append(_ text: String, to file: String) throws {
+        let handle = try #require(FileHandle(forWritingAtPath: file))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.close()
+    }
+
+    @Test func `a file that grew is the same one, and one that lost something or is another is not`() throws {
+        let home = try Home(), found = try #require(try AntigravitySession.conversation(Home.id, home: home.url))
+        let mark = try found.mark(), marked = found.upTo(mark)
+        #expect(mark.size == 3 && marked.end == mark && found.end == nil)
+        #expect(try marked.open().readToEnd() == Data("{}\n".utf8))
+        try append("{}\n", to: home.file)
+        #expect(try marked.open().readToEnd() == Data("{}\n{}\n".utf8))
+        // As a program does that writes a new one and puts it in the place of the old, which something else still has.
+        try FileManager.default.linkItem(atPath: home.file, toPath: home.file + "-kept")
+        try Data("{}\n{}\n{}\n".utf8).write(to: URL(filePath: home.file), options: .atomic)
+        #expect(throws: SessionFailure.unreadable) { _ = try marked.open() }
+        let other = found.upTo(try found.mark())
+        #expect(try other.open().readToEnd()?.count == 9)
+        let handle = try #require(FileHandle(forWritingAtPath: home.file))
+        try handle.truncate(atOffset: 8)
+        try handle.close()
+        #expect(throws: SessionFailure.unreadable) { _ = try other.open() }
+        try FileManager.default.removeItem(atPath: home.file)
+        #expect(throws: SessionFailure.missing) { _ = try found.mark() }
+    }
+
+    @Test func `where an agent left its conversation is only told from what was there by then`() throws {
+        let home = try Home(), finder = ConversationFinder(home: home.url), gone = Date(timeIntervalSinceNow: -100)
+        func ending(_ id: String? = Home.id) -> AgentTrail.Ending? {
+            let past = id.map { PastConversation(agent: .antigravity, id: $0, folder: nil, hasStarted: true, began: .now) }
+            return finder.ending(of: LeftAgent(run: Self.gone, conversation: past, began: gone.addingTimeInterval(-100), gone: gone))
+        }
+        try home.setTimes(home.file, born: gone.addingTimeInterval(-500), changed: gone.addingTimeInterval(-10))
+        let mark = try #require(try AntigravitySession.conversation(Home.id, home: home.url)).mark()
+        #expect(ending() == .file(mark))
+        // It was used again before anyone looked.
+        try home.setTimes(home.file, born: gone.addingTimeInterval(-500), changed: gone.addingTimeInterval(1))
+        #expect(ending() == nil)
+        #expect(ending("22222222-2222-3333-4444-555555555555") == .file(nil))
+        // Of one that said nothing, the ones that may have been its own.
+        guard case .silent(let traces) = ending(nil) else {
+            Issue.record("not looked at")
+            return
+        }
+        #expect(traces.map(\.id) == [Home.id])
+        try home.setTimes(home.file, born: gone.addingTimeInterval(-500), changed: gone.addingTimeInterval(-200))
+        #expect(ending(nil) == .silent([]))
+        try home.link(home.file)
+        #expect(ending() == nil && ending(nil) == nil)
+    }
+
+    @Test func `what is there now does not make up for what was not there when the agent left`() throws {
+        let home = try Home(), finder = ConversationFinder(home: home.url), unreadable = AgentFailure(.conversationUnreadable, agent: .antigravity)
+        func sources(_ end: PastConversation.End, hasStarted: Bool) throws(AgentFailure) -> [ConversationSource] {
+            try finder.sources(of: [
+                PastConversation(agent: .antigravity, id: Home.id, folder: nil, hasStarted: hasStarted, began: .now, end: end),
+            ])
+        }
+        func end(_ sources: [ConversationSource]) -> SessionMark? {
+            if case .file(let file) = sources.first?.content { file.end } else { nil }
+        }
+        let mark = try #require(try AntigravitySession.conversation(Home.id, home: home.url)).mark()
+        try append("{}\n", to: home.file)
+        #expect(try end(sources(.at(mark), hasStarted: true)) == mark && end(sources(.open, hasStarted: true))?.size == 6)
+        #expect(try sources(.open, hasStarted: true).map(\.hasSpeech) == [true] && sources(.open, hasStarted: false).map(\.hasSpeech) == [false])
+        #expect(try sources(.at(nil), hasStarted: false).isEmpty)
+        #expect(throws: unreadable) { try sources(.at(nil), hasStarted: true) }
+        // Emptied, before or after it left.
+        try #require(truncate(home.file, 0) == 0)
+        let empty = try #require(try AntigravitySession.conversation(Home.id, home: home.url)).mark()
+        for end in [PastConversation.End.open, .at(empty)] {
+            #expect(throws: unreadable) { try sources(end, hasStarted: true) }
+            #expect(try sources(end, hasStarted: false).count == 1)
+        }
+        try FileManager.default.removeItem(atPath: home.file)
+        for hasStarted in [false, true] { #expect(throws: unreadable) { try sources(.at(mark), hasStarted: hasStarted) } }
+    }
+
+    @Test func `a conversation that another terminal said was its own is no doubt`() throws {
+        let home = try Home(), finder = ConversationFinder(home: home.url), start = Date(timeIntervalSinceNow: -3600)
+        try home.setTimes(home.file, born: start.addingTimeInterval(10), changed: start.addingTimeInterval(20))
+        func check(_ claims: [ConversationClaim], traces: [AntigravitySession.Trace]? = nil) -> AgentFailure? {
+            var session = SilentSession(agent: .antigravity, run: Self.gone, began: start, ended: start.addingTimeInterval(60))
+            session.claims = claims
+            session.traces = traces
+            do throws(AgentFailure) { _ = try finder.sources(of: [], silent: [session]) } catch { return error }
+            return nil
+        }
+        func claim(_ id: String = Home.id, until end: Double) -> ConversationClaim {
+            ConversationClaim(ids: [id], from: start, to: start.addingTimeInterval(end))
+        }
+        let unknown = AgentFailure(.conversationUnknown, agent: .antigravity), traces = try home.traces().get()
+        for traces in [nil, traces] {
+            #expect(check([], traces: traces) == unknown && check([claim(until: 30)], traces: traces) == nil)
+            // That one had left by then, or said another.
+            #expect(check([claim(until: 15)], traces: traces) == unknown && check([claim("other", until: 30)], traces: traces) == unknown)
         }
     }
 
