@@ -42,6 +42,22 @@ import Testing
         #expect(note.text == after && note.done == done)
     }
 
+    @Test(arguments: ["", "  ", "\t"]) func `a task that was emptied is another one when something is written in it`(blank: String) {
+        var note = note("T\na\nb", done: [1, 2])
+        let before = note
+        note.write("T\n\(blank)\nb")
+        #expect(note.done == [2])
+        note.write("T\nnew\nb")
+        #expect(note.done == [2] && note.progress == (1, 2))
+        // Taking it back brings the letters first, and then the marks.
+        note.write(before.text)
+        note.restoreDone(before.done)
+        #expect(note == before)
+        note.write("T\n\(blank)\nb")
+        note.restoreDone([1, 2])
+        #expect(note.done == [2])
+    }
+
     @Test func `marks that point to nothing are left out`() {
         #expect(note("T\na", done: [0, 1, 2, 7]).done == [1])
         #expect(note("", done: [0, 1]).done.isDisjoint(with: [0]))

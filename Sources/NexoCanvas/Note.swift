@@ -23,7 +23,7 @@ public struct Note: Equatable, Sendable, Identifiable {
         self.text = text
         self.done = done
         self.reminder = reminder
-        if !done.isEmpty { self.done = done.intersection(1..<max(2, lines.count)) }
+        if !done.isEmpty { self.done = Self.tasks(done, in: lines) }
     }
 
     /// With nothing to keep.
@@ -37,24 +37,25 @@ public struct Note: Equatable, Sendable, Identifiable {
 
     // MARK: Writing
 
-    /// A line that did not change keeps its mark, wherever it is now, and one that was rewritten keeps it too.
+    /// A line that did not change keeps its mark, wherever it is now, and one that was rewritten keeps it too. In one that was
+    /// emptied the next thing written is another task.
     public mutating func write(_ new: String) {
         guard new != text else { return }
         defer { text = new }
         guard !done.isEmpty else { return }
-        let before = Array(lines.dropFirst()), after = Array(Self.lines(of: new).dropFirst())
+        let written = Self.lines(of: new), before = Array(lines.dropFirst()), after = Array(written.dropFirst())
         let shortest = min(before.count, after.count)
         var start = 0, end = 0
         while start < shortest, before[start] == after[start] { start += 1 }
         while end < shortest - start, before[before.count - 1 - end] == after[after.count - 1 - end] { end += 1 }
         let shift = after.count - before.count, lastRewritten = after.count - end
         // Counting from the title, which is line 0.
-        done = Set(done.compactMap { line in
+        done = Self.tasks(Set(done.compactMap { line in
             let i = line - 1
             if i < start { return line }
             if i >= before.count - end { return line + shift }
             return i < lastRewritten ? line : nil
-        })
+        }), in: written)
     }
 
     private static func lines(of text: String) -> [Substring] { text.split(separator: "\n", omittingEmptySubsequences: false) }
@@ -66,8 +67,11 @@ public struct Note: Equatable, Sendable, Identifiable {
 
     /// An empty line is not a task yet.
     public func isTask(_ line: Int) -> Bool {
-        let lines = lines
-        return line > 0 && line < lines.count && !lines[line].allSatisfy(\.isWhitespace)
+        !Self.tasks([line], in: lines).isEmpty
+    }
+
+    private static func tasks(_ marks: Set<Int>, in lines: [Substring]) -> Set<Int> {
+        marks.filter { $0 > 0 && $0 < lines.count && !lines[$0].allSatisfy(\.isWhitespace) }
     }
 
     /// `true` if it was there to be marked.
@@ -79,7 +83,7 @@ public struct Note: Equatable, Sendable, Identifiable {
     }
 
     /// The marks as they were, for who takes a change back.
-    public mutating func restoreDone(_ marks: Set<Int>) { done = marks.intersection(1..<max(2, lines.count)) }
+    public mutating func restoreDone(_ marks: Set<Int>) { done = Self.tasks(marks, in: lines) }
 
     public var progress: (done: Int, total: Int) {
         var count = (done: 0, total: 0)

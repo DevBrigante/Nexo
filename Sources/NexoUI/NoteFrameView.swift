@@ -76,7 +76,7 @@ final class NoteFrameView: ElementFrameView {
             guard let self, note.isTask(line) else { return }
             setDone(!note.done.contains(line), line: line)
         }
-        text.onRemoveLines = { [weak self] in
+        text.onLoseMarks = { [weak self] in
             if let self, !note.done.isEmpty { undoMarks(note.done) }
         }
     }

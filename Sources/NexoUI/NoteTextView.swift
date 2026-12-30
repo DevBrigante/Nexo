@@ -11,8 +11,8 @@ final class NoteTextView: NSTextView {
     var accepts: ((String) -> Bool)?
     /// Something was not written, because it would not fit.
     var onFull: (() -> Void)?
-    /// Lines are about to go, and their marks with them.
-    var onRemoveLines: (() -> Void)?
+    /// Tasks are about to go, or to be emptied, and their marks with them.
+    var onLoseMarks: (() -> Void)?
     var onClick: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     /// Another place for what is typed next.
@@ -220,7 +220,11 @@ final class NoteTextView: NSTextView {
             onFull?()
             return false
         }
-        if isEditable, ranges.contains(where: { text.substring(with: $0.rangeValue).contains("\n") }) { onRemoveLines?() }
+        if isEditable, mayLoseMarks(replacementStrings, in: ranges, of: text) {
+            // With the letters that went before it, the undo would bring them back without the marks.
+            breakUndoCoalescing()
+            onLoseMarks?()
+        }
         guard super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings) else { return false }
         if ranges.count == 1 {
             written = NSRange(location: ranges[0].rangeValue.location, length: (replacementStrings[0] as NSString).length)
@@ -237,6 +241,18 @@ final class NoteTextView: NSTextView {
             whole.replaceCharacters(in: range, with: new)
         }
         return accepts?(whole as String) ?? true
+    }
+
+    private func mayLoseMarks(_ new: [String], in ranges: [NSValue], of text: NSString) -> Bool {
+        guard !done.isEmpty, ranges.count == 1 else { return !done.isEmpty }
+        let range = ranges[0].rangeValue
+        if text.substring(with: range).contains("\n") { return true }
+        let line = lines.line(at: range.location), whole = lines.range(of: line)
+        guard done.contains(line) else { return false }
+        let before = NSRange(location: whole.location, length: range.location - whole.location)
+        let after = NSRange(location: NSMaxRange(range), length: NSMaxRange(whole) - NSMaxRange(range))
+        let left = text.substring(with: before) + new[0] + text.substring(with: after)
+        return new[0].contains("\n") || left.allSatisfy(\.isWhitespace)
     }
 
     override func didChangeText() {

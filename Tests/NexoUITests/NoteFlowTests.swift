@@ -249,6 +249,34 @@ struct NoteFlowTests {
         #expect(note.note.done == [2])
     }
 
+    @Test func `a task that was emptied loses its mark, and the undo brings back both`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), history = try #require(note.text.undoManager)
+        /// What comes next is another thing that the person did.
+        func pause() { while history.groupingLevel > 0 { history.endUndoGrouping() } }
+        desk.write("Lista\num", in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        try #require(note.paper.boxes.first).onClick?()
+        try #require(note.note.done == [1])
+        for selected in [NSRange(location: 6, length: 2), NSRange(location: 8, length: 0)] {
+            note.text.setSelectedRange(selected)
+            // One letter at a time when nothing is selected.
+            for _ in 0..<(selected.length > 0 ? 1 : 2) {
+                pause()
+                note.text.deleteBackward(nil)
+            }
+            #expect(note.text.string == "Lista\n" && note.note.done.isEmpty)
+            pause()
+            history.undo()
+            #expect(!note.text.isBlank(1) && note.note.done == [1])
+            pause()
+            history.redo()
+            #expect(note.text.isBlank(1) && note.note.done.isEmpty)
+            pause()
+            while note.text.string != "Lista\num", history.canUndo { history.undo() }
+            #expect(note.note.done == [1])
+        }
+    }
+
     @Test func `the count starts at the same place until it no longer fits there`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), width = NoteDesk.area.width
         desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)
