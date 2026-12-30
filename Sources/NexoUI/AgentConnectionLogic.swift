@@ -288,6 +288,8 @@ enum AgentDiskState: Equatable, Sendable {
     case disabledByUser
     case appMoved
     case pluginFolderMissing
+    /// The plugin of Claude Code is there and works, from before it could get questions.
+    case claudeOutdated
     case foreignConflict
     case configUnreadable(file: String)
     case claudeMarketplaceOnly
@@ -354,6 +356,8 @@ enum AgentInstallStatus: Equatable, Sendable {
     case removing
     case appMoved
     case pluginFolderMissing
+    /// The plugin of Claude Code is there and works, from before it could get questions.
+    case claudeOutdated
     case foreignConflict
     case configUnreadable(file: String, unchanged: Bool = true)
     case versionCheckFailed
@@ -380,7 +384,7 @@ enum AgentInstallStatus: Equatable, Sendable {
         case .notInstalled(let note):
             return note != nil
         case .preparing, .installing, .removing, .ready, .disabledByUser, .appMoved,
-             .pluginFolderMissing, .foreignConflict, .configUnreadable, .versionCheckFailed,
+             .pluginFolderMissing, .claudeOutdated, .foreignConflict, .configUnreadable, .versionCheckFailed,
              .antigravityIncompleteCopy, .versionUnrecognized, .versionTooOld, .cliMissing,
              .codexDefaultReady:
             return false
@@ -496,6 +500,11 @@ struct AgentRowPresentation: Equatable, Sendable {
             primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
             noteText = "Faltam arquivos do auxiliar do \(name). Reinstale para voltar a usar."
             noteTone = .failure
+
+        case .claudeOutdated:
+            primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
+            noteText = "Há uma versão nova do auxiliar do \(name). Reinstale para receber perguntas."
+            noteTone = .warning
 
         case .foreignConflict:
             noteText = host.map { AgentConnectionCopy.foreignConflictNote(for: $0, paths: paths) }
@@ -614,7 +623,8 @@ struct AgentRowPresentation: Equatable, Sendable {
         } else {
             available = "Disponível"
         }
-        let receiveValue = agent.supportsReceivingWireQuestions ? available : "Não disponível nesta CLI"
+        let receiveValue = !agent.supportsReceivingWireQuestions ? "Não disponível nesta CLI"
+            : entry.status == .claudeOutdated ? "Depois de reinstalar" : available
         let capabilities = [
             Capability(label: "Continuar entre agentes", value: available),
             Capability(label: "Fazer perguntas pelo cabo", value: available),
@@ -965,10 +975,13 @@ enum AgentDiskInspector {
             guard localMarketplaceData != nil,
                   localPluginData != nil,
                   let localMCPData,
-                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName),
-                  // A folder from before the hook. The person reinstalls: a new hook does not enter an agent by itself.
-                  let localHook = localHooksData.flatMap(extractClaudeHookCommand)
+                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName)
             else {
+                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
+            }
+            // The person reinstalls: a new hook does not enter an agent by itself.
+            guard let localHooksData else { return Inspection(diskState: .claudeOutdated, fingerprint: fingerprint) }
+            guard let localHook = extractClaudeHookCommand(from: localHooksData) else {
                 return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
             }
             let expectedHelper = paths.normalizedPath(paths.cleanMCPHelperPath)
@@ -1638,7 +1651,7 @@ struct AgentConnectionService: Sendable {
         case .claudeCode:
             let folderPath = paths.claudePluginPath
             let displayFolder = AgentTextSanitizer.shellDisplayPath(folderPath, home: paths.cleanHome)
-            if inspection.diskState == .appMoved || inspection.diskState == .pluginFolderMissing {
+            if [.appMoved, .pluginFolderMissing, .claudeOutdated].contains(inspection.diskState) {
                 isReinstall = true
                 commands = [
                     ["plugin", "uninstall", paths.channel.claudePluginSpec],
@@ -2014,6 +2027,8 @@ struct AgentConnectionService: Sendable {
             return .appMoved
         case .pluginFolderMissing:
             return .pluginFolderMissing
+        case .claudeOutdated:
+            return .claudeOutdated
         case .foreignConflict:
             return .foreignConflict
         case .configUnreadable(let file):
@@ -2054,7 +2069,8 @@ struct AgentConnectionService: Sendable {
 
     private func isInstalledState(_ state: AgentDiskState) -> Bool {
         switch state {
-        case .ready, .disabledByUser, .appMoved, .pluginFolderMissing, .claudeMarketplaceOnly, .antigravityFolderOnly:
+        case .ready, .disabledByUser, .appMoved, .pluginFolderMissing, .claudeOutdated, .claudeMarketplaceOnly,
+             .antigravityFolderOnly:
             return true
         case .notInstalled, .foreignConflict, .configUnreadable, .antigravityIncompleteCopy:
             return false

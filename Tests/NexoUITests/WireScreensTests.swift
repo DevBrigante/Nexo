@@ -22,8 +22,7 @@ private struct Pair {
             if let agent { shell.inForeground = .program(name: agent.displayName, agent: agent) }
         }
         try #require(await waitUntil { frames.map(\.state.agent) == agents })
-        wires.roles = [claude.id: .asksAndAnswers, codex.id: .asksAndAnswers]
-        scene.controller.environment.wires = wires
+        scene.controller.environment.wires = { [wires] _ in wires }
         scene.controller.wires.start()
     }
 
@@ -32,6 +31,9 @@ private struct Pair {
     var title: String? { model?.page.title }
     var saved: [CanvasWire] { if case .current(let document) = scene.layoutFile.read() { document.wires } else { [] } }
     var form: WireForm? { if case .form(let form) = model?.page { form } else { nil } }
+    var conversation: WireConversation? { if case .conversation(let conversation) = model?.page { conversation } else { nil } }
+    var notes: [String?]? { conversation?.messages.map(\.note) }
+    var looks: [WireDisplay.Look] { canvas.wireViews.map(\.display.look) }
 
     /// Pulls the wire from the port of the first one.
     func pull(to end: CGPoint) {
@@ -47,7 +49,7 @@ private struct Pair {
     func connect() async throws -> UUID {
         pull(to: scene.shown(850, 300))
         try act(.connect)
-        try #require(await waitUntil { canvas.wireViews.first?.display.isActive == true && canvas.wirePanel == nil })
+        try #require(await waitUntil { looks == [.active] && canvas.wirePanel == nil })
         return try #require(saved.first).id
     }
 
@@ -63,7 +65,6 @@ private struct Pair {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct WireScreensTests {
-    /// What the app does until something carries the questions.
     @Test func `without a service a saved wire stays in the file, and nothing of it shows`() async throws {
         let (scene, frames) = try await openScene(pair, Camera())
         guard case .current(var document) = scene.layoutFile.read() else {
@@ -88,13 +89,14 @@ struct WireScreensTests {
     @Test func `nothing passes nor stays before the person confirms`() async throws {
         let pair = try await Pair(), scene = pair.scene
         pair.pull(to: scene.shown(850, 300))
-        #expect(pair.title == "Conectar terminais" && pair.form?.mayAsk == true && pair.form?.goesBothWays == false)
-        #expect(pair.model?.route.source == "Claude Code" && pair.model?.route.target == "Codex")
+        #expect(pair.title == "Conectar terminais" && pair.form == WireForm(isOnCanvas: false, canGoBothWays: true))
+        #expect(pair.model?.route.sourceAsks == "Claude Code pode perguntar, e o Codex responde.")
+        #expect(pair.model?.buttons.map(\.title) == ["Cancelar", "Conectar"])
         // The wire shows while they decide, without permission.
-        #expect(pair.canvas.wireViews.map(\.display.isActive) == [false] && pair.saved.isEmpty)
+        #expect(pair.looks == [.draft] && pair.saved.isEmpty)
         // A Return that was for the terminal confirms nothing.
         scene.key("\r", code: 36)
-        #expect(pair.wires.permissions.isEmpty)
+        #expect(pair.wires.allowed.isEmpty)
         scene.esc()
         #expect(pair.model == nil && pair.canvas.wireViews.isEmpty && pair.saved.isEmpty)
         pair.pull(to: scene.shown(850, 300))
@@ -103,7 +105,17 @@ struct WireScreensTests {
         // To the empty canvas.
         pair.pull(to: scene.shown(580, 600))
         #expect(pair.model == nil && scene.notice == nil)
-        #expect(pair.wires.permissions.isEmpty)
+        #expect(pair.wires.allowed.isEmpty)
+    }
+
+    @Test func `to connect says what to do next, and the wire turns blue`() async throws {
+        let pair = try await Pair()
+        _ = try await pair.connect()
+        #expect(pair.scene.notice == "Conectados. Peça ao Claude Code para falar com o Codex." && pair.canvas.notice?.button == nil)
+        try pair.open()
+        #expect(pair.conversation == WireConversation(messages: [], access: .open))
+        #expect(pair.model?.route.firstQuestion == "Peça ao Claude Code, no terminal dele, para falar com o Codex.")
+        #expect(pair.model?.buttons.map(\.title) == ["Desconectar"])
     }
 
     @Test func `the keyboard goes through the form, and connects both ways`() async throws {
@@ -117,12 +129,23 @@ struct WireScreensTests {
         scene.key("\t", code: 48)
         #expect(pair.model?.focus == .connect)
         scene.key("\r", code: 36)
-        #expect(await waitUntil { pair.canvas.wireViews.first?.display.isActive == true })
-        let permission = try #require(pair.wires.permissions.first)
-        #expect(pair.wires.permissions.count == 1 && permission.goesBothWays)
-        #expect(permission.source == pair.claude.id && permission.target == pair.codex.id)
-        #expect(permission.sourceAgent == .claudeCode && permission.targetAgent == .codex)
-        #expect(pair.model == nil && pair.saved.map(\.id) == [permission.wire] && pair.saved.first?.goesBothWays == true)
+        #expect(await waitUntil { pair.looks == [.active] })
+        let wire = try #require(pair.wires.allowed.first)
+        #expect(pair.wires.allowed.count == 1 && wire.firstAsks && wire.secondAsks)
+        #expect(wire.first == WireEnd(terminal: pair.claude.id, agent: .claudeCode))
+        #expect(wire.second == WireEnd(terminal: pair.codex.id, agent: .codex))
+        #expect(pair.model == nil && pair.saved.map(\.id) == [wire.id] && pair.saved.first?.goesBothWays == true)
+        #expect(scene.notice == "Conectados. Peça a um dos agentes para falar com o outro.")
+    }
+
+    @Test func `an agent that only asks is not offered the other way`() async throws {
+        let pair = try await Pair([.antigravity, .codex])
+        pair.pull(to: pair.scene.shown(850, 300))
+        #expect(pair.form?.canGoBothWays == false && pair.model?.focusOrder == [.connect, .close])
+        try pair.act(.toggleAnsweringBack)
+        try pair.act(.connect)
+        #expect(await waitUntil { pair.looks == [.active] })
+        #expect(pair.wires.allowed.map(\.secondAsks) == [false])
     }
 
     @Test func `who leaves the form before the answer of the service ends without the wire`() async throws {
@@ -135,18 +158,25 @@ struct WireScreensTests {
         pair.scene.esc()
         #expect(pair.canvas.wireViews.isEmpty)
         pair.wires.release()
-        #expect(await waitUntil { pair.wires.disconnected == pair.wires.permissions.map(\.wire) })
+        #expect(await waitUntil { pair.wires.disconnected == pair.wires.allowed.map(\.id) })
         #expect(pair.saved.isEmpty && pair.canvas.wireViews.isEmpty)
     }
 
-    @Test func `a refusal and a service that does not answer leave no wire`() async throws {
+    @Test func `a refusal stays in the form, to try again, and leaves no wire`() async throws {
         let pair = try await Pair()
-        pair.wires.answer = .refused
         pair.pull(to: pair.scene.shown(850, 300))
+        for (answer, error) in [
+            (.refused(pair.codex.id), "O Codex não aceitou a conexão. Nada foi enviado."),
+            (.refused(pair.claude.id), "O Claude Code não aceitou a conexão. Nada foi enviado."),
+            (.tooMany, "Há cabos demais ligados. Desconecte um para ligar outro."),
+        ] as [(WireAnswer, String)] {
+            pair.wires.answer = answer
+            try pair.act(.connect)
+            #expect(await waitUntil { pair.form?.error == error && pair.scene.announcements.last == error })
+        }
+        pair.wires.answer = .agentChanged
         try pair.act(.connect)
-        try #require(await waitUntil { pair.title == "Permissão negada" })
-        try pair.act(.review)
-        #expect(pair.title == "Conectar terminais")
+        #expect(await waitUntil { pair.form?.reason == "Um dos agentes mudou. Confirme de novo." && pair.form?.error == nil })
         pair.wires.answer = .failed
         try pair.act(.connect)
         #expect(await waitUntil { pair.scene.notice == "Não foi possível conectar os terminais. Tente de novo." })
@@ -170,11 +200,9 @@ struct WireScreensTests {
         pair.wires.onChange?()
         pair.pull(to: middle)
         #expect(scene.notice == "O cabo só liga terminais com um agente aberto.")
-        #expect(pair.model == nil && pair.wires.permissions.isEmpty)
+        #expect(pair.model == nil && pair.wires.allowed.isEmpty)
 
         let other = try await Pair([.claudeCode, .antigravity])
-        other.wires.roles[other.codex.id] = .onlyAsks
-        other.wires.onChange?()
         other.pull(to: other.scene.shown(850, 300))
         #expect(other.scene.notice == "O Antigravity não recebe perguntas pelo cabo." && other.canvas.notice?.button == nil)
     }
@@ -187,86 +215,95 @@ struct WireScreensTests {
         let notice = try #require(pair.canvas.notice)
         #expect(abs(notice.frame.width - 490) <= 2)
         pair.scene.click(try #require(notice.button))
-        #expect(pair.title == "Conversa" && pair.saved.count == 1 && pair.wires.permissions.count == 1)
+        #expect(pair.title == "Conversa" && pair.saved.count == 1 && pair.wires.allowed.count == 1)
     }
 
-    @Test func `the panel goes along with the question, and the conversation has all of it`() async throws {
-        let pair = try await Pair(), wire = try await pair.connect(), id = UUID(), asker = pair.claude.id
-        func change(_ progress: WireQuestion.Progress) { pair.wires.change(wire, [.sample(asker, progress, id: id)]) }
-        // Nothing comes over what the person does.
-        change(.waiting)
+    // MARK: Conversation
+
+    @Test func `the conversation goes along with the question, and nothing comes over what the person does`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect(), id = UUID()
+        func change(_ state: AgentQuestion.State) { pair.wires.change(wire, [.sample(pair.claude.id, state, id: id)]) }
+        change(.waiting(.busy))
         #expect(pair.model == nil && pair.canvas.dialog == nil)
         try pair.open()
-        #expect(pair.title == "Pedido na fila")
-        change(.delivered(at: WireQuestion.at(14, 36)))
-        #expect(pair.title == "Entrega confirmada")
-        change(.answering("O botão", deliveredAt: WireQuestion.at(14, 36)))
-        #expect(pair.title == "Resposta em andamento")
-        change(.unconfirmed)
-        #expect(pair.title == "Entrega incerta")
-        let missing = WireFile(name: "src/Router.tsx", line: 71, path: nil), there = WireFile(name: "a.ts", path: "/x/a.ts")
-        change(.answered(WireReply(text: "Preserva.", at: WireQuestion.at(14, 38), files: [missing, there])))
-        #expect(pair.title == "Conversa")
-        #expect(pair.model?.focusOrder == [.open(missing), .open(there), .disconnect, .close])
-        try pair.act(.open(there))
-        #expect(pair.scene.revealedFolders == ["/x/a.ts"])
-        try pair.act(.open(missing))
-        #expect(pair.title == "Referência indisponível")
-        pair.wires.onChange?()
-        #expect(pair.title == "Referência indisponível")
-        try pair.act(.showConversation)
-        #expect(pair.title == "Conversa")
-    }
-
-    @Test func `what went wrong is told once, when the person opens the wire`() async throws {
-        let pair = try await Pair(), wire = try await pair.connect(), id = UUID()
-        func change(_ progress: WireQuestion.Progress) { pair.wires.change(wire, [.sample(pair.claude.id, progress, id: id)]) }
-        change(.unanswered(deliveredAt: WireQuestion.at(14, 36)))
-        #expect(pair.canvas.dialog == nil)
-        try pair.open()
-        #expect(pair.canvas.dialog?.title.text == "Sem resposta do Codex")
-        #expect(pair.canvas.dialog?.card.frame == CGRect(x: 341, y: 253, width: 438, height: 260))
-        try pair.answer(0)
-        #expect(pair.title == "Conversa")
-        pair.scene.esc()
-        try pair.open()
-        #expect(pair.title == "Conversa")
-        pair.scene.esc()
-        // The answer may still come.
-        change(.answered(WireReply(text: "Preserva.", at: WireQuestion.at(15, 20), isLate: true)))
-        try pair.open()
-        #expect(pair.title == "Resposta após o prazo")
-        pair.scene.esc()
-        change(.notDelivered(.targetClosed))
-        try pair.open()
-        #expect(pair.canvas.dialog?.title.text == "Codex está encerrado")
-        try pair.answer(1)
-        #expect(pair.codex.isFocused && pair.model == nil)
-        change(.notDelivered(.sourceClosed))
-        try pair.open()
-        #expect(pair.title == "Origem indisponível")
+        #expect(pair.title == "Conversa" && pair.notes == ["Esperando. O Codex está ocupado."])
+        #expect(pair.model?.focusOrder == [.cancel(id), .disconnect, .close])
+        change(.delivered)
+        #expect(pair.notes == ["Entregue às 14:36. Esperando a resposta."] && pair.model?.focusOrder == [.disconnect, .close])
+        let spoken = pair.scene.announcements.count
+        change(.answered("Preserva.", at: AgentQuestion.at(14, 38), isLate: false))
+        #expect(pair.conversation?.messages.map(\.text) == ["Revise o botão Voltar com o filtro ativo.", "Preserva."])
+        #expect(pair.notes == [nil, nil] && pair.scene.announcements.count == spoken)
+        change(.unanswered(.timedOut))
+        #expect(pair.title == "Conversa" && pair.canvas.dialog == nil)
     }
 
     @Test func `a question that waits can be cancelled, unless it has just gone`() async throws {
         let pair = try await Pair(), wire = try await pair.connect(), first = UUID(), second = UUID(), asker = pair.claude.id
-        pair.wires.change(wire, [.sample(asker, .waiting, id: first)])
+        pair.wires.change(wire, [.sample(asker, .waiting(.busy), id: first)])
         try pair.open()
         try pair.act(.cancel(first))
-        #expect(await waitUntil { pair.canvas.dialog?.title.text == "Pedido cancelado" })
-        try pair.answer(1)
-        #expect(pair.claude.isFocused && pair.wires.cancelled == [first])
+        #expect(await waitUntil { pair.notes == ["Não entregue. Você cancelou."] })
+        #expect(pair.wires.cancelled == [first] && pair.canvas.dialog == nil)
         pair.wires.cancellation = .tooLate
-        pair.wires.change(wire, [.sample(asker, .waiting, id: second)])
-        try pair.open()
+        pair.wires.change(wire, [.sample(asker, .waiting(.busy), id: second)])
         try pair.act(.cancel(second))
-        #expect(await waitUntil { pair.title == "Cancelamento após entrega" })
+        #expect(await waitUntil { pair.notes == ["Entregue às 14:36, antes do cancelamento."] })
+        #expect(pair.conversation?.messages.first?.tone == .warning)
+        pair.wires.cancellation = .failed
+        pair.wires.change(wire, [.sample(asker, .waiting(.busy))])
+        try pair.act(.cancel(try #require(pair.wires.states[wire]?.questions.first).id))
+        #expect(await waitUntil { pair.scene.notice == "Não foi possível cancelar a pergunta. Tente de novo." })
     }
 
-    @Test func `disconnecting asks first, and the wire may come back without its permission`() async throws {
+    // MARK: Pause
+
+    @Test func `a pause tells the person once, and goes on from the notice`() async throws {
         let pair = try await Pair(), wire = try await pair.connect()
+        pair.wires.change(wire, access: .paused)
+        let paused = "10 mensagens sem você. O cabo entre Claude Code e Codex está em pausa."
+        #expect(pair.scene.notice == paused && pair.looks == [.paused])
+        #expect(pair.canvas.wireViews.first?.accessibilityLabel() == "Cabo de Claude Code para Codex, em pausa")
+        // What is told again is not another pause.
+        pair.wires.onChange?()
+        #expect(pair.scene.announcements.count { $0 == paused } == 1)
+        pair.wires.canGoOn = false
+        pair.scene.click(try #require(pair.canvas.notice?.button))
+        #expect(await waitUntil { pair.scene.notice == "Não foi possível continuar o cabo. Tente de novo." })
+        #expect(pair.looks == [.paused])
+        pair.wires.canGoOn = true
+        try pair.open()
+        #expect(pair.conversation?.access == .paused && pair.model?.buttons.map(\.title) == ["Desconectar", "Continuar"])
+        try pair.act(.goOn)
+        #expect(await waitUntil { pair.looks == [.active] && pair.conversation?.access == .open })
+        #expect(pair.wires.resumed == [wire, wire])
+    }
+
+    @Test func `the notice of a pause leaves with the pause, and with its permission`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect()
+        pair.wires.change(wire, access: .paused)
+        #expect(pair.canvas.notice?.button != nil)
+        // The person wrote in one of the terminals.
+        pair.wires.change(wire, access: .open)
+        #expect(pair.scene.notice?.contains("em pausa") != true)
+        pair.wires.change(wire, access: .paused)
+        #expect(pair.scene.notice?.contains("em pausa") == true)
+        pair.wires.change(wire, access: .over(left: pair.codex.id))
+        #expect(pair.scene.notice?.contains("em pausa") != true && pair.looks == [.idle])
+    }
+
+    // MARK: Taking it away
+
+    @Test func `with a conversation it asks first, and the wire may come back without its permission`() async throws {
+        let pair = try await Pair(), wire = try await pair.connect()
+        pair.wires.change(wire, [.sample(pair.claude.id, .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false))])
         try pair.open()
         try pair.act(.disconnect)
-        #expect(pair.canvas.dialog?.title.text == "Desconectar os agentes?" && pair.wires.disconnected.isEmpty)
+        let dialog = try #require(pair.canvas.dialog)
+        #expect(dialog.title.text == "Desconectar os terminais?" && pair.wires.disconnected.isEmpty)
+        #expect(dialog.text.text == "Os dois terminais continuam abertos, com o que estiver rodando.")
+        #expect(dialog.secondary.text == "A conversa entre Claude Code e Codex é apagada." && dialog.note == nil)
+        #expect(dialog.card.frame.size == CGSize(width: 490, height: 258))
         try pair.answer(0)
         #expect(pair.title == "Conversa")
         try pair.act(.disconnect)
@@ -276,7 +313,7 @@ struct WireScreensTests {
         let button = try #require(pair.canvas.reconnectButton)
         #expect(button.frame == CGRect(x: 470, y: 724, width: 180, height: 32))
         pair.scene.click(button)
-        #expect(pair.canvas.reconnectButton == nil && pair.form?.mayAsk == false && pair.form?.canConnect == false)
+        #expect(pair.canvas.reconnectButton == nil && pair.form == WireForm(isOnCanvas: false, canGoBothWays: true))
         pair.scene.esc()
         #expect(pair.scene.notice == "Os terminais continuam independentes." && pair.canvas.reconnectButton != nil)
         #expect(pair.canvas.wireViews.isEmpty)
@@ -284,18 +321,30 @@ struct WireScreensTests {
         #expect(pair.canvas.reconnectButton == nil)
     }
 
-    @Test func `with a question in the queue it says what is lost, and how it ended`() async throws {
-        let pair = try await Pair(), wire = try await pair.connect()
-        pair.wires.change(wire, [.sample(pair.claude.id, .waiting)])
+    @Test func `without a conversation it goes at once`() async throws {
+        let pair = try await Pair()
+        _ = try await pair.connect()
         try pair.open()
-        try pair.act(.showConversation)
         try pair.act(.disconnect)
-        #expect(pair.title == "Revogar com pedido ativo" && pair.wires.disconnected.isEmpty)
-        try pair.act(.disconnectAnyway)
-        #expect(await waitUntil { pair.title == "Acesso revogado" })
-        #expect(pair.saved.isEmpty && pair.canvas.reconnectButton == nil)
-        try pair.act(.showCanvas)
-        #expect(pair.model == nil && pair.canvas.reconnectButton != nil)
+        #expect(pair.canvas.dialog == nil)
+        #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil && pair.canvas.reconnectButton != nil })
+    }
+
+    @Test func `it says which questions and answers are lost`() {
+        let claude = TerminalID(UUID()), codex = TerminalID(UUID()), route = Self.route()
+        func content(_ questions: [AgentQuestion], _ access: WireState.Access = .open) -> DialogContent {
+            .disconnecting(route, WireState(wire: Self.wire(claude, codex), access: access, questions: questions))
+        }
+        let end = "a conversa entre Claude Code e Codex é apagada."
+        let one = content([.sample(claude, .waiting(.busy))])
+        #expect(one.secondary == "A pergunta que está esperando é cancelada, e \(end)" && one.note == nil)
+        let two = content([.sample(claude, .waiting(.busy)), .sample(claude, .waiting(.notListening)), .sample(codex, .delivered)])
+        #expect(two.secondary == "As 2 perguntas que estão esperando são canceladas, e \(end)")
+        #expect(two.note == "O Codex não vai receber a resposta que está esperando.")
+        #expect(content([.sample(claude, .delivered), .sample(codex, .delivered)]).note
+            == "Os dois ficam sem as respostas que estão esperando.")
+        let over = content([.sample(claude, .waiting(.busy)), .sample(codex, .delivered)], .over(left: codex))
+        #expect(over.secondary == "A conversa entre Claude Code e Codex é apagada." && over.note == nil)
     }
 
     @Test func `a wire that could not be disconnected stays`() async throws {
@@ -304,29 +353,40 @@ struct WireScreensTests {
         pair.wires.canDisconnect = false
         try pair.open()
         try pair.act(.disconnect)
-        try pair.answer(1)
         #expect(await waitUntil { pair.scene.notice == "Não foi possível desconectar os terminais. Tente de novo." })
         #expect(pair.saved.count == 1 && pair.canvas.wireViews.count == 1 && pair.canvas.reconnectButton == nil)
     }
 
-    @Test func `another agent does not get the permission of the one before it`() async throws {
+    // MARK: Without permission
+
+    @Test func `after an agent leaves, what was said stays with the names of who said it`() async throws {
         let pair = try await Pair(), wire = try await pair.connect()
-        pair.scene.service.shells[1].inForeground = .program(name: "Claude Code", agent: .claudeCode)
-        try #require(await waitUntil { pair.codex.state.agent == .claudeCode })
-        pair.wires.change(wire, [], access: .agentChanged)
-        #expect(pair.canvas.wireViews.map(\.display.isActive) == [false])
+        pair.wires.change(wire, [
+            .sample(pair.claude.id, .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false)),
+            .sample(pair.claude.id, .waiting(.busy), number: 2),
+        ])
         try pair.open()
-        #expect(pair.title == "O destino mudou")
-        try pair.act(.review)
-        #expect(pair.form?.canConnect == false)
-        try pair.act(.toggleAsking)
+        pair.scene.service.shells[1].inForeground = .shell
+        try #require(await waitUntil { pair.codex.state.agent == nil })
+        pair.wires.change(wire, access: .over(left: pair.codex.id))
+        #expect(pair.looks == [.idle] && pair.title == "Conversa")
+        #expect(pair.conversation?.messages.map(\.sender) == ["Claude Code", "Codex", "Claude Code"])
+        #expect(pair.notes == [nil, nil, "Não entregue. O Codex não está mais aberto."])
+        #expect(pair.model?.buttons.map(\.title) == ["Remover cabo"])
+        // With an agent in each one again.
+        pair.scene.service.shells[1].inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        try #require(await waitUntil { pair.model?.buttons.map(\.title) == ["Remover cabo", "Conectar de novo"] })
+        #expect(pair.model?.route.target == "Codex")
+        try pair.act(.connectAgain)
+        #expect(pair.form?.reason == "Um dos agentes mudou. Confirme de novo." && pair.form?.canConnect == true)
+        #expect(pair.model?.route.sourceAsks == "Claude Code pode perguntar, e o outro responde.")
         try pair.act(.connect)
-        #expect(await waitUntil { pair.canvas.wireViews.map(\.display.isActive) == [true] })
-        #expect(pair.wires.permissions.last?.targetAgent == .claudeCode && pair.saved.map(\.id) == [wire])
+        #expect(await waitUntil { pair.looks == [.active] })
+        #expect(pair.wires.allowed.last?.second.agent == .claudeCode && pair.saved.map(\.id) == [wire])
     }
 
     /// What the person was about to allow was for the other one.
-    @Test func `the form leaves when the agent does`() async throws {
+    @Test func `the form of a new wire leaves when the agent does`() async throws {
         let pair = try await Pair()
         pair.pull(to: pair.scene.shown(850, 300))
         try #require(pair.form != nil)
@@ -345,17 +405,30 @@ struct WireScreensTests {
 
     @Test func `after opening again it is there without permission, and can be taken away`() async throws {
         let pair = try await Pair()
-        _ = try await pair.connect()
+        pair.pull(to: pair.scene.shown(850, 300))
+        try pair.act(.toggleAnsweringBack)
+        try pair.act(.connect)
+        try #require(await waitUntil { pair.looks == [.active] })
         // The service forgot what the person had allowed.
         pair.wires.states = [:]
         pair.wires.onChange?()
-        #expect(pair.canvas.wireViews.map(\.display.isActive) == [false])
+        #expect(pair.looks == [.idle])
         try pair.open()
-        #expect(pair.form == WireForm(isAgain: true, isOnCanvas: true, canGoBothWays: true, mayAsk: false))
-        #expect(pair.model?.focusOrder == [.toggleAsking, .toggleAnsweringBack, .disconnect, .close])
+        // The other way was on, and does not come checked.
+        #expect(pair.form == WireForm(
+            reason: "O Nexo foi reaberto. Confirme de novo.", isOnCanvas: true, canGoBothWays: true, goesBothWays: false
+        ))
+        #expect(pair.model?.focusOrder == [.toggleAnsweringBack, .disconnect, .connect, .close])
+        // The terminals come back with a shell.
+        pair.scene.service.shells[1].inForeground = .shell
+        #expect(await waitUntil { pair.form?.obstacle?.title == "Abra um agente em cada terminal" })
+        #expect(pair.form?.canConnect == false && pair.model?.focusOrder == [.disconnect, .close])
+        try pair.act(.connect)
+        #expect(pair.wires.allowed.count == 1)
         try pair.act(.disconnect)
         #expect(await waitUntil { pair.saved.isEmpty && pair.model == nil })
-        #expect(pair.canvas.dialog == nil)
+        // There is nobody to connect to.
+        #expect(pair.canvas.dialog == nil && pair.canvas.reconnectButton == nil)
     }
 
     // MARK: As in the design
@@ -363,28 +436,28 @@ struct WireScreensTests {
     @Test func `the panel is in the place of the design, in both themes and in the smallest window`() async throws {
         let pair = try await Pair(), wire = try await pair.connect()
         for (theme, size, frame, primary) in [
-            (NSAppearance.Name.aqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 870, y: 659)),
-            (.darkAqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 870, y: 659)),
-            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352), CGPoint(x: 390, y: 367)),
+            (NSAppearance.Name.aqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 930, y: 659)),
+            (.darkAqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 930, y: 659)),
+            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352), CGPoint(x: 450, y: 367)),
         ] {
             pair.scene.window.appearance = NSAppearance(named: theme)
             pair.canvas.viewDidChangeEffectiveAppearance()
             pair.scene.window.setContentSize(size)
-            pair.wires.change(wire, [.sample(pair.claude.id, .delivered(at: WireQuestion.at(14, 36)))])
+            pair.wires.change(wire, [.sample(pair.claude.id, .waiting(.busy))], access: .paused)
             pair.scene.controller.wires.open(wire)
             pair.scene.window.layoutIfNeeded()
             let panel = try #require(pair.canvas.wirePanel), tokens = Tokens.of(theme == .aqua ? .light : .dark)
             #expect(panel.frame == frame, "\(theme.rawValue) \(size)")
             let shot = try pair.scene.screenshot()
+            // "Continuar", and "Desconectar" beside it.
             #expect(shot.color(Int(primary.x), Int(primary.y)).isClose(tokens.primaryButtonBackground))
-            // The other button, at the left, and the space between them.
-            #expect(shot.color(Int(frame.minX) + 34, Int(primary.y)).isClose(tokens.buttonBackground))
-            #expect(shot.color(Int(frame.minX) + 175, Int(primary.y)).isClose(tokens.dialogBackground))
+            #expect(shot.color(Int(primary.x) - 143, Int(primary.y)).isClose(tokens.buttonBackground))
+            #expect(shot.color(Int(frame.minX) + 34, Int(primary.y)).isClose(tokens.dialogBackground))
             pair.scene.esc()
         }
     }
 
-    @Test func `the button that connects is where the design has it, and gray while nothing is checked`() async throws {
+    @Test func `the button that connects is where the design has it, and gray while there is no agent`() async throws {
         let pair = try await Pair()
         pair.pull(to: pair.scene.shown(850, 300))
         pair.scene.window.layoutIfNeeded()
@@ -395,12 +468,13 @@ struct WireScreensTests {
         // The box of the other way.
         #expect(await waitUntil {
             let shot = try? pair.scene.screenshot()
-            return shot?.has(tokens.primaryButtonBackground, in: CGRect(x: 694, y: 280, width: 20, height: 80)) == true
+            return shot?.has(tokens.primaryButtonBackground, in: CGRect(x: 694, y: 300, width: 20, height: 40)) == true
         })
         pair.scene.esc()
         _ = try await pair.connect()
         pair.wires.states = [:]
-        pair.wires.onChange?()
+        pair.scene.service.shells[1].inForeground = .shell
+        try #require(await waitUntil { pair.codex.state.agent == nil })
         try pair.open()
         pair.scene.window.layoutIfNeeded()
         #expect(try pair.scene.screenshot().color(920, 658).isClose(tokens.frameHeader))
@@ -408,55 +482,97 @@ struct WireScreensTests {
 
     // MARK: Texts
 
+    private static func route(
+        _ source: String = "Claude Code", _ target: String = "Codex", _ places: (String, String) = ("a", "a")
+    ) -> WireRoute {
+        WireRoute(
+            source: source, target: target, project: "app-pedidos", sourcePlace: places.0, targetPlace: places.1,
+            goesBothWays: false
+        )
+    }
+
+    private static func wire(_ first: TerminalID, _ second: TerminalID, _ agent: Agent = .codex) -> Wire {
+        Wire(
+            id: UUID(), first: WireEnd(terminal: first, agent: .claudeCode), second: WireEnd(terminal: second, agent: agent),
+            firstAsks: true, secondAsks: true
+        )
+    }
+
     @Test func `the conversation says who, when and what came of it`() {
-        let claude = TerminalID(UUID()), codex = TerminalID(UUID()), delivered = WireQuestion.at(14, 53)
-        func messages(_ progress: WireQuestion.Progress) -> [WireMessage] {
+        let claude = TerminalID(UUID()), codex = TerminalID(UUID())
+        func messages(_ state: AgentQuestion.State, _ access: WireState.Access = .open) -> [WireMessage] {
             WireMessage.all(
-                in: [.sample(claude, progress)], name: { $0 == claude ? "Claude Code" : "Codex" },
-                other: { $0 == claude ? codex : claude }
+                in: WireState(wire: Self.wire(claude, codex), access: access, questions: [.sample(claude, state)]),
+                route: Self.route()
             )
         }
-        let waiting = messages(.waiting)
+        let waiting = messages(.waiting(.busy))
         #expect(waiting.map(\.sender) == ["Claude Code"] && waiting[0].time == "14:35" && waiting[0].text == question)
-        #expect(waiting[0].note == "Esperando. O Codex está ocupado." && waiting[0].canCancel)
-        #expect(messages(.unanswered(deliveredAt: delivered)).map(\.note) == ["Entregue às 14:53. Sem resposta."])
-        let answered = messages(.answered(WireReply(text: "Sim.", at: delivered, isLate: true)))
-        #expect(answered.map(\.sender) == ["Claude Code", "Codex"] && answered[1].time == "14:53")
-        #expect(answered.map(\.note) == [nil, "Chegou depois do prazo."])
-        #expect(messages(.answering("Si", deliveredAt: delivered)).map(\.note) == [nil, "Ainda respondendo."])
-        for (reason, note, tone) in [
-            (.cancelled, "Você cancelou.", .neutral), (.targetClosed, "O Codex está encerrado.", .failure),
-            (.sourceClosed, "O Claude Code deixou de responder.", .failure),
-            (.otherConversation, "O Codex mudou de conversa.", .failure),
-            (.tooMany, "Foram muitas mensagens seguidas sem você.", .failure),
-        ] as [(WireQuestion.Reason, String, WireMessage.Tone)] {
-            let message = messages(.notDelivered(reason))[0]
-            #expect(message.note == "Não entregue. \(note)" && message.tone == tone && !message.canCancel)
+        #expect(waiting[0].canCancel)
+        for (state, note, tone) in [
+            (.waiting(.busy), "Esperando. O Codex está ocupado.", .neutral),
+            (.waiting(.notListening), "Esperando. O Codex recebe quando tiver uma conversa aberta.", .neutral),
+            (.delivered, "Entregue às 14:36. Esperando a resposta.", .neutral),
+            (.unanswered(.timedOut), "Entregue às 14:36. Sem resposta em 30 minutos. Ela ainda pode chegar.", .neutral),
+            (.unanswered(.turnEnded), "Entregue às 14:36. O Codex parou sem responder. A resposta ainda pode chegar.", .neutral),
+            (.unanswered(.conversationChanged), "Entregue às 14:36. O Codex mudou de conversa sem responder.", .neutral),
+            (.unanswered(.notConfirmed), "Não deu para confirmar a entrega. Confira no terminal do Codex.", .failure),
+            (.notDelivered(.canceled), "Não entregue. Você cancelou.", .neutral),
+            (.notDelivered(.timedOut), "Não entregue. Passaram 30 minutos.", .failure),
+            (.notDelivered(.conversationChanged), "Não entregue. O Codex mudou de conversa.", .failure),
+            (.notDelivered(.notAllowed), "Não entregue. O Claude Code não pode mais perguntar.", .failure),
+            (.notDelivered(.refused), "Não entregue. O Codex não recebe perguntas nesta versão.", .failure),
+        ] as [(AgentQuestion.State, String, WireMessage.Tone)] {
+            let message = messages(state)[0]
+            #expect(message.note == note && message.tone == tone)
         }
+        let late = messages(.answered("Sim.", at: AgentQuestion.at(15, 12), isLate: true))
+        #expect(late.map(\.sender) == ["Claude Code", "Codex"] && late[1].time == "15:12")
+        #expect(late.map(\.note) == [nil, "Chegou depois de 30 minutos. Peça ao Claude Code para ler a resposta."])
+        for (state, left, note) in [
+            (.waiting(.busy), codex, "Não entregue. O Codex não está mais aberto."),
+            (.waiting(.busy), claude, "Não entregue. O Claude Code não está mais aberto."),
+            (.waiting(.busy), nil, "Não entregue. Um dos agentes mudou."),
+            (.delivered, codex, "Entregue às 14:36. O Codex não está mais aberto."),
+        ] as [(AgentQuestion.State, TerminalID?, String)] {
+            let message = messages(state, .over(left: left))[0]
+            #expect(message.note == note && message.tone == .failure && !message.canCancel)
+        }
+    }
+
+    @Test func `a claude code that ended no turn yet says when it gets the question`() {
+        let claude = TerminalID(UUID()), other = TerminalID(UUID())
+        let state = WireState(wire: Self.wire(claude, other), questions: [.sample(other, .waiting(.notListening))])
+        #expect(WireMessage.all(in: state, route: Self.route()).map(\.note)
+            == ["Esperando. O Claude Code recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."])
+    }
+
+    @Test func `with the same agent on both sides, the branch says which one is which`() {
+        let name = Agent.claudeCode.displayName
+        let apart = Self.route(name, name, ("feat/filtros", "fix/timeout")), together = Self.route(name, name)
+        #expect(apart.sourceAsks == "Claude Code de feat/filtros pode perguntar, e o de fix/timeout responde.")
+        #expect(apart.targetAsks == "O de fix/timeout também pode perguntar")
+        #expect(together.sourceAsks == "Claude Code pode perguntar, e o outro responde.")
+        #expect(together.targetAsks == "O outro também pode perguntar")
+        #expect(apart.targetName.alone == "Claude Code de fix/timeout" && together.targetName.alone == "O outro Claude Code")
+        #expect(together.ready == "Conectados. Peça ao Claude Code para falar com o outro Claude Code.")
+        #expect(together.paused == "10 mensagens sem você. O cabo entre os dois Claude Code está em pausa.")
     }
 
     @Test func `what an agent wrote keeps its lines and nothing that hides or turns the text`() {
         #expect(WireText.clean("um\r\n\u{1B}[31mdois\u{202E}\n\n\ttrês\u{7}\n") == "um\n[31mdois\n\n    três")
-        let file = WireFile(name: "src/Router.tsx\u{202E}", line: 71, path: nil)
-        #expect(WireText.reference(to: file) == "src/Router.tsx   ·   linha 71")
-        #expect(WireText.number(of: .sample(TerminalID(UUID()), .waiting)) == "Pedido  014  ·  14:35")
-        #expect(WireText.number(of: .sample(TerminalID(UUID()), .waiting, number: 1200)) == "Pedido  1200  ·  14:35")
-        let start = Date(timeIntervalSince1970: 0)
-        #expect([42, 59, 60, 185].map { WireText.waited(since: start, now: start.addingTimeInterval($0)) }
-            == ["42 s", "59 s", "1 min", "3 min"].map { "Aguardando há \($0)" })
-        // The clock of the Mac went back.
-        #expect(WireText.waited(since: start, now: start.addingTimeInterval(-5)) == "Aguardando há 0 s")
     }
 
     @Test func `the place has the project, and both branches when they are not the same`() {
         func state(_ branch: String?) -> TerminalState {
             TerminalState(
-                id: TerminalID(UUID()), project: UUID(), pid: 1, folder: "/tmp/sample-user/app/filtros", branch: branch, shell: "zsh",
-                agent: .codex, program: "Codex", grid: Grid(columns: 80, rows: 24)
+                id: TerminalID(UUID()), project: UUID(), pid: 1, folder: "/tmp/sample-user/app/filtros", branch: branch,
+                shell: "zsh", agent: .codex, program: "Codex", grid: Grid(columns: 80, rows: 24)
             )
         }
         func place(_ a: String?, _ b: String?) -> String {
-            WireText.place(project: "app-pedidos", of: state(a), and: state(b), home: "/tmp/sample-user")
+            let places = [a, b].map { WireText.place(of: state($0), home: "/tmp/sample-user") }
+            return Self.route("Claude Code", "Codex", (places[0], places[1])).place
         }
         #expect(place("feat/filtros", "feat/filtros") == "app-pedidos / feat/filtros")
         #expect(place("feat/filtros", "fix/timeout") == "app-pedidos / feat/filtros → fix/timeout")

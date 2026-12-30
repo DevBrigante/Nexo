@@ -17,13 +17,13 @@ private func camera(_ scale: CGFloat) -> Camera {
 private extension Scene {
     @discardableResult
     func showWire(
-        from source: TerminalFrameView, to target: TerminalFrameView, both: Bool = false, isActive: Bool = true
+        from source: TerminalFrameView, to target: TerminalFrameView, both: Bool = false, look: WireDisplay.Look = .active
     ) throws -> WireView {
         let wire = CanvasWire(
             id: canvas.wireViews.first?.display.wire.id ?? UUID(), source: source.id.value, target: target.id.value,
             goesBothWays: both, curve: WireCurve(from: source.frame, to: target.frame)
         )
-        canvas.show(wires: [WireDisplay(wire: wire, sourceName: "Claude Code", targetName: "Codex", isActive: isActive)])
+        canvas.show(wires: [WireDisplay(wire: wire, sourceName: "Claude Code", targetName: "Codex", look: look)])
         return try #require(canvas.wireViews.first)
     }
 }
@@ -44,16 +44,21 @@ struct WireViewTests {
             // Inside the sign, beside the arrow.
             #expect(active.color(2 * 571, 2 * 281).isClose(ColorValue(0x076DD7)))
             #expect(active.has(tokens.blue, in: CGRect(x: 2 * 544, y: 2 * 235, width: 2 * 12, height: 2 * 20)))
-            // Without permission there are gaps in the line, and the same sign.
-            try scene.showWire(from: frames[0], to: frames[1], isActive: false)
-            let inactive = try scene.screenshot(pixelsPerPoint: 2)
-            #expect(inactive.color(2 * 571, 2 * 281).isClose(ColorValue(0x076DD7)))
-            func painted(_ image: NSBitmapImageRep) -> Int {
+            func painted(_ image: NSBitmapImageRep, _ color: ColorValue) -> Int {
                 (2 * 536..<2 * 566).reduce(0) { count, x in
-                    count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(tokens.blue) }
+                    count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(color) }
                 }
             }
-            #expect(painted(inactive) < painted(active) * 3 / 4 && painted(inactive) > painted(active) / 4)
+            let whole = painted(active, tokens.blue)
+            for (look, color, sign, isDashed) in [
+                (.draft, tokens.blue, 0x076DD7, true), (.idle, tokens.secondary, 0x65696F, true),
+                (.paused, tokens.secondary, 0x65696F, false),
+            ] as [(WireDisplay.Look, ColorValue, UInt32, Bool)] {
+                try scene.showWire(from: frames[0], to: frames[1], look: look)
+                let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
+                #expect(image.color(2 * 571, 2 * 281).isClose(ColorValue(sign)), "\(look)")
+                #expect(isDashed ? count < whole * 3 / 4 && count > whole / 4 : count > whole * 9 / 10, "\(look)")
+            }
         }
     }
 
@@ -126,8 +131,8 @@ struct WireViewTests {
         #expect(view.isAccessibilityElement() && view.accessibilityRole() == .button)
         #expect(view.accessibilityLabel() == "Cabo de Claude Code para Codex")
         #expect(view.accessibilityPerformPress() && opened == 1)
-        #expect(try scene.showWire(from: frames[0], to: frames[1], both: true, isActive: false) === view)
-        #expect(view.accessibilityLabel() == "Cabo entre Claude Code e Codex, sem autorização")
+        #expect(try scene.showWire(from: frames[0], to: frames[1], both: true, look: .idle) === view)
+        #expect(view.accessibilityLabel() == "Cabo entre Claude Code e Codex, sem permissão")
     }
 
     @Test func `the port of a terminal is over the wire that leaves from there`() async throws {

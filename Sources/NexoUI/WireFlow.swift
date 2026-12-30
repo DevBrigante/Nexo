@@ -24,7 +24,8 @@ final class WireFlow {
     private let questions: QuestionBoard
     private let notices: NoticeBoard
     private let environment: () -> WindowEnvironment
-    private var service: (any WireService)? { environment().wires }
+    /// From `start` on.
+    private var service: (any WireService)?
 
     /// The wire that the panel is about.
     private struct Subject {
@@ -34,22 +35,14 @@ final class WireFlow {
         /// It takes the place of one that they disconnected.
         var isReconnecting = false
         /// Who was in its terminals when the panel came. The person decides about these.
-        let agents: [UUID: Agent]
-    }
-
-    /// Something that a panel or an alert already told. After that, the click on the wire shows the conversation.
-    struct Moment: Hashable {
-        let question: UUID
-        let kind: String
+        var agents: [UUID: Agent]
     }
 
     private var subject: Subject?
-    /// The page came by itself, and goes along with what happens. Otherwise the person asked for it.
-    private var isFollowing = false
-    /// The wire let something through when the page came.
-    private var wasOpen = false
-    private var shown: Moment?
-    private var told: Set<Moment> = []
+    /// The person wanted to cancel these, and they had already gone.
+    private var goneAnyway: Set<UUID> = []
+    /// The notice of each wire that is in pause, also after it left the canvas.
+    private var pauses: [UUID: CanvasNotice] = [:]
     /// The last one that was disconnected, while the person does nothing else on the canvas.
     private var left: CanvasWire?
     /// Those that are on their way out.
@@ -75,13 +68,17 @@ final class WireFlow {
     }
 
     func start() {
+        service = environment().wires?(connection)
         service?.onChange = { [weak self] in self?.refresh() }
         refresh()
     }
 
     // MARK: What is there
 
-    private func state(of terminal: UUID) -> TerminalState? { connection.terminals.first { $0.id.value == terminal } }
+    /// While the service is away, what the frame still shows.
+    private func state(of terminal: UUID) -> TerminalState? {
+        connection.terminals.first { $0.id.value == terminal } ?? canvasView.frameView(TerminalID(terminal))?.state
+    }
 
     private func name(of terminal: UUID) -> String {
         guard let state = state(of: terminal) else { return "Terminal" }
@@ -100,8 +97,7 @@ final class WireFlow {
         guard let canvas = window?.canvasOnScreen else { return clear() }
         var parties: [UUID: WireParty] = [:]
         for state in connection.terminals where state.project == canvas.workspace.id && canvasView.frameView(state.id) != nil {
-            guard let role = service.role(of: state.id) else { continue }
-            parties[state.id.value] = WireParty(terminal: state.id.value, project: state.project, role: role)
+            parties[state.id.value] = WireParty(terminal: state.id.value, project: state.project, role: service.role(of: state))
         }
         canvasView.wiring.parties = parties
         canvasView.wiring.wires = canvas.wires
@@ -109,16 +105,46 @@ final class WireFlow {
         if let wire = left, canvasView.wiring.refusal(from: wire.source, to: wire.target) != nil { left = nil }
         let draft = subject.flatMap { $0.isDraft ? $0.wire : nil }
         canvasView.show(wires: (canvas.wires + [draft].compactMap(\.self)).map { wire in
-            WireDisplay(
-                wire: wire, sourceName: name(of: wire.source), targetName: name(of: wire.target),
-                isActive: wire.id != draft?.id && service.state(of: wire.id)?.access == .open
+            let route = route(of: wire, canvas)
+            return WireDisplay(
+                wire: wire, sourceName: route.source, targetName: route.targetName.named,
+                look: wire.id == draft?.id ? .draft : look(of: service.state(of: wire.id))
             )
         })
         canvasView.show(reconnect: left != nil && canvasView.wirePanel == nil)
+        tellPauses(service, canvas)
+    }
+
+    private func look(of state: WireState?) -> WireDisplay.Look {
+        switch state?.access {
+        case .open: .active
+        case .paused: .paused
+        case .over, nil: .idle
+        }
+    }
+
+    /// Once for each pause. In the panel of the wire, the person already sees it.
+    private func tellPauses(_ service: any WireService, _ canvas: CanvasController) {
+        let paused = canvas.wires.filter { service.state(of: $0.id)?.access == .paused }
+        for (id, notice) in pauses where !paused.contains(where: { $0.id == id }) {
+            pauses[id] = nil
+            if notices.has(notice) { notices.dismiss(notice) }
+        }
+        let isInPanel = canvasView.wirePanel != nil ? subject?.wire.id : nil
+        if let isInPanel, let notice = pauses[isInPanel], notices.has(notice) { notices.dismiss(notice) }
+        for wire in paused where pauses[wire.id] == nil {
+            let notice = CanvasNotice.wirePaused(wire.id, route(of: wire, canvas))
+            pauses[wire.id] = notice
+            if wire.id != isInPanel { notices.notify(notice) }
+        }
     }
 
     private func clear() {
         left = nil
+        goneAnyway = []
+        // They are told again when the project comes back.
+        for notice in pauses.values where notices.has(notice) { notices.dismiss(notice) }
+        pauses = [:]
         closePanel()
         canvasView.wiring.parties = [:]
         canvasView.wiring.wires = []
@@ -135,36 +161,45 @@ final class WireFlow {
 
     // MARK: Panel
 
+    /// Between those that the person connected, or the ones that are there now.
     private func route(of wire: CanvasWire, _ canvas: CanvasController) -> WireRoute {
-        let source = state(of: wire.source), target = state(of: wire.target)
-        let place = if let source, let target {
-            WireText.place(project: canvas.workspace.name, of: source, and: target, home: environment().home)
-        } else {
-            CleanName.clean(canvas.workspace.name)
+        let ends = service?.state(of: wire.id)?.ends ?? [], home = environment().home
+        func name(_ terminal: UUID) -> String {
+            ends.first { $0.terminal.value == terminal }?.agent.displayName ?? self.name(of: terminal)
         }
         return WireRoute(
-            source: name(of: wire.source), target: name(of: wire.target), place: place, goesBothWays: wire.goesBothWays
+            source: name(wire.source), target: name(wire.target), project: CleanName.clean(canvas.workspace.name),
+            sourcePlace: state(of: wire.source).map { WireText.place(of: $0, home: home) },
+            targetPlace: state(of: wire.target).map { WireText.place(of: $0, home: home) },
+            goesBothWays: wire.goesBothWays
         )
+    }
+
+    /// For the form, which is about the ones that are there now.
+    private func currentRoute(of wire: CanvasWire, _ canvas: CanvasController) -> WireRoute {
+        var route = route(of: wire, canvas)
+        (route.source, route.target, route.goesBothWays) = (name(of: wire.source), name(of: wire.target), false)
+        return route
     }
 
     private func onCanvas(_ wire: CanvasWire) -> Subject { Subject(wire: wire, isDraft: false, agents: agents(of: wire)) }
 
-    private func show(_ page: WirePage, about replacement: Subject, follows: Bool = false) {
+    /// VoiceOver hears of another page, and not of each message.
+    private func show(_ page: WirePage, about replacement: Subject) {
         guard let canvas = window?.canvasOnScreen, questions.canAsk, canvasView.canOpenAgentConnectionPanel else { return }
+        let before = subject?.wire.id == replacement.wire.id ? canvasView.wirePanel?.model.page : nil
         subject = replacement
-        isFollowing = follows
-        wasOpen = service?.state(of: replacement.wire.id)?.access == .open
-        if !follows { shown = nil }
-        let route = route(of: replacement.wire, canvas)
+        let route = if case .form = page { currentRoute(of: replacement.wire, canvas) } else { route(of: replacement.wire, canvas) }
         if let model = canvasView.wirePanel?.model {
-            model.route = route
+            if model.route != route { model.route = route }
             model.page = page
         } else {
             let model = WirePanelModel(theme: canvasView.theme, route: route, page: page) { [weak self] in self?.act($0) }
             model.onAnnounce = { [weak self] in self?.environment().announce($0) }
             canvasView.show(sidePanel: WirePanelHostView(model: model))
         }
-        environment().announce(page.spokenText)
+        guard before != page else { return }
+        if before?.spokenText != page.spokenText { environment().announce(page.spokenText) }
         refresh()
     }
 
@@ -181,100 +216,66 @@ final class WireFlow {
     }
 
     private func syncPanel(_ service: any WireService, _ canvas: CanvasController) {
-        guard let subject, let model = canvasView.wirePanel?.model else { return }
+        guard var subject, let model = canvasView.wirePanel?.model, !leaving.contains(subject.wire.id) else { return }
         let isThere = subject.isDraft
             ? canvasView.wiring.refusal(from: subject.wire.source, to: subject.wire.target) == nil
             : canvas.wires.contains { $0.id == subject.wire.id }
-        // What the person was reading was about someone else.
-        let isSame = subject.agents == agents(of: subject.wire)
+        let agents = agents(of: subject.wire), isSame = subject.agents == agents
+        // What the person was about to allow was for the other one.
         guard isThere, isSame || !subject.isDraft else { return closePanel() }
-        if !isSame { return follow(onCanvas(subject.wire), service) }
-        let route = route(of: subject.wire, canvas)
-        if model.route != route { model.route = route }
-        let state = service.state(of: subject.wire.id)
-        switch model.page {
-        case .form(let form):
-            guard !form.isSending else { return }
-            if !subject.isDraft, state?.access == .open { return follow(subject, service) }
-            var updated = self.form(for: subject, isAgain: form.isAgain)
-            updated.mayAsk = form.mayAsk
-            updated.goesBothWays = form.goesBothWays && updated.canGoBothWays
-            model.page = .form(updated)
-        case .conversation:
-            guard let state, state.access == .open else { return follow(subject, service) }
-            model.page = conversation(of: subject.wire, state)
-        case .status, .queue:
-            if isFollowing || wasOpen && state?.access != .open { follow(subject, service) }
+        // `connect` waits for the service, and goes on from here.
+        if case .form(let form) = model.page, form.isSending { return }
+        guard case .form(let form) = model.page, service.state(of: subject.wire.id)?.isAllowed != true else {
+            return show(page(of: subject.wire), about: onCanvas(subject.wire))
         }
+        let route = currentRoute(of: subject.wire, canvas)
+        if model.route != route { model.route = route }
+        var updated = self.form(for: subject)
+        updated.reason = form.reason
+        if isSame {
+            updated.goesBothWays = form.goesBothWays && updated.canGoBothWays
+            updated.error = form.error
+        } else {
+            // To open the agents that were missing is not to change them.
+            if subject.agents.count == 2 { updated.reason = WireText.agentChanged }
+            subject.agents = agents
+            self.subject = subject
+        }
+        guard model.page != .form(updated) else { return }
+        model.page = .form(updated)
+        if !isSame { environment().announce(model.page.spokenText) }
     }
 
-    private func form(for subject: Subject, isAgain: Bool) -> WireForm {
+    /// Nothing comes checked, whatever was allowed before.
+    private func form(for subject: Subject) -> WireForm {
         let parties = canvasView.wiring.parties, wire = subject.wire
-        let refusal: WireRefusal? = if let source = parties[wire.source], let target = parties[wire.target] {
-            .of(source, to: target, among: [])
-        } else {
-            .plainShell
-        }
+        let state = service?.state(of: wire.id)
+        let isOver = state.map { !$0.isAllowed } ?? false
         return WireForm(
-            isAgain: isAgain, isOnCanvas: !subject.isDraft, canGoBothWays: parties[wire.source]?.role == .asksAndAnswers,
-            mayAsk: !isAgain, problem: refusal?.problem(target: state(of: wire.target)?.agent)
+            reason: subject.isDraft ? nil : isOver ? WireText.agentChanged : WireText.reopened, isOnCanvas: !subject.isDraft,
+            canGoBothWays: parties[wire.source]?.role == .asksAndAnswers,
+            obstacle: refusal(of: wire)?.obstacle(target: self.state(of: wire.target)?.agent)
         )
     }
 
-    private func conversation(of wire: CanvasWire, _ state: WireState) -> WirePage {
-        .conversation(WireMessage.all(
-            in: state.questions, name: { name(of: $0.value) }, other: { TerminalID(wire.other(than: $0.value)) }
-        ))
+    /// Why the two of a wire that is on the canvas could not be connected now.
+    private func refusal(of wire: CanvasWire) -> WireRefusal? {
+        let parties = canvasView.wiring.parties
+        guard let source = parties[wire.source], let target = parties[wire.target] else { return .plainShell }
+        return .of(source, to: target, among: [])
     }
 
-    /// The page that what happens in the wire asks for.
-    private func follow(_ subject: Subject, _ service: any WireService) {
-        guard let state = service.state(of: subject.wire.id) else {
-            return change(to: .form(form(for: subject, isAgain: true)), about: subject)
+    /// What the click on a wire opens: what went through it, or how to connect it.
+    private func page(of wire: CanvasWire) -> WirePage {
+        guard let canvas = window?.canvasOnScreen, let state = service?.state(of: wire.id),
+              state.isAllowed || !state.questions.isEmpty else { return .form(form(for: onCanvas(wire))) }
+        let access: WireConversation.Access = switch state.access {
+        case .open: .open
+        case .paused: .paused
+        case .over: .over(canConnect: refusal(of: wire) == nil)
         }
-        switch state.access {
-        case .refused: return change(to: .status(.refused), about: subject)
-        case .agentChanged: return change(to: .status(.agentChanged), about: subject)
-        case .open: break
-        }
-        // The one that waits the longest is the next to go.
-        let question = state.questions.last?.progress == .waiting
-            ? state.questions.first { $0.progress == .waiting } : state.questions.last
-        guard let question, let moment = Moment(question), !told.contains(moment) else {
-            return change(to: conversation(of: subject.wire, state), about: subject)
-        }
-        let answerer = subject.wire.other(than: question.asker.value)
-        switch question.progress {
-        case .waiting: change(to: .queue(question, answerer: name(of: answerer)), about: subject, telling: moment)
-        case .unanswered:
-            told.insert(moment)
-            alert(.wireUnanswered(answerer: name(of: answerer)), about: subject.wire, showing: answerer)
-        case .notDelivered(.targetClosed):
-            told.insert(moment)
-            alert(.wireTargetClosed(answerer: name(of: answerer)), about: subject.wire, showing: answerer)
-        default:
-            guard let status = WireStatus.of(question, answeredBy: name(of: answerer)) else {
-                return change(to: conversation(of: subject.wire, state), about: subject)
-            }
-            change(to: .status(status), about: subject, telling: moment)
-        }
-    }
-
-    /// Without a word when it is the same one.
-    private func change(to page: WirePage, about replacement: Subject, telling moment: Moment? = nil) {
-        shown = moment
-        if let model = canvasView.wirePanel?.model, subject?.wire.id == replacement.wire.id, model.page == page {
-            return subject = replacement
-        }
-        show(page, about: replacement, follows: true)
-    }
-
-    /// `showing` is the terminal that its button goes to. The other one leads to the conversation.
-    private func alert(_ content: DialogContent, about wire: CanvasWire, showing terminal: UUID) {
-        questions.show(content) { [weak self] answer in
-            guard let self, let answer else { return }
-            if answer == 1 { _ = window?.bringToFocus(TerminalID(terminal)) } else { showConversation(of: wire.id) }
-        }
+        let messages = WireMessage.all(in: state, route: route(of: wire, canvas), goneAnyway: goneAnyway)
+        return .conversation(WireConversation(messages: messages, access: access))
     }
 
     // MARK: What the person does
@@ -283,14 +284,8 @@ final class WireFlow {
 
     /// They clicked it, or the notice that says that it already exists.
     func open(_ id: UUID) {
-        guard let service, let wire = wire(id), !leaving.contains(id) else { return }
-        follow(onCanvas(wire), service)
-    }
-
-    private func showConversation(of id: UUID) {
-        guard let service, let wire = wire(id) else { return }
-        guard let state = service.state(of: id), state.access == .open else { return follow(onCanvas(wire), service) }
-        show(conversation(of: wire, state), about: onCanvas(wire))
+        guard service != nil, let wire = wire(id), !leaving.contains(id) else { return }
+        show(page(of: wire), about: onCanvas(wire))
     }
 
     /// The person pulled a wire from the first one to the second.
@@ -312,30 +307,24 @@ final class WireFlow {
         if !isReconnecting { left = nil }
         let wire = CanvasWire(source: source, target: target, curve: WireCurve(from: start, to: end))
         let subject = Subject(wire: wire, isDraft: true, isReconnecting: isReconnecting, agents: agents(of: wire))
-        show(.form(form(for: subject, isAgain: isReconnecting)), about: subject)
+        show(.form(form(for: subject)), about: subject)
     }
 
     private func act(_ action: WireAction) {
-        guard let model = canvasView.wirePanel?.model else { return }
-        if action == .close { return dismissPanel() }
-        if action == .showCanvas { return closePanel() }
-        guard let subject else { return }
+        guard let model = canvasView.wirePanel?.model, let subject else { return }
         switch action {
-        case .toggleAsking, .toggleAnsweringBack:
-            guard case .form(var form) = model.page, !form.isSending else { return }
-            if action == .toggleAsking { form.mayAsk.toggle() } else if form.canGoBothWays { form.goesBothWays.toggle() }
+        case .toggleAnsweringBack:
+            guard case .form(var form) = model.page, !form.isSending, form.canGoBothWays else { return }
+            form.goesBothWays.toggle()
             model.page = .form(form)
         case .connect: connect(subject, model)
-        case .review: show(.form(form(for: subject, isAgain: !subject.isDraft || subject.isReconnecting)), about: subject)
+        case .connectAgain:
+            let now = onCanvas(subject.wire)
+            show(.form(form(for: now)), about: now)
         case .disconnect: askToDisconnect(subject)
-        case .disconnectAnyway: disconnect(subject.wire, tells: true)
-        case .cancel(let question): cancel(question, subject, model)
-        case .showConversation:
-            if let shown { told.insert(shown) }
-            showConversation(of: subject.wire.id)
-        case .open(let file):
-            if let path = file.path { environment().revealFolder(path) } else { show(.status(.missing(file)), about: subject) }
-        case .close, .showCanvas: break
+        case .cancel(let question): cancel(question, subject)
+        case .goOn: goOn(subject.wire.id)
+        case .close: dismissPanel()
         }
     }
 
@@ -345,14 +334,15 @@ final class WireFlow {
         guard case .form(var form) = model.page, form.canConnect, let service, let canvas = window?.canvasOnScreen,
               let source = subject.agents[wire.source], let target = subject.agents[wire.target] else { return }
         form.isSending = true
+        form.error = nil
         model.page = .form(form)
-        let permission = WirePermission(
-            wire: wire.id, source: TerminalID(wire.source), target: TerminalID(wire.target),
-            sourceAgent: source, targetAgent: target,
-            goesBothWays: form.goesBothWays && form.canGoBothWays
+        let allowed = Wire(
+            id: wire.id, first: WireEnd(terminal: TerminalID(wire.source), agent: source),
+            second: WireEnd(terminal: TerminalID(wire.target), agent: target),
+            firstAsks: true, secondAsks: form.goesBothWays && form.canGoBothWays
         )
         Task { [weak self, form] in
-            let answer = await service.allow(permission)
+            let answer = await service.allow(allowed)
             guard let self else { return }
             // They left the panel, or went to another project.
             let isWanted = self.subject?.wire.id == wire.id && canvasView.wirePanel?.model === model
@@ -361,11 +351,13 @@ final class WireFlow {
                 if answer == .allowed { _ = await service.disconnect(wire.id) }
                 return
             }
+            var again = form
+            again.isSending = false
             switch answer {
             case .allowed:
                 let isPlaced = subject.isDraft
-                    ? canvas.connect(wire, goesBothWays: permission.goesBothWays)
-                    : canvas.setGoesBothWays(permission.goesBothWays, on: wire.id)
+                    ? canvas.connect(wire, goesBothWays: allowed.secondAsks)
+                    : canvas.setGoesBothWays(allowed.secondAsks, on: wire.id)
                 left = nil
                 closePanel()
                 refresh()
@@ -373,74 +365,69 @@ final class WireFlow {
                     _ = await service.disconnect(wire.id)
                     return
                 }
-                environment().announce("\(source.displayName) e \(target.displayName) conectados.")
-            case .refused: show(.status(.refused), about: subject)
-            case .failed:
-                var again = form
-                again.isSending = false
-                model.page = .form(again)
-                notices.notifyForAMoment(.wireNotMade)
+                if let placed = self.wire(wire.id) { notices.notifyForAMoment(.wireReady(route(of: placed, canvas))) }
+                return
+            case .agentChanged: again.reason = WireText.agentChanged
+            case .refused(let terminal):
+                let route = currentRoute(of: wire, canvas)
+                again.error = WireText.refused(by: terminal?.value == wire.source ? route.sourceName : route.targetName)
+            case .tooMany: again.error = WireText.tooMany
+            case .failed: notices.notifyForAMoment(.wireNotMade)
             }
+            model.page = .form(again)
+            if let error = again.error ?? (answer == .agentChanged ? again.reason : nil) { environment().announceError(error) }
+            // What changed in the terminals while it waited.
+            refresh()
         }
     }
 
+    /// Without a question when there is nothing to lose.
     private func askToDisconnect(_ subject: Subject) {
         guard let service, let canvas = window?.canvasOnScreen, !subject.isDraft else { return }
         let wire = subject.wire
-        // Nothing goes through it, and there is nothing to lose.
-        guard let state = service.state(of: wire.id), state.access == .open else { return disconnect(wire, tells: false) }
-        if let waiting = state.questions.first(where: { $0.progress == .waiting }) {
-            return show(.status(.disconnectingBusy(waiting)), about: subject)
-        }
-        questions.show(.disconnecting(route(of: wire, canvas))) { [weak self] answer in
+        guard let state = service.state(of: wire.id), !state.questions.isEmpty else { return disconnect(wire) }
+        questions.show(.disconnecting(route(of: wire, canvas), state)) { [weak self] answer in
             guard let self, let answer else { return }
-            if answer == 1 { disconnect(wire, tells: false) } else { showConversation(of: wire.id) }
+            if answer == 1 { disconnect(wire) } else { open(wire.id) }
         }
     }
 
-    /// With `tells`, the panel says how it ended.
-    private func disconnect(_ wire: CanvasWire, tells: Bool) {
+    private func disconnect(_ wire: CanvasWire) {
         guard let service, let canvas = window?.canvasOnScreen, leaving.insert(wire.id).inserted else { return }
         Task { [weak self] in
             let isDone = await service.disconnect(wire.id)
             guard let self else { return }
             leaving.remove(wire.id)
             guard isDone else { return notices.notifyForAMoment(.wireNotRemoved) }
-            let isInPanel = subject?.wire.id == wire.id
-            if isInPanel { subject = nil }
+            if subject?.wire.id == wire.id { closePanel() }
             canvas.disconnect(wire.id)
             guard window?.canvasOnScreen === canvas else { return }
             left = wire
-            if isInPanel {
-                if tells, let model = canvasView.wirePanel?.model {
-                    model.page = .status(.disconnected)
-                    environment().announce(model.page.spokenText)
-                } else {
-                    closePanel()
-                }
-            }
-            if !tells { environment().announce("Terminais desconectados.") }
+            environment().announce("Terminais desconectados.")
             refresh()
         }
     }
 
-    private func cancel(_ question: UUID, _ subject: Subject, _ model: WirePanelModel) {
-        guard let service, let asked = service.state(of: subject.wire.id)?.questions.first(where: { $0.id == question })
-        else { return }
-        let wasInQueue = if case .queue = model.page { true } else { false }
+    private func cancel(_ question: UUID, _ subject: Subject) {
+        guard let service else { return }
         Task { [weak self] in
-            let result = await service.cancel(question, of: subject.wire.id)
-            // For another panel, or none, the conversation says it later.
-            guard let self, self.subject?.wire.id == subject.wire.id else { return }
+            let result = await service.cancel(question)
+            guard let self else { return }
             switch result {
-            case .cancelled:
+            case .cancelled: environment().announce("Pergunta cancelada.")
+            case .tooLate:
+                goneAnyway.insert(question)
                 refresh()
-                guard wasInQueue else { return environment().announce("Pedido cancelado.") }
-                let answerer = name(of: subject.wire.other(than: asked.asker.value))
-                alert(.wireCancelled(answerer: answerer), about: subject.wire, showing: asked.asker.value)
-            case .tooLate: show(.status(.cancelledTooLate(asked)), about: subject)
+                environment().announce("A pergunta foi entregue antes do cancelamento.")
             case .failed: notices.notifyForAMoment(.wireNotCancelled)
             }
+        }
+    }
+
+    private func goOn(_ wire: UUID) {
+        guard let service else { return }
+        Task { [weak self] in
+            if await !service.goOn(wire) { self?.notices.notifyForAMoment(.wireNotResumed) }
         }
     }
 
@@ -449,27 +436,9 @@ final class WireFlow {
         notices.dismiss(notice)
         switch notice {
         case .wireExists(let wire, _, _): open(wire)
+        case .wirePaused(let wire, _): goOn(wire)
         case .wireNotLinked: window?.explainCodexConnection()
         default: break
         }
-    }
-}
-
-extension WireFlow.Moment {
-    /// `nil` for what only the conversation tells.
-    init?(_ question: WireQuestion) {
-        let kind: String? = switch question.progress {
-        case .waiting: "waiting"
-        case .delivered: "delivered"
-        case .answering: "answering"
-        case .answered(let reply): reply.isLate ? "late" : nil
-        case .unanswered: "unanswered"
-        case .unconfirmed: "unconfirmed"
-        case .notDelivered(.targetClosed): "targetClosed"
-        case .notDelivered(.sourceClosed): "sourceClosed"
-        case .notDelivered: nil
-        }
-        guard let kind else { return nil }
-        self.init(question: question.id, kind: kind)
     }
 }

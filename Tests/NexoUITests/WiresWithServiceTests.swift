@@ -1,0 +1,316 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+private let places = [CGRect(x: 52, y: 102, width: 482, height: 405), CGRect(x: 637, y: 147, width: 428, height: 299)]
+
+/// A process that does nothing, in the place of a Claude Code. The service follows the process, and never talks to it.
+private final class FakeAgent: @unchecked Sendable {
+    private let process = Process()
+    let run: ProcessRun
+
+    init() throws {
+        process.executableURL = URL(filePath: "/bin/sleep")
+        process.arguments = ["600"]
+        try process.run()
+        run = try #require(ProcessRecord.read(process.processIdentifier)?.run)
+    }
+
+    func end() { if process.isRunning { process.terminate() } }
+    deinit { end() }
+}
+
+/// The window and the real service, with a Claude Code in each terminal. What the agents ask comes from the test.
+@MainActor
+private struct House {
+    let scene: Scene
+    let agents: [FakeAgent]
+    let callers: [AgentCaller]
+    /// The next connection of the window waits until the service has given up on the one before.
+    let isDown: Record<Bool>
+
+    /// `row` is how many messages go by without the person.
+    init(row: Int = 10) async throws {
+        var timing = ServiceCore.Timing()
+        timing.wirePause = .milliseconds(20)
+        timing.wires.row = row
+        // Every Claude Code here says that it is free, also while it has a question. Nobody interrupted it.
+        timing.interruption = .seconds(600)
+        // The test asks who is connected to whom until it changes.
+        timing.wires.requests = .max
+        let service = TestService(timing: timing, claude: ClaudeSession.Moment(id: "a", isIdle: true)), isDown = Record<Bool>()
+        self.isDown = isDown
+        let first = Record<AgentCaller>()
+        let (scene, frames) = try await openScene(places, Camera(), service: service) {
+            if let caller = first.all.first, !isDown.all.isEmpty {
+                try #require(await waitUntil { await Self.connections(of: caller, service).isEmpty })
+            }
+            return try service.connect()
+        }
+        self.scene = scene
+        agents = try places.map { _ in try FakeAgent() }
+        callers = zip(zip(frames, service.shells), agents).map { place, agent in
+            let shell = ProcessRun(pid: place.1.pid, seconds: 1, microseconds: 0)
+            return AgentCaller(
+                terminal: place.0.id, shell: shell, agent: .claudeCode, run: agent.run, chain: [agent.run, shell]
+            )
+        }
+        first.add(callers[0])
+        for (shell, agent) in zip(service.shells, agents) { shell.putInFront(SeenAgent(agent: .claudeCode, run: agent.run)) }
+        try #require(await waitUntil { frames.allSatisfy { $0.state.wireRole == .asksAndAnswers } })
+        Self.useWires(in: scene)
+    }
+
+    static func useWires(in scene: Scene) {
+        scene.controller.environment.wires = { ConnectedWires($0, limit: .seconds(60)) }
+        scene.controller.wires.start()
+    }
+
+    /// Whom the service lets this agent talk to.
+    static func connections(of caller: AgentCaller, _ service: TestService) async -> [ConnectedAgent] {
+        (try? await service.core.connectedAgents(to: caller).agents) ?? []
+    }
+
+    var service: TestService { scene.service }
+    var core: ServiceCore { service.core }
+
+    func ask(_ text: String) -> Task<AskedQuestion, any Error> {
+        Task { [core, callers] in try await core.ask(callers[0], wire: nil, text) }
+    }
+
+    /// As the hook at the end of a turn. Returns the question that it gets.
+    func receive() async throws -> UUID {
+        let message = try #require(try await core.listen(callers[1], UUID()))
+        await core.handedOver(message.id, true)
+        return message.id
+    }
+}
+
+@MainActor
+private extension Scene {
+    var looks: [WireDisplay.Look] { canvas.wireViews.map(\.display.look) }
+    var conversation: WireConversation? {
+        if case .conversation(let conversation) = canvas.wirePanel?.model.page { conversation } else { nil }
+    }
+    var form: WireForm? { if case .form(let form) = canvas.wirePanel?.model.page { form } else { nil } }
+    var notes: [String?]? { conversation?.messages.map(\.note) }
+    var savedWires: [CanvasWire] { if case .current(let document) = layoutFile.read() { document.wires } else { [] } }
+
+    func act(_ action: WireAction) throws { try #require(canvas.wirePanel).model.onAction(action) }
+
+    func connectBoth() async throws {
+        let port = shown(534, 244), end = shown(850, 300)
+        press(port)
+        mouse(.leftMouseDragged, port.x + 40, port.y)
+        mouse(.leftMouseDragged, end.x, end.y)
+        release(end)
+        try act(.connect)
+        try #require(await waitUntil { looks == [.active] && canvas.wirePanel == nil })
+    }
+
+    func openWire() throws { controller.wires.open(try #require(canvas.wireViews.first).display.wire.id) }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct WiresWithServiceTests {
+    @Test func `what the person allows lets a question go, and the window shows what comes of it`() async throws {
+        let house = try await House(), scene = house.scene
+        #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
+        try await scene.connectBoth()
+        let connected = await House.connections(of: house.callers[0], house.service)
+        #expect(connected.map(\.mayAsk) == [true] && connected.map(\.mayBeAsked) == [false])
+        #expect(scene.savedWires.map(\.id) == connected.map(\.id))
+
+        try scene.openWire()
+        #expect(scene.conversation?.messages.isEmpty == true)
+        let asking = house.ask("Qual filtro?")
+        // The other one has not ended any turn yet.
+        try #require(await waitUntil {
+            scene.notes == ["Esperando. O outro Claude Code recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."]
+        })
+        #expect(scene.conversation?.messages.first?.canCancel == true)
+        let question = try await house.receive()
+        try #require(await waitUntil { scene.notes?.first??.hasSuffix("Esperando a resposta.") == true })
+        try await house.core.answer(house.callers[1], question, "O de status.")
+        try #require(await waitUntil { scene.conversation?.messages.count == 2 })
+        #expect(scene.conversation?.messages.map(\.sender) == ["Claude Code", "O outro Claude Code"])
+        #expect(scene.conversation?.messages.map(\.text) == ["Qual filtro?", "O de status."] && scene.notes == [nil, nil])
+        guard case .answered("O de status.", _, false) = try await asking.value.state else {
+            Issue.record("the one that asked did not get the answer")
+            return
+        }
+    }
+
+    @Test func `a cancelled question does not go, and a wire that is cut lets nothing else through`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        try scene.openWire()
+        let first = house.ask("Qual filtro?")
+        try #require(await waitUntil { scene.conversation?.messages.first?.canCancel == true })
+        try scene.act(.cancel(try #require(scene.conversation?.messages.first).id.question))
+        #expect(try await first.value.state == .notDelivered(.canceled))
+        #expect(await waitUntil { scene.notes == ["Não entregue. Você cancelou."] })
+
+        let second = house.ask("E agora?")
+        try #require(await waitUntil { scene.conversation?.messages.count == 2 })
+        try scene.act(.disconnect)
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.secondary.text
+            == "A pergunta que está esperando é cancelada, e a conversa entre os dois Claude Code é apagada.")
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { scene.looks.isEmpty && scene.savedWires.isEmpty })
+        await #expect(throws: AgentFailure.self) { try await second.value }
+        #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
+        #expect(scene.canvas.frameViews.count == 2 && scene.controller.connection.wires == WireLedger())
+    }
+
+    @Test func `after opening again the wire is there, and carries nothing until the person confirms`() async throws {
+        let house = try await House()
+        try await house.scene.connectBoth()
+        let wire = try #require(house.scene.savedWires.first)
+        house.scene.controller.shutDown()
+        // Without a window nobody would see what goes by.
+        try #require(await waitUntil { await House.connections(of: house.callers[0], house.service).isEmpty })
+        let scene = await house.scene.reopen()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        House.useWires(in: scene)
+        #expect(scene.looks == [.idle])
+        try scene.openWire()
+        #expect(scene.form?.reason == "O Nexo foi reaberto. Confirme de novo." && scene.form?.canConnect == true)
+        #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
+        try scene.act(.connect)
+        #expect(await waitUntil { scene.looks == [.active] })
+        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [wire.id])
+        #expect(scene.savedWires.map(\.id) == [wire.id])
+    }
+
+    @Test func `a service that goes away takes the permission with it, and the window goes on`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        let before = scene.controller.connection.client
+        house.isDown.add(true)
+        house.service.crash()
+        // The window finds the service again by itself.
+        try #require(await waitUntil {
+            let client = scene.controller.connection.client
+            return client != nil && client !== before && scene.canvas.frameViews.count == 2
+        })
+        #expect(scene.looks == [.idle] && scene.savedWires.count == 1)
+        #expect(scene.controller.connection.wires == WireLedger())
+        #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
+        try #require(await waitUntil {
+            if scene.form == nil { try? scene.openWire() }
+            return scene.form?.canConnect == true
+        })
+        try scene.act(.connect)
+        #expect(await waitUntil { scene.looks == [.active] })
+        #expect(await House.connections(of: house.callers[0], house.service).count == 1)
+    }
+
+    @Test func `when an agent leaves, what was said stays, and who comes next gets no permission`() async throws {
+        let house = try await House(), scene = house.scene
+        try await scene.connectBoth()
+        try scene.openWire()
+        let asking = house.ask("Qual filtro?")
+        try #require(await waitUntil { scene.conversation?.messages.count == 1 })
+        house.agents[1].end()
+        try #require(await waitUntil { !house.agents[1].run.isAlive })
+        house.service.shells[1].putInFront(nil)
+        #expect(await waitUntil { scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."] })
+        #expect(scene.looks == [.idle] && scene.conversation?.access == .over(canConnect: false))
+        await #expect(throws: AgentFailure.self) { try await asking.value }
+
+        let next = try FakeAgent()
+        house.service.shells[1].putInFront(SeenAgent(agent: .claudeCode, run: next.run))
+        #expect(await waitUntil { scene.conversation?.access == .over(canConnect: true) })
+        #expect(scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."])
+        #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
+        // The service has nothing of it anymore, and the window forgets it too.
+        try scene.act(.disconnect)
+        scene.click(try #require(scene.canvas.dialog).buttons[1])
+        #expect(await waitUntil { scene.savedWires.isEmpty && scene.controller.connection.wires == WireLedger() })
+    }
+
+    @Test func `after too many messages the wire waits for the person`() async throws {
+        let house = try await House(row: 2), scene = house.scene
+        try await scene.connectBoth()
+        let asking = house.ask("Qual filtro?")
+        let question = try await house.receive()
+        try await house.core.answer(house.callers[1], question, "O de status.")
+        _ = try await asking.value
+        try #require(await waitUntil { scene.looks == [.paused] })
+        try #require(await waitUntil { scene.notice?.hasSuffix("O cabo entre os dois Claude Code está em pausa.") == true })
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(await waitUntil { scene.looks == [.active] })
+    }
+}
+
+/// What the window keeps of what the service tells.
+struct WireLedgerTests {
+    private let claude = TerminalID(UUID()), codex = TerminalID(UUID())
+    private var wire: Wire {
+        Wire(
+            id: Self.id, first: WireEnd(terminal: claude, agent: .claudeCode), second: WireEnd(terminal: codex, agent: .codex),
+            firstAsks: true, secondAsks: false
+        )
+    }
+    private static let id = UUID()
+
+    private func terminals(_ first: Agent?, _ second: Agent?) -> [TerminalState] {
+        [(claude, first), (codex, second)].map { id, agent in
+            TerminalState(
+                id: id, project: UUID(), pid: 1, folder: "/tmp/sample-user/app", branch: nil, shell: "zsh", agent: agent,
+                program: agent?.displayName, grid: Grid(columns: 80, rows: 24)
+            )
+        }
+    }
+
+    private func question(_ number: Int, _ state: AgentQuestion.State, id: UUID = UUID()) -> AgentQuestion {
+        AgentQuestion(id: id, wire: Self.id, number: number, from: claude, text: "\(number)", askedAt: .now, state: state)
+    }
+
+    @Test func `it keeps the order, takes what is told again, and drops the oldest that is over`() {
+        var ledger = WireLedger()
+        ledger.apply(question(1, .delivered))
+        #expect(ledger.states.isEmpty)
+        ledger.apply(LiveWire(wire: wire))
+        let second = question(2, .waiting(.busy)), first = question(1, .waiting(.busy))
+        [second, first, second].forEach { ledger.apply($0) }
+        ledger.apply(LiveWire(wire: wire, isPaused: true))
+        #expect(ledger.states[Self.id]?.questions == [first, second] && ledger.states[Self.id]?.access == .paused)
+        for number in 3...(WireLedger.kept + 1) { ledger.apply(question(number, .notDelivered(.canceled))) }
+        #expect(ledger.states[Self.id]?.questions.map(\.number) == [1, 2] + Array(4...(WireLedger.kept + 1)))
+    }
+
+    @Test func `it knows who left, whoever comes after`() {
+        var ledger = WireLedger()
+        ledger.apply(LiveWire(wire: wire))
+        ledger.apply(question(1, .waiting(.busy)))
+        // The terminals may still say what they said before.
+        ledger.end(Self.id, .agentChanged, among: terminals(.claudeCode, .codex))
+        #expect(ledger.states[Self.id]?.access == .over(left: nil))
+        ledger.look(at: terminals(.claudeCode, nil))
+        #expect(ledger.states[Self.id]?.access == .over(left: codex))
+        ledger.look(at: terminals(nil, .codex))
+        #expect(ledger.states[Self.id]?.access == .over(left: codex) && ledger.states[Self.id]?.questions.count == 1)
+        // Nothing of before goes to the next ones.
+        ledger.apply(LiveWire(wire: wire))
+        #expect(ledger.states[Self.id] == WireState(wire: wire))
+    }
+
+    @Test(arguments: WireEnding.allCases)
+    func `only an agent that left leaves its conversation`(reason: WireEnding) {
+        var ledger = WireLedger()
+        ledger.apply(LiveWire(wire: wire))
+        ledger.end(Self.id, reason, among: terminals(.claudeCode, nil))
+        #expect(ledger.states.isEmpty == (reason != .agentChanged))
+        // Until its terminal goes too.
+        ledger.look(at: Array(terminals(.claudeCode, nil).prefix(1)))
+        #expect(ledger.states.isEmpty)
+    }
+}

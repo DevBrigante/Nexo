@@ -7,18 +7,20 @@ import NexoCanvas
 @MainActor
 final class FakeWires: WireService {
     var onChange: (() -> Void)?
+    /// Instead of what the agent of the terminal is.
     var roles: [TerminalID: WireParty.Role] = [:]
     var states: [UUID: WireState] = [:]
     var answer = WireAnswer.allowed
     var cancellation = WireCancellation.cancelled
-    var canDisconnect = true
+    var canDisconnect = true, canGoOn = true
     /// The next answer waits for `release`.
     var holdsAnswers = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
-    private(set) var permissions: [WirePermission] = []
+    private(set) var allowed: [Wire] = []
     private(set) var disconnected: [UUID] = []
     private(set) var cancelled: [UUID] = []
+    private(set) var resumed: [UUID] = []
     var isHolding: Bool { !held.isEmpty }
 
     func release() {
@@ -31,14 +33,17 @@ final class FakeWires: WireService {
         if holdsAnswers { await withCheckedContinuation { held.append($0) } }
     }
 
-    func role(of terminal: TerminalID) -> WireParty.Role? { roles[terminal] }
+    func role(of terminal: TerminalState) -> WireParty.Role {
+        roles[terminal.id] ?? (terminal.agent == nil ? .plainShell : terminal.agent == .antigravity ? .onlyAsks : .asksAndAnswers)
+    }
+
     func state(of wire: UUID) -> WireState? { states[wire] }
 
-    func allow(_ permission: WirePermission) async -> WireAnswer {
-        permissions.append(permission)
+    func allow(_ wire: Wire) async -> WireAnswer {
+        allowed.append(wire)
         await wait()
         if answer == .allowed {
-            states[permission.wire] = WireState()
+            states[wire.id] = WireState(wire: wire)
             onChange?()
         }
         return answer
@@ -53,29 +58,50 @@ final class FakeWires: WireService {
         return true
     }
 
-    func cancel(_ question: UUID, of wire: UUID) async -> WireCancellation {
+    func cancel(_ question: UUID) async -> WireCancellation {
         cancelled.append(question)
         await wait()
-        if cancellation == .cancelled, let i = states[wire]?.questions.firstIndex(where: { $0.id == question }) {
-            states[wire]?.questions[i].progress = .notDelivered(.cancelled)
-            onChange?()
+        for (wire, state) in states {
+            guard let i = state.questions.firstIndex(where: { $0.id == question }) else { continue }
+            if cancellation == .cancelled { states[wire]?.questions[i].state = .notDelivered(.canceled) }
+            if cancellation == .tooLate { states[wire]?.questions[i] = state.questions[i].with(.delivered) }
         }
+        onChange?()
         return cancellation
     }
 
-    func change(_ wire: UUID, _ questions: [WireQuestion], access: WireState.Access = .open) {
-        states[wire] = WireState(access: access, questions: questions)
+    func goOn(_ wire: UUID) async -> Bool {
+        resumed.append(wire)
+        await wait()
+        if canGoOn { change(wire, access: .open) }
+        return canGoOn
+    }
+
+    func change(_ wire: UUID, _ questions: [AgentQuestion]? = nil, access: WireState.Access? = nil) {
+        if let questions { states[wire]?.questions = questions }
+        if let access { states[wire]?.access = access }
         onChange?()
     }
 }
 
-extension WireQuestion {
+extension AgentQuestion {
     /// The one of the design, asked at 14:35.
     static func sample(
-        _ asker: TerminalID, _ progress: Progress, id: UUID = UUID(), number: Int = 14,
+        _ asker: TerminalID, _ state: State, id: UUID = UUID(), number: Int = 1, wire: UUID = UUID(),
         text: String = "Revise o botão Voltar com o filtro ativo."
-    ) -> WireQuestion {
-        WireQuestion(id: id, number: number, asker: asker, text: text, askedAt: at(14, 35), progress: progress)
+    ) -> AgentQuestion {
+        AgentQuestion(id: id, wire: wire, number: number, from: asker, text: text, askedAt: at(14, 35)).with(state)
+    }
+
+    /// Delivered at 14:36, when it was.
+    func with(_ state: State) -> AgentQuestion {
+        var question = self
+        question.state = state
+        switch state {
+        case .waiting, .notDelivered: question.deliveredAt = nil
+        case .delivered, .unanswered, .answered: question.deliveredAt = Self.at(14, 36)
+        }
+        return question
     }
 
     /// Of some day, in the time of this Mac.
