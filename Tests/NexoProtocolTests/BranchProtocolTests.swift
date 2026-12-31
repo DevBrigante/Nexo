@@ -34,4 +34,18 @@ struct BranchProtocolTests {
         let frame = try Message.encode(Result<WorktreeBranchRemoval, NexoError>.success(reply), n: 3)
         #expect(try Message.readResponse(frame.body, as: WorktreeBranchRemoval.self) == reply)
     }
+
+    @Test func `branch overview keeps unknown integration distinct on the wire`() throws {
+        let statuses: [BranchIntegration] = [.integrated(inBranch: "main"), .notIntegrated, .unknown]
+        let branches = statuses.enumerated().map { index, status in
+            LocalBranch(
+                name: "branch-\(index)", commit: String(repeating: "a", count: 40),
+                worktree: nil, isInUse: false, isProtected: false, integration: status
+            )
+        }
+        let overview = BranchOverview(primary: "main", branches: branches, folders: [], isTruncated: true, canDelete: true)
+        let reply = BranchOverviewReport.available(overview)
+        let frame = try Message.encode(Result<BranchOverviewReport, NexoError>.success(reply), n: 4)
+        #expect(try Message.readResponse(frame.body, as: BranchOverviewReport.self) == reply)
+    }
 }

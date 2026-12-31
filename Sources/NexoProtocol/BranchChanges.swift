@@ -1,20 +1,26 @@
 import Foundation
 
+public enum BranchIntegration: Codable, Equatable, Sendable {
+    case integrated(inBranch: String)
+    case notIntegrated
+    case unknown
+}
+
 public struct LocalBranch: Codable, Equatable, Sendable {
     public var name: String
     public var commit: String
     public var worktree: String?
     public var isInUse: Bool
     public var isProtected: Bool
-    public var integratedIn: String?
+    public var integration: BranchIntegration
 
-    public init(name: String, commit: String, worktree: String?, isInUse: Bool, isProtected: Bool, integratedIn: String?) {
+    public init(name: String, commit: String, worktree: String?, isInUse: Bool, isProtected: Bool, integration: BranchIntegration) {
         self.name = name
         self.commit = commit
         self.worktree = worktree
         self.isInUse = isInUse
         self.isProtected = isProtected
-        self.integratedIn = integratedIn
+        self.integration = integration
     }
 }
 
@@ -97,7 +103,7 @@ public enum BranchProblem: Error, Codable, Equatable, Sendable {
     case untrackedFiles(Int)
     case programRunning(name: String?)
     case wouldOverwrite(first: String, remaining: Int)
-    case unsafePath, sparseCheckout, submodule, upstreamChanged
+    case unsafePath, sparseCheckout, submodule, upstreamChanged, ambiguousBranchName, tooLarge
     case git(WorktreeProblem)
     /// Git started writing and did not confirm the outcome. HEAD, the files, or the new branch may have changed.
     case unconfirmed

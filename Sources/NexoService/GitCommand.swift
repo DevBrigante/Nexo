@@ -113,7 +113,7 @@ struct GitCommand: Sendable {
     enum Complaint { case noSpace, busy, denied }
 
     /// What Git would have to write over.
-    enum Obstacle { case changes, untracked }
+    enum Obstacle: Equatable { case changes, untracked }
 
     /// Why there is no answer.
     enum Failure: Error { case notStarted, late, tooMuch, killed, stopped }
@@ -547,9 +547,12 @@ struct GitCommand: Sendable {
     /// Only by the whole first line. No name of a file is in it, and in any other error one could pass for these words.
     static func obstacle(_ words: Data) -> Obstacle? {
         switch String(decoding: words.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self) {
-        case "error: Your local changes to the following files would be overwritten by merge:": .changes
+        case "error: Your local changes to the following files would be overwritten by merge:",
+             "error: Your local changes to the following files would be overwritten by checkout:": .changes
         case "error: The following untracked working tree files would be overwritten by merge:",
              "error: The following untracked working tree files would be removed by merge:",
+             "error: The following untracked working tree files would be overwritten by checkout:",
+             "error: The following untracked working tree files would be removed by checkout:",
              "error: Updating the following directories would lose untracked files in them:": .untracked
         default: nil
         }

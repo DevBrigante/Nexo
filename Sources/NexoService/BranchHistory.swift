@@ -43,7 +43,7 @@ final class InitialBranches: Sendable {
     func branch(in common: String) throws(BranchProblem) -> String? {
         guard let key = Self.identity(of: common) else { throw .noPrimary }
         if let entry = memory.withLock({ $0[key] }) { return entry.branch }
-        guard let folder else { return nil }
+        guard let folder else { throw .noPrimary }
         switch folder.read(key + ".json", limit: 4096) {
         case .missing: throw .noPrimary
         case .data(let data):
@@ -67,6 +67,7 @@ struct BranchHistory: GitWorker {
     struct Protection {
         var primary: String?
         var names: [String]
+        var canDelete: Bool
 
         func protects(_ branch: String) -> Bool { names.contains { $0.lowercased() == branch.lowercased() } }
     }
@@ -81,13 +82,24 @@ struct BranchHistory: GitWorker {
         let reference = answer.text.trimmingCharacters(in: .newlines)
         let prefix = ["refs/remotes/origin/", "refs/heads/"].first { reference.utf8.starts(with: $0.utf8) }
         let origin = prefix.map { String(decoding: reference.utf8.dropFirst($0.utf8.count), as: UTF8.self) }
-        let names = [origin, "main", "master", try initial.branch(in: repository.records.common)].compactMap { $0 }
+        let registration = Result { try initial.branch(in: repository.records.common) }
+        let names = [origin, "main", "master", try? registration.get()].compactMap { $0 }
         let primary = names.lazy.compactMap { name -> String? in
             if let exact = branches.first(where: { $0.isUsable && $0.isNamed(name) }) { return exact.name }
             let matches = branches.filter { $0.isUsable && $0.name.lowercased() == name.lowercased() }
             return matches.count == 1 ? matches.first?.name : nil
         }.first
-        return Protection(primary: primary, names: names)
+        return Protection(primary: primary, names: names, canDelete: primary != nil && (try? registration.map { _ in true }.get()) == true)
+    }
+
+    private func mergedIntoPrimary(
+        _ primary: BranchRecord, in folder: String, until deadline: GitCommand.Deadline
+    ) throws(WorktreeProblem) -> Set<Data> {
+        let answer = try demand(
+            ["for-each-ref", "--format=%(refname)", "--merged=" + primary.commit, "refs/heads/"],
+            in: folder, until: deadline, limit: 8 << 20, settings: Self.settings
+        )
+        return Set(answer.data.split(separator: 10))
     }
 
     func integratedIn(
@@ -140,6 +152,8 @@ struct BranchHistory: GitWorker {
             size += 2 * ($0.name.utf8.count + ($0.worktree?.utf8.count ?? 0)) + 400
             return size <= 4 << 20
         }
+        let primary = usable.first { branch in protection?.primary.map(branch.isNamed) == true }
+        let merged = primary.flatMap { try? mergedIntoPrimary($0, in: repository.top, until: deadline) }
         let folders = worktrees.map { worktree in
             let count = worktree.branch == nil && worktree.folder == .ready
                 ? (try? exclusive(worktree.commit, excluding: usable, in: repository.top, until: deadline))?.count : nil
@@ -147,16 +161,25 @@ struct BranchHistory: GitWorker {
         }
         var truncated = shown.count < usable.count || extent != .complete
         let rows = shown.map { branch in
-            let containing: String?
-            do { containing = try integratedIn(branch, primary: protection?.primary, others: usable, in: repository.top, until: deadline) }
-            catch { containing = nil; truncated = true }
+            let integration: BranchIntegration
+            if let primary, !branch.isNamed(primary.name), merged?.contains(Data(("refs/heads/" + branch.name).utf8)) == true {
+                integration = .integrated(inBranch: primary.name)
+            } else {
+                do {
+                    let target = try integratedIn(branch, primary: protection?.primary, others: usable, in: repository.top, until: deadline)
+                    integration = target.map { .integrated(inBranch: $0) } ?? .notIntegrated
+                } catch {
+                    integration = .unknown
+                    truncated = true
+                }
+            }
             return LocalBranch(
                 name: branch.name, commit: branch.commit, worktree: branch.worktree, isInUse: branch.isInUse,
-                isProtected: protection?.protects(branch.name) == true, integratedIn: containing
+                isProtected: protection?.protects(branch.name) == true, integration: integration
             )
         }
         return BranchOverview(
-            primary: protection?.primary, branches: rows, folders: folders, isTruncated: truncated, canDelete: protection?.primary != nil
+            primary: protection?.primary, branches: rows, folders: folders, isTruncated: truncated, canDelete: protection?.canDelete == true
         )
     }
 }

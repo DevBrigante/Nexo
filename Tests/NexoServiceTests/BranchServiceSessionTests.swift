@@ -43,6 +43,10 @@ import Testing
         #expect(try await client.request(delete, as: BranchDeletionOutcome.self) == .problem(.reviewExpired))
         let restore = Request.undoBranchDeletion(ticket: undo)
         #expect(try await other.request(restore, as: BranchChangeOutcome.self) == .problem(.reviewExpired))
+        let lock = site.repository.records.common + "/refs/heads/topic.lock"
+        try Data().write(to: URL(filePath: lock))
+        #expect(try await client.request(restore, as: BranchChangeOutcome.self) == .problem(.git(.gitBusy)))
+        try FileManager.default.removeItem(atPath: lock)
         #expect(try await client.request(restore, as: BranchChangeOutcome.self)
             == .changed(BranchHead(branch: "topic", commit: check.commit)))
         #expect(try await client.request(restore, as: BranchChangeOutcome.self) == .problem(.reviewExpired))

@@ -109,7 +109,7 @@ struct BranchSite {
         let shown = try overview()
         #expect(shown.primary == "default")
         #expect(Set(shown.branches.filter(\.isProtected).map(\.name)) == ["initial", "main", "master", "default"])
-        #expect(shown.branches.first { $0.name == "later" }?.integratedIn == "default")
+        #expect(shown.branches.first { $0.name == "later" }?.integration == .integrated(inBranch: "default"))
         #expect(shown.integrationTarget(for: "later", origin: "master") == "master")
         #expect(shown.integrationTarget(for: "later", origin: "missing") == "default")
         for branch in ["initial", "main", "master", "default"] {
@@ -123,6 +123,40 @@ struct BranchSite {
         try site.run("branch", "-d", "old")
         try site.run("branch", "topic")
         #expect(throws: BranchProblem.noPrimary) { try site.inspectDeletion("topic") }
+    }
+
+    @Test func `the primary is still shown if first-opening data is missing or invalid`() throws {
+        let site = try BranchSite()
+        try site.run("branch", "topic")
+        let path = site.root + "/other-state"
+        let folder = PrivateFolder(URL(filePath: path))
+        let id = try #require(InitialBranches.identity(of: site.repository.records.common))
+        let history = BranchHistory(git: site.git, stop: GitCommand.Stop(), initial: InitialBranches(folder: folder))
+        let deletion = BranchDeletion(git: site.git, stop: GitCommand.Stop(), history: history)
+        for damaged in [false, true] {
+            if damaged { try folder.write(id + ".json", Data("invalid".utf8)) }
+            let report = try #require(history.overview(site.repository, until: .init(awakeFor: .seconds(30))))
+            #expect(report.primary == "main")
+            #expect(!report.canDelete)
+            #expect(report.integrationTarget(for: "topic", origin: nil) == "main")
+            #expect(throws: BranchProblem.noPrimary) { try deletion.inspect(.init(project: site.project, branch: "topic")) }
+        }
+    }
+
+    @Test func `one merged lookup marks branches in the primary even when other history is unavailable`() throws {
+        let site = try BranchSite()
+        try site.run("branch", "merged")
+        try site.run("switch", "-c", "separate")
+        try site.run("commit", "--allow-empty", "-m", "separate")
+        try site.run("switch", "main")
+        let limited = try site.gitBefore("--contains=", "exit 1")
+        let history = BranchHistory(git: limited, stop: GitCommand.Stop(), initial: site.initial)
+        let report = try #require(history.overview(site.repository, until: .init(awakeFor: .seconds(30))))
+        #expect(report.branches.first { $0.name == "merged" }?.integration == .integrated(inBranch: "main"))
+        #expect(report.branches.first { $0.name == "separate" }?.integration == .unknown)
+        #expect(report.isTruncated)
+        let full = try #require(site.history.overview(site.repository, until: .init(awakeFor: .seconds(30))))
+        #expect(full.branches.first { $0.name == "separate" }?.integration == .notIntegrated)
     }
 
     @Test func `switch distinguishes tracked and new files and preserves same-base changes`() throws {
@@ -234,13 +268,22 @@ struct BranchSite {
         #expect(try site.checkout(.create(name: " ", base: nil)) == .problem(.git(.blankName)))
         let wrong = BranchHead(branch: "feature/topic", commit: try site.head("Feature/topic").commit)
         #expect(try site.checkout(.switchTo(wrong)) == .problem(.branchMissing))
+        try site.run("branch", "shared")
+        try site.run("tag", "shared")
+        #expect(try site.checkout(.switchTo(site.head("shared"))) == .problem(.ambiguousBranchName))
+        let ref = site.repository.records.common + "/refs/heads/free"
+        try FileManager.default.createDirectory(atPath: ref, withIntermediateDirectories: false)
+        #expect(try site.checkout(.create(name: "free", base: nil), writing: true)
+            == .changed(BranchHead(branch: "free", commit: site.head("main").commit)))
     }
 
     @Test func `hooks and filters cannot run and sparse or partial indexes are refused`() throws {
         let site = try BranchSite()
         try site.run("switch", "-c", "filtered")
         try site.write(".gitattributes", "tracked filter=example\n")
+        try site.write("tracked", "filtered content")
         try site.run("add", ".gitattributes")
+        try site.run("add", "tracked")
         try site.run("commit", "-m", "add filter")
         try site.run("switch", "main")
         let target = try site.head("filtered")
@@ -261,6 +304,25 @@ struct BranchSite {
         let result = try site.checkout(.create(name: "other", base: nil), writing: true)
         let other = try site.head("other")
         #expect(result == .changed(other))
+        #expect(!FileManager.default.fileExists(atPath: mark))
+    }
+
+    @Test func `untouched filtered files stay usable for same-base creation and a switch`() throws {
+        let site = try BranchSite(), mark = site.root + "/ran-filter"
+        try site.write(".gitattributes", "tracked filter=lfs\n")
+        try site.run("add", ".gitattributes")
+        try site.run("commit", "-m", "track attributes")
+        try site.run("switch", "-c", "target")
+        try site.write("other", "new file")
+        try site.run("add", "other")
+        try site.run("commit", "-m", "change other file")
+        try site.run("switch", "main")
+        try site.run("config", "filter.lfs.process", "touch '" + mark + "'")
+        try site.run("config", "filter.lfs.required", "true")
+        #expect(try site.checkout(.create(name: "new", base: nil), writing: true)
+            == .changed(BranchHead(branch: "new", commit: site.head("main").commit)))
+        let target = try site.head("target")
+        #expect(try site.checkout(.switchTo(target), from: "new", writing: true) == .changed(target))
         #expect(!FileManager.default.fileExists(atPath: mark))
     }
 
@@ -303,6 +365,16 @@ struct BranchSite {
         #expect(await maker.changeBranch(plan, writing: true, allowRunningProgram: true, runningPrograms: { [] }) == .changed(target))
     }
 
+    @Test func `a program in a nested linked worktree is outside the parent checkout`() throws {
+        let site = try BranchSite(), nested = site.project + "/nested"
+        try site.write(".gitignore", "/nested/\n")
+        try site.run("add", ".gitignore")
+        try site.run("commit", "-m", "ignore the nested worktree")
+        try site.run("worktree", "add", "-b", "nested", nested)
+        try site.run("branch", "target")
+        #expect(try site.checkout(.switchTo(site.head("target")), busy: [nested]) == .ready(tracked: 0, untracked: 0))
+    }
+
     @Test func `an attached branch and an unfinished rebase or bisect are reserved`() throws {
         let site = try BranchSite(), linked = site.root + "/linked"
         try site.run("worktree", "add", "-b", "topic", linked)
@@ -332,6 +404,103 @@ struct BranchSite {
         #expect(try site.checkout(.switchTo(site.head("topic")), writing: true, busy: [site.project]) == .problem(.operationUnderway))
     }
 
+    @Test(arguments: [false, true])
+    func `a detached worktree with a merge or am in progress leaves unrelated branches free`(_ applying: Bool) throws {
+        let site = try BranchSite(), linked = site.root + "/linked", patch = site.root + "/changes.patch"
+        try site.run("branch", "topic")
+        try site.run("switch", "-c", "incoming")
+        try site.write("tracked", "incoming\n")
+        try site.run("commit", "-am", "incoming")
+        try Data(site.run("format-patch", "-1", "--stdout").appending("\n").utf8).write(to: URL(filePath: patch))
+        try site.run("switch", "main")
+        try site.run("worktree", "add", "--detach", linked)
+        try Data("local\n".utf8).write(to: URL(filePath: linked + "/tracked"))
+        try site.run("commit", "-am", "local", in: linked)
+        if applying { try site.run("am", patch, in: linked, code: 128) }
+        else { try site.run("merge", "incoming", in: linked, code: 1) }
+        let common = site.repository.records.common
+        let record = try #require(WorktreeRecords.record(of: linked))
+        #expect(GitWorktreeActivity.isOngoing(in: record))
+        #expect(!GitWorktreeActivity.reserves("topic", in: common))
+        #expect(try site.checkout(.switchTo(site.head("topic"))) == .ready(tracked: 0, untracked: 0))
+        _ = try site.inspectDeletion("topic")
+        let head = record + "/HEAD", saved = record + "/head-fixture"
+        try FileManager.default.moveItem(atPath: head, toPath: saved)
+        try FileManager.default.createSymbolicLink(atPath: head, withDestinationPath: saved)
+        #expect(GitWorktreeActivity.reserves("topic", in: common))
+    }
+
+    @Test func `an am in progress reserves only the branch of its own worktree`() throws {
+        let site = try BranchSite(), linked = site.root + "/linked", patch = site.root + "/changes.patch"
+        try site.run("branch", "topic")
+        try site.run("switch", "-c", "incoming")
+        try site.write("tracked", "incoming\n")
+        try site.run("commit", "-am", "incoming")
+        try Data(site.run("format-patch", "-1", "--stdout").appending("\n").utf8).write(to: URL(filePath: patch))
+        try site.run("switch", "main")
+        try site.run("worktree", "add", "-b", "holder", linked)
+        try Data("local\n".utf8).write(to: URL(filePath: linked + "/tracked"))
+        try site.run("commit", "-am", "local", in: linked)
+        try site.run("am", patch, in: linked, code: 128)
+        #expect(GitWorktreeActivity.reserves("holder", in: site.repository.records.common))
+        #expect(!GitWorktreeActivity.reserves("topic", in: site.repository.records.common))
+    }
+
+    @Test(arguments: ["index.lock", "refs/heads/topic.lock"])
+    func `index and ref locks report Git busy without a partial checkout`(_ path: String) throws {
+        let site = try BranchSite()
+        try site.run("switch", "-c", "topic")
+        try site.write("tracked", "different")
+        try site.run("commit", "-am", "different")
+        try site.run("switch", "main")
+        let base = try site.head("main")
+        try site.write(".git/" + path, "held")
+        #expect(try site.checkout(.switchTo(site.head("topic")), writing: true) == .problem(.git(.gitBusy)))
+        #expect(try site.head("main") == base)
+        #expect(try site.run("symbolic-ref", "--short", "HEAD") == "main")
+        #expect(try String(contentsOfFile: site.project + "/tracked", encoding: .utf8) == "base")
+    }
+
+    @Test func `an index lock made after inspection is still reported as Git busy`() throws {
+        let site = try BranchSite()
+        try site.run("switch", "-c", "topic")
+        try site.write("tracked", "different")
+        try site.run("commit", "-am", "different")
+        try site.run("switch", "main")
+        let race = try site.gitBefore("checkout --no-overwrite-ignore", "touch .git/index.lock")
+        #expect(try site.checkout(.switchTo(site.head("topic")), writing: true, with: race) == .problem(.git(.gitBusy)))
+        #expect(try String(contentsOfFile: site.project + "/tracked", encoding: .utf8) == "base")
+    }
+
+    @Test func `a ref lock made during a creation leaves everything as it was`() throws {
+        let site = try BranchSite(), base = try site.head("main")
+        try site.write("tracked", "local change")
+        let race = try site.gitBefore("checkout --no-overwrite-ignore", "touch .git/refs/heads/new.lock")
+        #expect(try site.checkout(.create(name: "new", base: nil), writing: true, with: race) == .problem(.git(.gitBusy)))
+        #expect(try site.head("main") == base)
+        #expect(try site.run("branch", "--list", "new").isEmpty)
+        #expect(try String(contentsOfFile: site.project + "/tracked", encoding: .utf8) == "local change")
+        try FileManager.default.removeItem(atPath: site.repository.records.common + "/refs/heads/new.lock")
+        #expect(try site.checkout(.create(name: "new", base: nil), writing: true) == .changed(BranchHead(branch: "new", commit: base.commit)))
+    }
+
+    @Test(arguments: ["echo different > tracked", "echo new > made"])
+    func `a failed checkout that already wrote a file is unconfirmed`(_ partial: String) throws {
+        let site = try BranchSite()
+        try site.write(".gitignore", "made\n")
+        try site.run("add", ".gitignore")
+        try site.run("commit", "-m", "ignore")
+        try site.run("switch", "-c", "topic")
+        try site.write("tracked", "different")
+        try site.write("made", "new")
+        try site.run("add", "-f", "tracked", "made")
+        try site.run("commit", "-m", "change both")
+        try site.run("switch", "main")
+        let broken = try site.gitBefore("checkout --no-overwrite-ignore", partial + "; exit 1")
+        #expect(try site.checkout(.switchTo(site.head("topic")), writing: true, with: broken) == .problem(.unconfirmed))
+        #expect(try site.run("symbolic-ref", "--short", "HEAD") == "main")
+    }
+
     @Test func `a changed target ref is rejected before checkout`() throws {
         let site = try BranchSite()
         try site.run("branch", "topic")
@@ -357,7 +526,8 @@ struct BranchSite {
         try site.run("commit", "-m", "replace directory")
         try site.run("switch", "main")
         let race = try site.gitBefore("checkout --no-overwrite-ignore", "echo 'new data' > folder/local")
-        #expect(try site.checkout(.switchTo(site.head("topic")), writing: true, with: race) == .problem(.unconfirmed))
+        #expect(try site.checkout(.switchTo(site.head("topic")), writing: true, with: race)
+            == .problem(.wouldOverwrite(first: "folder/local", remaining: 0)))
         #expect(try site.run("symbolic-ref", "--short", "HEAD") == "main")
         #expect(try String(contentsOfFile: site.project + "/folder/local", encoding: .utf8) == "new data\n")
     }
@@ -399,6 +569,26 @@ struct BranchSite {
         guard case .deleted = site.remove(fresh, allow: true) else { Issue.record("Did not delete after review"); return }
     }
 
+    @Test func `force deletion holds the competing refs until the branch is gone`() throws {
+        let site = try BranchSite()
+        try site.run("branch", "retained")
+        try site.run("switch", "-c", "topic")
+        try site.run("commit", "--allow-empty", "-m", "exclusive")
+        try site.run("switch", "main")
+        try site.run("pack-refs", "--all")
+        let (seen, _) = try site.inspectDeletion("topic")
+        let kept = try site.head("retained")
+        let race = try site.gitBefore("update-ref --no-deref -d", """
+        test -e .git/refs/heads/main.lock && test -e .git/refs/heads/retained.lock &&
+        ! '\(site.git.executable)' update-ref refs/heads/retained '\(seen.commit)' 2>/dev/null
+        """)
+        guard case .deleted = site.remove(seen, allow: true, using: race) else {
+            Issue.record("Deletion did not hold its witnesses")
+            return
+        }
+        #expect(try site.head("retained") == kept)
+    }
+
     @Test func `delete is compare-and-swap and undo preserves tracking only when the name is free`() throws {
         let site = try BranchSite()
         let oldCommit = try site.head().commit
@@ -407,24 +597,68 @@ struct BranchSite {
         try site.run("update-ref", "refs/remotes/origin/upstream", oldCommit)
         try site.run("config", "branch.topic.remote", "origin")
         try site.run("config", "branch.topic.merge", "refs/heads/upstream")
+        try site.run("config", "branch.topic.pushRemote", "upstream")
+        try site.run("config", "--add", "branch.topic.description", "first\nline")
+        try site.run("config", "--add", "branch.topic.description", "second \"line\"")
         try site.run("commit", "--allow-empty", "-m", "advance")
         let newer = try site.head().commit
         let (seen, _) = try site.inspectDeletion("topic")
         let race = try site.gitBefore("update-ref --no-deref -d", "'\(site.git.executable)' update-ref refs/heads/topic '\(newer)'")
         guard case .problem(.branchChanged) = site.remove(seen, using: race) else { Issue.record("Lost the concurrent update"); return }
         #expect(try site.head("topic").commit == newer)
+        #expect(try site.run("config", "--get", "branch.topic.remote") == "origin")
         let (confirmed, _) = try site.inspectDeletion("topic")
         let reflog = try site.run("reflog", "--format=%gs", "HEAD")
         guard case .deleted(let undo) = site.remove(confirmed) else { Issue.record("Did not delete"); return }
+        #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
         #expect(try site.run("reflog", "--format=%gs", "HEAD") == reflog)
         try site.run("branch", "topic", oldCommit)
         #expect(site.deletion.undo(undo) { true } == .problem(.git(.branchExists)))
         #expect(try site.head("topic").commit == oldCommit)
         try site.run("update-ref", "-d", "refs/heads/topic", oldCommit)
+        let lock = site.repository.records.common + "/config.lock"
+        try Data().write(to: URL(filePath: lock))
+        #expect(site.deletion.undo(undo) { true } == .problem(.git(.gitBusy)))
+        try FileManager.default.removeItem(atPath: lock)
+        // Git accepts an empty directory in place of the name of a ref.
+        try FileManager.default.createDirectory(atPath: site.repository.records.common + "/refs/heads/topic", withIntermediateDirectories: false)
         #expect(site.deletion.undo(undo) { true } == .changed(BranchHead(branch: "topic", commit: newer)))
         #expect(try site.run("config", "--get", "branch.topic.remote") == "origin")
         #expect(try site.run("config", "--get", "branch.topic.merge") == "refs/heads/upstream")
+        #expect(try site.run("config", "--get", "branch.topic.pushRemote") == "upstream")
+        #expect(try site.run("config", "--get-all", "branch.topic.description") == "first\nline\nsecond \"line\"")
         #expect(try site.run("rev-parse", "--symbolic-full-name", "topic@{upstream}") == "refs/remotes/origin/upstream")
+        let (again, _) = try site.inspectDeletion("topic")
+        guard case .deleted = site.remove(again) else { Issue.record("Did not delete restored branch"); return }
+        #expect(try site.checkout(.create(name: "topic", base: nil), writing: true)
+            == .changed(BranchHead(branch: "topic", commit: newer)))
+        #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
+        #expect(try site.run("config", "--get", "branch.topic.merge", code: 1).isEmpty)
+        #expect(try site.run("config", "--get", "branch.topic.pushRemote", code: 1).isEmpty)
+    }
+
+    @Test func `a refused ref write keeps the branch, its tracking and the undo`() throws {
+        let site = try BranchSite(), config = site.repository.records.common + "/config"
+        try site.run("branch", "topic")
+        try site.run("config", "branch.topic.remote", "origin")
+        try site.run("config", "branch.topic.merge", "refs/heads/topic")
+        let before = try Data(contentsOf: URL(filePath: config)), commit = try site.head("topic").commit
+        let (seen, _) = try site.inspectDeletion("topic")
+        let lock = site.repository.records.common + "/refs/heads/topic.lock"
+        let race = try site.gitBefore("update-ref --no-deref -d", "touch .git/refs/heads/topic.lock")
+        guard case .problem(.git(.gitBusy)) = site.remove(seen, using: race) else { Issue.record("Not busy"); return }
+        #expect(try site.head("topic").commit == commit)
+        #expect(try Data(contentsOf: URL(filePath: config)) == before)
+        try FileManager.default.removeItem(atPath: lock)
+        guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
+
+        let broken = try site.gitBefore("update-ref --no-deref refs/heads/topic", "exit 1")
+        let deletion = BranchDeletion(git: broken, stop: GitCommand.Stop(), history: site.history)
+        #expect(deletion.undo(undo) { true } == .problem(.git(.other)))
+        #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: config + ".lock"))
+        #expect(site.deletion.undo(undo) { true } == .changed(BranchHead(branch: "topic", commit: commit)))
+        #expect(try site.run("config", "--get", "branch.topic.merge") == "refs/heads/topic")
     }
 
     @Test func `comparison and integration work with neither branch checked out`() async throws {

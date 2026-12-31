@@ -257,7 +257,7 @@ final class WorktreeMaker: Sendable {
     func rememberInitialBranch(of project: String, from report: WorktreeReport) async {
         guard case .repository(let worktrees, _) = report,
               let current = worktrees.first(where: { $0.isCurrent && $0.folder == .ready }) else { return }
-        await perform { [initialBranches] _ in
+        await perform(orElse: (), within: WorktreeReader.limit) { [initialBranches] _ in
             guard let repository = WorktreeCreation.Repository(project: project),
                   GitCommand.resolved(current.path) == repository.top,
                   let head = LocalGit.content(of: repository.records.own + "/HEAD"),
@@ -597,14 +597,15 @@ final class WorktreeMaker: Sendable {
 
     /// With `late`, that is the answer after the limit of a removal, and work that did not start by then never does.
     private func perform<Value: Sendable>(
-        on queue: DispatchQueue? = nil, orElse late: Value? = nil, _ work: @escaping @Sendable (Reply<Value>) -> Value
+        on queue: DispatchQueue? = nil, orElse late: Value? = nil, within limit: Duration? = nil,
+        _ work: @escaping @Sendable (Reply<Value>) -> Value
     ) async -> Value {
         var timer: Task<Void, Never>?
         let value = await withCheckedContinuation { asking in
             let reply = Reply<Value>(asking)
             if let late {
-                timer = Task { [limits] in
-                    try? await Task.sleep(for: limits.removal, clock: .suspending)
+                timer = Task { [limit = limit ?? limits.removal] in
+                    try? await Task.sleep(for: limit, clock: .suspending)
                     reply.send(late, isLate: true)
                 }
             }

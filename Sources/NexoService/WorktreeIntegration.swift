@@ -292,7 +292,7 @@ struct WorktreeIntegration {
 
         guard !target.rules.isSparse, try showsEverything(target, until: deadline) else { throw .problem(.targetPartial) }
         guard try changedFiles(of: target, until: deadline) == [] else { throw .problem(.targetDirty) }
-        guard !busyFolders().contains(where: { isInside($0, folder, repository) }) else { throw .problem(.targetTerminalRunning) }
+        guard !busyFolders().contains(where: { Self.isInside($0, folder, repository) }) else { throw .problem(.targetTerminalRunning) }
     }
 
     /// That everything Git writes in its own folder stays in it, also the new objects and what it adds to a file. A file with
@@ -328,7 +328,7 @@ struct WorktreeIntegration {
     }
 
     /// Another worktree may be inside the folder of the target, and what runs there is not in it.
-    private func isInside(_ place: String, _ folder: String, _ repository: WorktreeCreation.Repository) -> Bool {
+    static func isInside(_ place: String, _ folder: String, _ repository: WorktreeCreation.Repository) -> Bool {
         guard let found = GitCommand.resolved(place) else { return FolderPlace.writtenRest(of: place, in: folder) != nil }
         guard FolderPlace.rest(of: found, in: folder) != nil else { return false }
         guard case .folder(let top) = GitCommand.repository(around: found), top != folder,

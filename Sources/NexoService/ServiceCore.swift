@@ -227,6 +227,7 @@ public actor ServiceCore {
         var lastInspection = 0
         var branchDeletion: BranchTicket?
         var branchUndo: BranchTicket?
+        var branchUndoInFlight: UUID?
         var lastBranchInspection = 0
 
         struct BranchTicket {
@@ -451,10 +452,21 @@ public actor ServiceCore {
             guard let undo = window.branchUndo, undo.ticket == ticket, .now < undo.end else {
                 return send(.success(BranchChangeOutcome.problem(.reviewExpired)), call.n, window)
             }
-            window.branchUndo = nil
+            guard window.branchUndoInFlight == nil else {
+                return send(.success(BranchChangeOutcome.problem(.git(.gitBusy))), call.n, window)
+            }
+            window.branchUndoInFlight = ticket
             startChange()
             Task {
-                send(.success(await maker.undoBranchDeletion(undo.seen)), call.n, window)
+                let outcome = await maker.undoBranchDeletion(undo.seen)
+                window.branchUndoInFlight = nil
+                if window.branchUndo?.ticket == ticket {
+                    switch outcome {
+                    case .changed, .problem(.unconfirmed): window.branchUndo = nil
+                    default: break
+                    }
+                }
+                send(.success(outcome), call.n, window)
                 didFinishChange()
             }
         case .removeWorktreeAndBranch(let removal, let deletion):

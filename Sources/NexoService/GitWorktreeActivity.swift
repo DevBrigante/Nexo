@@ -29,21 +29,32 @@ enum GitWorktreeActivity {
         for record in records {
             guard !WorktreeCreation.hasLink(in: "", to: record) else { return true }
             guard isOngoing(in: record) else { continue }
-            var starts = ["rebase-merge", "rebase-apply"].compactMap { step in
-                exists(record + "/" + step) ? step + "/head-name" : nil
+            let unreadable = markers.contains { marker in
+                WorktreeCreation.hasLink(in: record, to: marker)
+                    || exists(record + "/" + marker) && access(record + "/" + marker, R_OK) != 0
             }
+            guard !unreadable else { return true }
+            let applying = record + "/rebase-apply/applying"
+            let isApplying = exists(applying)
+            if isApplying, LocalGit.content(of: applying) == nil { return true }
+            var starts: [String] = []
+            if exists(record + "/rebase-merge") { starts.append("rebase-merge/head-name") }
+            if !isApplying, exists(record + "/rebase-apply") { starts.append("rebase-apply/head-name") }
             if exists(record + "/BISECT_START") || exists(record + "/BISECT_LOG") { starts.append("BISECT_START") }
-            // Merge, cherry-pick and revert usually keep HEAD attached. A detached or unreadable HEAD may be any branch.
-            if starts.isEmpty || !markers.subtracting(["rebase-merge", "rebase-apply", "BISECT_START", "BISECT_LOG"])
+            guard let head = LocalGit.content(of: record + "/HEAD") else { return true }
+            let attached = head.hasPrefix("ref: ") && isBranchRef(String(head.dropFirst(5)))
+            guard attached || GitCommand.isCommit(head) else { return true }
+            // An am, merge, cherry-pick or revert belongs to its HEAD, which may be detached.
+            if isApplying || starts.isEmpty || !markers.subtracting(["rebase-merge", "rebase-apply", "BISECT_START", "BISECT_LOG"])
                 .allSatisfy({ !exists(record + "/" + $0) }) {
-                guard let head = LocalGit.content(of: record + "/HEAD"), head.hasPrefix("ref: refs/heads/") else { return true }
-                if names.contains(String(head.dropFirst(5)).lowercased()) { return true }
+                if attached, names.contains(String(head.dropFirst(5)).lowercased()) { return true }
             }
             for start in starts {
                 guard let name = LocalGit.content(of: record + "/" + start), !name.isEmpty else { return true }
                 if names.contains(name.lowercased()) { return true }
                 // A bisect can start from a commit. A rebase of a detached HEAD writes 'detached HEAD'.
-                if !name.hasPrefix("refs/heads/"), start != "BISECT_START", name != "detached HEAD" { return true }
+                if !isBranchRef(name), name != "detached HEAD",
+                   start != "BISECT_START" || !GitCommand.isCommit(name) && !GitCommand.mayName(name) { return true }
             }
             let updates = record + "/rebase-merge/update-refs"
             if exists(updates) {
@@ -52,6 +63,11 @@ enum GitWorktreeActivity {
             }
         }
         return false
+    }
+
+    private static func isBranchRef(_ ref: String) -> Bool {
+        guard let branch = LocalGit.branchName(ofReference: ref) else { return false }
+        return ref.utf8.elementsEqual(("refs/heads/" + branch).utf8)
     }
 }
 
