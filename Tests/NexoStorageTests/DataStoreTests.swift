@@ -9,7 +9,8 @@ private let sampleChat = "service/chats/00000000-0000-4000-8000-000000000001/000
 
 private struct DataFixture {
     let base: URL
-    init(base: URL = TestFolder.new()) { self.base = base }
+    /// In a folder of its own: whoever opens the data locks the folder above it, and another test would wait for that.
+    init(base: URL = TestFolder.new().appending(path: "data", directoryHint: .isDirectory)) { self.base = base }
     var folder: PrivateFolder { PrivateFolder(base) }
     var marker: URL { base.appending(path: DataStore.marker) }
     var backups: URL { RestorePoints(base: base, disk: .init()).root }
@@ -128,6 +129,22 @@ private struct DataFixture {
         var store = f.first
         store.openingTimeout = .zero
         #expect(throws: DataStore.Problem.unreadable) { try store.openWindow() }
+    }
+
+    @Test func aBusyFixtureDoesNotStopAnother() throws {
+        let busy = DataFixture(), free = DataFixture()
+        try busy.seed()
+        let fd = open(busy.base.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        func launch(_ f: DataFixture) throws {
+            var store = f.first
+            store.openingTimeout = .zero
+            try store.openWindow().close()
+        }
+        #expect(throws: DataStore.Problem.unreadable) { try launch(busy) }
+        #expect(throws: Never.self) { try launch(free) }
     }
 
     @Test(arguments: [
