@@ -53,8 +53,10 @@ final class OpenTerminalDialog: WorktreeCardView {
     private let onAnswer: (Answer?) -> Void
     /// What the person wants of the switch, also while a command of their own turns it off.
     private var wantsAlways: Bool
-    /// What is in the name while the person does not write another one.
+    /// What is in the name while the person does not write one.
     private var suggestion = ""
+    /// What they wrote is theirs, also when Nexo would suggest the same. Without a letter in it, Nexo suggests again.
+    private var isNameOwn = false
     private var letters = TerminalFontChoice.geistMono
     private var hasProblem = false
 
@@ -122,7 +124,10 @@ final class OpenTerminalDialog: WorktreeCardView {
             field.onCancel = { [weak self] in self?.onAnswer(nil) }
             field.onTab = { [weak self] in self?.moveFocus(by: $0) }
         }
-        name.onChange = { [weak self] _ in self?.showSample() }
+        name.onChange = { [weak self] in
+            self?.isNameOwn = TerminalTitle.clean($0) != nil
+            self?.showSample()
+        }
         command.onChange = { [weak self] _ in self?.follow() }
         tabs.onChoose = { [weak self] in self?.show(Side.allCases[$0]) }
         presets.onChoose = { [weak self] in
@@ -153,7 +158,7 @@ final class OpenTerminalDialog: WorktreeCardView {
     }
 
     /// `nil` when the header says what is open, as in any other terminal.
-    private var chosenTitle: String? { TerminalTitle.clean(name.text).flatMap { $0 == suggestion ? nil : $0 } }
+    private var chosenTitle: String? { isNameOwn ? TerminalTitle.clean(name.text) : nil }
 
     private var input: Result<Data?, TerminalCommand.Problem> {
         do throws(TerminalCommand.Problem) {
@@ -166,7 +171,7 @@ final class OpenTerminalDialog: WorktreeCardView {
     /// The command is another one, or the person used the switch: the rest of the card goes along.
     private func follow() {
         let opened = TerminalPreset.opened(by: command.text), next = opened == .shell ? shellName : opened.title
-        if name.text.isEmpty || name.text == suggestion { name.text = next }
+        if !isNameOwn { name.text = next }
         suggestion = next
         always.isOn = wantsAlways && !isOwnCommand
         always.isEnabled = !isOwnCommand

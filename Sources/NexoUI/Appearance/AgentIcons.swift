@@ -7,14 +7,13 @@ import NexoProtocol
 enum AgentArtwork {
     /// Fallback artwork for any recognized agent that does not have a dedicated drawing yet (the egg).
     static let unknownSlug = "unknown"
-    /// Nexo opens OpenCode, and does not recognize it once it is running.
-    static let openCodeSlug = "opencode"
 
     /// Agents that currently have dedicated artwork files (`<slug>-light.svg` and `<slug>-dark.svg`).
     static let slugs: [Agent: String] = [
         .claudeCode: "claude-code",
         .codex: "codex",
         .antigravity: "antigravity",
+        .openCode: "opencode",
     ]
 
     static func slug(for agent: Agent, map: [Agent: String] = slugs) -> String {
@@ -31,7 +30,7 @@ enum AgentArtwork {
     }
 
     static var requiredFiles: [String] {
-        let allSlugs = slugs.values.sorted() + [openCodeSlug, unknownSlug]
+        let allSlugs = slugs.values.sorted() + [unknownSlug]
         return allSlugs.flatMap { slug in
             Theme.allCases.map { fileName(slug: slug, theme: $0) }
         }
@@ -94,7 +93,7 @@ extension TerminalPreset {
         case .claudeCode: AgentArtwork.slug(for: .claudeCode)
         case .codex: AgentArtwork.slug(for: .codex)
         case .antigravity: AgentArtwork.slug(for: .antigravity)
-        case .openCode: AgentArtwork.openCodeSlug
+        case .openCode: AgentArtwork.slug(for: .openCode)
         case .shell: nil
         }
     }

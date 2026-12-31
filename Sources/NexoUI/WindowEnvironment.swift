@@ -34,6 +34,9 @@ struct WindowEnvironment {
     /// Whether an area drawn for a terminal asks what to open in it. Without that the shell opens at once, for the tests that need a
     /// terminal and are about something else.
     var asksWhatToOpen = true
+    /// How long a new shell has to write something before what opens in it is typed anyway.
+    var shellSilence: Duration = .seconds(1)
+    var shellClock: any Clock<Duration> = ContinuousClock()
     /// The shell of the account, by the name a terminal has while nothing else is open in it.
     var shellName: () -> String = {
         guard let shell = getpwuid(getuid())?.pointee.pw_shell, shell.pointee != 0 else { return "zsh" }

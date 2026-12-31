@@ -473,6 +473,7 @@ final class Scene {
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+        window.opener = controller.opener
         controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
         controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }
         controller.environment.silenceLimit = .seconds(60)

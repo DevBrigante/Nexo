@@ -67,7 +67,7 @@ extension TerminalPreset {
         case .claudeCode: Agent.claudeCode.displayName
         case .codex: Agent.codex.displayName
         case .antigravity: Agent.antigravity.displayName
-        case .openCode: "OpenCode"
+        case .openCode: Agent.openCode.displayName
         case .shell: "Só o shell"
         }
     }

@@ -1914,7 +1914,7 @@ final class WorkspaceController {
         case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
         case .handoffRefused: handoffs.dismiss(notice)
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
-        case .opensAlways: opener.undo()
+        case .opensAlways, .stillOpens: opener.askAgain()
         case _ where notice.isAboutWire: wires.act(on: notice)
         case _ where notice.isAboutGroup: groups.act(on: notice)
         case .notes(let notice): notes.act(on: notice)

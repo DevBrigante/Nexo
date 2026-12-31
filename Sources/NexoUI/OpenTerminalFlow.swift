@@ -60,7 +60,7 @@ final class OpenTerminalFlow {
         switch later {
         case .asBefore: break
         case .ask:
-            if preset != nil { forget() }
+            if let preset, !forget() { tell(.stillOpens(preset)) }
         case .always(let chosen):
             guard chosen != preset else { return }
             dismiss()
@@ -73,20 +73,31 @@ final class OpenTerminalFlow {
         }
     }
 
-    /// The person took it back: the next drawing asks.
-    func undo() {
-        forget()
-        tell(.asksWhatToOpen)
+    /// Whether every drawing asks, as the menu shows it.
+    var asksAlways: Bool { preset == nil }
+
+    /// The person took it back, in the notice or in the menu: the next drawing asks. While the choice is still on the disk it is still
+    /// what opens, and they hear that.
+    func askAgain() {
+        guard let preset else { return }
+        tell(forget() ? .asksWhatToOpen : .stillOpens(preset))
     }
 
-    private func forget() {
+    /// False when the disk did not let go of it, and then nothing changes.
+    private func forget() -> Bool {
         dismiss()
+        guard file.write(nil) else { return false }
         preset = nil
-        file.write(nil)
+        return true
     }
 
     private func dismiss() {
-        notices.dismiss { if case .opensAlways = $0 { true } else { false } }
+        notices.dismiss {
+            switch $0 {
+            case .opensAlways, .stillOpens, .asksWhatToOpen: true
+            default: false
+            }
+        }
     }
 
     /// A note that the person can still take back keeps its place, and this waits for it.

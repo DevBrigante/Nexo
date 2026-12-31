@@ -169,6 +169,16 @@ final class CanvasController {
         var identity: String?
     }
 
+    /// What goes into a new terminal, while its shell starts.
+    private struct FirstLine {
+        let text: Data
+        let client: NexoClient
+        /// Types it even if the shell writes nothing.
+        let limit: Task<Void, Never>
+    }
+
+    private var firstLines: [TerminalID: FirstLine] = [:]
+
     /// What the service said when the stroke began.
     private enum StrokeBranch {
         /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
@@ -695,11 +705,16 @@ final class CanvasController {
         case .snapshot(let id, let bytes):
             if let surface = attachedSurface(id) {
                 surface.show(snapshot: bytes)
+                // It wrote its prompt before this window was listening.
+                if surface.screen.hasOutput { typeFirstLine(in: id) }
                 if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
             }
             snapshotArrived(id)
-        case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
+        case .output(let id, let bytes):
+            attachedSurface(id)?.show(output: bytes)
+            if !bytes.isEmpty { typeFirstLine(in: id) }
         case .event(.changed(let state)):
+            if state.situation != .live { forgetFirstLine(of: state.id) }
             receivedChange.insert(state.id)
             let frameView = canvasView.frameView(state.id)
             frameView?.update(state)
@@ -738,6 +753,7 @@ final class CanvasController {
             showAreas()
             showSelection()
         }
+        for id in Array(firstLines.keys) { forgetFirstLine(of: id) }
         creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
@@ -1606,7 +1622,9 @@ final class CanvasController {
         let request = Request.open(
             id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,
             worktree: destination.area.map { _ in WorktreeClaim(project: workspace.folder, identity: destination.identity) },
-            grid: TerminalFrameView.grid(for: frame.size, content.style)
+            grid: TerminalFrameView.grid(for: frame.size, content.style),
+            // The other ones go along with the theme, which the service already knows.
+            palette: content.style?.background == nil ? nil : TerminalPalette.of(canvasView.theme, content.style)
         )
         do {
             _ = try await client.request(request, as: TerminalState.self) { @MainActor [weak connection] state in
@@ -1626,8 +1644,6 @@ final class CanvasController {
             return
         }
         guard connection.client === client else { return }
-        // Only once and only to this one, which has just opened: a terminal that comes back never runs it again.
-        if let input = content.input { client.sendInput(id, input) }
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
         notices.dismiss(.destinationChanged)
@@ -1636,6 +1652,8 @@ final class CanvasController {
         // Its shell may have exited already.
         guard let known = connection.terminals.first(where: { $0.id == id }) else { return }
         model.add(id.value, at: frame, in: destination.area, title: content.title, appearance: content.style)
+        // Only to this one, which has just opened: a terminal that comes back never runs it again.
+        if let input = content.input { typeOnceReady(input, in: id, client) }
         if choice > areaChoice {
             areaChoice = choice
             model.activate(destination.area)
@@ -1656,6 +1674,32 @@ final class CanvasController {
             // Nobody was waiting for the keyboard, and this is the last thing the person asked for.
             inUseBeforeDialog = frameView
         }
+    }
+
+    // MARK: What a new terminal opens with
+
+    /// A shell that is still starting may throw away what comes before it can read. It is ready when it writes something, as its
+    /// prompt. One that writes nothing, or that is no longer on the screen, gets the line a moment later.
+    private func typeOnceReady(_ line: Data, in id: TerminalID, _ client: NexoClient) {
+        let environment = environment()
+        firstLines[id] = FirstLine(text: line, client: client, limit: Task { [weak self, clock = environment.shellClock] in
+            try? await clock.sleep(for: environment.shellSilence)
+            if !Task.isCancelled { self?.typeFirstLine(in: id) }
+        })
+    }
+
+    /// Once, and never to a shell that is gone or to another service.
+    private func typeFirstLine(in id: TerminalID) {
+        guard let line = forgetFirstLine(of: id), connection.client === line.client,
+              connection.terminals.first(where: { $0.id == id })?.situation == .live else { return }
+        line.client.sendInput(id, line.text)
+    }
+
+    @discardableResult
+    private func forgetFirstLine(of id: TerminalID) -> FirstLine? {
+        let line = firstLines.removeValue(forKey: id)
+        line?.limit.cancel()
+        return line
     }
 
     /// The person drew one that is not a terminal. Nobody else has to answer: it is there at once, with the keyboard. Before
@@ -1807,7 +1851,11 @@ final class CanvasController {
             questions?.edited()
             self?.typed(in: id.value)
         }
-        frameView.surface.onInput = { client.sendInput(id, $0) }
+        frameView.surface.onInput = { [weak self] in
+            // What opens goes first, or it would end in the middle of what the person writes.
+            self?.typeFirstLine(in: id)
+            client.sendInput(id, $0)
+        }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
         let isCovered: () -> Bool = { [weak canvasView] in canvasView?.isCovered ?? false }
@@ -2570,6 +2618,7 @@ final class CanvasController {
 
     /// It ended. Out of the screen only its place goes away.
     func removeTerminal(_ id: TerminalID) {
+        forgetFirstLine(of: id)
         guard openings.question(workspace.id) == nil, !kept.contains(id) else { return }
         if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
         snapshotArrived(id)

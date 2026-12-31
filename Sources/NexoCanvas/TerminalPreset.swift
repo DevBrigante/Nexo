@@ -41,7 +41,7 @@ public enum TerminalCommand {
         guard !text.unicodeScalars.contains(where: isHidden) else { throw .hiddenCharacter }
         guard text.utf8.count <= maxBytes else { throw .tooLong }
         guard text.contains(where: { !$0.isWhitespace }) else { return nil }
-        return Data((text + "\n").utf8)
+        return Data((text + "\r").utf8)
     }
 
     private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
@@ -73,11 +73,12 @@ public enum TerminalTitle {
 }
 
 /// `terminal-preset.json`: what the person wants every new terminal to open with, without being asked. It has only the name of
-/// one of `TerminalPreset`. Whatever else is in it, nothing of it runs, and the person is asked again.
+/// one of `TerminalPreset`. With anything else in it, or if another user could open it, it is as if it were not there: the person is
+/// asked again.
 public struct TerminalPresetFile: Sendable {
     public static let name = "terminal-preset.json"
     private static let version = 1
-    private static let readLimit = 4096
+    private static let readLimit = 1024
 
     private struct Contents: Codable {
         var version: Int
@@ -92,13 +93,15 @@ public struct TerminalPresetFile: Sendable {
 
     /// `nil` is to ask.
     public func read() -> TerminalPreset? {
-        guard case .data(let data) = folder.read(Self.name, limit: Self.readLimit),
+        guard case .data(let data) = folder.readOwn(Self.name, limit: Self.readLimit),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any], Set(fields.keys) == ["version", "preset"],
               let contents = try? JSONDecoder().decode(Contents.self, from: data), contents.version == Self.version
         else { return nil }
         return TerminalPreset(rawValue: contents.preset)
     }
 
-    /// With `nil` the file goes away, which also works on a full disk. False when the disk did not take it.
+    /// With `nil` the file goes away, which also works on a full disk. False when the disk did not take it, and then the file is
+    /// as it was.
     @discardableResult
     public func write(_ preset: TerminalPreset?) -> Bool {
         guard let preset else { return folder.remove(Self.name) }

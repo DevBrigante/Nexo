@@ -272,6 +272,9 @@ final class TerminalScreenView: TerminalView {
         }
     }
 
+    /// Of a shell that has just opened: with nothing written, the cursor is still in the first cell.
+    var hasOutput: Bool { withEngine { $0.getCursorLocation() != (0, 0) } ?? false }
+
     @discardableResult
     private func withEngine<R>(_ body: (SwiftTerm.Terminal) -> R) -> R? {
         guard let terminal = engine.withLock({ $0 })?.terminal else { return nil }

@@ -12,6 +12,12 @@ import Testing
         func write(_ text: String) throws {
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
+            // As Nexo leaves it, so that only what is in it counts.
+            try open(to: 0o600)
+        }
+
+        func open(to mode: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: base) }
@@ -61,11 +67,44 @@ import Testing
         #expect(f.file.read() == nil)
     }
 
-    @Test func `a command beside the choice changes nothing`() throws {
+    @Test func `with only what belongs in it, the choice is read`() throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.write(#"{"version":1,"preset":"codex","command":"rm -rf ~"}"#)
-        #expect(f.file.read() == .codex && f.file.read()?.command == "codex")
+        try f.write(#"{"preset":"codex","version":1}"#)
+        #expect(f.file.read() == .codex)
+    }
+
+    @Test(arguments: [#""command":"rm -rf ~""#, #""command":null"#, #""Preset":"shell""#, #""":1"#, #""arguments":[]"#])
+    func `anything beside the choice is a file that Nexo did not write`(extra: String) throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        try f.write(#"{"version":1,"preset":"codex",\#(extra)}"#)
+        #expect(f.file.read() == nil)
+        // The person chooses again, and that is what stays.
+        #expect(f.file.write(.shell) && f.file.read() == .shell)
+    }
+
+    @Test(arguments: [0o644, 0o640, 0o604, 0o660, 0o606, 0o666])
+    func `a file that another user could open is a question to the person`(mode: Int) throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(f.file.write(.codex) && f.file.read() == .codex)
+        try f.open(to: mode)
+        #expect(f.file.read() == nil)
+        try f.open(to: 0o600)
+        #expect(f.file.read() == .codex)
+        // Writing it again closes it.
+        try f.open(to: mode)
+        #expect(f.file.write(.codex) && f.file.read() == .codex)
+    }
+
+    @Test func `what the disk does not let go of is still there`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(f.file.write(nil))
+        // A folder in its place, which cannot be taken away as a file.
+        try FileManager.default.createDirectory(at: f.url, withIntermediateDirectories: true)
+        #expect(!f.file.write(nil) && f.file.read() == nil)
     }
 
     @Test func `a link in place of the file is not followed`() throws {
@@ -82,10 +121,10 @@ import Testing
 
 @Suite struct TerminalCommandTests {
     @Test func `one line goes in as it was written, with Return`() throws {
-        #expect(try TerminalCommand.input("claude") == Data("claude\n".utf8))
-        #expect(try TerminalCommand.input(" echo 'olá, açaí' | wc -c") == Data(" echo 'olá, açaí' | wc -c\n".utf8))
+        #expect(try TerminalCommand.input("claude") == Data("claude\r".utf8))
+        #expect(try TerminalCommand.input(" echo 'olá, açaí' | wc -c") == Data(" echo 'olá, açaí' | wc -c\r".utf8))
         // Written with emoji that has a joiner in it.
-        #expect(try TerminalCommand.input("echo 👩‍💻") == Data("echo 👩‍💻\n".utf8))
+        #expect(try TerminalCommand.input("echo 👩‍💻") == Data("echo 👩‍💻\r".utf8))
         #expect(try TerminalCommand.input("") == nil)
         #expect(try TerminalCommand.input("   ") == nil)
     }

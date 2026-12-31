@@ -7,6 +7,8 @@ extension Agent {
         case .claudeCode: "a Anthropic"
         case .codex: "a OpenAI"
         case .antigravity: "o Google"
+        // It works with many, and Nexo never sends it anything.
+        case .openCode: "o serviço que o OpenCode usa"
         }
     }
 

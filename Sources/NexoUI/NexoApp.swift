@@ -144,7 +144,10 @@ public enum NexoApp {
             NSMenuItem(title: "Ir para o canvas", action: #selector(CanvasWindow.returnFocusToCanvas), keyEquivalent: ""),
         ] + (connectsTerminals ? [connect] : []) + [
             .separator(),
-        ] + neighbors))
+        ] + neighbors + [
+            .separator(),
+            NSMenuItem(title: "Perguntar o que abrir", action: #selector(CanvasWindow.askWhatToOpen), keyEquivalent: ""),
+        ]))
         if hasNotes {
             menuBar.addItem(submenu("Nota", [
                 NSMenuItem(title: "Opções da nota…", action: #selector(CanvasWindow.showNoteOptions), keyEquivalent: ""),
@@ -220,6 +223,7 @@ public enum NexoApp {
             }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
             window.onOpenMarkdown = { [weak controller] in controller?.files.askFile() }
+            window.opener = controller.opener
             // The red button is equivalent to ⌘Q.
             window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window

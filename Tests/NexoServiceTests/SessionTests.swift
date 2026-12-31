@@ -1705,6 +1705,24 @@ import Testing
         #expect(second.shells.created.allSatisfy { $0.typed.isEmpty })
     }
 
+    @Test func `a terminal with colors of its own has them in the next service too`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let request = Request.open(
+            id: TerminalID(), project: UUID(), folder: api, expectedBranch: nil, grid: defaultGrid, palette: light
+        )
+        _ = try await client.request(request, as: TerminalState.self)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, _) = try second.window()
+        _ = try await again.request(.appearance(dark), as: Done.self)
+        _ = try await list(again)
+        try #require(await waitUntil { second.shells.created.count == 1 })
+        second.shells.created[0].emit("\u{1B}]11;?\u{07}")
+        #expect(await waitUntil { second.shells.created[0].typed == "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}" })
+    }
+
     @Test func `there are at most 256 terminals, counting those that have just exited`() async throws {
         let service = Service(folder)
         let (client, inbox) = try service.window()
