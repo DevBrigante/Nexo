@@ -238,6 +238,8 @@ final class SymbolCell: ChoiceCell {
     /// The one chosen for the project, which an icon shows in once it is chosen.
     var accent: WorkspaceAccent? { didSet { if accent != oldValue { drawing.needsDisplay = true } } }
     private let ring: FocusOutline
+    /// The same ring again, above the shadow of the face, which would darken it.
+    private let ringOverShadow: FocusOutline
     private let keyboardRing: FocusOutline
     private let face: SurfaceView
     private lazy var drawing = FaceView { [unowned self] in drawSymbol() }
@@ -247,10 +249,11 @@ final class SymbolCell: ChoiceCell {
         let accent = Tokens.of(theme).accent.ns
         self.symbol = symbol
         ring = FocusOutline(color: accent, radius: F.cellRadius)
+        ringOverShadow = FocusOutline(color: accent, radius: F.cellRadius, isHollow: true)
         keyboardRing = FocusOutline(color: accent, radius: F.cellRadius, gap: F.keyboardGap)
         face = SurfaceView(.raised, radius: F.cellRadius, theme: theme)
         super.init(label: symbol.spokenName, theme: theme)
-        for view in [ring, face, drawing, keyboardRing] { addSubview(view) }
+        for view in [ring, face, ringOverShadow, drawing, keyboardRing] { addSubview(view) }
         showLook()
     }
 
@@ -259,11 +262,12 @@ final class SymbolCell: ChoiceCell {
     override func apply(_ theme: Theme) {
         super.apply(theme)
         face.theme = theme
-        for ring in [ring, keyboardRing] { ring.color = tokens.accent.ns }
+        for ring in [ring, ringOverShadow, keyboardRing] { ring.color = tokens.accent.ns }
     }
 
     override func showLook() {
         ring.isHidden = !isChosen
+        ringOverShadow.isHidden = !isChosen
         face.isHidden = !isChosen
         keyboardRing.isHidden = !hasRing
         drawing.needsDisplay = true
@@ -271,7 +275,7 @@ final class SymbolCell: ChoiceCell {
 
     override func layout() {
         super.layout()
-        for ring in [ring, keyboardRing] { ring.surround(bounds) }
+        for ring in [ring, ringOverShadow, keyboardRing] { ring.surround(bounds) }
         face.frame = bounds
         drawing.frame = bounds
     }

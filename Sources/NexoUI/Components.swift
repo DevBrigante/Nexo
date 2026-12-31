@@ -645,11 +645,14 @@ final class FocusOutline: NSView {
     /// Of the corners of what is inside. `nil` for a capsule.
     var radius: CGFloat? { didSet { if radius != oldValue { needsDisplay = true } } }
     private let gap: CGFloat
+    /// For a second one, above the shadow of what it surrounds. The solid one stays below, behind the curves.
+    private let isHollow: Bool
 
-    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {
+    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0, isHollow: Bool = false) {
         self.color = color
         self.radius = radius
         self.gap = gap
+        self.isHollow = isHollow || gap > 0
         super.init(frame: .zero)
     }
 
@@ -666,7 +669,7 @@ final class FocusOutline: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let outer = radius.map { $0 + gap + Metrics.focus } ?? min(bounds.width, bounds.height) / 2
         let path = NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer)
-        if gap > 0 {
+        if isHollow {
             let inner = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus), corner = outer - Metrics.focus
             path.append(NSBezierPath(roundedRect: inner, xRadius: corner, yRadius: corner))
             path.windingRule = .evenOdd
