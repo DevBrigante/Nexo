@@ -77,6 +77,16 @@ extension Surface {
         )
     }
 
+    /// The one that follows the theme: the light terminal above and to the left, and the dark one below, in either theme.
+    @MainActor static func themeSwatch(line: ColorValue) -> Surface {
+        let light = AlphaColor(color: TerminalPalette.of(.light).background, alpha: 1)
+        let dark = AlphaColor(color: TerminalPalette.of(.dark).background, alpha: 1)
+        var surface = swatch(light.color, line: line)
+        // They meet over about half a point, so that the diagonal has no steps.
+        surface.fill = .linear(SurfaceGradient(135, [(light, 0), (light, 0.495), (dark, 0.505), (dark, 1)]))
+        return surface
+    }
+
     /// Of a small terminal in a card, which is sunk in it as a field.
     @MainActor static func sample(_ color: ColorValue, _ theme: Theme) -> Surface {
         var surface = Surface.of(.field, theme, options: .current)

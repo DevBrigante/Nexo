@@ -275,9 +275,12 @@ final class SwatchOption: OptionView {
 
     private func drawFace() {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let theme = tokens.theme, color = background?.color ?? TerminalPalette.of(theme).background
-        let isLikeCard = (background?.theme ?? theme) == theme
-        var surface = Surface.swatch(color, line: isLikeCard ? tokens.trackBorder : nil)
+        let theme = tokens.theme
+        var surface = if let background {
+            Surface.swatch(background.color, line: background.theme == theme ? tokens.trackBorder : nil)
+        } else {
+            Surface.themeSwatch(line: tokens.trackBorder)
+        }
         surface.overlay = Surface.pointer(look, theme)
         surface.draw(in: face.bounds, radius: face.bounds.height / 2, context: context)
     }

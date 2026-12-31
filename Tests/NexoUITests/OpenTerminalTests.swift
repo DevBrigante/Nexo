@@ -796,6 +796,19 @@ private extension FakeProcess {
         #expect(cell.height == letters.lineHeight && cell.height > found.pointSize && cell.width > 0)
     }
 
+    @Test(arguments: Theme.allCases)
+    func `the color of the theme shows the light and the dark one`(theme: Theme) throws {
+        let scene = Scene(), option = SwatchOption(nil, theme: theme)
+        option.frame = CGRect(x: 150, y: 200, width: 40, height: 40)
+        scene.canvas.addSubview(option)
+        defer { option.removeFromSuperview() }
+        scene.window.layoutIfNeeded()
+        let image = try scene.screenshot()
+        // Above and to the left of the diagonal, and then below and to the right.
+        #expect(image.color(162, 212) == TerminalPalette.of(.light).background)
+        #expect(image.color(178, 228) == TerminalPalette.of(.dark).background)
+    }
+
     @Test func `each choice has a drawing of its own in both themes`() throws {
         for theme in Theme.allCases {
             var seen: Set<Data> = []
