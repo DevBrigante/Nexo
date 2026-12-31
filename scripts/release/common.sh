@@ -38,11 +38,30 @@ drop_secrets
 
 say() { printf '%s\n' "$@"; }
 
+# Reading or signing with a locked keychain makes macOS open a window that asks for its password, and the program waits for it for
+# as long as nobody answers. So none of them waits more than this. within <seconds> <program> [<argument>...]: ends with 142 then.
+seconds_to_answer=30
+within() { perl -e 'alarm shift; exec { $ARGV[0] } @ARGV; exit 127' "$@"; }
+in_time() {
+    local status=0
+    within "$seconds_to_answer" "$@" || status=$?
+    [ "$status" -ne 142 ] || [ -z "$work" ] || : >"$work/no-answer"
+    return "$status"
+}
+security() { in_time security "$@"; }
+codesign() { in_time codesign "$@"; }
+
+work=
 # stop <what happened> <what to do>
 has_explained=no
 stop() {
     has_explained=yes
     printf '\nPAREI: %s\n' "$1" >&2
+    if [ -n "$work" ] && [ -e "$work/no-answer" ]; then
+        # Whatever was missing is only because of this, so the other advice does not apply.
+        printf 'O macOS não respondeu em %s segundos. Ele pode ter aberto uma janela pedindo uma senha.\n' "$seconds_to_answer" >&2
+        set -- "" "se apareceu uma janela, clique em Cancelar, sem digitar nada. Depois rode de novo. Se repetir, avise o líder do Nexo."
+    fi
     printf 'O que fazer: %s\n' "$2" >&2
     exit 1
 }
@@ -64,7 +83,6 @@ digest() {
     printf '%s\n' "$sum"
 }
 
-work=
 terminal_settings=
 temporary_keychains=()
 problems=()
@@ -236,7 +254,15 @@ security_command() {
 wrong_phrase=51
 open_keychain() {
     security lock-keychain "$1" >/dev/null 2>&1 || return 1
-    security_command unlock-keychain -p "$2" "$1"
+    security_command unlock-keychain -p "$2" "$1" || return $?
+    is_open "$1"
+}
+
+# is_open <path>: is it open right now? Never asks for anything. Comes before whatever needs the keychain open.
+is_open() {
+    local status=0
+    "$work/helper" is-locked "$1" 2>/dev/null || status=$?
+    [ "$status" -eq 1 ]
 }
 
 # lock_keychain <path>: locks it and looks at it again. No keychain is opened before there is a helper to look with.
@@ -285,6 +311,7 @@ identity_in() {
 
 # Puts the private seed of the dedicated keychain, which has to be open, in `seed`. Empty when there is none.
 read_seed() {
+    is_open "$keychain" || stop "o chaveiro do Nexo trancou antes de eu ler as chaves. Elas continuam nele." "rode de novo."
     seed=$(security find-generic-password -a "$seed_account" -s "$seed_service" -w "$keychain" 2>/dev/null) || seed=
 }
 

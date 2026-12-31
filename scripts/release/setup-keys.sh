@@ -260,7 +260,7 @@ restore_to() {
     found=$(identity_in "$1")
     same "$found" "$certificate" || return 1
     cp "$work/helper" "$work/signed" || return 1
-    borrow_search_list "$1" || return 1
+    borrow_search_list "$1" && is_open "$1" || return 1
     codesign -f -s "$certificate" --keychain "$1" --timestamp=none "$work/signed" >/dev/null 2>&1 || return 1
     give_search_list_back || return 1
     codesign --verify --strict "$work/signed" >/dev/null 2>&1 || return 1
