@@ -36,6 +36,13 @@ public struct ChatAdapter: Sendable {
     var pending: (id: Int64, request: Request)?
     var nextRequestID: Int64 = 0
     var acpCanLoad = false
+    var children = SubagentObserver()
+    var claudeUnattributed: [(call: String, line: Data)] = []
+    var claudeUnattributedBytes = 0
+    var claudeDroppedCalls: Set<String> = []
+    var earlyClaudeEnds: [ClaudeTaskRun: ClaudeTaskEnd] = [:]
+    var lastClaudeTurnID: UUID?
+    let observeACPSubagents: Bool
     var usedTurns: Set<UUID> = []
     var usedUserMessages: Set<UUID> = []
     var nativeTurns: Set<String> = []
@@ -47,9 +54,10 @@ public struct ChatAdapter: Sendable {
     var serverReplyOrder: [WireID] = []
     var serverReplyCursor = 0
 
-    public init(chatID: UUID, provider: ChatProvider) {
+    public init(chatID: UUID, provider: ChatProvider, observeACPSubagents: Bool = false) {
         self.chatID = chatID
         self.provider = provider
+        self.observeACPSubagents = observeACPSubagents
     }
 
     public var capabilities: ChatCapabilities {
@@ -57,8 +65,32 @@ public struct ChatAdapter: Sendable {
             resume: provider != .antigravity || acpCanLoad,
             interrupt: provider == .codex,
             reconcile: provider == .codex,
-            multipleTurnsPerConnection: provider == .codex
+            multipleTurnsPerConnection: provider == .codex,
+            subagentCapability: ChatSubagentCapability(
+                evidence: provider == .claudeCode ? .measured : .unverified,
+                transcript: provider == .claudeCode ? .messageSnapshots : .streaming
+            )
         )
+    }
+
+    /// Children the main turn is explicitly waiting on, in provider calls still open.
+    public var awaitedSubagentIDs: Set<UUID> {
+        guard let active else { return [] }
+        switch provider {
+        case .claudeCode:
+            return Set(children.byID.values.compactMap { child in
+                guard child.model.parentID == nil, child.model.isBackground == false, !child.model.state.isTerminal,
+                      let call = child.claudeCall, active.activities[call]?.state == .running else { return nil }
+                return child.model.id
+            })
+        case .codex:
+            return Set(active.codexChildWaits.values.joined().compactMap {
+                guard let child = children.byID[$0], !child.model.state.isTerminal else { return nil }
+                return child.model.id
+            })
+        case .antigravity:
+            return []
+        }
     }
 
     public mutating func apply(_ action: ChatAction) throws -> ChatExchange {
@@ -78,7 +110,9 @@ public struct ChatAdapter: Sendable {
         do {
             let frame = try Wire.decode(line)
             if provider == .claudeCode {
-                try draft.receiveClaude(frame, into: &exchange)
+                if try !draft.observeClaudeChild(frame, line: line, into: &exchange) {
+                    try draft.receiveClaude(frame, into: &exchange)
+                }
             } else {
                 try draft.receiveRPC(frame, line: line, into: &exchange)
             }
@@ -117,6 +151,8 @@ public struct ChatAdapter: Sendable {
         if var turn = active {
             try turn.finish(.unknown, reason: reason, into: &exchange)
         }
+        flushClaudeUnattributed(into: &exchange)
+        children.disconnected(into: &exchange)
         active = nil
         pending = nil
         opening = nil
@@ -171,7 +207,8 @@ public struct ChatAdapter: Sendable {
         case .codex:
             try request(.initialize, "initialize", ["clientInfo": client, "capabilities": ["experimentalApi": false]], into: &exchange)
         case .antigravity:
-            try request(.initialize, "initialize", ["protocolVersion": 1, "clientInfo": client, "clientCapabilities": [:]], into: &exchange)
+            let capabilities: WireObject = observeACPSubagents ? ["subagents": WireObject()] : [:]
+            try request(.initialize, "initialize", ["protocolVersion": 1, "clientInfo": client, "clientCapabilities": capabilities], into: &exchange)
         }
     }
 
@@ -203,6 +240,8 @@ public struct ChatAdapter: Sendable {
         case .antigravity:
             try request(.send, "session/prompt", ["sessionId": session, "prompt": [content]], into: &exchange)
         }
+        if provider == .claudeCode { lastClaudeTurnID = turn.id }
+        children.pruneClosedChildren()
         usedTurns.insert(turn.id)
         usedUserMessages.insert(turn.userMessageID)
         active = ActiveTurn(turn: turn)
@@ -221,11 +260,28 @@ public struct ChatAdapter: Sendable {
         exchange.events.append(.sessionOpened(nativeID: id))
     }
 
+    mutating func flushClaudeUnattributed(into exchange: inout ChatExchange) {
+        if !claudeUnattributed.isEmpty, let turn = active?.turn {
+            exchange.events.append(.unattributedSubagentActivity(turnID: turn.id))
+        }
+        claudeUnattributed.removeAll()
+        claudeUnattributedBytes = 0
+        claudeDroppedCalls.removeAll()
+        earlyClaudeEnds.removeAll()
+    }
+
     mutating func complete(
         _ state: ChatTurn.State, reason: ChatTurn.FailureReason? = nil, into exchange: inout ChatExchange
     ) throws(ChatError) {
         try active?.finish(state, reason: reason, into: &exchange)
-        for permission in active?.permissions.values ?? [:].values {
+        flushClaudeUnattributed(into: &exchange)
+        children.endObservationAtParentBoundary(into: &exchange)
+        let permissions = active.map { turn in turn.permissionOrder.compactMap { turn.permissions[$0] } } ?? []
+        for permission in permissions {
+            if (permission.model.subagentID != nil || permission.sourceThread != nil) && !permission.sent {
+                do { try refuse(permission.id, using: permission.refusal, into: &exchange) }
+                catch { throw .invalidAction }
+            }
             retireServerRequest(permission.id)
         }
         active = nil

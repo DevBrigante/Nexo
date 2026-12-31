@@ -1,12 +1,16 @@
+import CryptoKit
 import Foundation
 @testable import NexoStorage
 import NexoTestSupport
 import Testing
 import Synchronization
 
+private let sampleChat = "service/chats/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002"
+
 private struct DataFixture {
     let base: URL
-    init(base: URL = TestFolder.new()) { self.base = base }
+    /// In a folder of its own: whoever opens the data locks the folder above it, and another test would wait for that.
+    init(base: URL = TestFolder.new().appending(path: "data", directoryHint: .isDirectory)) { self.base = base }
     var folder: PrivateFolder { PrivateFolder(base) }
     var marker: URL { base.appending(path: DataStore.marker) }
     var backups: URL { RestorePoints(base: base, disk: .init()).root }
@@ -21,6 +25,42 @@ private struct DataFixture {
         try folder.write("workspaces.json", Data([0, 1, 2]))
         try folder.subfolder("service").subfolder("text").write("a.txt", Data("demo".utf8))
         try folder.subfolder("projects").write("a.json.previous", Data([0xff]))
+    }
+
+    // MARK: Accounts
+
+    var accounts: PrivateFolder { folder.subfolder("service").subfolder("accounts") }
+
+    /// As a CLI keeps it, in the folder that Nexo made for that account.
+    func signIn(_ account: String) throws { try accounts.subfolder(account).write("auth.json", Data("signed in: \(account)".utf8)) }
+
+    /// Every sign-in in the backups, wherever it is.
+    var savedSignIns: [String] {
+        let all = FileManager.default.enumerator(atPath: backups.path)?.compactMap { $0 as? String } ?? []
+        return all.filter { $0.hasSuffix("auth.json") }
+    }
+
+    func isSignedIn(_ account: String) -> Bool {
+        accounts.subfolder(account).read("auth.json", limit: 100) == .data(Data("signed in: \(account)".utf8))
+    }
+
+    /// Turns a point into one from before the accounts stayed out.
+    func addAccounts(_ names: [String], to point: String) throws {
+        let folder = PrivateFolder(backups).subfolder(point)
+        guard case .data(let bytes) = folder.read("receipt.json", limit: 1 << 20),
+              var receipt = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              var contents = receipt["contents"] as? [String: String] else { throw CocoaError(.fileReadCorruptFile) }
+        contents["service/accounts/"] = ""
+        for name in names {
+            let saved = Data("signed in: \(name)".utf8)
+            try folder.subfolder("data").subfolder("service").subfolder("accounts").subfolder(name).write("auth.json", saved)
+            var digest = SHA256()
+            digest.update(data: saved)
+            contents["service/accounts/\(name)/"] = ""
+            contents["service/accounts/\(name)/auth.json"] = Data(digest.finalize()).base64EncodedString()
+        }
+        receipt["contents"] = contents
+        try folder.write("receipt.json", JSONSerialization.data(withJSONObject: receipt))
     }
 }
 
@@ -91,11 +131,29 @@ private struct DataFixture {
         #expect(throws: DataStore.Problem.unreadable) { try store.openWindow() }
     }
 
+    @Test func aBusyFixtureDoesNotStopAnother() throws {
+        let busy = DataFixture(), free = DataFixture()
+        try busy.seed()
+        let fd = open(busy.base.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        func launch(_ f: DataFixture) throws {
+            var store = f.first
+            store.openingTimeout = .zero
+            try store.openWindow().close()
+        }
+        #expect(throws: DataStore.Problem.unreadable) { try launch(busy) }
+        #expect(throws: Never.self) { try launch(free) }
+    }
+
     @Test(arguments: [
         "workspaces.json", "workspaces.json.previous", "projects/a.json", "projects/a.json.previous",
         "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
         "notes/00000000-0000-4000-8000-000000000001/a.json", "notes/00000000-0000-4000-8000-000000000001/a.json.previous",
         "drafts/00000000-0000-4000-8000-000000000001/a.json",
+        "service/chat-settings.json", "service/chat-servers.json.previous", "\(sampleChat)/chat.json", "\(sampleChat)/draft.json",
+        "\(sampleChat)/turns/a.json.previous",
     ], [true, false])
     func inspectHeaders(_ path: String, damagedMarker: Bool) throws {
         let f = DataFixture()
@@ -363,6 +421,109 @@ private struct DataFixture {
         #expect(PrivateFolder(f.backups).names() == [name])
     }
 
+    @Test func signInsStayOutOfTheBackups() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.signIn("one")
+        try f.store(2).openWindow().close()
+        #expect(f.savedSignIns.isEmpty)
+        let name = try #require(f.names.first)
+        // The person removed one account and added another since then.
+        try #require(f.accounts.removeSubfolder("one"))
+        try f.signIn("two")
+        try f.folder.write("workspaces.json", Data([5]))
+        try f.store(2).restore(name)
+        #expect(f.folder.read("workspaces.json", limit: 3) == .data(Data([0, 1, 2])))
+        #expect(f.isSignedIn("two") && !f.isSignedIn("one"))
+        #expect(f.savedSignIns.isEmpty)
+        // Signing in changes nothing in the point that is already there.
+        #expect(f.names.count == 2)
+    }
+
+    @Test func aPointThatHasSignInsDoesNotBringThemBack() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        try f.addAccounts(["one", "two"], to: name)
+        try f.signIn("two")
+        try f.signIn("three")
+        try f.store(2).restore(name)
+        #expect(f.folder.subfolder("service").subfolder("text").read("a.txt", limit: 4) == .data(Data("demo".utf8)))
+        #expect(!f.isSignedIn("one") && f.isSignedIn("two") && f.isSignedIn("three"))
+        #expect(f.savedSignIns.allSatisfy { $0.hasPrefix(name + "/") })
+        // What is in it still has to be what was saved.
+        try Data("other".utf8).write(to: f.backups.appending(path: name + "/data/service/accounts/one/auth.json"))
+        #expect(throws: DataStore.Problem.other) { try f.store(2).restore(name) }
+        #expect(f.isSignedIn("two") && f.isSignedIn("three"))
+    }
+
+    @Test func aPointWithoutTheServiceKeepsTheSignIns() throws {
+        let f = DataFixture()
+        try f.folder.write("workspaces.json", Data([0, 1, 2]))
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        try f.signIn("one")
+        try f.store(2).restore(name)
+        #expect(f.isSignedIn("one") && f.savedSignIns.isEmpty)
+    }
+
+    /// A swap that fails, one that the disk only says that failed, and a copy without room.
+    @Test(arguments: 0...2) func aRestoreThatFailsLeavesTheSignInsInPlace(_ kind: Int) throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        try f.signIn("one")
+        try f.signIn("two")
+        var store = f.store(2)
+        let swap = store.disk.swap
+        switch kind {
+        case 0: store.disk.swap = { _, _ in errno = EIO; return -1 }
+        case 1: store.disk.swap = { _ = swap($0, $1); errno = EIO; return -1 }
+        default: store.disk.write = { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        }
+        #expect(throws: DataStore.Problem.self) { try store.restore(name) }
+        #expect(f.isSignedIn("one") && f.isSignedIn("two"))
+        #expect(f.savedSignIns.isEmpty)
+    }
+
+    @Test func whatAnInterruptedRestoreHeldNeverTakesThePlaceOfAnother() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        try f.signIn("one")
+        let stuck = PrivateFolder(f.backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for name in ["one", "two"] { try stuck.subfolder(name).write("auth.json", Data("signed in: \(name)".utf8)) }
+        try stuck.subfolder("one").write("auth.json", Data("older".utf8))
+        try f.store(2).openService().close()
+        #expect(f.isSignedIn("one") && f.isSignedIn("two"))
+        #expect(stuck.names() == ["one"])
+    }
+
+    /// The accounts did not come back at first, and the service made new folders for them.
+    @Test func aSignInComesBackToAFolderThatIsStillEmpty() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        let stuck = PrivateFolder(f.backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for name in ["one", "two", "three"] {
+            try stuck.subfolder(name).write("auth.json", Data("signed in: \(name)".utf8))
+        }
+        try f.accounts.subfolder("one").prepare()
+        let outside = TestFolder.new()
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let accounts = f.base.appending(path: "service/accounts")
+        try FileManager.default.createSymbolicLink(at: accounts.appending(path: "two"), withDestinationURL: outside)
+        try f.accounts.subfolder("three").write("other.json", Data("newer".utf8))
+        try f.store(2).openService().close()
+        #expect(f.isSignedIn("one"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: accounts.appending(path: "two").path) == outside.path)
+        #expect(f.accounts.subfolder("three").names() == ["other.json"])
+        #expect(Set(stuck.names()) == ["two", "three"])
+    }
+
     @Test func retentionAcrossClockChanges() throws {
         let f = DataFixture()
         try f.seed()
@@ -436,6 +597,7 @@ private struct DataFixture {
     @Test func markerCommit() throws {
         let f = DataFixture()
         try f.seed()
+        try f.signIn("one")
         try f.first.openWindow().close()
         let before = try Data(contentsOf: f.marker)
         var store = f.store(2)
@@ -494,5 +656,61 @@ private struct DataFixture {
         let stage = try #require(backups.names().first { $0.hasPrefix(".restore-") })
         try f.store(2).openWindow().close()
         #expect(backups.subfolder(stage).read("extra", limit: 1) == .data(Data([9])))
+    }
+
+    /// The process ends right before the swap, or right after it.
+    @Test(arguments: [false, true]) func aRestoreThatIsKilledReturnsTheSignIns(swapped: Bool) async throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        try f.signIn("one")
+        try f.signIn("two")
+        setenv("NEXO_TEST_DATA_SET", f.base.path, 1)
+        setenv("NEXO_TEST_RESTORE_POINT", try #require(f.names.first), 1)
+        setenv("NEXO_TEST_SWAPPED", swapped ? "1" : "0", 1)
+        defer { for name in ["NEXO_TEST_DATA_SET", "NEXO_TEST_RESTORE_POINT", "NEXO_TEST_SWAPPED"] { unsetenv(name) } }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            let env = ProcessInfo.processInfo.environment
+            var store = DataFixture(base: URL(filePath: try #require(env["NEXO_TEST_DATA_SET"]))).store(2)
+            let isAfter = env["NEXO_TEST_SWAPPED"] == "1"
+            store.disk.swap = { from, to in
+                if isAfter { _ = renamex_np(from, to, UInt32(RENAME_SWAP)) }
+                kill(getpid(), SIGKILL)
+                return -1
+            }
+            try store.restore(try #require(env["NEXO_TEST_RESTORE_POINT"]))
+        }
+        // The service is the one that uses them.
+        try f.store(2).openService().close()
+        #expect(f.isSignedIn("one") && f.isSignedIn("two"))
+        #expect(f.savedSignIns.isEmpty)
+        let stages = PrivateFolder(f.backups).names().filter { $0.hasPrefix(".restore-") }
+        #expect(stages.count == 1)
+    }
+
+    /// The process ends after the folder of the account lost its name, and before what is in it was deleted.
+    @Test func aRemovalThatIsKilledIsFinishedLater() async throws {
+        let f = DataFixture()
+        try f.seed()
+        try PrivateFolder(f.backups).prepare()
+        let held = PrivateFolder(f.backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for name in ["one", "two"] { try held.subfolder(name).write("auth.json", Data("signed in: \(name)".utf8)) }
+        setenv("NEXO_TEST_DATA_SET", f.base.path, 1)
+        defer { unsetenv("NEXO_TEST_DATA_SET") }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            var disk = PrivateFolder.Disk()
+            disk.rename = { from, to in
+                _ = Darwin.rename(from, to)
+                kill(getpid(), SIGKILL)
+                return -1
+            }
+            let path = try #require(ProcessInfo.processInfo.environment["NEXO_TEST_DATA_SET"])
+            _ = RestorePoints(base: URL(filePath: path), disk: disk).removeAccount("one")
+        }
+        #expect(held.names().contains { $0.hasPrefix(".removed-") } && !held.names().contains("one"))
+        #expect(f.savedSignIns.count == 2)
+        #expect(RestorePoints(base: f.base, disk: .init()).removeAccount("one"))
+        #expect(held.names() == ["two"])
+        #expect(f.savedSignIns.count == 1)
     }
 }

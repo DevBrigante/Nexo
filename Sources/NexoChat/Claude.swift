@@ -305,8 +305,9 @@ extension ChatAdapter {
         let cwd = request?["cwd"] as? String ?? input["cwd"] as? String
         let summary = request?["description"] as? String ?? input["description"] as? String
         let sandboxOverride = input["dangerouslyDisableSandbox"]
-        let complete = kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
-            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description"])
+        let child = (try? Wire.id(request?["agent_id"])).flatMap { children.byID[$0] }
+        let complete = (request?["agent_id"] == nil || child != nil) && kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description", "agent_id"])
             && Wire.hasOnlyFields(input, ["command", "cwd", "description", "dangerouslyDisableSandbox"])
             && (sandboxOverride == nil || sandboxOverride is NSNull || Wire.flag(sandboxOverride) == false)
             && Wire.isOptionalText(request?["cwd"]) && Wire.isOptionalText(input["cwd"])
@@ -320,6 +321,7 @@ extension ChatAdapter {
             options: [permissionOption("deny", .rejectOnce), permissionOption("allow", .allowOnce)],
             isIncomplete: !complete
         )
-        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, into: &exchange)
+        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, child: child,
+                               sourceThread: request?["agent_id"] != nil && child == nil ? nativeSessionID : nil, into: &exchange)
     }
 }

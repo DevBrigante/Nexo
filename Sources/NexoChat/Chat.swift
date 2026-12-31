@@ -14,16 +14,17 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public let worktreePath: String
     public let provider: ChatProvider
     public let createdAt: Date
-    public var title: String
+    public private(set) var title: String
     public var updatedAt: Date
     public var nativeSessionID: String?
     public var providerVersion: String?
     public var permissionMode: ChatPermissionMode
-    /// An opaque reference into the service's account store.
-    public var providerAccountId: String?
+    /// An opaque reference into the service's account store. Without one, the person has to choose before anything is sent.
+    public private(set) var providerAccountId: String?
     public var modelId: String?
     public var reasoningEffort: String?
-    public var isTitleManual: Bool
+    /// The person chose the title, and nothing else may change it.
+    public private(set) var isTitleManual: Bool
 
     public init(
         id: UUID = UUID(), workspaceID: UUID, worktreePath: String, provider: ChatProvider,
@@ -36,7 +37,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         self.worktreePath = worktreePath
         self.provider = provider
         self.createdAt = createdAt
-        self.title = title
+        self.title = Self.clean(title)
         self.updatedAt = createdAt
         self.nativeSessionID = nativeSessionID
         self.providerVersion = providerVersion
@@ -63,6 +64,51 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         modelId = try fields.decodeIfPresent(String.self, forKey: .modelId)
         reasoningEffort = try fields.decodeIfPresent(String.self, forKey: .reasoningEffort)
         isTitleManual = try fields.decodeIfPresent(Bool.self, forKey: .isTitleManual) ?? false
+    }
+
+    /// The person wrote this title. False when there is nothing in it, and the chat keeps the one it had.
+    @discardableResult
+    public mutating func rename(_ title: String) -> Bool {
+        let title = Self.clean(title)
+        guard !title.isEmpty else { return false }
+        self.title = title
+        isTitleManual = true
+        return true
+    }
+
+    /// A title that Nexo or a model made, which may arrive late. False when the person already chose one.
+    @discardableResult
+    public mutating func suggest(title: String) -> Bool {
+        let title = Self.clean(title)
+        guard !isTitleManual, !title.isEmpty else { return false }
+        self.title = title
+        return true
+    }
+
+    /// What the person allowed in one account does not follow the chat to another.
+    public mutating func use(account: String?) {
+        guard account != providerAccountId else { return }
+        providerAccountId = account
+        permissionMode = .ask
+    }
+
+    /// For what comes from an older copy: the person may have taken back since then what it allows, or left that account.
+    package mutating func removeGrants() {
+        providerAccountId = nil
+        permissionMode = .ask
+    }
+
+    /// One line, without what could change how the text around it looks.
+    private static func clean(_ title: String) -> String {
+        let words = Wire.withoutControls(title).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return ChatLimits.cut(words, toBytes: ChatLimits.titleBytes)
+    }
+
+    /// What the store takes, and gives back.
+    package var isValid: Bool {
+        let names = [nativeSessionID, providerVersion, providerAccountId, modelId, reasoningEffort].compactMap(\.self)
+        return worktreePath.hasPrefix("/") && worktreePath.utf8.count <= 4096 && !worktreePath.utf8.contains(0)
+            && title.utf8.count <= ChatLimits.titleBytes && names.allSatisfy(ChatLimits.isName)
     }
 }
 
@@ -114,7 +160,7 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public enum Role: String, Codable, Sendable {
-        case user, assistant
+        case user, assistant, delegator
     }
 
     public let id: UUID
@@ -153,13 +199,15 @@ public struct ChatActivity: Codable, Equatable, Identifiable, Sendable {
     public let parentID: UUID?
     public let kind: Kind
     public let state: State
+    public let label: String?
 
-    public init(id: UUID = UUID(), turnID: UUID, parentID: UUID? = nil, kind: Kind, state: State) {
+    public init(id: UUID = UUID(), turnID: UUID, parentID: UUID? = nil, kind: Kind, state: State, label: String? = nil) {
         self.id = id
         self.turnID = turnID
         self.parentID = parentID
         self.kind = kind
         self.state = state
+        self.label = label
     }
 }
 
@@ -241,13 +289,15 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
     public let id: UUID
     public let turnID: UUID
     public let activityID: UUID?
+    public let subagentID: UUID?
     public let kind: Kind
     public let details: Details
 
-    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, kind: Kind, details: Details = Details()) {
+    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, subagentID: UUID? = nil, kind: Kind, details: Details = Details()) {
         self.id = id
         self.turnID = turnID
         self.activityID = activityID
+        self.subagentID = subagentID
         self.kind = kind
         self.details = details
     }
@@ -258,6 +308,7 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
             id: fields.decode(UUID.self, forKey: .id),
             turnID: fields.decode(UUID.self, forKey: .turnID),
             activityID: fields.decodeIfPresent(UUID.self, forKey: .activityID),
+            subagentID: fields.decodeIfPresent(UUID.self, forKey: .subagentID),
             kind: fields.decode(Kind.self, forKey: .kind),
             details: fields.decodeIfPresent(Details.self, forKey: .details) ?? Details(isIncomplete: true)
         )
@@ -284,25 +335,39 @@ public struct ChatAttachment: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A reference anchored to the sequence visible at send time. The service checks authorization before reading it.
+/// What the person mentioned in a message that was sent. The service checks authorization before reading a chat.
 public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
+    /// Another chat, up to the sequence visible at send time.
+    public struct Chat: Codable, Equatable, Sendable {
+        public let targetChatID: UUID
+        public let targetWorkspaceID: UUID
+        public let throughSequence: UInt64
+        public let snapshotTitle: String
+
+        public init(targetChatID: UUID, targetWorkspaceID: UUID, throughSequence: UInt64, snapshotTitle: String) {
+            self.targetChatID = targetChatID
+            self.targetWorkspaceID = targetWorkspaceID
+            self.throughSequence = throughSequence
+            self.snapshotTitle = snapshotTitle
+        }
+    }
+
+    public enum Target: Equatable, Sendable {
+        case chat(Chat)
+        /// Inside the worktree of the chat that has the message.
+        case path(ChatPath)
+    }
+
     public let id: UUID
-    public let targetChatID: UUID
-    public let targetWorkspaceID: UUID
-    public let throughSequence: UInt64
-    public let snapshotTitle: String
+    public let target: Target
     public let utf16Offset: Int
 
-    public init(
-        id: UUID = UUID(), targetChatID: UUID, targetWorkspaceID: UUID,
-        throughSequence: UInt64, snapshotTitle: String, utf16Offset: Int
-    ) throws(ChatError) {
+    private enum CodingKeys: String, CodingKey { case id, utf16Offset }
+
+    public init(id: UUID = UUID(), target: Target, utf16Offset: Int) throws(ChatError) {
         guard utf16Offset >= 0 else { throw .invalidMention }
         self.id = id
-        self.targetChatID = targetChatID
-        self.targetWorkspaceID = targetWorkspaceID
-        self.throughSequence = throughSequence
-        self.snapshotTitle = snapshotTitle
+        self.target = target
         self.utf16Offset = utf16Offset
     }
 
@@ -310,18 +375,38 @@ public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             id: fields.decode(UUID.self, forKey: .id),
-            targetChatID: fields.decode(UUID.self, forKey: .targetChatID),
-            targetWorkspaceID: fields.decode(UUID.self, forKey: .targetWorkspaceID),
-            throughSequence: fields.decode(UInt64.self, forKey: .throughSequence),
-            snapshotTitle: fields.decode(String.self, forKey: .snapshotTitle),
+            target: ChatPath.inMention(decoder).map(Target.path) ?? .chat(Chat(from: decoder)),
             utf16Offset: fields.decode(Int.self, forKey: .utf16Offset)
         )
     }
 
+    /// The target goes next to the other fields, where a chat always was.
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(utf16Offset, forKey: .utf16Offset)
+        switch target {
+        case .chat(let chat): try chat.encode(to: encoder)
+        case .path(let path): try path.encode(to: encoder)
+        }
+    }
+
+    /// What the store takes, and gives back.
+    var isStorable: Bool {
+        switch target {
+        case .chat(let chat): chat.snapshotTitle.utf8.count <= ChatLimits.titleBytes && chat.throughSequence <= ChatLimits.lastNumber
+        case .path: true
+        }
+    }
+
     /// A chip can be placed only between characters of the containing message.
     public func isValid(in text: String) -> Bool {
+        Self.isPlace(utf16Offset, in: text)
+    }
+
+    static func isPlace(_ utf16Offset: Int, in text: String) -> Bool {
         let utf16 = text.utf16
-        guard let offset = utf16.index(utf16.startIndex, offsetBy: utf16Offset, limitedBy: utf16.endIndex),
+        guard utf16Offset >= 0, let offset = utf16.index(utf16.startIndex, offsetBy: utf16Offset, limitedBy: utf16.endIndex),
               let index = String.Index(offset, within: text) else { return false }
         return index == text.endIndex || text.indices.contains(index)
     }
@@ -334,7 +419,8 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let multipleTurnsPerConnection: Bool
     public var imageAttachments: Bool { false }
     public var fileAttachments: Bool { false }
-    public var subagents: Bool { false }
+    public let subagentCapability: ChatSubagentCapability
+    public var subagents: Bool { subagentCapability.evidence == .measured }
     public var interactivePermissions: Bool { false }
 }
 
