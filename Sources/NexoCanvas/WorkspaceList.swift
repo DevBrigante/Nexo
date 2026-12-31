@@ -64,7 +64,7 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     public private(set) var workspaces: [Workspace]
     /// The ones the person took away from the list, the last one first. What is on their canvas stays on the disk, and their
     /// folder brings it back. `nil` without any, as in the files from before there was this.
-    private(set) var removed: [Workspace]?
+    public private(set) var removed: [Workspace]?
 
     public init(_ workspaces: [Workspace] = []) {
         self.workspaces = workspaces
@@ -98,6 +98,10 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     public func workspace(at folder: String) -> Workspace? {
         workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
     }
+    /// One that the person took away from the list.
+    public func removedWorkspace(at folder: String) -> Workspace? {
+        removed?.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+    }
 
     /// See `adopt`.
     private static func withoutExtraSlashes(_ folder: String) -> String { "/" + folder.drop { $0 == "/" } }
@@ -105,9 +109,7 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     /// The project of this folder, one that was taken away included, or a new one. It goes to the top.
     @discardableResult
     public mutating func open(folder: String) -> Workspace {
-        let workspace = workspace(at: folder)
-            ?? removed?.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
-            ?? Workspace(id: UUID(), folder: folder)
+        let workspace = workspace(at: folder) ?? removedWorkspace(at: folder) ?? Workspace(id: UUID(), folder: folder)
         if self.workspace(workspace.id) == nil { workspaces.append(workspace) }
         forgetRemoved { $0.id == workspace.id }
         touch(workspace.id)

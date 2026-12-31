@@ -180,7 +180,12 @@ struct WorkspaceDialogTests {
         for cell in dialog.pages.cells + dialog.emojis.cells + dialog.swatches.cells where !cell.isChosen {
             #expect(edge(of: cell, image).isNear(line), "\(cell.accessibilityLabel() ?? "")")
         }
-        #expect(edge(of: dialog.emojis.cells[2], image, movedBy: -1).isNear(tokens.accent))
+        // In the design what is chosen casts its shadow over its own ring. This is the pixel that touches the cell.
+        let shade = try #require(Surface.of(.raised, theme, options: .current).shadow)
+        let share = shadeShare(at: 0.25, blur: shade.blur)
+        let shaded = AlphaColor(color: shade.color.color, alpha: shade.color.alpha * share).over(tokens.accent)
+        let painted = edge(of: dialog.emojis.cells[2], image, movedBy: -1)
+        #expect(painted.isNear(shaded), "\(painted), not \(shaded)")
         let ring = -Metrics.WorkspaceForm.swatchRing - 1.5
         #expect(edge(of: dialog.swatches.cells[1], image, movedBy: ring).isNear(tokens.accent))
 

@@ -79,7 +79,9 @@ struct WorkspaceSidebarTests {
         #expect(sidebar.frame == CGRect(x: 96, y: 72, width: 332, height: 692))
         #expect(canvas.workspaceStrip.isHidden && !canvas.worktreeBar.isHidden)
         #expect(canvas.spacesButton.isOpen && canvas.spacesButton.isAccessibilityExpanded())
-        #expect((canvas.accessibilityChildren() ?? []).contains { $0 as? NSView === sidebar })
+        let spoken = (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(spoken.filter { $0 === sidebar }.count == 1 && spoken.contains(canvas.spacesButton) && spoken.contains(frameView))
+        #expect(sidebar.isAccessibilityElement() && sidebar.accessibilityLabel() == "Espaços")
         #expect(frameView.frame == before.frame && canvas.camera == before.camera && canvas.desk == before.desk)
         // What is over the desk goes to where the desk still shows.
         #expect(canvas.openDesk.minX > sidebar.frame.maxX && canvas.openDesk.maxX == canvas.desk.maxX)
@@ -238,9 +240,17 @@ struct WorkspaceSidebarTests {
         #expect(tab.name.text == "Pedidos" && tab.mark == WorkspaceMark(symbol: .icon(.chart), accent: .lagoon))
     }
 
-    @Test func `removing one takes it from the list, and its folder brings it back as it was`() async throws {
+    /// The service always answers with the folder as it is on the disk, and the list may have it through a link.
+    @Test(arguments: [false, true])
+    func `removing one takes it from the list, and its folder brings it back as it was`(isLinked: Bool) async throws {
         let look = WorkspaceLook(displayName: "Diário", symbol: .emoji("🌿"), accentColor: .grass)
-        let app = try project("app"), blog = try project("blog", look)
+        let app = try project("app"), folder = try project("blog").folder
+        let resolved = try #require(realpath(folder, nil))
+        defer { free(resolved) }
+        let real = String(cString: resolved), link = base.path + "/link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: base.path)
+        var blog = Workspace(id: UUID(), folder: isLinked ? link + "/blog" : real)
+        blog.look = look
         let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
         // The one on the screen has nowhere to go.
         let own = try await menu(of: app.id, in: sidebar, scene).item(withTitle: "Remover da lista")
@@ -260,10 +270,11 @@ struct WorkspaceSidebarTests {
         #expect(scene.controller.list.workspaces.map(\.id) == [app.id] && sidebar.model.results.map(\.id) == [app.id])
         #expect(FileManager.default.fileExists(atPath: blog.folder))
 
-        scene.picker.answers = [blog.folder]
+        scene.picker.answers = [real]
         await scene.controller.chooseFolder()
         #expect(await waitUntil { scene.controller.document.id == blog.id })
         #expect(scene.controller.list.workspace(blog.id)?.look == look)
+        #expect(Set(scene.controller.list.workspaces.map(\.id)) == [app.id, blog.id])
     }
 
     @Test func `one with terminals is not removed`() async throws {

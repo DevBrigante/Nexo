@@ -1187,17 +1187,20 @@ final class WorkspaceController {
             ask(report == .denied ? .denied : .cannotOpen, project: "", folder: folder, then: again)
         }
         guard case .ready(let path, _) = report else { return refuse(report) }
-        let client = connection.client, known = await wait { await self.project(in: path, choice) }
+        let client = connection.client
+        let found = await wait { await self.project(in: path, orRemoved: true, choice) }
         guard dataAccess != nil, !questions.isClosed else {
             stopOpeningIndicator(of: choice)
             return
         }
-        if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
+        if let found, choice == self.choice { await wakeTerminals(of: found.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
         guard dataAccess != nil, !questions.isClosed, choice == self.choice, let client, connection.client === client
         else { return }
-        guard let workspace = known ?? add(path) else { return notices.notify(.listFull, asked: asked) }
+        // One that was taken away comes back with the folder it had, which is how the list knows it.
+        let known = found.flatMap { list.workspace($0.id) }
+        guard let workspace = known ?? add(found?.folder ?? path) else { return notices.notify(.listFull, asked: asked) }
         // One that the person took away from the list keeps the look it had, unless they gave it another now.
         if known == nil, let look, !look.isPlain(for: workspace) { change { $0.setLook(look, of: workspace.id) } }
         // Something else may have looked at the folder of this project later, and then that is what counts.
@@ -1586,11 +1589,19 @@ final class WorkspaceController {
     }
 
     /// `path` is as on the disk, and was just opened. The list may have the same folder in another way: only the case of a
-    /// name changed, or it came through a link. The last name is the same then, and only the service can tell the rest.
-    private func project(in path: String, _ choice: Int) async -> Workspace? {
+    /// name changed, or it came through a link. The last name is the same then, and only the service can tell the rest. With
+    /// `orRemoved`, it may also be one that the person took away from the list.
+    private func project(in path: String, orRemoved: Bool = false, _ choice: Int) async -> Workspace? {
         if let exact = list.workspace(at: path) { return exact }
+        if let known = await project(in: path, among: list.workspaces, choice) { return known }
+        guard orRemoved, choice == self.choice else { return nil }
+        if let exact = list.removedWorkspace(at: path) { return exact }
+        return await project(in: path, among: list.removed ?? [], choice)
+    }
+
+    private func project(in path: String, among candidates: [Workspace], _ choice: Int) async -> Workspace? {
         let name = Workspace.name(of: path)
-        for candidate in list.workspaces where candidate.folderName.caseInsensitiveCompare(name) == .orderedSame {
+        for candidate in candidates where candidate.folderName.caseInsensitiveCompare(name) == .orderedSame {
             let report = await inspect(candidate, .git(knownCommit: candidate.firstCommit))
             guard choice == self.choice else { return nil }
             if case .ready(path, _) = report { return candidate }

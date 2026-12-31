@@ -13,6 +13,10 @@ final class WorkspaceSidebarHostView: WorkspaceListHostView {
 
     override init(model: WorkspacePanelModel) {
         super.init(model: model)
+        // Otherwise VoiceOver goes past it, straight to what is inside.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Espaços")
         host(HostingView(rootView: WorkspaceSidebarView(model: model, links: links)))
     }
 
@@ -57,8 +61,6 @@ struct WorkspaceSidebarView: View {
         .padding(.vertical, S.padding.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .surface(.menu, radius: S.radius, theme: model.theme)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Espaços")
     }
 
     private func list(_ tokens: Tokens) -> some View {

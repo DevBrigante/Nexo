@@ -2400,7 +2400,8 @@ final class CanvasView: NSView {
             if let dueReminder { children.append(dueReminder) }
             return children
         }
-        return super.accessibilityChildren()
+        // The layers say nothing of their own. What is in them does, as the sidebar.
+        return super.accessibilityChildren().map { NSAccessibility.unignoredChildren(from: $0) }
     }
 
     // MARK: Drawing

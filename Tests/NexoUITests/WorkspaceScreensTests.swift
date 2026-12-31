@@ -1763,8 +1763,8 @@ struct WorkspaceScreensTests {
         try #require(!shared.isEmpty)
         for y in [0.3, 0.5, 0.7] {
             let point = CGPoint(x: shared.midX, y: shared.minY + shared.height * y)
-            // Where the design has the only project of the panel, and "Abrir outra pasta…".
-            let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<261).contains(point.y))
+            // Where the design has the only project of the panel and, one below the other, "Novo espaço…" and "Abrir outra pasta…".
+            let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<305).contains(point.y))
             let expected = isOnButton ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)
             #expect(cursors == [expected, expected])
         }
