@@ -13,18 +13,26 @@ permissions:
   contents: read
 
 jobs:
-  repeat:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Ends of a socket against its readers
+        run: |
+          sw_vers
+          sysctl kern.version hw.ncpu
+          clang -Wall -Wextra -Werror -O1 -std=gnu11 -pthread scripts/lab/socket-end.c -o "$RUNNER_TEMP/socket-end"
+          "$RUNNER_TEMP/socket-end" 60000 20
+  app:
     runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Unix socket EOF matrix
-        run: |
-          sw_vers
-          clang -Wall -Wextra -Werror -std=gnu11 -pthread scripts/lab/socket-end.c -o "$RUNNER_TEMP/socket-end"
-          "$RUNNER_TEMP/socket-end" 4000
       - name: Swift version
         id: swift
         run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -36,8 +44,11 @@ jobs:
           restore-keys: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
       - name: Build
         run: swift build --disable-sandbox --build-tests
-      - name: Repeat with half-close
-        run: bash scripts/lab/repeat-peer-check.sh 450 420
-      - name: Repeat with a post-check byte
+      - name: The channel of the app
+        run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*channel of the app'
+      - name: The peer of the tests, before and after
         if: success() || failure()
-        run: NEXO_LAB_SEND_BYTE=1 bash scripts/lab/repeat-peer-check.sh 450 420
+        run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*peer of the tests'
+      - name: All the tests of the check of the peers
+        if: success() || failure()
+        run: swift test --disable-sandbox --skip-build --no-parallel --filter PeerCheckTests
