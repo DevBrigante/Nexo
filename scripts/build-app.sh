@@ -11,8 +11,12 @@
 #   NEXO_UPDATE_PUBLIC_KEY  base64 Ed25519 public key (production only, paired with NEXO_UPDATE_FEED_URL)
 #   NEXO_UPDATE_FEED_URL    HTTPS appcast URL (production only, paired with NEXO_UPDATE_PUBLIC_KEY)
 #   NEXO_SPARKLE_ARCHIVE    pre-downloaded Sparkle-2.11.2.tar.xz (SHA-256 still verified)
-#   NEXO_SPARKLE_DIR        pre-extracted Sparkle directory (for offline tests only)
+#   NEXO_SPARKLE_DIR        pre-extracted Sparkle directory (from fetch-sparkle.sh, or for offline tests)
+#   NEXO_COMPILE_ONLY       "yes" compiles what the apps need and stops there, with nothing assembled or signed. The next run
+#                           compiles only what changed, so that build-release.sh opens the keychain for a short time
 set -euo pipefail
+# With it, `cd` prints where it went, and a path found with `cd` and `pwd` has two lines.
+unset CDPATH
 
 cd "$(dirname "$0")/.."
 
@@ -112,6 +116,10 @@ swift build --disable-sandbox --scratch-path "$release" -c release -Xswiftc -DNE
     -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build" \
     -Xcc "-ffile-prefix-map=$PWD=/nexo" \
     -Xcc "-ffile-prefix-map=$HOME=/build"
+if [ "${NEXO_COMPILE_ONLY:-}" = yes ]; then
+    echo "compiled: nothing was assembled"
+    exit 0
+fi
 BIN=$(swift build --disable-sandbox --scratch-path "$release" -c release --show-bin-path)
 
 assemble_updater_helper() {
@@ -190,7 +198,7 @@ EOF
 names=()
 assemble() {
     local channel=$1 name app app_version bundle checked=0
-    local expected icon icon_file icon_source partial_plist generated_name generated_file other_icns
+    local expected icon icon_file icon_source partial_plist here=$PWD resources generated_name generated_file other_icns
     name=$(plutil -extract CFBundleName raw -o - "$staging/$channel.plist")
     app_version=$(plutil -extract CFBundleShortVersionString raw -o - "$staging/$channel.plist")
     expected=$(expected_icon "$channel")
@@ -223,11 +231,13 @@ assemble() {
 
     icon_source="Resources/AppIcon/$expected.icon"
     [ -f "$icon_source/icon.json" ] || fail "app icon not found for $channel: $icon_source"
-    partial_plist="$staging/$channel-icon.plist"
+    resources=$(cd "$app/Contents/Resources" && pwd)
+    partial_plist="$(cd "$staging" && pwd)/$channel-icon.plist"
     echo "build-app: compiling app icon $expected for $channel"
     # Keep actool output visible so any warning or rejection from icon.json shows in the build log.
-    xcrun actool "$icon_source" \
-        --compile "$app/Contents/Resources" \
+    # It leaves a program running for the next time, which keeps the folder where it was started, and fails when that one is erased.
+    (cd / && unset TMPDIR && exec xcrun actool "$here/$icon_source" \
+        --compile "$resources" \
         --output-format human-readable-text \
         --notices --warnings --errors \
         --output-partial-info-plist "$partial_plist" \
@@ -237,7 +247,7 @@ assemble() {
         --development-region pt-BR \
         --target-device mac \
         --minimum-deployment-target 26.0 \
-        --platform macosx < /dev/null || fail "actool failed for $channel ($icon_source)"
+        --platform macosx < /dev/null) || fail "actool failed for $channel ($icon_source)"
 
     [ -s "$app/Contents/Resources/Assets.car" ] ||
         fail "actool did not produce Assets.car for $channel"
