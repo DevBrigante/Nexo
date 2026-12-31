@@ -14,7 +14,7 @@ fail() {
 [ $# -eq 2 ] || fail "usage: info-plist.sh <production|staging|debug> <build number>"
 channel=$1 build=$2
 case "$channel" in
-    production) identifier=local.nexo.app name="Nexo" icon="Nexo" ;;
+    production) identifier=local.nexo.desktop name="Nexo" icon="Nexo" ;;
     staging) identifier=local.nexo.staging name="Nexo Homologação" icon="NexoStaging" ;;
     debug) identifier=local.nexo.debug name="Nexo Debug" icon="NexoDebug" ;;
     *) fail "unknown channel: $channel" ;;

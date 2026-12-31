@@ -273,7 +273,7 @@ import Testing
         #expect(try Data(contentsOf: swiftRuns).count == 2)
 
         let production = try installed("Nexo"), staging = try installed("Nexo Homologação")
-        #expect(production.info["CFBundleIdentifier"] as? String == "local.nexo.app")
+        #expect(production.info["CFBundleIdentifier"] as? String == "local.nexo.desktop")
         #expect(staging.info["CFBundleIdentifier"] as? String == "local.nexo.staging")
         #expect(production.info["CFBundleIconName"] as? String == "Nexo")
         #expect(production.info["CFBundleIconFile"] as? String == "Nexo")

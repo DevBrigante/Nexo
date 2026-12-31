@@ -18,7 +18,7 @@ private let scripts = URL(filePath: #filePath)
         try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
 
-    @Test(arguments: zip(AppChannel.allCases, ["local.nexo.app", "local.nexo.staging", "local.nexo.debug"]))
+    @Test(arguments: zip(AppChannel.allCases, ["local.nexo.desktop", "local.nexo.staging", "local.nexo.debug"]))
     func `the app of a channel says which one it is`(channel: AppChannel, identifier: String) async throws {
         let info = try await info(channel.rawValue, "123")
         #expect(AppChannel(info: info) == channel)
