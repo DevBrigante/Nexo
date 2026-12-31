@@ -105,6 +105,7 @@ final class ChatProcess: Sendable {
 
     private static let instances = Mutex(0)
     private let input = Mutex(Input())
+    private let wakeup: ChatWakeup
 
     /// The helper path comes from the trusted installation. Launch happens on the I/O queue.
     init(
@@ -114,6 +115,7 @@ final class ChatProcess: Sendable {
               let config = try? JSONEncoder().encode(launch), config.count <= Self.configurationLimit
         else { throw Failure.invalidLaunch }
 
+        wakeup = try ChatWakeup()
         guard Self.instances.withLock({ count in
             guard count < 4 else { return false }
             count += 1
@@ -121,6 +123,7 @@ final class ChatProcess: Sendable {
         }) else { throw Failure.instanceLimit }
 
         DispatchQueue(label: "nexo.chat-process").async {
+            defer { self.wakeup.closeWriter() }
             do {
                 let (pid, cli, fds) = try self.start(supervisor: supervisor, configuration: config, opening: opening)
                 self.run(pid: pid, cli: cli, fds: fds, emit: onEvent)
@@ -147,7 +150,7 @@ final class ChatProcess: Sendable {
         guard !json.isEmpty, json.count <= ChatLineReader.limit, !json.contains(10),
               (try? JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed])) != nil
         else { return .invalidLine }
-        return input.withLock { state in
+        let submission: Submission = input.withLock { state in
             guard !state.closed, !state.stopping else { return .closed }
             guard state.pending == nil else { return .busy }
             var bytes = json
@@ -155,10 +158,13 @@ final class ChatProcess: Sendable {
             state.pending = Write(id: id, bytes: bytes)
             return .queued
         }
+        if submission == .queued { wakeup.ring() }
+        return submission
     }
 
     func stop() {
         input.withLock { $0.stopping = true }
+        wakeup.ring()
     }
 
     private func start(supervisor: String, configuration: Data, opening: Duration) throws -> (pid_t, ProcessRun, [Int32]) {
@@ -192,7 +198,8 @@ final class ChatProcess: Sendable {
         }
 
         var pid: pid_t = 0
-        var args = [supervisor, "keep-chat", String(Int64(opening / .milliseconds(1)))].map { strdup($0) } + [nil]
+        let arguments = [supervisor, "keep-chat", String(Int64(opening / .milliseconds(1)))]
+        var args = arguments.map { strdup($0) } + [nil]
         var environment: [UnsafeMutablePointer<CChar>?] = [nil]
         defer { args.forEach { free($0) } }
         guard !args.dropLast().contains(nil) else { throw Failure.system(ENOMEM) }
@@ -226,6 +233,8 @@ final class ChatProcess: Sendable {
     }
 
     private func run(pid: pid_t, cli: ProcessRun, fds: [Int32], emit: (ChatProcessEvent) -> Void) {
+        let watcher = ChatProcessWatcher(wakeup)
+        watcher.watch([pid], events: .exit)
         var descriptors = fds
         func closeAt(_ index: Int) {
             if descriptors[index] >= 0 { close(descriptors[index]) }
@@ -263,7 +272,9 @@ final class ChatProcess: Sendable {
                 pollfd(fd: index == 1 && !pending ? -1 : fd,
                        events: index == 1 ? Int16(POLLOUT) : Int16(POLLIN), revents: 0)
             }
-            let polled = poll(&ready, nfds_t(ready.count), 20)
+            ready.append(wakeup.pollDescriptor)
+            let polled = poll(&ready, nfds_t(ready.count), ChatWakeup.delay(until: stopBy))
+            if ready.last?.revents != 0 { wakeup.drain() }
             if polled < 0 {
                 if errno == EINTR { continue }
                 break
@@ -397,6 +408,83 @@ final class ChatProcess: Sendable {
     }
 }
 
+/// A nonblocking pipe coalesces work requests and process notifications into the I/O poll.
+private final class ChatWakeup: Sendable {
+    private let reader: Int32
+    private let writer: Mutex<Int32?>
+
+    init() throws {
+        var ends: [Int32] = [-1, -1]
+        guard pipe(&ends) == 0 else { throw ChatProcess.Failure.system(errno) }
+        for end in ends {
+            guard fcntl(end, F_SETFD, FD_CLOEXEC) == 0, fcntl(end, F_SETFL, O_NONBLOCK) == 0 else {
+                let reason = errno
+                ends.forEach { close($0) }
+                throw ChatProcess.Failure.system(reason)
+            }
+        }
+        reader = ends[0]
+        writer = Mutex(ends[1])
+    }
+
+    deinit {
+        closeWriter()
+        close(reader)
+    }
+
+    func closeWriter() {
+        writer.withLock { end in
+            if let end { close(end) }
+            end = nil
+        }
+    }
+
+    func ring() {
+        writer.withLock { end in
+            guard let end else { return }
+            var byte: UInt8 = 0
+            while write(end, &byte, 1) < 0 && errno == EINTR {}
+        }
+    }
+
+    var pollDescriptor: pollfd { pollfd(fd: reader, events: Int16(POLLIN), revents: 0) }
+
+    func drain() {
+        var bytes = [UInt8](repeating: 0, count: 256)
+        _ = read(reader, &bytes, bytes.count)
+    }
+
+    /// Periodic reconciliation covers a process that exits before its notification is registered.
+    static func delay(until deadline: SuspendingClock.Instant?) -> Int32 {
+        guard let deadline else { return 1000 }
+        let left = (deadline - .now) / .milliseconds(1)
+        return Int32(max(0, min(1000, left.rounded(.up))))
+    }
+}
+
+/// Dispatch process sources use the kernel's fork and exit notifications on macOS.
+private final class ChatProcessWatcher {
+    private let queue = DispatchQueue(label: "nexo.chat-process-watch")
+    private let wakeup: ChatWakeup
+    private var watched: [pid_t: any DispatchSourceProcess] = [:]
+
+    init(_ wakeup: ChatWakeup) { self.wakeup = wakeup }
+
+    deinit { watched.values.forEach { $0.cancel() } }
+
+    func watch(_ pids: Set<pid_t>, events: DispatchSource.ProcessEvent) {
+        for pid in Array(watched.keys) where !pids.contains(pid) {
+            watched.removeValue(forKey: pid)?.cancel()
+        }
+        for pid in pids where watched[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: events, queue: queue)
+            source.setEventHandler { [wakeup] in wakeup.ring() }
+            source.activate()
+            watched[pid] = source
+        }
+    }
+}
+
 /// Entry point only for the standalone supervisor. Its control socket is never passed to the CLI.
 package func runChatSupervisor(opening: Duration) -> Int32 {
     let control: Int32 = 3
@@ -477,15 +565,21 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
     if !hasIdentity { _ = report(ESRCH) }
     if hasIdentity && report(0) && report(pid) && report(Int32(truncatingIfNeeded: seconds))
         && report(Int32(truncatingIfNeeded: seconds >> 32)) && report(microseconds) {
+        let wakeup = try? ChatWakeup()
+        let watcher = wakeup.map(ChatProcessWatcher.init)
         var drainBy: SuspendingClock.Instant?
         while true {
             known.refresh()
+            watcher?.watch(Set(known.runs.map(\.pid)).union([pid]), events: [.fork, .exit])
             guard observeExit() else { return 1 }
             if sawExit && drainBy == nil { drainBy = .now + .seconds(2) }
             if let drainBy, SuspendingClock.now >= drainBy { break }
-            var ready = pollfd(fd: control, events: Int16(POLLIN), revents: 0)
-            let result = poll(&ready, 1, 20)
-            if result > 0 || (result < 0 && errno != EINTR) { break }
+            var ready = [pollfd(fd: control, events: Int16(POLLIN), revents: 0)]
+            if let wakeup { ready.append(wakeup.pollDescriptor) }
+            let delay = wakeup == nil ? 250 : ChatWakeup.delay(until: drainBy)
+            let result = poll(&ready, nfds_t(ready.count), delay)
+            if ready[0].revents != 0 || (result < 0 && errno != EINTR) { break }
+            if ready.count > 1 && ready[1].revents != 0 { wakeup?.drain() }
         }
     }
 
