@@ -35,10 +35,13 @@ import Testing
                 group.addTask {
                     let end = SuspendingClock.now + .seconds(240)
                     var round = 0
-                    while round < 2000, SuspendingClock.now < end {
+                    while round < 3000, SuspendingClock.now < end {
                         round += 1
                         let kind = round % 2 == 0 ? "before" : "after"
-                        let (near, far) = try Self.pair()
+                        // Either end may be the one that comes first in memory, and the end of the connection sweeps over the
+                        // moment the service starts to wait for it.
+                        let ends = try Self.pair(), (near, far) = round / 2 % 2 == 0 ? ends : (ends.1, ends.0)
+                        let delay = UInt64(round / 4 % 100) * 5000
                         defer { close(near) }
                         let service = try ChildProcess(
                             program, ["service", own.hex, "60"], descriptors: [far],
@@ -53,11 +56,13 @@ import Testing
                             counts.values.withLock { $0["\(kind) refused", default: 0] += 1 }
                             continue
                         }
+                        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                        while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start < delay {}
                         let result = shutdown(near, SHUT_WR), reason = result < 0 ? errno : 0
                         let left = await Self.within(.seconds(5)) { service.exitCode() != nil }
                         let kindOfEnd = !left ? "lost" : service.exitCode() == 0 ? "ended" : "ended badly"
                         counts.values.withLock { $0["\(kind) \(kindOfEnd)", default: 0] += 1 }
-                        if !left { print("LAB \(kind) lost: rc=\(result) errno=\(reason)") }
+                        if !left { print("LAB \(kind) lost: rc=\(result) errno=\(reason) delay=\(delay / 1000)us swapped=\(round / 2 % 2)") }
                     }
                 }
             }

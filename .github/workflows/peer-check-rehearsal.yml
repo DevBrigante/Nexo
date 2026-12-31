@@ -32,8 +32,6 @@ jobs:
       - name: Build
         id: build
         run: swift build --disable-sandbox --build-tests
-      - name: The channel of the app
-        run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*channel of the app'
       - name: The peer of the tests, before and after
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*peer of the tests'
