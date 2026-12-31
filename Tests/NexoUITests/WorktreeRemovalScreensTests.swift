@@ -681,11 +681,28 @@ struct WorktreeRemovalScreensTests {
         #expect(view.folder.text.contains("…") && view.folder.text.hasSuffix("/fim") && view.folder.text.hasPrefix("/pasta/"))
         #expect(view.folder.accessibilityValue() as? String == folder)
         #expect(view.bounds.contains(view.card.frame) && view.card.bounds.contains(view.confirmButton.frame))
-        let list = Metrics.RemovalList.minListHeight..<Metrics.RemovalList.listHeight
-        #expect(list.contains(view.list.frame.height))
+        let short = view.list.frame.height
+        #expect(short > 0 && short < Metrics.RemovalList.minListHeight)
         view.frame = CGRect(x: 0, y: 0, width: 1120, height: 1400)
         view.layoutSubtreeIfNeeded()
-        #expect(view.folder.text == folder && view.list.frame.height == Metrics.RemovalList.listHeight)
+        #expect(view.folder.text == folder && view.list.frame.height == short)
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `the list is as tall as its names, and scrolls only when they do not fit`(size: CGSize) {
+        func question(_ files: [String]) -> RemovalQuestionView {
+            let view = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: .light) { _ in }
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            return view
+        }
+        let one = question([".env"]), two = question([".env", "build/"]), many = question((1...40).map { "saida/\($0).o" })
+        #expect(one.list.frame.height < two.list.frame.height && two.list.frame.height < many.list.frame.height)
+        #expect(many.list.frame.height <= Metrics.RemovalList.listHeight)
+        // The card gives back what the list does not take.
+        #expect(two.card.frame.height - one.card.frame.height == two.list.frame.height - one.list.frame.height)
+        for view in [one, two] { #expect(view.names.frame.height <= view.list.contentSize.height) }
+        #expect(many.names.frame.height > many.list.contentSize.height)
     }
 
     @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {

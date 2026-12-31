@@ -165,7 +165,8 @@ struct EnlargedTests {
         #expect(scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden && scene.canvas.showItems == nil)
         #expect(scene.canvas.workspaceStrip.isHidden)
         #expect(!scene.canvas.exitButton.isHidden)
-        #expect(scene.canvas.exitButton.frame == CGRect(x: 112, y: 17, width: 150, height: 34))
+        let button = scene.canvas.exitButton
+        #expect(button.frame == CGRect(x: 112, y: 17, width: button.smallWidth, height: 34))
         try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns && a.rows == Scene.enlargedGrid.rows })
         #expect(a.state.grid == Scene.enlargedGrid)
         #expect(shell.resizes == 1 && a.lastLine == 200)
@@ -219,6 +220,8 @@ struct EnlargedTests {
             let image = try scene.screenshot(), tokens = Tokens.of(theme)
             #expect(Surface.of(.subtle, theme).paints(image.color(120, 34), over: image.color(100, 34)))
             #expect(image.has(tokens.buttonText, in: button.frame.insetBy(dx: 10, dy: 6)))
+            // The arrow, before the text.
+            #expect(image.has(tokens.buttonText, in: CGRect(x: 126, y: 26, width: 16, height: 16)))
         }
         #expect(button.accessibilityPerformPress())
         #expect(isBack(scene))

@@ -2,7 +2,8 @@ import AppKit
 import NexoCanvas
 
 /// The question before a worktree leaves, with its whole branch and folder. What Git ignores there is in no commit and goes to
-/// the Trash too: when there is any, all the names are in a list, however long, and the list scrolls.
+/// the Trash too: when there is any, all the names are in a list, however long, and the list scrolls when
+/// it is taller than its room.
 final class RemovalQuestionView: WorktreeCardView {
     static let heading = "Arquivos ignorados que vão junto para a Lixeira:"
 
@@ -122,7 +123,8 @@ final class RemovalQuestionView: WorktreeCardView {
         let end = toButtons + measures.buttonHeight + (plain?.bottom ?? measures.margin)
         // What is left in the window for the branch, the folder and the list, which gives way first.
         let left = roomHeight(forWidth: cardWidth) - (top + folderGap + textTop + secondaryHeight + headingHeight + end)
-        let nameRoom = left - (hasFiles ? L.minListHeight : 0)
+        let namesHeight = hasFiles ? namesHeight(forWidth: width) : 0, minListHeight = min(L.minListHeight, namesHeight)
+        let nameRoom = left - minListHeight
         let pathLine = hasFiles ? folder.lineHeight : max(folder.lineHeight, R.Plain.pathLine)
         branch.fit(whole.branch, width: width, height: nameRoom - pathLine)
         let branchHeight = max(branch.height(forWidth: width), hasFiles ? 0 : R.Plain.line)
@@ -137,7 +139,7 @@ final class RemovalQuestionView: WorktreeCardView {
             headingLabel.frame = CGRect(x: x, y: bottom + headingTop, width: width, height: headingLabel.lineHeight)
             list.frame = CGRect(
                 x: x, y: headingLabel.frame.maxY + listTop, width: width,
-                height: max(L.minListHeight, min(L.listHeight, left - branchHeight - folderHeight))
+                height: max(minListHeight, min(namesHeight, L.listHeight, left - branchHeight - folderHeight))
             )
             well.frame = list.frame
             names.frame.size.width = list.contentSize.width
@@ -157,6 +159,13 @@ final class RemovalQuestionView: WorktreeCardView {
         } else {
             placeButtons([backButton, confirmButton], y: y)
         }
+    }
+
+    private func namesHeight(forWidth width: CGFloat) -> CGFloat {
+        guard let container = names.textContainer, let layout = names.layoutManager else { return 0 }
+        names.frame.size.width = width
+        layout.ensureLayout(for: container)
+        return (layout.usedRect(for: container).height + names.textContainerInset.height * 2).rounded(.up)
     }
 
     // MARK: Keyboard
