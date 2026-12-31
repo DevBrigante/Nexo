@@ -65,6 +65,17 @@ p12_pass=$(/usr/bin/openssl rand -hex 24)
 /usr/bin/security import "$work/cert.p12.tmp" -f pkcs12 -k "$keychain" -P "$p12_pass" -T /usr/bin/codesign >/dev/null
 /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
 
+# On the runner codesign finds no identity outside the search list, even with --keychain. Only there: the list of a person's Mac
+# is not touched. Deleting the keychain also takes it out of the list.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    listed=()
+    while IFS= read -r line; do
+        line=${line#*\"}
+        listed+=("${line%\"*}")
+    done < <(/usr/bin/security list-keychains -d user)
+    /usr/bin/security list-keychains -d user -s "$keychain" ${listed[@]+"${listed[@]}"}
+fi
+
 # Erase temporary certificate export files right after importing into the isolated keychain.
 rm -f "$work/cert-key.tmp" "$work/cert.tmp" "$work/cert.p12.tmp"
 
