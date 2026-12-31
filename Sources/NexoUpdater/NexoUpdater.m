@@ -3,16 +3,21 @@
 // Security invariants:
 // - The only binary in Nexo.app with com.apple.security.cs.disable-library-validation.
 // - Rejects any command-line argument (exit 64) and ignores environment URL/path/key inputs.
-// - Derives the host Nexo.app bundle strictly from its own resolved executable path.
+// - Derives the host Nexo.app bundle strictly from its own resolved executable path and pins
+//   `feedURLStringForUpdater:` to the validated Info.plist URL so NSUserDefaults cannot override it.
 // - Authenticates the peer on descriptor 3 against the exact CDHash of <Nexo.app>/Contents/MacOS/Nexo,
 //   FD_CLOEXEC ownership (peer opened its own socket), non-debugged/non-traced status, and a 32-byte
 //   mutual challenge-response handshake before touching Sparkle.
-// - Keeps downloaded updates inert by blocking inside `updater:willExtractUpdate:` (before Autoupdate
-//   is launched or any DMG is mounted) until an explicit `install` command arrives after `verify`.
-// - Any `discard` or EOF on descriptor 3 (ordinary quit, crash, system exit) exits immediately without
-//   ever releasing extraction or launching Autoupdate.
-// - Enforces atomic replacement (NSURLVolumeSupportsSwapRenamingKey + VOL_CAP_INT_RENAME_SWAP),
-//   a single installer lock (flock), and refuses to replace if Nexo opens again before swap.
+// - Keeps downloaded updates inert by pausing inside `updater:willExtractUpdate:` (before Autoupdate
+//   is launched or any DMG is mounted).
+// - In `verify`, validates the real Ed25519 signature over the downloaded DMG bytes using the bundle's
+//   `SUPublicEDKey` (via `O_NOFOLLOW`, regular file, exact length matching the signed enclosure) BEFORE
+//   the window shuts down nexo-service or terminals.
+// - Emits `handoff` only inside `showReadyToInstallAndRelaunch:` after Sparkle finishes preparing the
+//   update, then waits for the window to exit, re-verifies atomic swap support and absence of any newly
+//   launched Nexo instance before authorizing replacement, and gives up if Nexo opens again.
+// - Enforces a single installer via flock + live Sparkle Autoupdate/Updater process checks, and cleans
+//   up discarded downloads and stale leftovers when no installer is active.
 
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
@@ -38,6 +43,11 @@
 #include <sysexits.h>
 #include <time.h>
 #include <unistd.h>
+
+extern int32_t nexo_verify_ed25519_file(const char *path,
+                                        const uint8_t *publicKey,
+                                        const uint8_t *signature,
+                                        uint64_t expectedLength);
 
 static const int kControlFD = 3;
 static const uint8_t kHandshakeCall = 0xFF;
@@ -350,7 +360,6 @@ static BOOL supportsAtomicSwap(NSString *appBundlePath) {
 static BOOL anotherWindowInstanceIsRunning(NSString *resolvedWindowPath, pid_t ignorePid) {
     int count = proc_listallpids(NULL, 0);
     if (count <= 0) {
-        // Fail closed: do not replace if process list cannot be inspected.
         return YES;
     }
     size_t bytes = (size_t)(count + 256) * sizeof(pid_t);
@@ -389,6 +398,155 @@ static BOOL anotherWindowInstanceIsRunning(NSString *resolvedWindowPath, pid_t i
     return found;
 }
 
+/// Checks whether a Sparkle Autoupdate/Updater process or another NexoUpdater belonging to this user is already active.
+static BOOL isAnotherSparkleInstallerRunning(void) {
+    int count = proc_listallpids(NULL, 0);
+    if (count <= 0) {
+        return YES;
+    }
+    size_t bytes = (size_t)(count + 256) * sizeof(pid_t);
+    pid_t *pids = malloc(bytes);
+    if (!pids) {
+        return YES;
+    }
+    int actual = proc_listallpids(pids, (int)bytes);
+    if (actual <= 0) {
+        free(pids);
+        return YES;
+    }
+    uid_t myUid = getuid();
+    pid_t myPid = getpid();
+    BOOL found = NO;
+    char pathBuf[PROC_PIDPATHINFO_MAXSIZE];
+    for (int i = 0; i < actual; i++) {
+        pid_t pid = pids[i];
+        if (pid <= 1 || pid == myPid) {
+            continue;
+        }
+        struct proc_bsdshortinfo info;
+        if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) {
+            continue;
+        }
+        if (info.pbsi_uid != myUid) {
+            continue;
+        }
+        int len = proc_pidpath(pid, pathBuf, sizeof(pathBuf));
+        if (len <= 0) {
+            continue;
+        }
+        NSString *exe = [NSString stringWithUTF8String:pathBuf];
+        if ([exe containsString:@"local.nexo.desktop"] &&
+            ([exe hasSuffix:@"/Autoupdate"] ||
+             [exe hasSuffix:@"/Updater"] ||
+             [exe hasSuffix:@"/NexoUpdater"])) {
+            found = YES;
+            break;
+        }
+        if ([exe containsString:@"/NexoUpdater.app/Contents/"] &&
+            ([exe hasSuffix:@"/Autoupdate"] ||
+             [exe hasSuffix:@"/Updater"] ||
+             [exe hasSuffix:@"/NexoUpdater"])) {
+            found = YES;
+            break;
+        }
+    }
+    free(pids);
+    return found;
+}
+
+static NSString * _Nullable sparklePersistentDownloadsDir(void) {
+    NSString *home = NSHomeDirectory();
+    if (home.length == 0) {
+        return nil;
+    }
+    return [home stringByAppendingPathComponent:
+            @"Library/Caches/local.nexo.desktop/org.sparkle-project.Sparkle/PersistentDownloads"];
+}
+
+static void removeSafeOwnedPath(NSString *path, NSString *allowedParent) {
+    if (path.length == 0 || allowedParent.length == 0) {
+        return;
+    }
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) != 0 || st.st_uid != getuid()) {
+        return;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        return;
+    }
+    char parentReal[PATH_MAX];
+    char targetParentReal[PATH_MAX];
+    if (realpath(allowedParent.fileSystemRepresentation, parentReal) == NULL) {
+        return;
+    }
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (realpath(dir.fileSystemRepresentation, targetParentReal) == NULL) {
+        return;
+    }
+    NSString *allowedPrefix = [[NSString stringWithUTF8String:parentReal] stringByAppendingString:@"/"];
+    NSString *actualDir = [NSString stringWithUTF8String:targetParentReal];
+    if (![actualDir isEqualToString:[NSString stringWithUTF8String:parentReal]] &&
+        ![actualDir hasPrefix:allowedPrefix]) {
+        return;
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+}
+
+static int tryAcquireLockNonBlocking(void) {
+    NSString *home = NSHomeDirectory();
+    if (home.length == 0) {
+        return -1;
+    }
+    NSString *dir = [home stringByAppendingPathComponent:@"Library/Caches/local.nexo.desktop"];
+    if (mkdir(dir.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    struct stat dirStat;
+    if (lstat(dir.fileSystemRepresentation, &dirStat) != 0 ||
+        !S_ISDIR(dirStat.st_mode) ||
+        dirStat.st_uid != getuid()) {
+        return -1;
+    }
+    (void)chmod(dir.fileSystemRepresentation, 0700);
+    NSString *lockPath = [dir stringByAppendingPathComponent:@"nexo-updater.lock"];
+    int fd = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/// Sweeps stale leftovers from Sparkle's PersistentDownloads cache when no installer is running.
+static void sweepStaleDownloadsIfIdle(void) {
+    if (isAnotherSparkleInstallerRunning()) {
+        return;
+    }
+    int lockFD = tryAcquireLockNonBlocking();
+    if (lockFD < 0) {
+        return;
+    }
+    NSString *downloadsDir = sparklePersistentDownloadsDir();
+    if (downloadsDir.length > 0) {
+        struct stat st;
+        if (lstat(downloadsDir.fileSystemRepresentation, &st) == 0 &&
+            S_ISDIR(st.st_mode) &&
+            st.st_uid == getuid()) {
+            NSArray<NSString *> *entries =
+                [[NSFileManager defaultManager] contentsOfDirectoryAtPath:downloadsDir error:nil];
+            for (NSString *name in entries) {
+                NSString *entryPath = [downloadsDir stringByAppendingPathComponent:name];
+                removeSafeOwnedPath(entryPath, downloadsDir);
+            }
+        }
+    }
+    flock(lockFD, LOCK_UN);
+    close(lockFD);
+}
+
 static BOOL isValidVersionString(NSString * _Nullable value) {
     if (![value isKindOfClass:[NSString class]]) {
         return NO;
@@ -412,34 +570,39 @@ static BOOL isValidVersionString(NSString * _Nullable value) {
     return YES;
 }
 
-static BOOL isValidPublicEDKey(id _Nullable value) {
+static NSData * _Nullable decodedPublicEDKey(id _Nullable value) {
     if (![value isKindOfClass:[NSString class]]) {
-        return NO;
+        return nil;
     }
     NSString *key = (NSString *)value;
     if (key.length != 44) {
-        return NO;
+        return nil;
     }
     NSData *decoded = [[NSData alloc] initWithBase64EncodedString:key options:0];
-    return decoded != nil && decoded.length == 32;
+    return (decoded != nil && decoded.length == 32) ? decoded : nil;
 }
 
-static BOOL isValidFeedURL(id _Nullable value) {
+static NSString * _Nullable validatedFeedURLString(id _Nullable value) {
     if (![value isKindOfClass:[NSString class]]) {
-        return NO;
+        return nil;
     }
     NSString *raw = (NSString *)value;
     if (raw.length == 0 || raw.length > 2048) {
-        return NO;
+        return nil;
     }
     NSURLComponents *parts = [NSURLComponents componentsWithString:raw];
     if (parts == nil || parts.user != nil || parts.password != nil) {
-        return NO;
+        return nil;
     }
-    return [parts.scheme.lowercaseString isEqualToString:@"https"] && parts.host.length > 0;
+    if (![parts.scheme.lowercaseString isEqualToString:@"https"] || parts.host.length == 0) {
+        return nil;
+    }
+    return [raw copy];
 }
 
-static BOOL validateHostBundleInfo(NSDictionary * _Nullable info) {
+static BOOL validateHostBundleInfo(NSDictionary * _Nullable info,
+                                   NSString ** _Nullable outFeedURL,
+                                   NSData ** _Nullable outPublicKey) {
     if (![info isKindOfClass:[NSDictionary class]]) {
         return NO;
     }
@@ -449,7 +612,9 @@ static BOOL validateHostBundleInfo(NSDictionary * _Nullable info) {
     if (![info[@"CFBundleIdentifier"] isEqual:@"local.nexo.desktop"]) {
         return NO;
     }
-    if (!isValidPublicEDKey(info[@"SUPublicEDKey"]) || !isValidFeedURL(info[@"SUFeedURL"])) {
+    NSData *pubKey = decodedPublicEDKey(info[@"SUPublicEDKey"]);
+    NSString *feedURL = validatedFeedURLString(info[@"SUFeedURL"]);
+    if (pubKey == nil || feedURL == nil) {
         return NO;
     }
     NSArray<NSString *> *mustBeTrue = @[
@@ -479,6 +644,12 @@ static BOOL validateHostBundleInfo(NSDictionary * _Nullable info) {
         if (![val isKindOfClass:[NSNumber class]] || val.boolValue) {
             return NO;
         }
+    }
+    if (outFeedURL != NULL) {
+        *outFeedURL = feedURL;
+    }
+    if (outPublicKey != NULL) {
+        *outPublicKey = pubKey;
     }
     return YES;
 }
@@ -525,38 +696,20 @@ static BOOL resolveBundlePaths(NSString **outAppBundle, NSString **outWindowExec
 }
 
 static int acquireInstallerLock(void) {
-    NSString *home = NSHomeDirectory();
-    if (home.length == 0) {
-        return -1;
-    }
-    NSString *dir = [home stringByAppendingPathComponent:@"Library/Caches/local.nexo.desktop"];
-    if (mkdir(dir.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) {
-        return -1;
-    }
-    struct stat dirStat;
-    if (lstat(dir.fileSystemRepresentation, &dirStat) != 0 ||
-        !S_ISDIR(dirStat.st_mode) ||
-        dirStat.st_uid != getuid()) {
-        return -1;
-    }
-    (void)chmod(dir.fileSystemRepresentation, 0700);
-    NSString *lockPath = [dir stringByAppendingPathComponent:@"nexo-updater.lock"];
-    int fd = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) {
-        return -1;
-    }
-    // Wait briefly for any previous installer to finish, keeping strictly one installer at a time.
+    // Wait briefly for any previous installer/Autoupdate to finish, keeping strictly one installer at a time.
     for (int attempt = 0; attempt < 30; attempt++) {
-        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
-            return fd;
-        }
-        if (errno != EWOULDBLOCK) {
-            close(fd);
-            return -1;
+        if (!isAnotherSparkleInstallerRunning()) {
+            int fd = tryAcquireLockNonBlocking();
+            if (fd >= 0) {
+                if (!isAnotherSparkleInstallerRunning()) {
+                    return fd;
+                }
+                flock(fd, LOCK_UN);
+                close(fd);
+            }
         }
         usleep(100000);
     }
-    close(fd);
     return -1;
 }
 
@@ -590,6 +743,7 @@ static BOOL errorChainContainsDomain(NSError * _Nullable error, NSString *domain
     return NO;
 }
 
+/// Truncates notes on whole composed character boundaries without splitting UTF-8 / emoji sequences.
 static NSString *sanitizeNotes(SUAppcastItem *item) {
     if (item.itemDescriptionFormat != nil && ![item.itemDescriptionFormat isEqualToString:@"plain-text"]) {
         return @"";
@@ -598,10 +752,96 @@ static NSString *sanitizeNotes(SUAppcastItem *item) {
     if (![raw isKindOfClass:[NSString class]] || raw.length == 0) {
         return @"";
     }
-    if (raw.length > 4096) {
-        raw = [raw substringToIndex:4096];
+    const NSUInteger maxUTF8Bytes = 4096;
+    if ([raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= maxUTF8Bytes) {
+        return raw;
     }
-    return raw;
+    NSMutableString *trimmed = [NSMutableString string];
+    NSUInteger usedBytes = 0;
+    NSUInteger index = 0;
+    while (index < raw.length) {
+        NSRange cluster = [raw rangeOfComposedCharacterSequenceAtIndex:index];
+        NSString *piece = [raw substringWithRange:cluster];
+        NSUInteger pieceBytes = [piece lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (usedBytes + pieceBytes > maxUTF8Bytes) {
+            break;
+        }
+        [trimmed appendString:piece];
+        usedBytes += pieceBytes;
+        index = NSMaxRange(cluster);
+    }
+    return trimmed;
+}
+
+/// Locates the unique regular archive file downloaded by Sparkle inside PersistentDownloads.
+static BOOL locateDownloadedArchive(NSString * _Nullable expectedFileName,
+                                    NSString **outFilePath,
+                                    NSString **outCleanupDir) {
+    NSString *downloadsDir = sparklePersistentDownloadsDir();
+    if (downloadsDir.length == 0) {
+        return NO;
+    }
+    struct stat rootStat;
+    if (lstat(downloadsDir.fileSystemRepresentation, &rootStat) != 0 ||
+        !S_ISDIR(rootStat.st_mode) ||
+        rootStat.st_uid != getuid()) {
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *topEntries = [fm contentsOfDirectoryAtPath:downloadsDir error:nil];
+    if (topEntries.count == 0) {
+        return NO;
+    }
+
+    NSMutableArray<NSString *> *matchingFiles = [NSMutableArray array];
+    NSMutableArray<NSString *> *matchingRoots = [NSMutableArray array];
+    NSMutableArray<NSString *> *allRegularFiles = [NSMutableArray array];
+    NSMutableArray<NSString *> *allRegularRoots = [NSMutableArray array];
+
+    for (NSString *entry in topEntries) {
+        NSString *entryPath = [downloadsDir stringByAppendingPathComponent:entry];
+        struct stat st;
+        if (lstat(entryPath.fileSystemRepresentation, &st) != 0 || st.st_uid != getuid() || S_ISLNK(st.st_mode)) {
+            continue;
+        }
+        if (S_ISREG(st.st_mode)) {
+            [allRegularFiles addObject:entryPath];
+            [allRegularRoots addObject:entryPath];
+            if (expectedFileName.length > 0 && [entry isEqualToString:expectedFileName]) {
+                [matchingFiles addObject:entryPath];
+                [matchingRoots addObject:entryPath];
+            }
+        } else if (S_ISDIR(st.st_mode)) {
+            NSArray<NSString *> *subEntries = [fm contentsOfDirectoryAtPath:entryPath error:nil];
+            for (NSString *sub in subEntries) {
+                NSString *subPath = [entryPath stringByAppendingPathComponent:sub];
+                struct stat subSt;
+                if (lstat(subPath.fileSystemRepresentation, &subSt) != 0 ||
+                    subSt.st_uid != getuid() ||
+                    !S_ISREG(subSt.st_mode)) {
+                    continue;
+                }
+                [allRegularFiles addObject:subPath];
+                [allRegularRoots addObject:entryPath];
+                if (expectedFileName.length > 0 && [sub isEqualToString:expectedFileName]) {
+                    [matchingFiles addObject:subPath];
+                    [matchingRoots addObject:entryPath];
+                }
+            }
+        }
+    }
+
+    if (matchingFiles.count == 1) {
+        *outFilePath = matchingFiles[0];
+        *outCleanupDir = matchingRoots[0];
+        return YES;
+    }
+    if (expectedFileName.length == 0 && allRegularFiles.count == 1) {
+        *outFilePath = allRegularFiles[0];
+        *outCleanupDir = allRegularRoots[0];
+        return YES;
+    }
+    return NO;
 }
 
 typedef NS_ENUM(NSInteger, HelperMode) {
@@ -621,6 +861,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
 @implementation NexoUpdaterController {
     NSString *_appBundlePath;
     NSString *_windowExecPath;
+    NSString *_validatedFeedURL;
+    NSData *_pinnedPublicKey;
     pid_t _windowPid;
     int _controlFD;
     int _installerLockFD;
@@ -632,6 +874,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     HelperMode _mode;
     NSString *_requestedVersion;
     SUAppcastItem *_downloadedItem;
+    NSString *_downloadedFilePath;
+    NSString *_downloadedCleanupPath;
     uint64_t _expectedBytes;
     uint64_t _receivedBytes;
     uint64_t _lastReportedBytes;
@@ -639,6 +883,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     _Atomic BOOL _waitingBeforeExtraction;
     _Atomic BOOL _verified;
     _Atomic BOOL _authorizedInstall;
+    _Atomic BOOL _handoffSent;
+    _Atomic BOOL _cancelledBeforeHandoff;
     BOOL _enteredInstalling;
 
     void (^_pendingInstallReply)(SPUUserUpdateChoice);
@@ -653,11 +899,15 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     self = [super init];
     if (self != nil) {
         NSBundle *targetBundle = [NSBundle bundleWithPath:appBundlePath];
-        if (targetBundle == nil || !validateHostBundleInfo(targetBundle.infoDictionary)) {
+        NSString *feedURL = nil;
+        NSData *pubKey = nil;
+        if (targetBundle == nil || !validateHostBundleInfo(targetBundle.infoDictionary, &feedURL, &pubKey)) {
             return nil;
         }
         _appBundlePath = [appBundlePath copy];
         _windowExecPath = [windowExecPath copy];
+        _validatedFeedURL = [feedURL copy];
+        _pinnedPublicKey = [pubKey copy];
         _windowPid = windowPid;
         _controlFD = controlFD;
         _installerLockFD = -1;
@@ -681,6 +931,15 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     }
 }
 
+- (void)cleanupDownloadedArtifact {
+    NSString *downloadsDir = sparklePersistentDownloadsDir();
+    if (_downloadedCleanupPath.length > 0 && downloadsDir.length > 0) {
+        removeSafeOwnedPath(_downloadedCleanupPath, downloadsDir);
+        _downloadedCleanupPath = nil;
+        _downloadedFilePath = nil;
+    }
+}
+
 - (void)closeControlFD {
     dispatch_sync(_writeQueue, ^{
         if (self->_controlFD >= 0) {
@@ -690,15 +949,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     });
 }
 
-- (void)emitEvent:(NSDictionary<NSString *, id> *)payload {
-    NSError *err = nil;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&err];
-    if (json == nil || json.length + 1 > kMaxLineBytes) {
-        return;
-    }
-    NSMutableData *line = [NSMutableData dataWithData:json];
-    [line appendBytes:"\n" length:1];
-
+- (BOOL)writeRawLine:(NSData *)line {
+    __block BOOL wroteAll = NO;
     dispatch_sync(_writeQueue, ^{
         if (self->_controlFD < 0) {
             return;
@@ -711,18 +963,39 @@ typedef NS_ENUM(NSInteger, HelperMode) {
                 if (errno == EINTR) {
                     continue;
                 }
-                break;
+                return;
             }
             bytes += written;
             remaining -= (size_t)written;
         }
+        wroteAll = YES;
     });
+    return wroteAll;
+}
+
+- (void)emitEvent:(NSDictionary<NSString *, id> *)payload {
+    NSError *err = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&err];
+    if (json == nil || json.length + 1 > kMaxLineBytes) {
+        // Never drop an oversized or unserializable event silently; emit a bounded error and abort.
+        static const char kOversizedError[] = "{\"event\":\"error\",\"code\":\"badPackage\"}\n";
+        NSData *fallback = [NSData dataWithBytes:kOversizedError length:sizeof(kOversizedError) - 1];
+        [self writeRawLine:fallback];
+        if (!_handoffSent) {
+            [self abortInertWithCode:1];
+        }
+        return;
+    }
+    NSMutableData *line = [NSMutableData dataWithData:json];
+    [line appendBytes:"\n" length:1];
+    [self writeRawLine:line];
 }
 
 - (void)abortInertWithCode:(int)exitCode {
+    [self cleanupDownloadedArtifact];
     [self closeControlFD];
     [self releaseLock];
-    _exit(exitCode);
+    exit(exitCode);
 }
 
 - (void)startListening {
@@ -731,7 +1004,7 @@ typedef NS_ENUM(NSInteger, HelperMode) {
         NSMutableData *buffer = [NSMutableData data];
         uint8_t chunk[2048];
         for (;;) {
-            if (fd < 0 || self->_authorizedInstall) {
+            if (fd < 0 || self->_handoffSent) {
                 return;
             }
             ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
@@ -739,24 +1012,16 @@ typedef NS_ENUM(NSInteger, HelperMode) {
                 if (errno == EINTR) {
                     continue;
                 }
-                if (!self->_authorizedInstall) {
-                    [self abortInertWithCode:0];
-                }
+                [self handlePeerDisconnect];
                 return;
             }
             if (n == 0) {
-                // Window closed the socket (ordinary quit, cancel, crash, or system exit).
-                // Before explicit install authorization, exit immediately leaving the package inert.
-                if (!self->_authorizedInstall) {
-                    [self abortInertWithCode:0];
-                }
+                [self handlePeerDisconnect];
                 return;
             }
             [buffer appendBytes:chunk length:(NSUInteger)n];
             if (buffer.length > kMaxLineBytes) {
-                if (!self->_authorizedInstall) {
-                    [self abortInertWithCode:1];
-                }
+                [self handlePeerDisconnect];
                 return;
             }
             for (;;) {
@@ -769,7 +1034,7 @@ typedef NS_ENUM(NSInteger, HelperMode) {
                 NSData *lineData = [NSData dataWithBytes:bytes length:lineLen];
                 [buffer replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
                 [self handleCommandData:lineData];
-                if (self->_authorizedInstall) {
+                if (self->_handoffSent) {
                     return;
                 }
             }
@@ -777,27 +1042,46 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     });
 }
 
+- (void)handlePeerDisconnect {
+    if (_handoffSent) {
+        return;
+    }
+    if (_authorizedInstall) {
+        // Window disconnected/cancelled while Sparkle was extracting, before handoff.
+        // Prevent replacement when showReadyToInstallAndRelaunch: arrives.
+        _cancelledBeforeHandoff = YES;
+        [self closeControlFD];
+        return;
+    }
+    [self abortInertWithCode:0];
+}
+
 - (void)handleCommandData:(NSData *)lineData {
     if (lineData.length == 0 || lineData.length > kMaxLineBytes) {
-        [self abortInertWithCode:1];
+        [self handlePeerDisconnect];
         return;
     }
     NSError *err = nil;
     id parsed = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:&err];
     if (![parsed isKindOfClass:[NSDictionary class]]) {
-        [self abortInertWithCode:1];
+        [self handlePeerDisconnect];
         return;
     }
     NSDictionary *cmd = (NSDictionary *)parsed;
     NSString *op = cmd[@"op"];
     if (![op isKindOfClass:[NSString class]]) {
-        [self abortInertWithCode:1];
+        [self handlePeerDisconnect];
         return;
     }
 
     if ([op isEqualToString:@"discard"]) {
-        if (!_authorizedInstall) {
-            [self abortInertWithCode:0];
+        if (!_handoffSent) {
+            if (_authorizedInstall) {
+                _cancelledBeforeHandoff = YES;
+                [self closeControlFD];
+            } else {
+                [self abortInertWithCode:0];
+            }
         }
         return;
     }
@@ -825,6 +1109,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
             [self abortInertWithCode:1];
             return;
         }
+        // Clean stale downloads before starting a fresh download so the artifact lookup is unambiguous.
+        sweepStaleDownloadsIfIdle();
         _mode = HelperModeDownload;
         _requestedVersion = [version copy];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -844,7 +1130,7 @@ typedef NS_ENUM(NSInteger, HelperMode) {
             [self abortInertWithCode:1];
             return;
         }
-        if (![self verifyDownloadedMetadata]) {
+        if (![self verifyDownloadedPackageEd25519]) {
             [self emitEvent:@{@"event": @"error", @"code": @"badPackage"}];
             [self abortInertWithCode:1];
             return;
@@ -873,16 +1159,14 @@ typedef NS_ENUM(NSInteger, HelperMode) {
         }
         _installerLockFD = lockFD;
         _authorizedInstall = YES;
-        [self emitEvent:@{@"event": @"handoff"}];
-        [self closeControlFD];
-        // Release `updater:willExtractUpdate:` so Sparkle 2.11.2 verifies EdDSA before mounting the DMG,
-        // extracts the bundle, and invokes `showReadyToInstallAndRelaunch:`.
+        // Release `updater:willExtractUpdate:` so Sparkle 2.11.2 verifies EdDSA again before mounting
+        // and extracts the DMG. Keep `controlFD` open and emit `handoff` ONLY once Sparkle reaches
+        // `showReadyToInstallAndRelaunch:`.
         dispatch_semaphore_signal(_extractGate);
         return;
     }
 
-    // Any unknown operation is rejected immediately.
-    [self abortInertWithCode:1];
+    [self handlePeerDisconnect];
 }
 
 - (BOOL)isAcceptableItem:(SUAppcastItem *)item {
@@ -912,30 +1196,75 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     return YES;
 }
 
-- (BOOL)verifyDownloadedMetadata {
+/// Performs real Ed25519 signature verification over the downloaded DMG bytes before the window shuts down.
+- (BOOL)verifyDownloadedPackageEd25519 {
     SUAppcastItem *item = _downloadedItem;
     if (![self isAcceptableItem:item]) {
         return NO;
     }
-    if (_expectedBytes > 0 && _receivedBytes != _expectedBytes) {
-        return NO;
-    }
+
+    // Require enclosure dictionary and valid 64-byte base64 Ed25519 signature.
     NSDictionary *props = item.propertiesDictionary;
     NSDictionary *enclosure = [props[@"enclosure"] isKindOfClass:[NSDictionary class]] ? props[@"enclosure"] : nil;
-    if (enclosure != nil) {
-        NSString *edSig = enclosure[@"sparkle:edSignature"] ?: enclosure[@"edSignature"];
-        if (edSig != nil) {
-            if (![edSig isKindOfClass:[NSString class]]) {
-                return NO;
-            }
-            NSData *sigData = [[NSData alloc] initWithBase64EncodedString:edSig options:0];
-            if (sigData == nil || sigData.length != 64) {
-                return NO;
-            }
-        }
+    if (enclosure == nil) {
+        return NO;
     }
+    NSString *edSigText = enclosure[@"sparkle:edSignature"] ?: enclosure[@"edSignature"];
+    if (![edSigText isKindOfClass:[NSString class]] || edSigText.length == 0) {
+        return NO;
+    }
+    NSData *sigData = [[NSData alloc] initWithBase64EncodedString:edSigText options:0];
+    if (sigData == nil || sigData.length != 64) {
+        return NO;
+    }
+
+    // Require exact expected length matching the signed appcast enclosure.
+    uint64_t expectedLength = item.contentLength;
+    id rawLength = enclosure[@"length"];
+    if ([rawLength isKindOfClass:[NSString class]]) {
+        char *endPtr = NULL;
+        unsigned long long parsedLen = strtoull(((NSString *)rawLength).UTF8String, &endPtr, 10);
+        if (endPtr == NULL || *endPtr != '\0' || parsedLen == 0) {
+            return NO;
+        }
+        if (expectedLength > 0 && expectedLength != (uint64_t)parsedLen) {
+            return NO;
+        }
+        expectedLength = (uint64_t)parsedLen;
+    } else if ([rawLength isKindOfClass:[NSNumber class]]) {
+        uint64_t numLen = ((NSNumber *)rawLength).unsignedLongLongValue;
+        if (numLen == 0 || (expectedLength > 0 && expectedLength != numLen)) {
+            return NO;
+        }
+        expectedLength = numLen;
+    }
+    if (expectedLength == 0) {
+        return NO;
+    }
+    if (_receivedBytes > 0 && _receivedBytes != expectedLength) {
+        return NO;
+    }
+
+    // Re-read the host bundle Info.plist and confirm the pinned public key has not changed.
     NSBundle *reloaded = [NSBundle bundleWithPath:_appBundlePath];
-    return reloaded != nil && validateHostBundleInfo(reloaded.infoDictionary);
+    NSString *reloadedFeed = nil;
+    NSData *reloadedKey = nil;
+    if (reloaded == nil ||
+        !validateHostBundleInfo(reloaded.infoDictionary, &reloadedFeed, &reloadedKey) ||
+        ![reloadedKey isEqualToData:_pinnedPublicKey] ||
+        ![reloadedFeed isEqualToString:_validatedFeedURL]) {
+        return NO;
+    }
+
+    if (_downloadedFilePath.length == 0) {
+        return NO;
+    }
+
+    int32_t valid = nexo_verify_ed25519_file(_downloadedFilePath.fileSystemRepresentation,
+                                             (const uint8_t *)reloadedKey.bytes,
+                                             (const uint8_t *)sigData.bytes,
+                                             expectedLength);
+    return valid == 1;
 }
 
 - (void)stopPidPollTimer {
@@ -947,6 +1276,11 @@ typedef NS_ENUM(NSInteger, HelperMode) {
 
 #pragma mark - SPUUpdaterDelegate
 
+- (nullable NSString *)feedURLStringForUpdater:(SPUUpdater *)__unused updater {
+    // Always return the validated Info.plist feed URL so NSUserDefaults cannot override it.
+    return _validatedFeedURL;
+}
+
 - (BOOL)updaterShouldPromptForPermissionToCheckForUpdates:(SPUUpdater *)__unused updater {
     return NO;
 }
@@ -956,13 +1290,12 @@ typedef NS_ENUM(NSInteger, HelperMode) {
 }
 
 - (BOOL)updaterShouldRelaunchApplication:(SPUUpdater *)__unused updater {
-    return _authorizedInstall;
+    return _authorizedInstall && _handoffSent && !_cancelledBeforeHandoff;
 }
 
 - (BOOL)updater:(SPUUpdater *)__unused updater
 willInstallUpdateOnQuit:(SUAppcastItem *)__unused item
 immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
-    // Ordinary quit must never install.
     return NO;
 }
 
@@ -973,6 +1306,7 @@ immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
     if (![self isAcceptableItem:item]) {
         [self emitEvent:@{@"event": @"error", @"code": @"badPackage"}];
         [self abortInertWithCode:1];
+        return;
     }
     NSString *version = item.displayVersionString.length > 0 ? item.displayVersionString : item.versionString;
     NSString *notes = sanitizeNotes(item);
@@ -986,7 +1320,7 @@ immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
 
 - (void)updaterDidNotFindUpdate:(SPUUpdater *)__unused updater error:(NSError *)__unused error {
     if (_mode == HelperModeSearch) {
-        [self emitEvent:@{@"event": @"none"}];
+        [self emitEvent:@{@"event": @"noUpdate"}];
         [self abortInertWithCode:0];
     }
 }
@@ -997,8 +1331,15 @@ immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
 
 - (void)updater:(SPUUpdater *)__unused updater willExtractUpdate:(SUAppcastItem *)item {
     // Pause right before extraction (before Autoupdate starts or any DMG is mounted).
-    // The package stays inert until the window explicitly sends `verify` followed by `install`.
+    // Locate the downloaded archive so `verify` can validate its Ed25519 signature over the actual bytes.
     _downloadedItem = item;
+    NSString *expectedName = item.fileURL.lastPathComponent;
+    NSString *filePath = nil;
+    NSString *cleanupPath = nil;
+    if (locateDownloadedArchive(expectedName, &filePath, &cleanupPath)) {
+        _downloadedFilePath = [filePath copy];
+        _downloadedCleanupPath = [cleanupPath copy];
+    }
     _waitingBeforeExtraction = YES;
     NSString *version = item.displayVersionString.length > 0 ? item.displayVersionString : item.versionString;
     [self emitEvent:@{
@@ -1006,7 +1347,7 @@ immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
         @"version": version ?: @"",
     }];
     dispatch_semaphore_wait(_extractGate, DISPATCH_TIME_FOREVER);
-    if (!_authorizedInstall) {
+    if (!_authorizedInstall || _cancelledBeforeHandoff) {
         [self abortInertWithCode:0];
     }
 }
@@ -1018,7 +1359,7 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
     _pendingInstallReply = nil;
     if (error == nil) {
         if (_mode == HelperModeSearch) {
-            [self emitEvent:@{@"event": @"none"}];
+            [self emitEvent:@{@"event": @"noUpdate"}];
         }
         [self closeControlFD];
         [self releaseLock];
@@ -1038,18 +1379,23 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
 }
 
 - (void)showUpdateFoundWithAppcastItem:(SUAppcastItem *)appcastItem
-                                 state:(SPUUserUpdateState *)__unused state
+                                 state:(SPUUserUpdateState *)state
                                  reply:(void (^)(SPUUserUpdateChoice))reply {
-    if (_mode != HelperModeDownload || ![self isAcceptableItem:appcastItem]) {
+    // Reject any resumed/already-downloaded stage so nothing can bypass download -> verify -> install.
+    if (_mode != HelperModeDownload ||
+        state.stage != SPUUserUpdateStageNotDownloaded ||
+        ![self isAcceptableItem:appcastItem]) {
         reply(SPUUserUpdateChoiceDismiss);
         [self emitEvent:@{@"event": @"error", @"code": @"badPackage"}];
         [self abortInertWithCode:1];
+        return;
     }
     NSString *version = appcastItem.displayVersionString.length > 0 ? appcastItem.displayVersionString : appcastItem.versionString;
     if (![version isEqualToString:_requestedVersion] && ![appcastItem.versionString isEqualToString:_requestedVersion]) {
         reply(SPUUserUpdateChoiceDismiss);
         [self emitEvent:@{@"event": @"error", @"code": @"badPackage"}];
         [self abortInertWithCode:1];
+        return;
     }
     reply(SPUUserUpdateChoiceInstall);
 }
@@ -1063,8 +1409,9 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
 - (void)showUpdateNotFoundWithError:(NSError *)__unused error acknowledgement:(void (^)(void))acknowledgement {
     acknowledgement();
     if (_mode == HelperModeSearch) {
-        [self emitEvent:@{@"event": @"none"}];
+        [self emitEvent:@{@"event": @"noUpdate"}];
         [self abortInertWithCode:0];
+        return;
     }
     [self emitEvent:@{@"event": @"error", @"code": @"interrupted"}];
     [self abortInertWithCode:1];
@@ -1097,8 +1444,8 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
         _expectedBytes = _receivedBytes;
     }
     BOOL reachedEnd = (_expectedBytes > 0 && _receivedBytes >= _expectedBytes);
-    if (_expectedBytes > 0 &&
-        (_lastReportedBytes == 0 || (_receivedBytes - _lastReportedBytes) >= (128 * 1024) || reachedEnd)) {
+    // Report progress even when Content-Length is absent (_expectedBytes == 0) so large downloads never time out.
+    if (_lastReportedBytes == 0 || (_receivedBytes - _lastReportedBytes) >= (128 * 1024) || reachedEnd) {
         _lastReportedBytes = _receivedBytes;
         [self emitEvent:@{
             @"event": @"progress",
@@ -1115,11 +1462,21 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
 }
 
 - (void)showReadyToInstallAndRelaunch:(void (^)(SPUUserUpdateChoice))reply {
-    if (!_authorizedInstall) {
+    if (!_authorizedInstall || _cancelledBeforeHandoff || !supportsAtomicSwap(_appBundlePath)) {
+        if (!_handoffSent && !_cancelledBeforeHandoff) {
+            [self emitEvent:@{@"event": @"error", @"code": @"installation"}];
+            [self closeControlFD];
+        }
         reply(SPUUserUpdateChoiceSkip);
         return;
     }
+
+    // Sparkle finished pre-extraction EdDSA validation, mounting, and staging.
+    // Now emit `handoff` so the window exits cleanly while we watch for its termination.
     _pendingInstallReply = [reply copy];
+    _handoffSent = YES;
+    [self emitEvent:@{@"event": @"handoff"}];
+    [self closeControlFD];
     _waitStartTime = [[NSDate date] timeIntervalSince1970];
 
     __weak typeof(self) weakSelf = self;
@@ -1215,12 +1572,13 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
 - (void)finishWithError:(nullable NSError *)error __attribute__((noreturn)) {
     if (error != nil && [error.domain isEqualToString:SUSparkleErrorDomain] && error.code == SUNoUpdateError) {
         if (_mode == HelperModeSearch) {
-            [self emitEvent:@{@"event": @"none"}];
+            [self emitEvent:@{@"event": @"noUpdate"}];
             [self abortInertWithCode:0];
         }
     }
-    if (!_authorizedInstall) {
+    if (!_handoffSent) {
         [self emitEvent:@{@"event": @"error", @"code": [self failureCodeForError:error]}];
+        [self cleanupDownloadedArtifact];
     }
     [self closeControlFD];
     [self releaseLock];
@@ -1234,7 +1592,6 @@ int main(int argc, char **argv) {
     if (dropStandardSockets() != 0) {
         return EX_OSERR;
     }
-    // Reject every command-line option or positional argument.
     if (argc > 1) {
         return EX_USAGE;
     }
@@ -1261,6 +1618,9 @@ int main(int argc, char **argv) {
             close(kControlFD);
             return EX_NOPERM;
         }
+
+        // Sweep stale cache leftovers on launch whenever no earlier installer is still running.
+        sweepStaleDownloadsIfIdle();
 
         NexoUpdaterController *controller =
             [[NexoUpdaterController alloc] initWithAppBundlePath:appBundlePath

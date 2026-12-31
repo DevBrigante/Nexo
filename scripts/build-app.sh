@@ -85,6 +85,7 @@ done
 sparkle_root=
 if [ "$needs_production" = yes ]; then
     [ -f Sources/NexoUpdater/NexoUpdater.m ] || fail "updater helper source missing: Sources/NexoUpdater/NexoUpdater.m"
+    [ -f Sources/NexoUpdater/Ed25519Verify.swift ] || fail "updater verifier source missing: Sources/NexoUpdater/Ed25519Verify.swift"
     [ -f scripts/updater-entitlements.plist ] || fail "updater entitlements missing: scripts/updater-entitlements.plist"
     if [ -n "${NEXO_SPARKLE_DIR:-}" ]; then
         [ -d "$NEXO_SPARKLE_DIR/Sparkle.framework" ] || fail "Sparkle.framework not found in NEXO_SPARKLE_DIR"
@@ -125,14 +126,22 @@ assemble_updater_helper() {
         plutil -replace LSBackgroundOnly -bool true "$updater_plist"
     fi
 
-    xcrun clang -fobjc-arc -fblocks -O2 -Wall -Wextra -Werror \
+    local updater_obj="$staging/NexoUpdater.o"
+    xcrun clang -c -fobjc-arc -fblocks -O2 -Wall -Wextra -Werror \
         "-ffile-prefix-map=$PWD=/nexo" \
         "-ffile-prefix-map=$HOME=/build" \
         -F "$helper/Contents/Frameworks" \
-        -framework Foundation -framework Security -framework Sparkle \
-        -Wl,-rpath,@executable_path/../Frameworks \
         Sources/NexoUpdater/NexoUpdater.m \
-        -o "$helper/Contents/MacOS/NexoUpdater" || fail "failed to compile NexoUpdater"
+        -o "$updater_obj" || fail "failed to compile NexoUpdater"
+
+    xcrun swiftc -swift-version 6 -O -parse-as-library \
+        -file-prefix-map "$PWD=/nexo" -debug-prefix-map "$PWD=/nexo" \
+        -file-prefix-map "$HOME=/build" -debug-prefix-map "$HOME=/build" \
+        Sources/NexoUpdater/Ed25519Verify.swift "$updater_obj" \
+        -F "$helper/Contents/Frameworks" \
+        -framework Foundation -framework Security -framework Sparkle \
+        -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+        -o "$helper/Contents/MacOS/NexoUpdater" || fail "failed to link NexoUpdater"
 
     cat >"$helper/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

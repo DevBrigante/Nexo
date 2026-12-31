@@ -81,6 +81,10 @@ import Testing
         try Self.updaterStub.write(
             to: folder.appending(path: "Sources/NexoUpdater/NexoUpdater.m"), atomically: true, encoding: .utf8
         )
+        try files.copyItem(
+            at: Self.repository.appending(path: "Sources/NexoUpdater/Ed25519Verify.swift"),
+            to: folder.appending(path: "Sources/NexoUpdater/Ed25519Verify.swift")
+        )
         try replace(Self.realSparkleLicenseSHA, with: Self.fakeSparkleLicenseSHA)
         // The small service listens to nothing. The tests of the signals put the real script back.
         try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
