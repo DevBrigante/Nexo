@@ -435,7 +435,12 @@ final class ChatProcess: Sendable {
         }
         // Check once after registration in case the child exited before the source was armed.
         source.setRegistrationHandler(handler: collect)
-        source.setEventHandler(handler: collect)
+        // The exit is announced once, a moment before the child can be collected. So this waits, and does not only look.
+        source.setEventHandler {
+            guard instances.withLock({ $0.abandoned[id] != nil }) else { return }
+            while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
+            instances.withLock { $0.abandoned.removeValue(forKey: id) }?.cancel()
+        }
         instances.withLock {
             $0.active -= 1
             $0.abandoned[id] = source
