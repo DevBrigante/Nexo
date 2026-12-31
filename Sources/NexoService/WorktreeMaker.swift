@@ -283,7 +283,9 @@ final class WorktreeMaker: Sendable {
         return await perform { [self] _ in
             guard let repository = WorktreeCreation.Repository(project: plan.worktree.project) else { return .problem(.notRepository) }
             let work = BranchCheckout(git: git, stop: end, history: branchHistory(git), plan: plan) {
-                runningPrograms() + (self.programs() ?? []).map { BranchCheckout.RunningProgram(folder: $0, name: nil) }
+                // As in a removal: when macOS does not tell, there may be one here.
+                let others = self.programs()?.map { BranchCheckout.RunningProgram(folder: $0, name: nil) as BranchCheckout.RunningProgram? }
+                return runningPrograms() + (others ?? [nil])
             }
             let key = repository.records.common
             return holding(key) {

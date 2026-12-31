@@ -7,11 +7,6 @@ struct BranchDeletion: GitWorker {
     let stop: GitCommand.Stop
     let history: BranchHistory
 
-    struct BranchSetting: Equatable, Sendable {
-        var key: String
-        var value: Data?
-    }
-
     struct Snapshot: Sendable {
         var request: BranchDeletionRequest
         var repositoryID: String
@@ -19,6 +14,8 @@ struct BranchDeletion: GitWorker {
         var integratedIn: String?
         var exclusive: Set<String>
         var upstream: [BranchSetting]
+        /// The branch is gone, and what the settings say of it could not go with it.
+        var settingsStayed = false
     }
 
     enum Result: Sendable {
@@ -43,7 +40,7 @@ struct BranchDeletion: GitWorker {
             guard let id = InitialBranches.identity(of: repository.records.common) else { throw BranchProblem.notRepository }
             let found = Snapshot(
                 request: request, repositoryID: id, commit: branch.commit, integratedIn: integrated, exclusive: Set(exclusive),
-                upstream: try upstream(branch.name, repository, until: deadline)
+                upstream: try branchSettings(branch.name, repository, until: deadline)
             )
             return (found, try subjects(exclusive.prefix(3), repository, until: deadline))
         }
@@ -90,7 +87,7 @@ struct BranchDeletion: GitWorker {
                 let config = try prepareConfiguration(seen, restoring: false, in: repository, until: deadline)
                 defer { config?.discard() }
                 try confirmUse(request, branch: exact(request.branch, checked), repository, until: deadline)
-                let answer: GitCommand.Answer
+                let answer: GitCommand.Answer?
                 do {
                     answer = try git.run(
                         prefix + ["update-ref", "--no-deref", "-d", "refs/heads/" + request.branch, seen.commit],
@@ -99,16 +96,21 @@ struct BranchDeletion: GitWorker {
                 } catch GitCommand.Failure.notStarted {
                     throw BranchProblem.git(.other)
                 } catch {
-                    throw BranchProblem.unconfirmed
+                    answer = nil
                 }
-                guard answer.code == 0 else {
+                if answer?.code != 0 {
                     guard let left = try? localBranches(repository, until: .init(awakeFor: .seconds(10)))
                     else { throw BranchProblem.unconfirmed }
-                    guard (try? exact(request.branch, left))?.commit == seen.commit else { throw BranchProblem.branchChanged }
-                    throw answer.branchProblem ?? .git(.other)
+                    // Git may fail, or be ended, after the branch is gone. That is a deletion all the same.
+                    if left.contains(where: { $0.isNamed(request.branch) }) {
+                        guard (try? exact(request.branch, left))?.commit == seen.commit else { throw BranchProblem.branchChanged }
+                        throw answer.map { $0.branchProblem ?? .git(.other) } ?? .unconfirmed
+                    }
                 }
-                try config?.commit()
-                return .deleted(seen)
+                // Without the branch, an answer with no way back would leave its commits without a name.
+                var gone = seen
+                gone.settingsStayed = !settle(config, seen, restoring: false, in: repository)
+                return .deleted(gone)
             }
         } catch {
             return .problem(error)
@@ -141,7 +143,8 @@ struct BranchDeletion: GitWorker {
                 if WorktreeCreation.links(ofFile: common + "/refs/heads/" + name) != 0 { throw WorktreeProblem.branchExists }
                 guard !GitCommand.hasWorktree(of: name, in: try worktreeList(repository, until: deadline)),
                       !GitWorktreeActivity.reserves(name, in: common) else { throw BranchProblem.branchInUse }
-                guard try upstream(name, repository, until: deadline).isEmpty else { throw BranchProblem.upstreamChanged }
+                let left = try branchSettings(name, repository, until: deadline)
+                guard left.isEmpty || left == seen.upstream else { throw BranchProblem.upstreamChanged }
                 guard mayWrite() else { throw WorktreeProblem.interrupted }
                 let config = try prepareConfiguration(seen, restoring: true, in: repository, until: deadline)
                 defer { config?.discard() }
@@ -164,7 +167,7 @@ struct BranchDeletion: GitWorker {
                     // Nothing was written, and the same confirmation may be used again.
                     throw answer.branchProblem ?? .git(.other)
                 }
-                try config?.commit()
+                guard settle(config, seen, restoring: true, in: repository) else { throw BranchProblem.unconfirmed }
                 return .changed(BranchHead(branch: name, commit: seen.commit))
             }
         } catch {
@@ -178,7 +181,7 @@ struct BranchDeletion: GitWorker {
         guard InitialBranches.identity(of: repository.records.common) == seen.repositoryID else { throw BranchProblem.branchChanged }
         let branches = try check(request, in: repository, until: deadline)
         let branch = try exact(request.branch, branches)
-        guard branch.commit == seen.commit, try upstream(branch.name, repository, until: deadline) == seen.upstream
+        guard branch.commit == seen.commit, try branchSettings(branch.name, repository, until: deadline) == seen.upstream
         else { throw BranchProblem.branchChanged }
         if let integrated = seen.integratedIn {
             let retained = try exact(integrated, branches)
@@ -263,57 +266,78 @@ struct BranchDeletion: GitWorker {
         }
     }
 
-    /// Only the local section is removed. Other configuration files remain the user's responsibility.
-    private func upstream(
-        _ branch: String, _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
-    ) throws -> [BranchSetting] {
-        let prefix = Data(("branch." + branch + ".").utf8)
-        let answer = try demand(
-            ["--git-dir", repository.records.common, "config", "--local", "--no-includes", "--null", "--list"],
-            in: repository.top, until: deadline, limit: GitPrograms.limit
-        )
-        return try answer.data.split(separator: 0).compactMap { row in
-            let fields = row.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
-            guard let name = fields.first, name.starts(with: prefix) else { return nil }
-            let key = name.dropFirst(prefix.count)
-            guard !key.contains(46) else { return nil }
-            guard !key.isEmpty, key.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
-            else { throw BranchProblem.upstreamChanged }
-            return BranchSetting(key: String(decoding: key, as: UTF8.self), value: fields.count == 2 ? fields[1] : nil)
-        }
-    }
-
+    /// Holds the local settings until the ref is written. `nil` when they are already as wanted, or when Git cannot take only
+    /// these out: the ref goes alone then.
     private func prepareConfiguration(
         _ seen: Snapshot, restoring: Bool, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws -> BranchConfigEdit? {
         guard !seen.upstream.isEmpty else { return nil }
         let edit = try BranchConfigEdit(in: repository.records.common)
         let name = seen.request.branch
-        let current = try upstream(name, repository, until: deadline)
+        let current = try branchSettings(name, repository, until: deadline)
+        guard current != (restoring ? seen.upstream : []) else { return nil }
         guard current == (restoring ? [] : seen.upstream) else { throw BranchProblem.upstreamChanged }
         let original = try edit.read()
-        let updated: Data
         if restoring {
-            updated = original + BranchConfigEdit.section(name, settings: seen.upstream)
+            try edit.stage(original + BranchConfigEdit.section(name, settings: seen.upstream))
         } else {
-            // Let Git remove just this subsection from a private copy. Keep config.lock until the ref succeeds.
-            let scratch = FileManager.default.temporaryDirectory.appending(path: "nexo-" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: scratch) }
-            for folder in ["objects", "refs"] {
-                try FileManager.default.createDirectory(at: scratch.appending(path: folder), withIntermediateDirectories: false)
-            }
-            try Data((seen.commit + "\n").utf8).write(to: scratch.appending(path: "HEAD"))
-            let config = scratch.appending(path: "config")
-            try original.write(to: config)
-            try demand(
-                ["--git-dir", scratch.path(percentEncoded: false), "config", "--local", "--no-includes", "--remove-section", "branch." + name],
-                in: repository.top, until: deadline, limit: 64 << 10
-            )
-            updated = try Data(contentsOf: config)
+            guard let left = try withoutSettings(seen, original, in: repository, until: deadline) else { return nil }
+            try edit.stage(left)
         }
-        try edit.stage(updated)
         return edit
+    }
+
+    /// Makes the change that was held, now that the ref is written. Something that does not wait for the lock of Git, as an
+    /// editor, may have written the settings meanwhile, and then the change is made again over what it wrote.
+    private func settle(
+        _ held: BranchConfigEdit?, _ seen: Snapshot, restoring: Bool, in repository: WorktreeCreation.Repository
+    ) -> Bool {
+        guard !seen.upstream.isEmpty else { return true }
+        let deadline = GitCommand.Deadline(awakeFor: .seconds(10))
+        var edit = held
+        for _ in 0..<3 {
+            guard let ready = edit else { break }
+            if (try? ready.commit()) != nil { return true }
+            ready.discard()
+            edit = try? prepareConfiguration(seen, restoring: restoring, in: repository, until: deadline)
+        }
+        edit?.discard()
+        return (try? branchSettings(seen.request.branch, repository, until: deadline)) == (restoring ? seen.upstream : [])
+    }
+
+    /// Git takes them out of a private copy. `nil` when it does not, or when anything else would go along.
+    private func withoutSettings(
+        _ seen: Snapshot, _ original: Data, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    ) throws -> Data? {
+        let name = seen.request.branch
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "nexo-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        for folder in ["objects", "refs"] {
+            try FileManager.default.createDirectory(at: scratch.appending(path: folder), withIntermediateDirectories: false)
+        }
+        try Data((seen.commit + "\n").utf8).write(to: scratch.appending(path: "HEAD"))
+        let config = scratch.appending(path: "config")
+        try original.write(to: config)
+        func ask(_ change: [String]) throws(WorktreeProblem) -> GitCommand.Answer {
+            try self.ask(
+                ["--git-dir", scratch.path(percentEncoded: false), "config", "--no-includes", "--local"] + change,
+                in: repository.top, until: deadline, limit: GitPrograms.limit, settings: WorktreeIntegration.keeping(name)
+            )
+        }
+        let before = try ask(["--null", "--list"])
+        guard before.code == 0 else { return nil }
+        if try ask(["--remove-section", "branch." + name]).code != 0 {
+            // It does not find a section with `]` in the name, or written with a capital. One setting at a time, Git does.
+            for key in Set(seen.upstream.map(\.key)) {
+                guard try ask(["--unset-all", "branch." + name + "." + key]).code == 0 else { return nil }
+            }
+        }
+        let after = try ask(["--null", "--list"])
+        guard after.code == 0 else { return nil }
+        let left = try BranchSetting.split(after.data, branch: name)
+        guard left.own.isEmpty, try left.others == BranchSetting.split(before.data, branch: name).others else { return nil }
+        return try Data(contentsOf: config)
     }
 
     private func subjects(
@@ -398,7 +422,7 @@ private final class BranchConfigEdit {
     }
 
     /// Retains order, repeated keys, explicit empty values and keys with no value.
-    static func section(_ name: String, settings: [BranchDeletion.BranchSetting]) -> Data {
+    static func section(_ name: String, settings: [BranchSetting]) -> Data {
         var data = Data("\n[branch ".utf8)
         quote(Data(name.utf8), into: &data)
         data.append(contentsOf: [93, 10])

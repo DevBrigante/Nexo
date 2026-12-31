@@ -72,25 +72,83 @@ enum GitWorktreeActivity {
 }
 
 extension GitWorker {
+    /// Of a command that has to go well. Unlike `demand`, it tells an answer that is too large from any other failure.
+    func read(
+        _ arguments: [String], in folder: String, until deadline: GitCommand.Deadline, limit: Int,
+        settings: [(name: String, value: String)] = []
+    ) throws(BranchProblem) -> Data {
+        let answer: GitCommand.Answer
+        do throws(GitCommand.Failure) {
+            answer = try git.run(arguments, in: folder, until: deadline, limit: limit, .init(settings: settings, stop: stop))
+        } catch {
+            throw BranchProblem(error)
+        }
+        guard answer.code == 0 else { throw answer.branchProblem ?? .git(.other) }
+        return answer.data
+    }
+
     /// Also validates the exact spelling. Worktree names are matched conservatively on case-insensitive disks.
     func localBranches(_ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline)
-        throws(WorktreeProblem) -> [BranchRecord] {
+        throws(BranchProblem) -> [BranchRecord] {
         let branches: [BranchRecord]?
         do throws(GitCommand.Failure) {
             branches = try git.branchRecords(of: repository.top, until: deadline, stop: stop)
         } catch {
-            throw WorktreeProblem(error)
+            throw BranchProblem(error)
         }
-        guard let branches else { throw .other }
+        guard let branches else { throw .git(.other) }
         return branches
     }
 
     func worktreeList(_ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline)
-        throws(WorktreeProblem) -> Data {
-        let list = try demand(
-            ["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20
-        ).data
-        guard list.suffix(2).elementsEqual([0, 0]) else { throw .other }
+        throws(BranchProblem) -> Data {
+        let list = try read(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
+        guard list.suffix(2).elementsEqual([0, 0]) else { throw .git(.other) }
         return list
+    }
+
+    /// What the local settings say of a branch, in order. Other files of settings remain the user's responsibility.
+    func branchSettings(
+        _ branch: String, _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    ) throws(BranchProblem) -> [BranchSetting] {
+        try BranchSetting.split(
+            read(
+                ["--git-dir", repository.records.common, "config", "--local", "--no-includes", "--null", "--list"],
+                in: repository.top, until: deadline, limit: GitPrograms.limit
+            ), branch: branch
+        ).own
+    }
+}
+
+extension BranchProblem {
+    init(_ failure: GitCommand.Failure) {
+        self = failure == .tooMuch ? .tooLarge : .git(WorktreeProblem(failure))
+    }
+}
+
+struct BranchSetting: Equatable, Sendable {
+    var key: String
+    var value: Data?
+
+    /// What ties a branch to another one, unlike its description.
+    var isTracking: Bool { ["remote", "merge", "pushremote"].contains(key) }
+
+    /// The settings of a branch and all the others, of the answer to `config --null --list`.
+    static func split(_ list: Data, branch: String) throws(BranchProblem) -> (own: [BranchSetting], others: [Data]) {
+        let prefix = Data(("branch." + branch + ".").utf8)
+        var own: [BranchSetting] = [], others: [Data] = []
+        for row in list.split(separator: 0) {
+            let fields = row.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false)
+            let key = fields[0].dropFirst(prefix.count)
+            // Of a branch with a longer name, after another dot.
+            guard fields[0].starts(with: prefix), !key.contains(46) else {
+                others.append(Data(row))
+                continue
+            }
+            guard !key.isEmpty, key.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
+            else { throw .upstreamChanged }
+            own.append(BranchSetting(key: String(decoding: key, as: UTF8.self), value: fields.count == 2 ? Data(fields[1]) : nil))
+        }
+        return (own, others)
     }
 }

@@ -661,6 +661,148 @@ struct BranchSite {
         #expect(try site.run("config", "--get", "branch.topic.merge") == "refs/heads/topic")
     }
 
+    /// On a Mac an argument may get to Git with its accents apart, whatever the repository says of them.
+    @Test(arguments: [true, false])
+    func `an accent keeps its form when switching, deleting and undoing`(_ isComposed: Bool) throws {
+        let site = try BranchSite(), word = "corre\u{E7}\u{E3}o"
+        let name = isComposed ? word.precomposedStringWithCanonicalMapping : word.decomposedStringWithCanonicalMapping
+        let keeping = "core.precomposeUnicode=\(isComposed)"
+        try site.run("-c", keeping, "branch", name)
+        try site.run("-c", keeping, "config", "branch.\(name).remote", "origin")
+        try site.run("-c", keeping, "config", "branch.\(name).merge", "refs/heads/upstream")
+        // Listed as written, also by a disk that gives the names of files in another form.
+        try site.run("pack-refs", "--all")
+        try site.run("config", "core.precomposeUnicode", isComposed ? "false" : "true")
+        let target = BranchHead(branch: name, commit: try site.head("main").commit)
+        #expect(try site.checkout(.switchTo(target), writing: true) == .changed(target))
+        try site.run("switch", "main")
+
+        let config = site.repository.records.common + "/config", section = Data("[branch \"\(name)\"]".utf8)
+        func hasSection() throws -> Bool { try Data(contentsOf: URL(filePath: config)).range(of: section) != nil }
+        #expect(try hasSection())
+        let (seen, _) = try site.inspectDeletion(name)
+        guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
+        #expect(try !hasSection())
+        #expect(site.deletion.undo(undo) { true } == .changed(target))
+        #expect(try hasSection())
+        #expect(try site.run("-c", keeping, "config", "--get", "branch.\(name).merge") == "refs/heads/upstream")
+    }
+
+    @Test(arguments: ["fix]1", "topic"])
+    func `tracking written in a form that Git does not remove as a section goes with its branch`(_ name: String) throws {
+        let site = try BranchSite(), config = URL(filePath: site.repository.records.common + "/config")
+        try site.run("branch", name)
+        let section = "[\(name == "topic" ? "Branch" : "branch") \"\(name)\"]\n\tremote = origin\n\tmerge = refs/heads/upstream\n"
+        try (String(contentsOf: config, encoding: .utf8) + section + "[branch \"other\"]\n\tremote = kept\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let commit = try site.head("main").commit, (seen, _) = try site.inspectDeletion(name)
+        guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
+        #expect(try site.run("config", "--get", "branch.\(name).remote", code: 1).isEmpty)
+        #expect(try site.run("config", "--get", "branch.other.remote") == "kept")
+        #expect(site.deletion.undo(undo) { true } == .changed(BranchHead(branch: name, commit: commit)))
+        #expect(try site.run("config", "--get", "branch.\(name).merge") == "refs/heads/upstream")
+    }
+
+    @Test func `tracking that cannot be removed stays without being lost, repeated or inherited`() throws {
+        let site = try BranchSite(), config = URL(filePath: site.repository.records.common + "/config")
+        try site.run("switch", "-c", "topic")
+        try site.run("commit", "--allow-empty", "-m", "exclusive")
+        try site.run("switch", "main")
+        try site.run("config", "branch.topic.remote", "origin")
+        try site.run("config", "branch.topic.merge", "refs/heads/upstream")
+        let before = try Data(contentsOf: config), topic = try site.head("topic"), (seen, _) = try site.inspectDeletion("topic")
+        let limited = try site.gitBefore("--no-includes --local", "exit 1")
+        guard case .deleted(let undo) = site.remove(seen, allow: true, using: limited) else { Issue.record("Did not delete"); return }
+        #expect(undo.settingsStayed)
+        #expect(try Data(contentsOf: config) == before)
+        for writing in [false, true] {
+            #expect(try site.checkout(.create(name: "topic", base: nil), writing: writing) == .problem(.upstreamChanged))
+        }
+        #expect(site.deletion.undo(undo) { true } == .changed(topic))
+        #expect(try Data(contentsOf: config) == before)
+    }
+
+    @Test func `a description left alone does not block a new branch`() throws {
+        let site = try BranchSite()
+        try site.run("config", "branch.topic.description", "notes")
+        #expect(try site.checkout(.create(name: "topic", base: nil)) == .ready(tracked: 0, untracked: 0))
+    }
+
+    @Test(arguments: [false, true])
+    func `settings edited while a branch is deleted keep the edit and the undo`(_ ofBranch: Bool) throws {
+        let site = try BranchSite()
+        try site.run("switch", "-c", "topic")
+        try site.run("commit", "--allow-empty", "-m", "exclusive")
+        try site.run("switch", "main")
+        try site.run("config", "branch.topic.remote", "origin")
+        let topic = try site.head("topic"), (seen, _) = try site.inspectDeletion("topic")
+        // As an editor does, without the lock of Git.
+        let edit = ofBranch ? "printf '[branch \"topic\"]\\n\\tremote = theirs\\n'" : "printf '[example]\\n\\tkey = theirs\\n'"
+        let race = try site.gitBefore("update-ref --no-deref -d", edit + " >> .git/config")
+        guard case .deleted(let undo) = site.remove(seen, allow: true, using: race) else { Issue.record("Lost the undo"); return }
+        #expect(!FileManager.default.fileExists(atPath: site.repository.records.common + "/config.lock"))
+        if ofBranch {
+            #expect(try site.run("config", "--get", "branch.topic.remote") == "theirs")
+            #expect(site.deletion.undo(undo) { true } == .problem(.upstreamChanged))
+            #expect(try site.run("config", "--get", "branch.topic.remote") == "theirs")
+            // The same confirmation still works after the person settles it.
+            try site.run("config", "--unset-all", "branch.topic.remote")
+        } else {
+            #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
+        }
+        #expect(site.deletion.undo(undo) { true } == .changed(topic))
+        #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin")
+        if !ofBranch { #expect(try site.run("config", "--get", "example.key") == "theirs") }
+    }
+
+    @Test func `a Git that fails after the branch is gone still gives the undo`() throws {
+        let site = try BranchSite()
+        try site.run("switch", "-c", "topic")
+        try site.run("commit", "--allow-empty", "-m", "exclusive")
+        try site.run("switch", "main")
+        let topic = try site.head("topic"), (seen, _) = try site.inspectDeletion("topic")
+        let late = try site.gitBefore("update-ref --no-deref -d", "'\(site.git.executable)' update-ref -d refs/heads/topic; exit 1")
+        guard case .deleted(let undo) = site.remove(seen, allow: true, using: late) else { Issue.record("Lost the undo"); return }
+        #expect(site.deletion.undo(undo) { true } == .changed(topic))
+    }
+
+    @Test func `settings edited while a branch comes back keep the edit and its tracking`() throws {
+        let site = try BranchSite()
+        try site.run("branch", "topic")
+        try site.run("config", "branch.topic.remote", "origin")
+        let (seen, _) = try site.inspectDeletion("topic")
+        guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
+        let race = try site.gitBefore("update-ref --no-deref refs/heads/topic", "printf '[example]\\n\\tkey = theirs\\n' >> .git/config")
+        let deletion = BranchDeletion(git: race, stop: GitCommand.Stop(), history: site.history)
+        #expect(deletion.undo(undo) { true } == .changed(BranchHead(branch: "topic", commit: seen.commit)))
+        #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin")
+        #expect(try site.run("config", "--get", "example.key") == "theirs")
+    }
+
+    @Test func `not knowing which programs run asks as a running one does`() async throws {
+        let site = try BranchSite()
+        try site.run("branch", "topic")
+        let target = try site.head("topic"), maker = WorktreeMaker(git: site.git, programs: { nil })
+        let plan = BranchChangePlan(
+            worktree: WorktreeClaim(project: site.project, identity: Worktree.mainIdentity), folder: site.project,
+            expectedHead: try site.head("main"), change: .switchTo(target)
+        )
+        for writing in [false, true] {
+            #expect(await maker.changeBranch(plan, writing: writing, runningPrograms: { [] }) == .problem(.programRunning(name: nil)))
+        }
+        #expect(try site.run("symbolic-ref", "--short", "HEAD") == "main")
+        #expect(await maker.changeBranch(plan, writing: true, allowRunningProgram: true, runningPrograms: { [] }) == .changed(target))
+    }
+
+    @Test func `a list of branches that is too long is told as such`() throws {
+        let site = try BranchSite()
+        try site.run("branch", "topic")
+        let long = try site.gitBefore("for-each-ref --sort=-committerdate", "head -c 9000000 /dev/zero")
+        #expect(try site.checkout(.switchTo(site.head("topic")), with: long) == .problem(.tooLarge))
+        let deletion = BranchDeletion(git: long, stop: GitCommand.Stop(), history: site.history)
+        #expect(throws: BranchProblem.tooLarge) { try deletion.inspect(.init(project: site.project, branch: "topic")) }
+    }
+
     @Test func `comparison and integration work with neither branch checked out`() async throws {
         let site = try BranchSite()
         try site.run("branch", "destination")

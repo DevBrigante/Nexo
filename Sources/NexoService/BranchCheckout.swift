@@ -7,7 +7,8 @@ struct BranchCheckout: GitWorker {
     let stop: GitCommand.Stop
     let history: BranchHistory
     let plan: BranchChangePlan
-    var runningPrograms: () -> [RunningProgram] = { [] }
+    /// With a `nil`, there may be others that nobody can tell.
+    var runningPrograms: () -> [RunningProgram?] = { [] }
 
     struct RunningProgram: Sendable {
         var folder: String
@@ -66,7 +67,7 @@ struct BranchCheckout: GitWorker {
         } catch let problem as WorktreeProblem {
             return .problem(.git(problem))
         } catch let failure as GitCommand.Failure {
-            return .problem(failure == .tooMuch ? .tooLarge : .git(WorktreeProblem(failure)))
+            return .problem(BranchProblem(failure))
         } catch let refusal as WorktreeIntegration.Refusal {
             return .problem(Self.problem(refusal))
         } catch {
@@ -108,6 +109,9 @@ struct BranchCheckout: GitWorker {
                 ["symbolic-ref", "--quiet", reference], in: repository.top, until: deadline,
                 settings: WorktreeIntegration.keeping(name)
             ).code == 1 else { throw WorktreeProblem.branchExists }
+            // What was left of another branch with this name would silently tie the new one to the server.
+            guard try !branchSettings(name, repository, until: deadline).contains(where: \.isTracking)
+            else { throw BranchProblem.upstreamChanged }
         }
         let end = try integration.end(plan.expectedHead.commit, folder, repository, missing: .targetMissing, until: deadline)
         guard let headVersion = end.head, end.rules.keepsBranchesInFiles,
@@ -138,7 +142,8 @@ struct BranchCheckout: GitWorker {
                   !GitWorktreeActivity.reserves(name, in: common) else { throw BranchProblem.branchInUse }
             let resolved = try ask(
                 end.prefix + ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name],
-                in: end.place, until: deadline, settings: end.settings + [(name: "core.warnAmbiguousRefs", value: "true")]
+                in: end.place, until: deadline,
+                settings: end.settings + WorktreeIntegration.keeping(name) + [(name: "core.warnAmbiguousRefs", value: "true")]
             )
             guard resolved.code == 0 else { throw BranchProblem.branchChanged }
             guard resolved.data.elementsEqual((reference + "\n").utf8) else { throw BranchProblem.ambiguousBranchName }
@@ -237,8 +242,8 @@ struct BranchCheckout: GitWorker {
         }
     }
 
-    private func indexEntries(_ end: WorktreeIntegration.End, until deadline: GitCommand.Deadline) throws(WorktreeProblem) -> Data {
-        try gitAt(["ls-files", "--stage", "-z"], end, until: deadline).data
+    private func indexEntries(_ end: WorktreeIntegration.End, until deadline: GitCommand.Deadline) throws(BranchProblem) -> Data {
+        try gitAt(["ls-files", "--stage", "-z"], end, until: deadline)
     }
 
     private func checkIndex(
@@ -251,7 +256,7 @@ struct BranchCheckout: GitWorker {
         }
         if !paths.isEmpty {
             let filtered = try gitAt(["ls-files", "-z", "--"] + IntegrationSettings.filtered, end, until: deadline)
-            guard paths.isDisjoint(with: filtered.data.split(separator: 0)) else { throw BranchProblem.git(.needsPrograms) }
+            guard paths.isDisjoint(with: filtered.split(separator: 0)) else { throw BranchProblem.git(.needsPrograms) }
         }
         return entries
     }
@@ -273,10 +278,12 @@ struct BranchCheckout: GitWorker {
         _ ready: Prepared, in repository: WorktreeCreation.Repository, allow: Bool
     ) throws(BranchProblem) {
         guard ready.changesBase, !allow else { return }
-        let program = runningPrograms().first { running in
+        let programs = runningPrograms()
+        let program = programs.compactMap(\.self).first { running in
             WorktreeIntegration.isInside(running.folder, ready.end.place, repository)
         }
         if let program { throw .programRunning(name: program.name) }
+        guard !programs.contains(where: { $0 == nil }) else { throw .programRunning(name: nil) }
     }
 
     private func confirmFree(_ ready: Prepared, until deadline: GitCommand.Deadline) throws {
@@ -367,8 +374,8 @@ struct BranchCheckout: GitWorker {
 
     private func gitAt(
         _ arguments: [String], _ end: WorktreeIntegration.End, until deadline: GitCommand.Deadline
-    ) throws(WorktreeProblem) -> GitCommand.Answer {
-        try demand(end.prefix + arguments, in: end.place, until: deadline, limit: WorktreeIntegration.metadataLimit, settings: end.settings)
+    ) throws(BranchProblem) -> Data {
+        try read(end.prefix + arguments, in: end.place, until: deadline, limit: WorktreeIntegration.metadataLimit, settings: end.settings)
     }
 
     private static func problem(_ refusal: WorktreeIntegration.Refusal) -> BranchProblem {

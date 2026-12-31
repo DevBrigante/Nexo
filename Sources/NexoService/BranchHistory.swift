@@ -94,22 +94,22 @@ struct BranchHistory: GitWorker {
 
     private func mergedIntoPrimary(
         _ primary: BranchRecord, in folder: String, until deadline: GitCommand.Deadline
-    ) throws(WorktreeProblem) -> Set<Data> {
-        let answer = try demand(
+    ) throws(BranchProblem) -> Set<Data> {
+        let answer = try read(
             ["for-each-ref", "--format=%(refname)", "--merged=" + primary.commit, "refs/heads/"],
             in: folder, until: deadline, limit: 8 << 20, settings: Self.settings
         )
-        return Set(answer.data.split(separator: 10))
+        return Set(answer.split(separator: 10))
     }
 
     func integratedIn(
         _ branch: BranchRecord, primary: String?, others: [BranchRecord], in folder: String, until deadline: GitCommand.Deadline
-    ) throws(WorktreeProblem) -> String? {
-        let answer = try demand(
+    ) throws(BranchProblem) -> String? {
+        let answer = try read(
             ["for-each-ref", "--sort=refname", "--format=%(refname)", "--contains=" + branch.commit, "refs/heads/"],
             in: folder, until: deadline, limit: 8 << 20, settings: Self.settings
         )
-        let references = Set(answer.data.split(separator: 10).map { Data($0) })
+        let references = Set(answer.split(separator: 10).map { Data($0) })
         let containing = others.filter { !$0.isNamed(branch.name) && references.contains(Data(("refs/heads/" + $0.name).utf8)) }
         return containing.first { primary.map($0.isNamed) == true }?.name
             ?? containing.min { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }?.name
