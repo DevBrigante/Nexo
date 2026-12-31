@@ -867,7 +867,9 @@ static BOOL locateDownloadedArchive(NSString **outFilePath, NSString **outTokenD
     return YES;
 }
 
-/// Fallback relaunch via `/usr/bin/open -n` when Sparkle reports installation finished without relaunching.
+/// Fallback relaunch via `/usr/bin/open` when Sparkle reports installation finished without relaunching.
+/// Omits `-n` so macOS activates an already-running instance instead of spawning a duplicate, and
+/// avoids injecting `LC_ALL=C` so the relaunched app inherits normal locale behavior.
 static void relaunchAppBundle(NSString *appBundlePath) {
     if (appBundlePath.length == 0) {
         return;
@@ -877,8 +879,8 @@ static void relaunchAppBundle(NSString *appBundlePath) {
     if (targetArg == NULL) {
         return;
     }
-    char *argv[] = {(char *)openPath, (char *)"-n", targetArg, NULL};
-    char *envp[] = {(char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin", (char *)"LC_ALL=C", NULL};
+    char *argv[] = {(char *)openPath, targetArg, NULL};
+    char *envp[] = {(char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL};
 
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
@@ -1592,7 +1594,8 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
     [self stopPidPollTimer];
     _pendingInstallReply = nil;
     // If Sparkle finished replacing the bundle without relaunching Nexo, relaunch it explicitly
-    // unless a new Nexo instance is already running, so the app never disappears without returning.
+    // unless a new Nexo instance is already running. (If installation failed or was skipped after
+    // the window exited, the user reopens Nexo manually and sees the failure notice from UpdateHistory.)
     if (!relaunched &&
         _authorizedInstall &&
         _handoffSent &&
