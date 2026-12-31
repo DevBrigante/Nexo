@@ -14,9 +14,9 @@ struct CloseDialogClarityTests {
         let scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
-        scene.canvas.place([busy.id: CGRect(x: 60, y: 560, width: 440, height: 140)])
-        let other = try await scene.open(at: 52, 103)
+        let busy = try await scene.open(at: 100, 560)
+        scene.canvas.place([busy.id: CGRect(x: 100, y: 560, width: 440, height: 140)])
+        let other = try await scene.open(at: 100, 103)
         scene.service.shells[0].folder = "/private/tmp/app-pedidos/timeout"
         scene.service.shells[0].inForeground = .program(name: "Antigravity", agent: .antigravity)
         scene.service.shells[0].emit(" ")
@@ -54,7 +54,7 @@ struct CloseDialogClarityTests {
         await scene.controller.start()
         var currentCursor: NSCursor?
         scene.canvas.applyCursor = { currentCursor = $0 }
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         try await scene.print(1...80, in: scene.service.shells[0], busy)
         let lineBefore = busy.firstLine
@@ -108,7 +108,7 @@ struct CloseDialogClarityTests {
     @Test func `terminal text selection stays intact after cancelling the close dialog`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.service.shells[0].emit("keep this selection")
         try #require(await waitUntil { busy.text.contains("keep this selection") })
@@ -130,9 +130,9 @@ struct CloseDialogClarityTests {
     @Test func `replacing the frame list with a close dialog open re-highlights the same id or restores the veil`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
-        let sample = (x: 15, y: 215)
+        let sample = (x: 30, y: 300)
         let clearPixel = try scene.screenshot().color(sample.x, sample.y)
 
         scene.window.closeTerminal(nil)
@@ -170,10 +170,10 @@ struct CloseDialogClarityTests {
     @Test func `enlarged terminal keeps the normal veil without highlight and toggling enlarged never drops the veil`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 60, 560)
+        let busy = try await scene.open(at: 100, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         let overlay = Tokens.of(.light).dialogOverlay
-        let margin = (x: 15, y: 215), header = (x: 560, y: 85)
+        let margin = (x: 30, y: 300), header = (x: 560, y: 110)
         let canvasPixel = try scene.screenshot().color(margin.x, margin.y)
         let dimmedCanvas = Self.blend(canvasPixel, over: overlay)
 
@@ -215,7 +215,7 @@ struct CloseDialogClarityTests {
     @Test func `stale mouseExited from a detached tracking area does not clear hover after cancelling close dialog`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let close = try await scene.open(at: 60, 560).closeButton
+        let close = try await scene.open(at: 100, 560).closeButton
         if close.trackingAreas.isEmpty { close.updateTrackingAreas() }
         let beforeOpen = try #require(close.trackingAreas.first)
         let point = scene.center(close)
@@ -254,8 +254,8 @@ struct CloseDialogClarityTests {
     @Test func `terminal behind another rises above it during close question and returns behind it on cancel`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let back = try await scene.open(at: 80, 100)
-        let front = try await scene.open(at: 100, 180)
+        let back = try await scene.open(at: 100, 100)
+        let front = try await scene.open(at: 120, 180)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         try #require(scene.canvas.frameViews.map(\.id) == [back.id, front.id])
 
@@ -312,14 +312,28 @@ struct CloseDialogClarityTests {
         #expect(centeredDialog.card.frame.minY == expectedCenteredY)
         scene.esc()
 
-        // In 640×480 with a terminal in the dead center where neither above nor below fits, the card stays centered.
+        // In 640×480 there is room below the header of a terminal in the dead center.
         scene.window.setContentSize(Metrics.minWindow)
         scene.canvas.place([frameView.id: CGRect(x: 230, y: 210, width: 180, height: 110)])
         scene.window.closeTerminal(nil)
         let tightDialog = try await scene.dialog("Fechar este terminal?")
-        let tightCenteredY = ((scene.canvas.bounds.height - tightDialog.card.frame.height) / 2).rounded()
+        let tightHeader = scene.canvas.convert(
+            CGRect(x: 0, y: 0, width: frameView.bounds.width, height: Metrics.TerminalFrame.header), from: frameView
+        )
         #expect(scene.canvas.bounds.contains(tightDialog.card.frame))
-        #expect(tightDialog.card.frame.minY == tightCenteredY)
+        #expect(!tightDialog.card.frame.intersects(tightHeader))
+
+        // Where neither above nor below fits, the card stays centered.
+        let target = CGRect(x: 230, y: 145, width: 180, height: 110)
+        let still = DialogView(.closing(frameView.id, program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
+        still.targetRects = {
+            let header = CGRect(x: target.minX, y: target.minY, width: target.width, height: Metrics.TerminalFrame.header)
+            return DialogView.TargetRects(frame: target, header: header, outline: target)
+        }
+        still.frame = CGRect(x: 0, y: 0, width: Metrics.minWindow.width, height: 360)
+        still.layoutSubtreeIfNeeded()
+        #expect(still.card.frame.contains(target))
+        #expect(still.card.frame.minY == ((360 - still.card.frame.height) / 2).rounded())
         scene.esc()
     }
 
@@ -379,11 +393,11 @@ struct CloseDialogClarityTests {
     @Test func `selection rings hide while close dialog is open and return on cancel`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let first = try await scene.open(at: 40, 120)
-        let second = try await scene.open(at: 540, 120)
+        let first = try await scene.open(at: 100, 120)
+        let second = try await scene.open(at: 560, 120)
         scene.canvas.place([
-            first.id: CGRect(x: 40, y: 120, width: 440, height: 280),
-            second.id: CGRect(x: 540, y: 120, width: 440, height: 280),
+            first.id: CGRect(x: 100, y: 120, width: 440, height: 280),
+            second.id: CGRect(x: 560, y: 120, width: 440, height: 280),
         ])
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.canvas.arrange.onSelect?([first.elementID, second.elementID])
@@ -403,8 +417,8 @@ struct CloseDialogClarityTests {
     @Test func `focused terminal exiting on its own during close dialog clears highlight without stealing focus`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let other = try await scene.open(at: 40, 120)
-        let busy = try await scene.open(at: 520, 120)
+        let other = try await scene.open(at: 100, 120)
+        let busy = try await scene.open(at: 560, 120)
         scene.service.shells[1].inForeground = .program(name: "npm", agent: nil)
         try #require(busy.isFocused)
 
@@ -447,41 +461,41 @@ struct QuitDialogClarityTests {
         Fonts.register()
         let home = "/casa/pessoa"
 
-        // 1 program: singular heading, 25 pt list, no scroll or fade.
+        // 1 program: singular heading, one row, no scroll or fade.
         let one = DialogView(.question(.running(Self.samplePrograms(1)), home: home), theme: theme) { _ in }
         one.frame = CGRect(origin: .zero, size: Metrics.window)
         one.layout()
         let oneList = try #require(one.programList)
         #expect(one.text.text == "Em execução  ·  1 programa")
-        #expect(oneList.frame.height == 25)
+        #expect(oneList.frame.height == 28)
         #expect(!oneList.canScroll && !oneList.showsTopFade && !oneList.showsBottomFade)
 
-        // 5 programs: 434 pt height, 25 pt row pitch, folder column at +150 pt, bold lead-ins and natural line breaks.
+        // 5 programs: 444 pt height, 28 pt row pitch, folder column at +165 pt, bold lead-ins and natural line breaks.
         let five = DialogView(.question(.running(Self.samplePrograms(5)), home: home), theme: theme) { _ in }
         five.frame = CGRect(origin: .zero, size: Metrics.window)
         five.layout()
         let fiveList = try #require(five.programList)
         #expect(five.text.text == "Em execução  ·  5 programas")
-        #expect(five.card.frame.width == 490)
-        #expect(abs(five.card.frame.height - 434) <= 0.5, "\(five.card.frame.height)")
-        #expect(fiveList.frame.height == 125)
-        #expect(fiveList.rows[1].frame.minY - fiveList.rows[0].frame.minY == 25)
-        #expect(fiveList.rows[0].folderArea.frame.minX == 150)
+        #expect(five.card.frame.width == 539)
+        #expect(abs(five.card.frame.height - 444) <= 0.5, "\(five.card.frame.height)")
+        #expect(fiveList.frame.height == 140)
+        #expect(fiveList.rows[1].frame.minY - fiveList.rows[0].frame.minY == 28)
+        #expect(fiveList.rows[0].folderArea.frame.minX == 165)
         #expect(!fiveList.canScroll && !fiveList.showsTopFade && !fiveList.showsBottomFade)
         #expect(five.secondary.leadIn?.prefix == "Deixar rodando")
         #expect(five.note?.leadIn?.prefix == "Encerrar tudo")
         #expect(five.secondary.leadIn?.color == Tokens.of(theme).text.ns)
         #expect(five.titles == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
-        #expect(five.buttons.map(\.frame.width) == [100, 140, 128])
+        #expect(five.buttons.map(\.frame.width) == [110, 154, 141])
         #expect(five.buttons.map(\.style) == [.normal, .normal, .destructive])
 
-        // Explanation widths wrap before "30 minutos" and after "Ao reabrir, os" / "prontos para novos".
+        // Explanation widths wrap before "minutos" and after "Ao reabrir, os" / "prontos para novos".
         let note = try #require(five.note)
-        #expect(five.secondary.frame.height == 35)
-        #expect(note.frame.height == 52.5)
+        #expect(five.secondary.frame.height == 40)
+        #expect(note.frame.height == 60)
         #expect(Self.wrappedLines(of: five.secondary) == [
-            "Deixar rodando fecha só a janela. O Nexo se encerra",
-            "30 minutos depois que o último programa terminar.",
+            "Deixar rodando fecha só a janela. O Nexo se encerra 30",
+            "minutos depois que o último programa terminar.",
         ])
         #expect(Self.wrappedLines(of: note) == [
             "Encerrar tudo interrompe os programas. Ao reabrir, os",
@@ -493,22 +507,22 @@ struct QuitDialogClarityTests {
         #expect(fiveList.scrollView.accessibilityLabel()?.isEmpty != false)
         #expect(Self.spokenTexts(in: five).filter { $0 == "Em execução  ·  5 programas" }.count == 1)
 
-        // 6 programs: grows card by one row (25 pt), no scroll or fade.
+        // 6 programs: grows card by one row, no scroll or fade.
         let six = DialogView(.question(.running(Self.samplePrograms(6)), home: home), theme: theme) { _ in }
         six.frame = CGRect(origin: .zero, size: Metrics.window)
         six.layout()
         let sixList = try #require(six.programList)
-        #expect(sixList.frame.height == 150)
-        #expect(six.card.frame.height - five.card.frame.height == 25)
+        #expect(sixList.frame.height == 168)
+        #expect(six.card.frame.height - five.card.frame.height == 28)
         #expect(!sixList.canScroll && !sixList.showsTopFade && !sixList.showsBottomFade)
 
-        // 8 programs: capped at 170 pt, scrollable, fade only on edges with more content and behind the scrollbar.
+        // 8 programs: capped below seven rows, scrollable, fade only on edges with more content and behind the scrollbar.
         let eight = DialogView(.question(.running(Self.samplePrograms(8)), home: home), theme: theme) { _ in }
         eight.frame = CGRect(origin: .zero, size: Metrics.window)
         eight.layout()
         let eightList = try #require(eight.programList)
         #expect(eight.text.text == "Em execução  ·  8 programas")
-        #expect(eightList.frame.height == 170)
+        #expect(eightList.frame.height == 190)
         #expect(eightList.canScroll)
         #expect(!eightList.showsTopFade && eightList.showsBottomFade)
 
@@ -566,19 +580,19 @@ struct QuitDialogClarityTests {
         #expect(scene.window.firstResponder === dialog.buttons[0])
 
         scene.key(Direction.down.key, code: 125)
-        #expect(list.scrollOffset == 25)
+        #expect(list.scrollOffset == 28)
         #expect(list.showsTopFade && list.showsBottomFade)
         #expect(scene.window.firstResponder === dialog.buttons[0])
 
         scene.key(String(UnicodeScalar(NSPageDownFunctionKey)!), code: 121)
-        #expect(list.scrollOffset > 25)
+        #expect(list.scrollOffset > 28)
 
         scene.key(String(UnicodeScalar(NSEndFunctionKey)!), code: 119)
         #expect(list.scrollOffset == list.maxScrollOffset)
         #expect(list.showsTopFade && !list.showsBottomFade)
 
         scene.key(Direction.up.key, code: 126)
-        #expect(list.scrollOffset == list.maxScrollOffset - 25)
+        #expect(list.scrollOffset == list.maxScrollOffset - 28)
         #expect(list.showsBottomFade)
 
         scene.key(String(UnicodeScalar(NSHomeFunctionKey)!), code: 115)
@@ -632,33 +646,40 @@ struct QuitDialogClarityTests {
     }
 
     @Test(arguments: Theme.allCases)
-    func `short 640x480 window shrinks the program list first and keeps title, explanations and buttons visible`(
+    func `short window shrinks the program list first and keeps title, explanations and buttons visible`(
         theme: Theme
     ) throws {
-        let scene = Scene()
-        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        scene.window.setContentSize(Metrics.minWindow)
+        Fonts.register()
         let dialog = DialogView(.question(.running(Self.samplePrograms(6)), home: "/casa/pessoa"), theme: theme) { _ in }
-        scene.canvas.show(dialog: dialog)
-        scene.window.layoutIfNeeded()
-
         let list = try #require(dialog.programList)
-        #expect(scene.canvas.bounds.contains(dialog.card.frame))
+        func resize(_ size: CGSize) {
+            dialog.frame = CGRect(origin: .zero, size: size)
+            dialog.layoutSubtreeIfNeeded()
+        }
+        func expectOrder() throws {
+            #expect(dialog.bounds.contains(dialog.card.frame))
+            #expect(dialog.title.frame.maxY <= dialog.text.frame.minY)
+            #expect(dialog.text.frame.maxY <= list.frame.minY)
+            #expect(list.frame.maxY < dialog.secondary.frame.minY)
+            let note = try #require(dialog.note)
+            #expect(dialog.secondary.frame.maxY < note.frame.minY)
+            #expect(note.frame.maxY < dialog.buttons[0].frame.minY)
+            #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
+        }
+        // The smallest window has room for all of them.
+        resize(Metrics.minWindow)
+        #expect(list.frame.height == list.naturalHeight && !list.canScroll)
+        try expectOrder()
+
+        resize(CGSize(width: Metrics.minWindow.width, height: 400))
         #expect(list.frame.height < list.naturalHeight)
         #expect(list.canScroll && !list.showsTopFade && list.showsBottomFade)
-        #expect(dialog.title.frame.maxY <= Metrics.Dialog.header)
-        #expect(dialog.text.frame.maxY <= list.frame.minY)
-        #expect(list.frame.maxY < dialog.secondary.frame.minY)
-        let note = try #require(dialog.note)
-        #expect(dialog.secondary.frame.maxY < note.frame.minY)
-        #expect(note.frame.maxY < dialog.buttons[0].frame.minY)
-        #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
+        try expectOrder()
 
         // Growing the window back clamps scroll offset to 0 when all 6 rows fit again.
         list.scroll(to: .greatestFiniteMagnitude)
         #expect(list.scrollOffset > 0)
-        scene.window.setContentSize(Metrics.window)
-        scene.window.layoutIfNeeded()
+        resize(Metrics.window)
         #expect(list.scrollOffset == 0 && !list.canScroll && !list.showsTopFade && !list.showsBottomFade)
     }
 
@@ -723,12 +744,12 @@ struct QuitDialogClarityTests {
         #expect(busy.text.text == "Encerrar vai parar:")
         #expect(busy.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(busy.titles == ["Sair", "Encerrar e continuar"])
-        #expect(list.frame.height == 170 && list.canScroll && !list.showsTopFade && list.showsBottomFade)
+        #expect(list.frame.height == 190 && list.canScroll && !list.showsTopFade && list.showsBottomFade)
         #expect(Self.spokenTexts(in: busy).filter { $0 == "Encerrar vai parar:" }.count == 1)
 
         // Keyboard scrolling and VoiceOver work the same as in the quit dialog.
         scene.key(Direction.down.key, code: 125)
-        #expect(list.scrollOffset == 25 && list.showsTopFade)
+        #expect(list.scrollOffset == 28 && list.showsTopFade)
         let rows = Self.accessibleRows(in: busy)
         #expect(rows.count == 8)
 

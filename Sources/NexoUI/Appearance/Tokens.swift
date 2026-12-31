@@ -17,14 +17,34 @@ struct AlphaColor: Sendable, Equatable {
     let color: ColorValue
     let alpha: CGFloat
 
+    init(color: ColorValue, alpha: CGFloat) {
+        self.color = color
+        self.alpha = alpha
+    }
+
+    /// `AlphaColor(0x3781FC, 0.1)`
+    init(_ hex: UInt32, _ alpha: CGFloat = 1) { self.init(color: ColorValue(hex), alpha: alpha) }
+
     var ns: NSColor { color.ns(alpha) }
+
+    /// What the eye gets when this one is painted over an opaque color.
+    func over(_ background: ColorValue) -> ColorValue {
+        func mix(_ top: UInt8, _ bottom: UInt8) -> UInt8 {
+            UInt8((CGFloat(top) * alpha + CGFloat(bottom) * (1 - alpha)).rounded())
+        }
+        return ColorValue(
+            r: mix(color.r, background.r), g: mix(color.g, background.g), b: mix(color.b, background.b)
+        )
+    }
 }
 
+/// The colors of the design, one by one. What is painted with more than one, as a card or a button, is a `Surface`, and the
+/// tokens of backgrounds have the color in the middle of its gradient.
 struct Tokens: Sendable {
+    let theme: Theme
     /// `error` is for what failed, `warning` for what the person has to put right or do again.
-    let canvas, gridLines, text, secondary, blue, error, warning, success: ColorValue
-    /// `toolbarBorder` also outlines the notice.
-    let toolbarBackground, toolbarBorder: ColorValue
+    /// `blue` is for texts, icons and thin lines. `accent` is stronger, for the ring of the keyboard and for what is on.
+    let canvas, text, secondary, blue, accent, error, warning, success, progress: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
@@ -51,108 +71,125 @@ struct Tokens: Sendable {
     let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, mapActiveFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
     let previousPlace, previousPlaceFill: AlphaColor
-    /// Inside the box around the group, and inside the lasso.
-    let groupFill, lassoFill: AlphaColor
+    /// Inside the lasso.
+    let lassoFill: AlphaColor
     /// Over the terminal a wire may go to.
     let wireTargetFill: AlphaColor
-    /// Around the sign in the middle of a wire.
-    let wireSignBorder: ColorValue
-    /// The sign of a wire that carries nothing now.
-    let wireSignIdle: ColorValue
-    let notePaper, noteBorder, noteHeader, noteText, noteSelection: ColorValue
+    /// Of the wires in the new look: one that works, one that is paused or has no permission, and one that may type. The
+    /// letters and icons on the first two have the same color, and the ones on the last have their own.
+    let wire, wirePaused, wireTyping, wireText, wireTypingText: ColorValue
+    /// Around the track of a switch that is off.
+    let trackBorder: ColorValue
+    /// Where a list that goes on fades, at the end of a menu or of a dialog.
+    let listEndFade: ColorValue
+    /// Of a note, which has the same paper in both themes: where it starts, at the top, and where it ends. Then its letters,
+    /// and what is behind the ones that are selected.
+    let notePaperTop, notePaper, noteText, noteSelection: ColorValue
     /// Of the tasks that are done, and of what shows before anything is written.
     let noteFaint: ColorValue
-    /// Of its icons and of what can be done in it.
+    /// Of its icons, of what can be done in it and of the box of a task that is done.
     let noteAccent: ColorValue
-    /// Of the box of a task, of the same one when it is done, and of the check in it.
-    let noteBox, noteDoneBox, noteCheck: ColorValue
-    let noteLine: ColorValue
-    /// Of a Markdown file in a card of its own, and beside what the disk has.
-    let editorPaper, editorBorder, draftPaper, diskPaper: ColorValue
+    /// Around the box of a task, and the check in one that is done.
+    let noteBox, noteCheck: ColorValue
+    let noteLink: ColorValue
+    /// Above what goes at its bottom.
+    let noteLine: AlphaColor
 
-    static func of(_ theme: Theme) -> Tokens {
+    /// `strong` is for who asked macOS for more contrast, and `opaque` for less transparency.
+    static func of(
+        _ theme: Theme, strong: Bool = DisplayOptions.increasesContrast, opaque: Bool = DisplayOptions.reducesTransparency
+    ) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
         @inline(never) func color(_ light: UInt32, _ dark: UInt32) -> ColorValue {
             ColorValue(theme == .light ? light : dark)
         }
-        let text = color(0x202124, 0xF1F2F4), blue = color(0x076DD7, 0x7DB5FB), areaFill = color(0x007AFF, 0x7DB5FB)
+        let text = color(0x14161D, 0xF3F4F8), blue = color(0x1C53C9, 0x7FB4FF), accent = color(0x2261F0, 0x3781FC)
+        let secondary = strong ? color(0x3A3F4D, 0xD5D8E0) : color(0x575C6B, 0xA6A9B5)
+        // The separator of the design, over a card.
+        let line = strong ? color(0x575C6B, 0xA6A9B5) : color(0xE4E6EE, 0x36373C)
+        let raised = color(0xFAFBFE, 0x25262B), subtle = color(0xECEFF8, 0x323338)
+        let action = ColorValue(0x2456FA), field = color(0xEDF0F6, 0x0F1013), white = ColorValue(0xFFFFFF)
+        let terminal = color(0xFBFCFE, 0x1B1C21), track = strong ? line : color(0xC9CFDD, 0x3A3C45)
+        let trackLine = color(0x7F8698, 0x747987)
+        // Of a comparison, over the background of its lines.
+        let added = AlphaColor(color: color(0x0F6E47, 0x50D28C), alpha: theme == .light ? 0.12 : 0.13).over(field)
+        let removed = AlphaColor(color: color(0xB3292E, 0xFF6E6E), alpha: theme == .light ? 0.10 : 0.13).over(field)
         return Tokens(
-            canvas: color(0xFCFCFB, 0x141518),
-            gridLines: color(0xEDEEEF, 0x1F2024),
+            theme: theme,
+            canvas: color(0xE3E6EE, 0x101013),
             text: text,
-            secondary: color(0x65696F, 0xACAFB6),
+            secondary: secondary,
             blue: blue,
-            error: color(0xB43225, 0xFFA3A0),
-            warning: color(0x9D4A00, 0xFFBD81),
-            success: color(0x16724D, 0x92DFA1),
-            toolbarBackground: color(0xFFFFFF, 0x27282B),
-            toolbarBorder: color(0xE6E7E9, 0x3A3B40),
-            dialogBackground: color(0xFCFCFD, 0x242528),
-            dialogBorder: color(0xE1E2E5, 0x3E3F44),
-            frameHeader: color(0xF0F1F3, 0x28292C),
-            frameFooter: color(0xF0F1F3, 0x27282B),
-            frameBorder: color(0xDADCE0, 0x3A3B40),
-            frameTitle: color(0x202124, 0xFFFFFF),
-            frameIcons: color(0x65696F, 0xADADB2),
-            frameFooterText: color(0x65696F, 0xC1C2C7),
+            accent: accent,
+            error: color(0xB3292E, 0xFF8E8E),
+            warning: color(0x835200, 0xFFC56B),
+            success: color(0x0F6E47, 0x66E0A0),
+            progress: color(0x0A687A, 0x5AD6E8),
+            dialogBackground: raised,
+            dialogBorder: line,
+            frameHeader: color(0xFFFFFF, 0x1F2026),
+            frameFooter: terminal,
+            frameBorder: strong ? secondary : color(0xD3D8E4, 0x33353C),
+            frameTitle: text,
+            frameIcons: secondary,
+            frameFooterText: secondary,
             terminalSelection: color(0xCFE3FB, 0x2C4A73),
-            buttonBackground: color(0xFFFFFF, 0x27282B),
-            buttonBorder: color(0xDADCE0, 0x3A3B40),
+            buttonBackground: subtle,
+            buttonBorder: line,
             buttonText: text,
-            primaryButtonBackground: color(0x076DD7, 0x076DD7),
-            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
-            destructiveButtonBackground: color(0xB43225, 0xB43225),
-            destructiveButtonText: color(0xFFFFFF, 0xFFFFFF),
-            progressTrack: color(0xDADCE0, 0x3A3B40),
-            activeIconBackground: color(0xE6F1FF, 0x2A3B52),
-            selectedRowBackground: color(0xE6F1FF, 0x2A3B52),
-            menuButtonBackground: color(0xE9EAED, 0x3A3B40),
-            diffActiveRow: color(0xE4EEFD, 0x2A3B52),
-            diffContextBackground: color(0xF4F5F6, 0x1C1D20),
-            diffRemovedBackground: color(0xFFE7E5, 0x3D2225),
-            diffAddedBackground: color(0xDEF3E7, 0x1B3529),
-            previewKeptBackground: color(0xF0F1F3, 0x1C1D20),
-            previewChosenBackground: color(0xDDF2E5, 0x1B3529),
-            fieldBackground: color(0xFFFFFF, 0x1C1D20),
-            fieldBorder: color(0xDADCE0, 0x3E3F44),
-            checkBoxBorder: color(0xA2A6A9, 0x76797F),
-            tipBackground: color(0x303135, 0x3A3B40),
-            tipText: color(0xFFFFFF, 0xFFFFFF),
-            cursorOutline: color(0xFFFFFF, 0xFFFFFF),
-            cursorLines: color(0x202124, 0x202124),
-            cursorMiddle: color(0x076DD7, 0x076DD7),
-            emptyAreaBorder: color(0xADB6C2, 0x4E525A),
-            mapSurface: color(0xF0F1F3, 0x1A1B1E),
-            mapTerminal: color(0x1C1D20, 0xE5E7EB),
-            mapInactiveTerminal: color(0x65696F, 0x8B8F97),
-            dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
-            closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
-            previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
-            emptyAreaFill: AlphaColor(color: color(0xFFFFFF, 0x1C1D20), alpha: 0.5),
-            mapActiveFill: AlphaColor(color: areaFill, alpha: theme == .light ? 0.063 : 0.12),
-            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
-            previousPlace: AlphaColor(color: blue, alpha: 0.4),
-            previousPlaceFill: AlphaColor(color: areaFill, alpha: 0.02),
-            groupFill: AlphaColor(color: areaFill, alpha: 0.024),
-            lassoFill: AlphaColor(color: areaFill, alpha: 0.086),
-            wireTargetFill: AlphaColor(color: areaFill, alpha: 0.031),
-            wireSignBorder: color(0xFFFFFF, 0x141518),
-            wireSignIdle: color(0x65696F, 0x65696F),
-            notePaper: color(0xFFF4BC, 0x40371F),
-            noteBorder: color(0xEDDE94, 0x6A5A2C),
-            noteHeader: color(0xFFEB99, 0x55451F),
-            noteText: color(0x493A0C, 0xFFEDB6),
-            noteSelection: color(0xFFDF70, 0x6A5A2C),
-            noteFaint: color(0x7B6C3E, 0xC2AE78),
-            noteAccent: color(0x806318, 0xFFDF8B),
-            noteBox: color(0xFFFAE5, 0x39311B),
-            noteDoneBox: color(0x806318, 0x9A7430),
-            noteCheck: color(0xFFFFFF, 0xFFFFFF),
-            noteLine: color(0xE6E7EB, 0x464A51),
-            editorPaper: color(0xFFFAE3, 0x39311B),
-            editorBorder: color(0xE9DFB3, 0x6A5A2C),
-            draftPaper: color(0xFFF7CE, 0x40371F),
-            diskPaper: color(0xF1F3F6, 0x1C1D20)
+            primaryButtonBackground: action,
+            primaryButtonText: white,
+            destructiveButtonBackground: color(0xFCD5D2, 0x5A2424),
+            destructiveButtonText: color(0xA8272B, 0xFFB3AE),
+            progressTrack: track,
+            activeIconBackground: subtle,
+            selectedRowBackground: subtle,
+            menuButtonBackground: color(0xDFE4F2, 0x3E3F44),
+            diffActiveRow: subtle,
+            diffContextBackground: field,
+            diffRemovedBackground: removed,
+            diffAddedBackground: added,
+            previewKeptBackground: field,
+            previewChosenBackground: added,
+            fieldBackground: field,
+            fieldBorder: strong ? secondary : color(0xD7DBE6, 0x33353C),
+            checkBoxBorder: secondary,
+            tipBackground: raised,
+            tipText: text,
+            cursorOutline: white,
+            cursorLines: ColorValue(0x14161D),
+            cursorMiddle: ColorValue(0x2261F0),
+            emptyAreaBorder: track,
+            mapSurface: field,
+            mapTerminal: secondary,
+            mapInactiveTerminal: trackLine,
+            dialogOverlay: AlphaColor(color: color(0xCDD4E4, 0x050508), alpha: opaque ? 0.92 : theme == .light ? 0.66 : 0.62),
+            closeHighlight: AlphaColor(color: color(0x19285A, 0xFFFFFF), alpha: theme == .light ? 0.05 : 0.07),
+            previewFill: AlphaColor(0x3781FC, 0.10),
+            emptyAreaFill: AlphaColor(color: color(0x2346A0, 0xFFFFFF), alpha: theme == .light ? 0.02 : 0.06),
+            mapActiveFill: AlphaColor(0x3781FC, 0.10),
+            shadow: AlphaColor(color: color(0x283C78, 0x000000), alpha: theme == .light ? 0.17 : 0.5),
+            previousPlace: AlphaColor(color: accent, alpha: 0.45),
+            previousPlaceFill: AlphaColor(0x3781FC, 0.02),
+            lassoFill: AlphaColor(0x3781FC, 0.10),
+            wireTargetFill: AlphaColor(0x3781FC, 0.08),
+            wire: color(0x2F7BEE, 0x5AA6FF),
+            wirePaused: color(0x7A8090, 0x7D818C),
+            wireTyping: color(0xB05600, 0xFFC56B),
+            wireText: ColorValue(0x101116),
+            wireTypingText: color(0xFFFFFF, 0x101116),
+            trackBorder: strong ? secondary : trackLine,
+            listEndFade: color(0xF9FAFD, 0x24252B),
+            notePaperTop: ColorValue(0xFFE394),
+            notePaper: ColorValue(0xFFD55E),
+            noteText: ColorValue(0x20222B),
+            noteSelection: ColorValue(0xF2BE45),
+            noteFaint: ColorValue(0x5E4F1E),
+            noteAccent: ColorValue(0x5B4A12),
+            noteBox: ColorValue(strong ? 0x5B4A12 : 0x7A651F),
+            noteCheck: white,
+            noteLink: ColorValue(0x1C53C9),
+            noteLine: AlphaColor(0x5B4A12, strong ? 0.6 : 0.2)
         )
     }
 }

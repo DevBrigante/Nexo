@@ -354,7 +354,7 @@ struct FolderProblemTests {
         try disk.close(disk.base + "/Fechada")
         let scene = scene([current, site, slow, library, closed])
         await scene.controller.start()
-        let frameView = try await scene.open(at: 60, 100)
+        let frameView = try await scene.open(at: 100, 100)
         scene.window.setContentSize(Metrics.minWindow)
         scene.pinch(to: 0.8, at: CGPoint(x: 200, y: 200))
         let camera = scene.canvas.camera, others = [site, slow, library, closed]
@@ -852,13 +852,15 @@ struct FolderDialogTests {
         let tokens = Tokens.of(theme)
         func ring() throws -> ColorValue {
             let image = try scene.screenshot(), frame = scene.canvas.convert(dialog.confirmButton.bounds, from: dialog.confirmButton)
-            #expect(image.color(Int(frame.minX) + 10, Int(frame.midY)).isClose(tokens.primaryButtonBackground))
-            return image.color(Int(frame.midX), Int(frame.minY) - 2)
+            #expect(Surface.of(.primary, theme, options: .current).paints(image.color(Int(frame.minX) + 10, Int(frame.midY))))
+            return image.color(Int(frame.midX), Int(frame.minY) - 3)
         }
-        #expect(try ring().isClose(tokens.dialogBackground))
+        let glow = Surface.of(.primary, theme, options: .current).glow
+        let before = try ring()
+        #expect(Surface.of(.menu, theme).paints(before, with: glow, at: 2.5) && !before.isClose(tokens.accent))
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.confirmButton)
-        #expect(try ring().isClose(tokens.blue))
+        #expect(try ring().isClose(tokens.accent))
         scene.key("\r", code: 36)
         #expect(confirmed == 0)
         scene.key(" ", code: 49)

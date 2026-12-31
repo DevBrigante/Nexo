@@ -57,6 +57,7 @@ struct MarkdownState: Equatable {
             return Status(text: "O arquivo não pode mais ser lido como nota.", tone: .warning, action: .saveCopy)
         case nil: break
         }
+        if areDraftsUnread { return Status(text: "", tone: .waiting) }
         if note.text == nil { return Status(text: "Abrindo a nota…", tone: .waiting) }
         if note.conflict != nil {
             // Until the file is read there is nothing to compare with.

@@ -66,7 +66,7 @@ struct LoadingTests {
         let scene = Scene()
         await scene.controller.start()
         for index in 0..<count {
-            let frameView = try await scene.open(at: 40 + CGFloat(index) * 300, 120)
+            let frameView = try await scene.open(at: 100 + CGFloat(index) * 300, 120)
             scene.service.shells[index].emit("terminal-\(index)")
             try #require(await waitUntil { frameView.text.contains("terminal-\(index)") })
         }
@@ -174,7 +174,7 @@ struct LoadingTests {
         ) {
             try await gate.connect(to: first.service)
         }
-        reopened.mouse(.leftMouseDown, 20, 700)
+        reopened.mouse(.leftMouseDown, 110, 700)
         reopened.mouse(.leftMouseDragged, 300, 500)
         #expect(reopened.canvas.arrange.overlay.lasso != nil)
         let start = Task { await reopened.controller.start() }
@@ -291,16 +291,21 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
 
         // `TextPositionTests` checks the texts.
-        #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
+        #expect(loading.progressBar.frame == CGRect(x: 343, y: 342, width: 322, height: 8))
         #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
 
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
-        #expect(image.color(10, 410).isClose(tokens.canvas))
-        // The loading screen hides the toolbar behind it, as in restoreLoading.
-        #expect(image.color(550, 15).isClose(tokens.canvas))
-        #expect(image.color(450, 393).isClose(tokens.blue))
-        #expect(image.color(710, 393).isClose(tokens.progressTrack))
+        #expect(Surface.of(.well, theme).paints(image.color(150, 420)))
+        // It covers the desk up to its round corners, and nothing around it.
+        #expect(loading.frame == scene.canvas.desk)
+        #expect(Surface.of(.window, theme).paints(image.color(98, 74)))
+        // The part that is done has a gradient of its own.
+        let done = CGRect(x: 0, y: 0, width: 232, height: 8)
+        for x in [20, 200] {
+            #expect(image.color(439 + x, 418).isClose(Surface.progressFill.color(at: CGPoint(x: CGFloat(x) + 0.5, y: 4), in: done).color))
+        }
+        #expect(image.color(750, 418).isClose(tokens.progressTrack))
 
         // VoiceOver sees only the loading view and its progress indicator, nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -325,7 +330,7 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
         #expect(long.title.naturalWidth > long.title.frame.width)
         #expect(long.title.frame == loading.title.frame)
-        #expect(try scene.screenshot().has(tokens.text, in: long.title.frame))
+        #expect(try scene.screenshot().has(tokens.text, in: scene.canvas.convert(long.title.frame, from: long)))
         #expect(long.title.accessibilityValue() as? String == "Reabrindo \(name)")
     }
 }
@@ -341,23 +346,25 @@ struct ScreenPolishTests {
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.card.frame == CGRect(x: 315, y: 261, width: 490, height: 258))
-        #expect(dialog.text.frame.minY == 86)
-        #expect(dialog.secondary.frame.minY == 116)
-        #expect(dialog.buttons[0].frame == CGRect(x: 139, y: 193, width: 110, height: 32))
-        #expect(dialog.buttons[1].frame == CGRect(x: 261, y: 193, width: 204, height: 32))
+        // As tall as what is in it, and in the middle.
+        #expect(dialog.card.frame == CGRect(x: 291, y: 289, width: 539, height: 203))
+        #expect(dialog.text.frame.minY == 64)
+        #expect(dialog.secondary.frame.minY == 93)
+        #expect(dialog.buttons[0].frame == CGRect(x: 156, y: 133, width: 121, height: 42))
+        #expect(dialog.buttons[1].frame == CGRect(x: 287, y: 133, width: 224, height: 42))
 
         let tokens = Tokens.of(theme)
         let image = try scene.screenshot()
         let primary = scene.canvas.convert(dialog.buttons[1].bounds, from: dialog.buttons[1])
-        #expect(image.color(Int(primary.minX) + 8, Int(primary.midY)).isClose(tokens.primaryButtonBackground))
+        #expect(Surface.of(.primary, theme, options: .current).paints(image.color(Int(primary.minX) + 8, Int(primary.midY))))
 
         // Focusing the primary button draws a visible blue ring separated from the button fill.
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.buttons[1])
         let focused = try scene.screenshot()
-        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 1).isClose(tokens.dialogBackground))
-        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 2).isClose(tokens.blue))
+        let glow = Surface.of(.primary, theme, options: .current).glow
+        #expect(Surface.of(.menu, theme).paints(focused.color(Int(primary.midX), Int(primary.minY) - 1), with: glow, at: 0.5))
+        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 3).isClose(tokens.accent))
     }
 
     @Test func `the title and the buttons of each question are where the design has them, with its weights`() {
@@ -367,10 +374,10 @@ struct ScreenPolishTests {
         }
         // From the left edge of the canvas to the two sides of each button.
         for (content, titleX, sides) in [
-            (.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), 352, [[486, 597], [609, 766]]),
-            (.question(.running(programs), home: "/"), 337, [[386, 486], [498, 638], [651, 779]]),
-            (.question(.textNotSaved, home: "/"), 337, [[366, 476], [488, 628], [641, 780]]),
-            (.question(.silentService, home: "/"), 337, [[454, 564], [576, 780]]),
+            (.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), 335, [[480, 602], [612, 785]]),
+            (.question(.running(programs), home: "/"), 319, [[377, 487], [497, 651], [661, 802]]),
+            (.question(.layoutNotSaved, home: "/"), 319, [[354, 475], [485, 639], [649, 802]]),
+            (.question(.silentService, home: "/"), 319, [[447, 568], [578, 802]]),
         ] as [(DialogContent, CGFloat, [[CGFloat]])] {
             let dialog = DialogView(content, theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -378,18 +385,38 @@ struct ScreenPolishTests {
             let card = dialog.card.frame
             #expect(card.minX + dialog.title.frame.minX == titleX, "\(content.title)")
             #expect(dialog.buttons.map { [card.minX + $0.frame.minX, card.minX + $0.frame.maxX] } == sides, "\(content.title)")
-            #expect(dialog.title.font == Fonts.inter(18, weight: 600))
-            #expect(dialog.text.font == Fonts.inter(content.terminal == nil ? 14 : 15, weight: 600))
-            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 600) })
+            #expect(dialog.title.font == Fonts.inter(23, weight: 600) && dialog.text.font == Fonts.inter(15, weight: 600))
+            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(15, weight: $0.style == .normal ? 500 : 600) })
         }
         // A title that does not fit in the usual width makes the question wider.
         let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
         version.frame = CGRect(origin: .zero, size: Metrics.window)
         version.layout()
-        #expect(abs(version.card.frame.width - 504) <= 2, "\(version.card.frame.width)")
+        #expect(abs(version.card.frame.width - 615) <= 2, "\(version.card.frame.width)")
         // The ones on the canvas are lighter.
         for style in [ActionButton.Style.canvas, .canvasPrimary] {
             #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))
+        }
+    }
+
+    /// With less than 600 points everything is smaller, and what does not fit in a list scrolls.
+    @Test func `a low window has the compact question, and a taller one brings the other back`() throws {
+        Fonts.register()
+        let programs = (1...9).map { RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/\($0)") }
+        let dialog = DialogView(.question(.running(programs), home: "/"), theme: .light) { _ in }
+        let list = try #require(dialog.programList)
+        for (size, card, title, text, button, radius) in [
+            (CGSize(width: 1120, height: 600), 539, 23, 15, 42, 32), (CGSize(width: 1120, height: 599), 490, 19, 14.5, 34, 26),
+            (CGSize(width: 640, height: 380), 490, 19, 14.5, 34, 26), (Metrics.window, 539, 23, 15, 42, 32),
+        ] as [(CGSize, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] {
+            dialog.frame = CGRect(origin: .zero, size: size)
+            dialog.layoutSubtreeIfNeeded()
+            #expect(dialog.card.frame.width == card && dialog.card.radius == radius, "\(size)")
+            #expect(dialog.title.font.pointSize == title && dialog.text.font.pointSize == text, "\(size)")
+            #expect(dialog.secondary.leadIn?.font.pointSize == text && list.rows[0].nameLabel.font.pointSize == text, "\(size)")
+            #expect(dialog.buttons.allSatisfy { $0.frame.height == button && dialog.card.bounds.contains($0.frame) }, "\(size)")
+            #expect(dialog.card.frame.minY >= 12 && dialog.card.frame.maxY <= size.height - 12, "\(size) \(dialog.card.frame)")
+            #expect(list.canScroll && list.showsBottomFade, "\(size)")
         }
     }
 
@@ -405,12 +432,12 @@ struct ScreenPolishTests {
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.buttons.map(\.frame.width) == [100, 140, 128])
+        #expect(dialog.buttons.map(\.frame.width) == [110, 154, 141])
         #expect(dialog.buttons[0].style == .normal)
         #expect(dialog.buttons[1].style == .normal)
         #expect(dialog.buttons[2].style == .destructive)
         let note = try #require(dialog.note)
-        #expect(dialog.buttons[0].frame.minY - note.frame.maxY >= Metrics.Dialog.textToButtons)
+        #expect(dialog.buttons[0].frame.minY - note.frame.maxY >= Metrics.Modal.regular.bodyGap)
 
         // VoiceOver finds the modal dialog and all three buttons, and nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -457,7 +484,7 @@ struct ScreenPolishTests {
             #expect(dialog.bounds.contains(dialog.card.frame), "\(content.title)")
             let shownLabels = [dialog.text, dialog.secondary, dialog.note].compactMap(\.self).filter { !$0.text.isEmpty }
             let lastLabel = shownLabels.last!
-            #expect(dialog.buttons[0].frame.minY - lastLabel.frame.maxY >= Metrics.Dialog.textToButtons, "\(content.title)")
+            #expect(dialog.buttons[0].frame.minY - lastLabel.frame.maxY >= Metrics.Modal.compact.bodyGap, "\(content.title)")
         }
     }
 
@@ -479,9 +506,11 @@ struct ScreenPolishTests {
             scene.canvas.show(notice: kind) { clicked += 1 }
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)
-            #expect(notice.text.color == expected.ns)
-            let image = try scene.screenshot(notice)
-            #expect(image.has(expected, in: notice.text.frame), "\(kind)")
+            #expect(notice.tint == expected && notice.text.color == tokens.text.ns)
+            let image = try scene.screenshot(notice, pixelsPerPoint: 2)
+            #expect((kind.icon == nil) == (kind.tone == .neutral), "\(kind)")
+            // In pixels. The icon is there, or the start of the text where there is none.
+            #expect(image.has(expected, in: CGRect(x: 36, y: 34, width: 36, height: 36)), "\(kind)")
             #expect(notice.text.isAccessibilityElement())
             #expect(notice.text.accessibilityValue() as? String == kind.text)
             if let action {
@@ -517,8 +546,8 @@ struct ScreenPolishTests {
             #expect(await waitUntil { reopened.canvas.theme == theme })
             let image = try reopened.screenshot(frameView.surface)
             let palette = TerminalPalette.of(theme)
-            #expect(image.has(palette.ansi[8], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
-            #expect(!image.has(palette.ansi[2], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
+            #expect(image.has(palette.ansi[8], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
+            #expect(!image.has(palette.ansi[2], in: CGRect(x: 19, y: 2, width: 60, height: 24)), "\(theme)")
         }
     }
 
@@ -552,7 +581,7 @@ struct ScreenPolishTests {
         let first = Scene(connect: service.connect)
         first.window.appearance = appearance
         await first.controller.start()
-        first.drawArea(CGRect(x: 56, y: 112, width: 492, height: 360))
+        first.drawArea(CGRect(x: 100, y: 112, width: 460, height: 360))
         try #require(await waitUntil { first.canvas.frameViews.count == 1 })
         first.drawArea(CGRect(x: 590, y: 112, width: 474, height: 340))
         try #require(await waitUntil { first.canvas.frameViews.count == 2 })

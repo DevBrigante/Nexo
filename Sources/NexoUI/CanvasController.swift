@@ -444,6 +444,20 @@ final class CanvasController {
             Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice, asked: asked) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
+        canvasView.canCreate = { [weak self] choice in
+            switch choice {
+            case .element, .search, .map: true
+            case .wire: self?.canConnectTerminal == true
+            case .worktree: self?.canCreateWorktree == true
+            }
+        }
+        canvasView.onCreate = { [weak self] choice in
+            switch choice {
+            case .element, .search, .map: break
+            case .wire: self?.connectTerminal()
+            case .worktree: self?.creator.open()
+            }
+        }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing(at: $0) }
         canvasView.onCancelDrawing = { [weak self] in self?.cancelDrawing() }
         canvasView.onFramesPlaced = { [weak self] in self?.showAreas() }
@@ -453,7 +467,7 @@ final class CanvasController {
             self?.canvasView.focusedGroup = nil
         }
         canvasView.onUncover = { [weak self] in
-            self?.giveKeyboardBack()
+            if self?.canvasView.mapPanel == nil { self?.giveKeyboardBack() }
             self?.tellFailureLater()
         }
         canvasView.onWorktreePanelGone = { [weak self] in self?.remover.cancel() }
@@ -2228,8 +2242,8 @@ final class CanvasController {
     private func handle(_ key: CanvasKey) {
         let viewport = canvasView.bounds.size
         switch key {
-        case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.Group.step)
-        case .push(let direction): nudge(direction, by: Metrics.Group.longStep)
+        case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.GroupNode.step)
+        case .push(let direction): nudge(direction, by: Metrics.GroupNode.longStep)
         case .enlarge where canvasView.focusedGroup != nil:
             if let group = canvasView.focusedGroup { canvasView.onGroupClick?(group) }
         case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
@@ -2589,17 +2603,14 @@ final class CanvasController {
     private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
         canvasView.place(change.after)
         let frames = Array(change.after.values)
-        if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.desk) }) {
             reveal(frames.reduce(CGRect.null) { $0.union($1) })
         }
         finish(change, message)
     }
 
-    /// Moves the camera only as far as it takes, under the strip at the top.
-    private func reveal(_ area: CGRect) {
-        let bounds = canvasView.bounds, top = CanvasMetrics.topInset
-        setCamera(model.camera.revealing(area, in: CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)))
-    }
+    /// Moves the camera only as far as it takes.
+    private func reveal(_ area: CGRect) { setCamera(model.camera.revealing(area, in: canvasView.desk)) }
 
     private func fitGrids(_ change: LayoutChange) {
         for (id, frame) in change.after where frame.size != change.before[id]?.size {
@@ -2610,14 +2621,14 @@ final class CanvasController {
     // MARK: Camera
 
     private func moveCamera(_ change: CameraChange) {
-        let camera = model.camera, bounds = canvasView.bounds, middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        let camera = model.camera, desk = canvasView.desk, middle = CGPoint(x: desk.midX, y: desk.midY)
         switch change {
         case .pan(let delta): setCamera(camera.panned(by: delta))
         case .zoom(let factor, let point): setCamera(camera.zoomed(by: factor, at: point))
         case .zoomIn: setCamera(camera.zoomed(by: Metrics.ZoomControls.step, at: middle))
         case .zoomOut: setCamera(camera.zoomed(by: 1 / Metrics.ZoomControls.step, at: middle))
         case .actualSize: setCamera(camera.zoomed(to: 1, at: middle))
-        case .fitAll: setCamera(model.cameraShowingAll(in: bounds.size) ?? camera)
+        case .fitAll: setCamera(model.cameraShowingAll(in: canvasView.bounds.size) ?? camera)
         }
     }
 

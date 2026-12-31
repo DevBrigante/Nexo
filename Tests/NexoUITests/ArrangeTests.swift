@@ -203,18 +203,23 @@ struct MoveTests {
         #expect(scene.savedFrames == [other, place])
     }
 
-    @Test func `under the title bar the header still moves the terminal, and the strip, the window`() async throws {
-        let (scene, frames) = try await openScene([place], Camera(origin: CGPoint(x: -100, y: 180)))
+    @Test func `on the desk the header moves the terminal, and beyond it, the window`() async throws {
+        let (scene, frames) = try await openScene([place], Camera(origin: CGPoint(x: -100, y: 150)))
         let a = frames[0]
-        #expect(scene.shownFrame(a).minY == 20)
-        scene.dragAndDrop(scene.header(a), by: 30, 5)
+        #expect(scene.shownFrame(a).minY == 50)
+        scene.dragAndDrop(CGPoint(x: 400, y: 90), by: 30, 5)
         #expect(a.frame == place.offsetBy(dx: 30, dy: 5) && scene.window.actions.isEmpty)
-        // Outside the frame, its edge does not count in the strip.
+        // Neither the header nor the edges of the frame count where the desk ends.
         let area = scene.shownFrame(a)
-        scene.dragAndDrop(CGPoint(x: area.maxX + 3, y: 45), by: 30, 0)
-        #expect(a.frame.width == 540 && scene.window.actions == [.move])
-        scene.dragAndDrop(CGPoint(x: area.maxX - 2, y: 45), by: 30, 0)
-        #expect(a.frame.width == 570 && scene.window.actions == [.move])
+        for x in [400, area.maxX - 2, area.maxX + 3] {
+            scene.window.actions = []
+            scene.dragAndDrop(CGPoint(x: x, y: 62), by: 30, 0)
+            #expect(scene.window.actions == [.move], "\(x)")
+        }
+        #expect(a.frame == place.offsetBy(dx: 30, dy: 5))
+        scene.window.actions = []
+        scene.dragAndDrop(CGPoint(x: area.maxX + 3, y: 90), by: 30, 0)
+        #expect(a.frame.width == 570 && scene.window.actions.isEmpty)
     }
 }
 
@@ -263,7 +268,7 @@ struct ResizeTests {
     @Test(arguments: scales)
     func `the edge takes 5 points outside, and leaves the X, the header and the text alone`(scale: CGFloat) async throws {
         let (scene, frames) = try await openScene([place], camera(scale))
-        let a = frames[0], area = scene.shownFrame(a), inside = min(4, 34 * scale / 3)
+        let a = frames[0], area = scene.shownFrame(a), inside = min(4, Metrics.TerminalFrame.header * scale / 3)
         func kind(_ x: CGFloat, _ y: CGFloat) -> ArrangeGesture.Kind? { scene.canvas.arrange.target(at: CGPoint(x: x, y: y))?.kind }
         #expect(kind(area.maxX + 4, area.midY) == .resize(.right))
         #expect(kind(area.maxX + 7, area.midY) == nil)
@@ -286,7 +291,7 @@ struct ResizeTests {
         shell.emit("\u{1B}[H\u{1B}[2Jabcdef")
         try #require(await waitUntil { a.text.hasPrefix("abcdef") })
         // From the margin of the text.
-        scene.dragAndDrop(scene.shown(100 + 13, 200 + 58), by: 28, 0)
+        scene.dragAndDrop(scene.shown(100 + 13, 200 + 67), by: 34, 0)
         a.surface.screen.copy(self)
         #expect(scene.clipboard.text?.hasPrefix("abc") == true && a.frame == place)
 
@@ -338,7 +343,7 @@ struct ResizeTests {
     }
 
     @Test func `the size can always be read, even with the corner out of the window`() async throws {
-        let (scene, frames) = try await openScene([CGRect(x: 0, y: 100, width: 1500, height: 900)], Camera())
+        let (scene, frames) = try await openScene([CGRect(x: 100, y: 100, width: 1500, height: 900)], Camera())
         scene.drag(scene.corner(.left, of: frames[0]).applying(.init(translationX: 5, y: 0)), by: 0, 0, steps: 1)
         scene.release(.zero)
         for (handle, x, y) in [(ResizeHandle.top, 0, 90), (.top, 0, -300)] as [(ResizeHandle, CGFloat, CGFloat)] {
@@ -353,14 +358,14 @@ struct ResizeTests {
 
     @Test(arguments: scales, [false, true])
     func `emoji and ideograms go through the eight points without losing text`(scale: CGFloat, isEditing: Bool) async throws {
-        // 63 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
+        // 62 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
         let rows = [
             "👩‍💻 deploy ✅ 🚀 e\u{301} 字字字字字字字字字字字字字字字字", "0123456789 漢漢漢漢漢漢aaaaaaaaa漢漢漢漢漢漢漢漢",
-            String(repeating: "x", count: 63), "漢b" + String(repeating: "漢", count: 30),
+            String(repeating: "x", count: 62), "漢bb" + String(repeating: "漢", count: 29),
         ]
         let (scene, frames) = try await openScene([place], camera(scale))
         let a = frames[0], shell = scene.service.shells[0]
-        try #require(a.columns == 63)
+        try #require(a.columns == 62)
         func text(_ frameView: TerminalFrameView) -> [String] {
             frameView.text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }
@@ -383,7 +388,7 @@ struct ResizeTests {
             shell.emit("\r\n漢a")
             try #require(await waitUntil { text(a).last == "漢a" })
             // Each step is more than a click at every scale.
-            for (width, height) in [(540, 342), (130, 120), (142, 150), (212, 180), (224, 220), (540, 342)] as [(CGFloat, CGFloat)] {
+            for (width, height) in [(540, 342), (140, 130), (152, 160), (222, 190), (234, 230), (540, 342)] as [(CGFloat, CGFloat)] {
                 try await resize(handle, to: width, height)
             }
             shell.emit("Z")
@@ -406,15 +411,15 @@ struct ResizeTests {
             scene.type("echo \"\(mark)<$(stty size) $$>\"")
             return await waitUntil { a.text.contains("\(mark)<\(size) \(pid)>") }
         }
-        let before = await answers("13 63", "a")
+        let before = await answers("13 62", "a")
         #expect(before)
         scene.dragAndDrop(scene.corner(.right, of: a), by: 80, 0)
-        try #require(await waitUntil { a.columns == 73 })
-        let resized = await answers("13 73", "b")
+        try #require(await waitUntil { a.columns == 72 })
+        let resized = await answers("13 72", "b")
         #expect(resized)
         scene.shortcut("Desfazer")
-        try #require(await waitUntil { a.columns == 63 })
-        let undone = await answers("13 63", "c")
+        try #require(await waitUntil { a.columns == 62 })
+        let undone = await answers("13 62", "c")
         #expect(undone)
         #expect(a.frame == place)
     }
@@ -445,7 +450,7 @@ struct GuideTests {
         #expect(guides.count == 1)
         let line = try #require(guides.first), left = scene.shown(300, 200), right = scene.shown(1340, 200)
         #expect(abs(line.start.y - left.y) <= 1 && line.start.y == line.end.y)
-        #expect(abs(line.start.x - (left.x - 24)) <= 1 && abs(line.end.x - (right.x + 24)) <= 1)
+        #expect(abs(line.start.x - (left.x - 6)) <= 1 && abs(line.end.x - (right.x + 6)) <= 1)
         for (distance, modifiers) in [(8, []), (5, .command)] as [(CGFloat, NSEvent.ModifierFlags)] {
             scene.shortcut("Desfazer")
             #expect(a.frame == start)
@@ -671,12 +676,12 @@ struct CancelTests {
             scene.scroll(0, 30, at: scene.center(a.surface))
             scene.pinch(to: 2, at: CGPoint(x: 600, y: 400))
             _ = scene.canvas.zoomControls.zoomIn.accessibilityPerformPress()
-            _ = scene.canvas.toolbar.terminalButton.accessibilityPerformPress()
+            _ = scene.canvas.createButton.accessibilityPerformPress()
             scene.key("+", .command)
             scene.key(String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option, .function, .numericPad], code: 124)
             scene.key("x")
             scene.key("\r", code: 36)
-            #expect(scene.canvas.camera == camera && a.frame == during && !scene.canvas.isToolActive)
+            #expect(scene.canvas.camera == camera && a.frame == during && !scene.canvas.isToolActive && scene.canvas.createMenu == nil)
         }
         scene.mouse(.leftMouseDragged, header.x + 100, header.y)
         scene.release(CGPoint(x: header.x + 100, y: header.y))
@@ -730,7 +735,7 @@ struct CancelTests {
         case .letter: ("x", 7)
         }
         if key == .letter {
-            scene.click(at: CGPoint(x: 50, y: 700))
+            scene.click(at: Scene.empty)
             #expect(!a.isFocused)
             scene.key(text, code: code)
             scene.click(at: scene.header(a))
@@ -763,7 +768,7 @@ struct LayoutMessageTests {
             scene.dragAndDrop(scene.header(a), by: 20, 20)
             #expect(scene.notice != nil)
             if isDrawing { scene.pickTool() }
-            let point = isDrawing ? CGPoint(x: 50, y: 700) : scene.header(a)
+            let point = isDrawing ? Scene.empty : scene.header(a)
             scene.press(point)
             #expect(scene.notice == nil)
             scene.release(point)
@@ -894,15 +899,15 @@ struct ArrangeDrawingTests {
         let other = CGRect(x: 660, y: 210, width: 400, height: 250)
         let (scene, frames) = try await openScene([other, place], camera(scale))
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        let a = frames[1], tokens = Tokens.of(theme), blue = tokens.blue
+        let a = frames[1], tokens = Tokens.of(theme)
 
         let point = scene.drag(scene.header(a), by: 10, 9)
         let line = try #require(scene.canvas.arrange.overlay.guides.first { $0.start.y == $0.end.y })
         let moving = try scene.screenshot(pixelsPerPoint: 2)
-        // Before the frames start there is only the line, two pixels thick.
+        // Before the frames start there is only the line, three pixels thick.
         let x = Int(line.start.x * 2) + 10, y = Int(line.start.y * 2)
-        let painted = (y - 6...y + 6).filter { abs(Int(moving.color(x, $0).r) - Int(tokens.canvas.r)) > 40 }.count
-        #expect((1...3).contains(painted), "\(painted)")
+        let painted = (y - 6...y + 6).filter { !moving.color(x, $0).isNear(tokens.canvas, 60) }.count
+        #expect((1...4).contains(painted), "\(painted)")
         // The dashes of the previous place are at the left of the frame, which moved 10 points.
         let left = scene.shown(100, 400)
         let column = (0..<40).map { moving.color(Int(left.x * 2), Int(left.y * 2) + $0) }
@@ -914,12 +919,12 @@ struct ArrangeDrawingTests {
         scene.press(corner)
         scene.mouse(.leftMouseDragged, corner.x - 20, corner.y - 20)
         let resizing = try scene.screenshot(pixelsPerPoint: 2), handle = try #require(scene.canvas.arrange.overlay.handle)
-        #expect(resizing.color(Int(handle.x * 2), Int(handle.y * 2)).isClose(tokens.toolbarBackground))
-        #expect(resizing.color(Int(handle.x * 2) + 7, Int(handle.y * 2)).isClose(blue))
+        #expect(resizing.color(Int(handle.x * 2), Int(handle.y * 2)).isClose(Surface.solid(.raised, theme)))
+        #expect(resizing.color(Int(handle.x * 2) + 7, Int(handle.y * 2)).isClose(tokens.accent))
         let tag = scene.canvas.arrange.sizeTag
-        #expect(tag.frame.height == 25 && abs(tag.frame.minY - scene.shownFrame(a).maxY - 14) <= 1)
-        #expect(abs(tag.frame.maxX - scene.shownFrame(a).maxX - 4) <= 1)
-        #expect(resizing.color(Int(tag.frame.minX * 2) + 8, Int(tag.frame.midY * 2)).isClose(tokens.primaryButtonBackground))
+        #expect(tag.frame.height == 28 && abs(tag.frame.minY - scene.shownFrame(a).maxY - 12) <= 1)
+        #expect(abs(tag.frame.midX - scene.shownFrame(a).midX) <= 1)
+        #expect(Surface.of(.primary, theme).paints(resizing.color(Int(tag.frame.minX * 2) + 14, Int(tag.frame.midY * 2))))
         #expect(resizing.has(tokens.primaryButtonText, in: CGRect(
             x: tag.frame.minX * 2, y: tag.frame.minY * 2, width: tag.frame.width * 2, height: tag.frame.height * 2
         )))

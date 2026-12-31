@@ -109,7 +109,7 @@ struct LocalFilesOption: Equatable {
 
 /// Asks where a new worktree starts, the name of its branch and where it goes. It only shows and reports: `WorktreeCreator`
 /// decides.
-final class WorktreeFormView: CardModalView {
+final class WorktreeFormView: WorktreeCardView {
     enum Action: Equatable {
         case back, create, useExisting, chooseFolder, chooseFiles, leaveFiles, retryCount
         case start(WorktreePlan.Base)
@@ -138,10 +138,12 @@ final class WorktreeFormView: CardModalView {
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: field.bounds.maxY), in: field)
     }
     private let labels: [TextLabel]
-    private let line = LineView()
+    let line = LineView()
     /// All that is above the line. It only moves in a window too short for it.
     let scrollView = NSScrollView()
     private let content = FormContentView()
+    let topFade: FadeEdgeView
+    let bottomFade: FadeEdgeView
     private let clipboard: any Clipboard
     private let onAction: (Action) -> Void
     private(set) var state = WorktreeFormState()
@@ -150,8 +152,10 @@ final class WorktreeFormView: CardModalView {
         let secondary = Tokens.of(theme).secondary.ns
         self.clipboard = clipboard
         self.onAction = onAction
+        topFade = FadeEdgeView(edge: .top, theme: theme)
+        bottomFade = FadeEdgeView(edge: .bottom, theme: theme)
         labels = ["Partir de", "Nova branch", "Pasta de destino"].map {
-            TextLabel($0, font: Fonts.fieldLabel, color: secondary)
+            TextLabel($0, font: Fonts.worktreeLabel(.regular), color: secondary)
         }
         base = ChoiceField(label: "Partir de", theme: theme)
         branch = FormField(label: "Nova branch", placeholder: "Ex. feat/exportar", theme: theme)
@@ -160,20 +164,17 @@ final class WorktreeFormView: CardModalView {
             button: IconButton(.down, size: Metrics.WorktreeForm.icon, label: "Escolher a pasta de destino", theme: theme), theme: theme
         )
         existingButton = ActionButton("Usar existente", style: .link, theme: theme)
-        existingButton.label.font = Fonts.panelButton
         existingButton.takesKeyboard = true
-        problem = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
-        help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.fieldLabel, color: secondary)
-        filesTitle = TextLabel("Arquivos locais", font: Fonts.formSection, color: Tokens.of(theme).text.ns)
+        problem = TextLabel(font: Fonts.worktreeLabel(.regular), color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
+        help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.worktreeLabel(.regular), color: secondary)
+        filesTitle = TextLabel("Arquivos locais", font: Metrics.Modal.regular.strongFont, color: Tokens.of(theme).text.ns)
         filesBox = CheckBox(label: LocalFilesOption.title, theme: theme)
         filesButton = ActionButton(LocalFilesOption.title, style: .selection, theme: theme)
-        filesButton.label.font = Fonts.fieldText
-        filesDetail = TextLabel(font: Fonts.fieldLabel, color: secondary, truncation: .byTruncatingMiddle)
-        filesReason = TextLabel(font: Fonts.fieldLabel, color: secondary, lines: 2)
+        filesDetail = TextLabel(font: Fonts.worktreeLabel(.regular), color: secondary, truncation: .byTruncatingMiddle)
+        filesReason = TextLabel(font: Fonts.worktreeLabel(.regular), color: secondary, lines: 2)
         filesReason.linePitch = Metrics.WorktreeForm.filesNotePitch
         filesAction = ActionButton("", style: .link, theme: theme)
-        filesAction.label.font = Fonts.fieldLabel
-        filesNote = LocalFilesOption.note.map { TextLabel($0, font: Fonts.fieldLabel, color: secondary) }
+        filesNote = LocalFilesOption.note.map { TextLabel($0, font: Fonts.worktreeLabel(.regular), color: secondary) }
         super.init(title: "Nova worktree", back: "Cancelar", confirm: "Criar worktree", theme: theme) { onAction(.back) }
         for label in labels {
             content.addSubview(label)
@@ -189,11 +190,22 @@ final class WorktreeFormView: CardModalView {
         ]
         for part in parts { content.addSubview(part) }
         for label in filesNote { content.addSubview(label) }
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.drawsBackground = false
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.verticalScrollElasticity = .none
         scrollView.horizontalScrollElasticity = .none
         scrollView.documentView = content
+        let clip = scrollView.contentView
+        clip.postsBoundsChangedNotifications = true
+        for fade in [topFade, bottomFade] { scrollView.addSubview(fade, positioned: .above, relativeTo: clip) }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateFades), name: NSView.boundsDidChangeNotification, object: clip
+        )
         for part in [scrollView, line] { card.addSubview(part) }
         base.onClick = { [weak self] in self?.showBases() }
         branch.onChange = { onAction(.rename($0)) }
@@ -232,7 +244,7 @@ final class WorktreeFormView: CardModalView {
         needsLayout = true
         // What is wrong may be out of sight in a short window.
         if let problem = state.problem, problem != before.problem { reveal(view(of: problem.field)) }
-        if !before.warnsOfFiles { revealWarning() }
+        if state.files.warning != before.files.warning || !before.warnsOfFiles { revealWarning() }
     }
 
     private func show(_ files: LocalFilesOption) {
@@ -271,6 +283,8 @@ final class WorktreeFormView: CardModalView {
         filesBox.apply(theme)
         filesButton.apply(theme)
         filesAction.apply(theme)
+        topFade.apply(theme)
+        bottomFade.apply(theme)
         showColors()
     }
 
@@ -279,7 +293,17 @@ final class WorktreeFormView: CardModalView {
         problem.color = tokens.error.ns
         filesTitle.color = tokens.text.ns
         showNoteColor()
-        line.color = tokens.frameBorder.ns
+        line.color = tokens.dialogBorder.ns
+    }
+
+    override func showLetters() {
+        let small = Fonts.worktreeLabel(measures)
+        for label in labels + filesNote + [problem, help, filesDetail, filesReason, existingButton.label, filesAction.label] {
+            label.font = small
+        }
+        existingButton.needsLayout = true
+        filesTitle.font = measures.strongFont
+        filesButton.label.font = measures.textFont
     }
 
     // MARK: Layout
@@ -287,36 +311,53 @@ final class WorktreeFormView: CardModalView {
     override func layout() {
         super.layout()
         typealias F = Metrics.WorktreeForm
-        typealias D = Metrics.Dialog
-        let size = CGSize(width: F.size.width, height: min(F.size.height, max(0, bounds.height - F.margin * 2)))
-        placeCard(size, aboveMiddle: F.aboveMiddle, titleX: F.titleX)
+        measureWindow()
+        let measures = measures, regular = Metrics.Modal.regular
+        let isCompact = measures == .compact
+        // Everything has its place below a title of the regular size.
+        let start = regular.header
+        let header = isCompact ? F.compactHeader : start
+        let whole = F.size.height - (start - header) - (regular.buttonHeight - measures.buttonHeight)
+        let size = CGSize(width: F.size.width, height: min(whole, roomHeight(forWidth: F.size.width)))
+        placeCard(size)
         // In a short window the empty spaces give way first, and then the fields scroll.
-        var missing = F.size.height - size.height
+        var missing = whole - size.height
         func give(_ most: CGFloat) -> CGFloat {
             let given = min(most, missing)
             missing -= given
             return given
         }
-        let buttonsTop = size.height - (F.buttonsBottom - give(F.bottomSlack)) - D.buttonHeight
-        let lineTop = buttonsTop - (F.lineToButtons - give(F.buttonsSlack))
-        let aboveLine = give(F.lineSlack), aboveFiles = give(F.filesSlack)
-        line.frame = CGRect(x: F.lineX, y: lineTop, width: F.lineWidth, height: Metrics.border)
-        confirmButton.frame = CGRect(
-            x: size.width - F.buttonsRight - F.createWidth, y: buttonsTop, width: F.createWidth, height: D.buttonHeight
-        )
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - F.buttonSpacing - F.cancelWidth, y: buttonsTop, width: F.cancelWidth,
-            height: D.buttonHeight
-        )
+        let buttonsTop = size.height - (F.buttonsBottom - give(F.bottomSlack)) - measures.buttonHeight
+        let lineGap = F.lineToButtons - give(F.buttonsSlack)
+        let lineTop = min(buttonsTop - lineGap, size.height - (isCompact ? F.compactFooter : 0))
+        let aboveLine = give(F.lineSlack), aboveFiles = give(isCompact ? F.compactFilesSlack : F.filesSlack)
+        line.frame = CGRect(x: F.lineX, y: lineTop, width: size.width - F.lineX * 2, height: Metrics.border)
+        placeButtons([backButton, confirmButton], y: buttonsTop, right: size.width - F.x - F.fieldSize.width)
 
-        let contentTop = D.header + Metrics.border
-        scrollView.frame = CGRect(x: 0, y: contentTop, width: size.width, height: max(0, lineTop - contentTop))
-        placeFiles(from: contentTop + aboveFiles)
-        let contentHeight = F.lineTop - contentTop - aboveLine - aboveFiles
+        scrollView.frame = CGRect(x: 0, y: header, width: size.width, height: max(0, lineTop - header))
+        placeFiles(from: start + aboveFiles)
+        let contentHeight = F.lineTop - start - aboveLine - aboveFiles
         // A reason may take a second line. Keep the whole note within scrolling reach.
-        let height = max(contentHeight, scrollView.frame.height, filesArea.maxY + F.reveal)
-        content.frame = CGRect(x: 0, y: 0, width: size.width, height: height)
-        placeFields(from: contentTop)
+        let height = max(contentHeight, scrollView.frame.height, filesArea.maxY + F.fade)
+        scrollView.tile()
+        content.frame = CGRect(x: 0, y: 0, width: scrollView.contentSize.width, height: height)
+        placeFields(from: start)
+        let clip = scrollView.contentView
+        let maxOffset = max(0, height - clip.bounds.height)
+        let offset = min(max(0, clip.bounds.minY), maxOffset)
+        if offset != clip.bounds.minY { clip.scroll(to: CGPoint(x: 0, y: offset)) }
+        scrollView.reflectScrolledClipView(clip)
+        topFade.place(in: scrollView, height: F.fade)
+        bottomFade.place(in: scrollView, height: F.fade)
+        updateFades()
+    }
+
+    @objc private func updateFades() {
+        let visible = scrollView.contentView.bounds
+        let slack = Metrics.Dialog.programScrollSlack
+        let canScroll = content.frame.height > visible.height + slack
+        topFade.isHidden = !canScroll || visible.minY <= slack
+        bottomFade.isHidden = !canScroll || visible.maxY >= content.frame.maxY - slack
     }
 
     /// `start` is where the content is, from the top of the card.
@@ -325,18 +366,23 @@ final class WorktreeFormView: CardModalView {
         var pushed = -start
         for (index, field) in [WorktreeField.base, .branch, .folder].enumerated() {
             let box = view(of: field), top = pushed + CGFloat(index) * F.step
-            labels[index].place(x: F.x, midY: F.labelMiddle + top, width: F.fieldSize.width)
+            let middle = F.labelMiddle + top
+            let linkWidth = field == .branch ? existingButton.label.naturalWidth : 0
+            let label = labels[index]
+            label.place(x: F.x, midY: middle, width: F.fieldSize.width - linkWidth)
             box.frame = CGRect(origin: CGPoint(x: F.x, y: F.fieldTop + top), size: F.fieldSize)
+            if field == .branch {
+                existingButton.frame = CGRect(
+                    x: box.frame.maxX - linkWidth, y: existingButton.frame.minY, width: linkWidth, height: F.linkHeight
+                )
+                existingButton.layoutSubtreeIfNeeded()
+                existingButton.frame.origin.y = label.baseline - existingButton.label.baseline
+            }
             guard state.problem?.field == field else { continue }
-            let middle = field == .folder ? F.helpMiddle : F.problemMiddle
-            problem.place(x: F.x, midY: box.frame.maxY + middle, width: F.fieldSize.width)
+            let problemMiddle = field == .folder ? F.helpMiddle : F.problemMiddle
+            problem.place(x: F.x, midY: box.frame.maxY + problemMiddle, width: F.fieldSize.width)
             if field != .folder { pushed += F.problemHeight }
         }
-        labels[1].frame.size.width = F.existingX - F.x
-        existingButton.frame = CGRect(
-            x: F.existingX, y: branch.frame.minY - F.existingAboveField, width: existingButton.label.naturalWidth,
-            height: F.existingHeight
-        )
         help.place(x: F.x, midY: folder.frame.maxY + F.helpMiddle, width: F.fieldSize.width)
     }
 
@@ -350,9 +396,9 @@ final class WorktreeFormView: CardModalView {
         )
         let right = F.x + F.fieldSize.width, width = filesAction.label.naturalWidth
         filesAction.frame = CGRect(
-            x: right - width, y: F.filesDetailTop - start, width: width, height: F.existingHeight
+            x: right - width, y: F.filesDetailTop - start, width: width, height: F.linkHeight
         )
-        let available = right - F.filesTextX - (filesAction.isHidden ? 0 : width + F.buttonSpacing)
+        let available = right - F.filesTextX - (filesAction.isHidden ? 0 : width + F.actionGap)
         let wraps = (state.files.canRetry || state.files.needsReview) && filesDetail.naturalWidth > available
         filesDetail.isHidden = wraps
         filesReason.isHidden = !wraps
@@ -376,6 +422,9 @@ final class WorktreeFormView: CardModalView {
         }
     }
 
+    /// The reason can wrap to a second line in place of the usual file detail.
+    var filesMessage: TextLabel { filesDetail.isHidden ? filesReason : filesDetail }
+
     /// The box of the files with all of its note.
     private var filesArea: CGRect { filesNote.reduce(filesBox.frame) { $0.union($1.frame) } }
 
@@ -398,9 +447,16 @@ final class WorktreeFormView: CardModalView {
         let height = scrollView.contentView.bounds.height
         if state.warnsOfFiles {
             let both = area.union(filesArea)
-            if both.height <= height { area = both }
+            if both.height <= height {
+                area = both
+            } else {
+                // Keep the warning above the fade even when the explanatory note has to scroll out of sight.
+                var warning = area.union(filesBox.frame).union(filesMessage.frame)
+                warning.size.height += Metrics.WorktreeForm.fade
+                if warning.height <= height { area = warning }
+            }
         }
-        let margin = min(Metrics.WorktreeForm.reveal, max(0, (height - area.height) / 2))
+        let margin = min(Metrics.WorktreeForm.fade, max(0, (height - area.height) / 2))
         content.scrollToVisible(area.insetBy(dx: 0, dy: -margin))
     }
 

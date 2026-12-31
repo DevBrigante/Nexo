@@ -84,12 +84,13 @@ struct DisplayIconView: View {
 /// The Nexo brand mark (João-de-barro) for the active channel.
 struct BrandMarkView: View {
     let tokens: Tokens
+    var side = Metrics.Welcome.brandSize
     var channel: AppChannel = .current
     var store: VectorArtStore = .shared
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let size = Metrics.Welcome.brandSize
+        let size = side, radius = side * Metrics.Welcome.brandRadius / Metrics.Welcome.brandSize
         let pixels = VectorDrawing.snapDimension(size * displayScale)
         Group {
             if let cgImage = BrandArtwork.cgImage(for: channel, pixelSize: pixels, store: store) {
@@ -98,14 +99,14 @@ struct BrandMarkView: View {
                     .interpolation(.high)
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius)
+                    RoundedRectangle(cornerRadius: radius)
                         .fill(tokens.frameHeader.swiftUI)
                     SwiftUIIcon(icon: .terminal, size: size / 2, color: tokens.frameIcons)
                 }
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius))
+        .clipShape(RoundedRectangle(cornerRadius: radius))
         .accessibilityHidden(true)
     }
 }
@@ -142,72 +143,145 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
     static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
 }
 
-/// The plain style fades what is disabled, and the design already has the colors of a button that is not available.
-private struct UnavailableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
+/// A button with a surface behind it, which answers to the pointer.
+struct SurfaceButtonStyle: ButtonStyle {
+    /// With `nil` it is a capsule that only shows under the pointer.
+    let kind: Surface.Kind?
+    var radius: CGFloat? = nil
+    let theme: Theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, kind: kind, radius: radius, theme: theme)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: Surface.Kind?
+        let radius: CGFloat?
+        let theme: Theme
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        private var state: Surface.State {
+            guard isEnabled else { return .normal }
+            return configuration.isPressed ? .pressed : isHovered ? .hovered : .normal
+        }
+
+        var body: some View {
+            configuration.label
+                .opacity(isEnabled ? 1 : Surface.disabledOpacity)
+                .background {
+                    if let kind {
+                        Color.clear.surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
+                    } else if let highlight = Surface.pointer(state, theme) {
+                        Capsule().fill(highlight.swiftUI).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+                .background { if isEnabled { ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true) } }
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+/// A key at the foot of a card that also takes a click, as "Esc  Fechar". Still, it is only its text. Under the pointer the text
+/// is stronger and sits on a pill. With the keyboard it is stronger too, and whoever has it draws the ring.
+struct KeyButtonStyle: ButtonStyle {
+    let isFocused: Bool
+    let theme: Theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, isFocused: isFocused, theme: theme)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        let isFocused: Bool
+        let theme: Theme
+        @State private var isHovered = false
+
+        var body: some View {
+            let tokens = Tokens.of(theme), isUnderPointer = isHovered || configuration.isPressed
+            configuration.label
+                .foregroundStyle(KeyButtonStyle.text(isUnderPointer: isUnderPointer, isFocused: isFocused, tokens).swiftUI)
+                .background {
+                    if isUnderPointer {
+                        Color.clear.surface(.subtle, state: configuration.isPressed ? .pressed : .normal, theme: theme)
+                    }
+                }
+                .contentShape(Rectangle())
+                .background { ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true) }
+                .onHover { isHovered = $0 }
+        }
+    }
+
+    /// Of the letters.
+    nonisolated static func text(isUnderPointer: Bool, isFocused: Bool, _ tokens: Tokens) -> ColorValue {
+        isUnderPointer || isFocused ? tokens.text : tokens.secondary
+    }
 }
 
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
-    enum Style { case normal, primary, unavailable }
+    enum Style { case normal, primary, secondary, destructive, unavailable }
 
     let title: String
     let style: Style
     let tokens: Tokens
     var width: CGFloat? = nil
+    var modal: Metrics.Modal? = nil
     let action: () -> Void
 
     /// What VoiceOver is told when Tab gets to a button of a panel that keeps the keyboard, as it says one by itself.
     static func spokenName(_ title: String) -> String { "\(title), botão" }
 
-    private var label: some View {
-        Text(title)
-            .font((style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton).swiftUI)
-            .foregroundStyle(foregroundColor.swiftUI)
-            .lineLimit(1)
-            .frame(
-                maxWidth: width == nil ? .infinity : width,
-                minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight
-            )
-            .background(
-                RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                    .fill(backgroundColor.swiftUI)
-            )
-            .overlay {
-                if style == .normal {
-                    RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                        .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
-                }
-            }
+    private var surface: Surface.Kind {
+        switch style {
+        case .normal, .unavailable: .subtle
+        case .primary: .primary
+        case .secondary: .secondary
+        case .destructive: .destructive
+        }
     }
 
     private var foregroundColor: ColorValue {
         switch style {
-        case .normal: tokens.buttonText
+        case .normal, .secondary, .unavailable: tokens.buttonText
         case .primary: tokens.primaryButtonText
-        case .unavailable: tokens.secondary
+        case .destructive: tokens.destructiveButtonText
         }
     }
 
-    private var backgroundColor: ColorValue {
+    private var actionStyle: ActionButton.Style {
         switch style {
-        case .normal: tokens.buttonBackground
-        case .primary: tokens.primaryButtonBackground
-        case .unavailable: tokens.frameHeader
+        case .normal, .unavailable: .normal
+        case .primary: .primary
+        case .secondary: .secondary
+        case .destructive: .destructive
         }
     }
+
+    private var font: NSFont {
+        if let modal { return modal.buttonFont(actionStyle) }
+        return style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton
+    }
+
+    private var height: CGFloat { modal?.buttonHeight ?? Metrics.Dialog.buttonHeight }
 
     var body: some View {
-        if style == .unavailable {
-            Button(action: {}) { label }
-                .buttonStyle(UnavailableButtonStyle())
-                .disabled(true)
-                .frame(width: width)
-        } else {
-            Button(action: action) { label }
-                .buttonStyle(.clickable)
-                .frame(width: width)
+        Button(action: action) {
+            Text(title)
+                .font(font.swiftUI)
+                .foregroundStyle(foregroundColor.swiftUI)
+                .lineLimit(1)
+                .frame(
+                    maxWidth: width == nil ? .infinity : width,
+                    minHeight: height, maxHeight: height
+                )
         }
+        .buttonStyle(SurfaceButtonStyle(kind: surface, theme: tokens.theme))
+        .disabled(style == .unavailable)
+        .frame(width: width)
     }
 }
 
@@ -221,18 +295,18 @@ struct SwiftUICheckBox: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.CheckBox.radius)
-        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
         shape
-            .fill(background.swiftUI)
+            .fill(isOn ? tokens.accent.swiftUI : .clear)
             .overlay {
                 if isOn {
                     SwiftUIIcon(icon: .check, size: Metrics.CheckBox.rowSide, color: tokens.primaryButtonText)
                 } else {
-                    let border = isAlone ? tokens.checkBoxBorder : tokens.fieldBorder
-                    shape.strokeBorder(border.swiftUI, lineWidth: Metrics.border)
+                    let border = isAlone ? tokens.checkBoxBorder : tokens.secondary
+                    shape.strokeBorder(border.swiftUI, lineWidth: Metrics.Choice.checkBoxBorder)
                 }
             }
             .frame(width: Metrics.CheckBox.rowSide, height: Metrics.CheckBox.rowSide)
+            .opacity(isEnabled ? 1 : Surface.disabledOpacity)
     }
 }
 
@@ -241,12 +315,21 @@ struct IndeterminateBar: View {
     let tokens: Tokens
     var maxWidth: CGFloat = Metrics.Opening.barWidth
     var segmentRatio: CGFloat = Metrics.Opening.barSegmentRatio
+    /// The thin one is of a single color.
+    var height: CGFloat = Metrics.Opening.barHeight
     /// Override for tests; `nil` follows the system Reduce Motion setting.
     var reduceMotion: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var phase: CGFloat = 0
 
     private var isMotionReduced: Bool { reduceMotion ?? systemReduceMotion }
+
+    private var fill: AnyShapeStyle {
+        guard height >= Metrics.Progress.height else { return AnyShapeStyle(tokens.accent.swiftUI) }
+        return AnyShapeStyle(LinearGradient(
+            colors: Surface.progressFill.stops.map(\.color.swiftUI), startPoint: .leading, endPoint: .trailing
+        ))
+    }
 
     static func segmentOffset(width: CGFloat, segment: CGFloat, phase: CGFloat, reduceMotion: Bool) -> CGFloat {
         reduceMotion ? 0 : phase * (width - segment)
@@ -258,14 +341,14 @@ struct IndeterminateBar: View {
             let segment = width * segmentRatio
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(tokens.frameBorder.swiftUI)
+                    .fill(tokens.progressTrack.swiftUI)
                 Capsule()
-                    .fill(tokens.blue.swiftUI)
+                    .fill(fill)
                     .frame(width: segment)
                     .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
         }
-        .frame(maxWidth: maxWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
+        .frame(maxWidth: maxWidth, minHeight: height, maxHeight: height)
         .onAppear {
             updateAnimation()
         }
@@ -288,14 +371,14 @@ struct IndeterminateBar: View {
     }
 }
 
-/// A 6 pt blue indicator dot for running programs.
+/// Tells that a project has programs running.
 struct RunningDot: View {
     let tokens: Tokens
     var accessibilityLabelText: String? = nil
 
     var body: some View {
         Circle()
-            .fill(tokens.blue.swiftUI)
+            .fill(tokens.progress.swiftUI)
             .frame(width: Metrics.WorkspacePanel.dot, height: Metrics.WorkspacePanel.dot)
             .accessibilityLabel(accessibilityLabelText ?? "")
             .accessibilityHidden(accessibilityLabelText == nil)
@@ -314,42 +397,20 @@ struct PanelDivider: View {
     }
 }
 
-/// Standard rounded card styling for SwiftUI panels and welcome sheets.
-struct CardChrome: ViewModifier {
-    let radius: CGFloat
-    let background: ColorValue
-    let border: ColorValue
-    let shadow: CGFloat
-    let tokens: Tokens
-
-    func body(content: Content) -> some View {
-        content
-            .background(RoundedRectangle(cornerRadius: radius).fill(background.swiftUI))
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
-            .clipShape(RoundedRectangle(cornerRadius: radius))
-            .shadow(
-                color: tokens.shadow.swiftUI,
-                radius: shadow * Metrics.Shadow.blur,
-                x: 0,
-                y: shadow * Metrics.Shadow.drop
-            )
-    }
-}
-
 extension View {
-    func cardChrome(radius: CGFloat, background: ColorValue, border: ColorValue, shadow: CGFloat, tokens: Tokens) -> some View {
-        modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
-    }
-
     /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control. The gap keeps it apart from one that is
     /// as blue as it is.
     func focusOutline(_ active: Bool, radius: CGFloat, gap: CGFloat = 0, tokens: Tokens) -> some View {
         overlay {
             if active {
                 RoundedRectangle(cornerRadius: radius + gap + Metrics.focus / 2)
-                    .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
+                    .stroke(tokens.accent.swiftUI, lineWidth: Metrics.focus)
                     .padding(-gap - Metrics.focus / 2)
             }
         }
     }
 }
+
+/// Only what is behind it shows.
+extension Color { static var noFill: Color { clear } }
+extension NSColor { static var noFill: NSColor { clear } }

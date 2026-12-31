@@ -313,11 +313,11 @@ struct WorktreeRemovalScreensTests {
         #expect(question.accessibilityLabel() == "Remover esta worktree? feat/exportar")
         #expect([question.backButton, question.confirmButton].map(\.label.text) == ["Voltar", "Remover worktree"])
         scene.window.layoutIfNeeded()
-        #expect(question.card.frame == CGRect(x: 315, y: 247, width: 490, height: 286))
-        #expect([question.branch, question.folder, question.secondary].map(\.frame.minY) == [76, 99, 135])
-        #expect(question.secondary.linePitch == 24 && question.confirmButton.style == .destructive)
-        #expect(question.backButton.frame == CGRect(x: 179, y: 230, width: 104, height: 32))
-        #expect(question.confirmButton.frame == CGRect(x: 294, y: 230, width: 171, height: 32))
+        #expect(question.card.frame == CGRect(x: 290, y: 245, width: 540, height: 291))
+        #expect([question.branch, question.folder, question.secondary].map(\.frame.minY) == [78, 104, 145])
+        #expect(question.secondary.linePitch == 27 && question.confirmButton.style == .destructive)
+        #expect(question.backButton.frame == CGRect(x: 196, y: 230, width: 116, height: 42))
+        #expect(question.confirmButton.frame == CGRect(x: 324, y: 230, width: 188, height: 42))
         #expect(scene.window.firstResponder === question.backButton)
         scene.pressReturn()
         #expect(scene.question === question && removals.tickets.isEmpty)
@@ -623,6 +623,17 @@ struct WorktreeRemovalScreensTests {
         #expect(view.names.frame.width == view.list.contentSize.width)
     }
 
+    @Test func `the question without ignored files keeps its compact spacing`() {
+        let question = RemovalQuestionView(branch: "feat/exportar", folder: "/wt/exportar", files: [], theme: .dark) { _ in }
+        question.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+        question.layoutSubtreeIfNeeded()
+        #expect(question.card.frame == CGRect(x: 75, y: 99, width: 491, height: 283))
+        #expect([question.branch, question.folder, question.secondary].map(\.frame.minY) == [71, 94, 130])
+        #expect(question.secondary.linePitch == 24)
+        #expect(question.backButton.frame == CGRect(x: 179, y: 226, width: 105, height: 34))
+        #expect(question.confirmButton.frame == CGRect(x: 294, y: 226, width: 171, height: 34))
+    }
+
     /// The branch and the folder take the lines they need, and the card grows.
     @Test(arguments: [Metrics.window, Metrics.minWindow], [[], [".env", "node_modules/"]])
     func `a long branch and a long folder are whole in the question`(size: CGSize, files: [String]) {
@@ -636,7 +647,10 @@ struct WorktreeRemovalScreensTests {
             for label in [view.branch, view.folder] {
                 #expect(label.frame.height > label.lineHeight && label.frame.height >= label.height(forWidth: label.frame.width))
             }
-            #expect(view.bounds.contains(view.card.frame) && view.card.frame.height > Metrics.Dialog.Shape.removal.size.height)
+            let short = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: theme) { _ in }
+            short.frame = view.frame
+            short.layoutSubtreeIfNeeded()
+            #expect(view.bounds.contains(view.card.frame) && view.card.frame.height > short.card.frame.height)
             let rows: [NSView] = [view.title, view.branch, view.folder, view.secondary]
                 + (files.isEmpty ? [] : [view.headingLabel, view.list]) + [view.confirmButton]
             for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }

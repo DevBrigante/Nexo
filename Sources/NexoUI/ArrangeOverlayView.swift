@@ -15,10 +15,10 @@ final class ArrangeOverlayView: NSView {
     /// It has a point at each corner and in the middle of each side.
     var groupBox: CGRect? { didSet { if groupBox != oldValue { needsDisplay = true } } }
     var lasso: CGRect? { didSet { if lasso != oldValue { needsDisplay = true } } }
-    private var tokens: Tokens
+    private var theme: Theme
 
     init(theme: Theme) {
-        tokens = .of(theme)
+        self.theme = theme
         super.init(frame: .zero)
     }
 
@@ -26,7 +26,7 @@ final class ArrangeOverlayView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
+        self.theme = theme
         needsDisplay = true
     }
 
@@ -43,14 +43,16 @@ final class ArrangeOverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         typealias A = Metrics.Arrange
-        typealias S = Metrics.Selection
-        tokens.blue.ns.setStroke()
+        let tokens = Tokens.of(theme)
         if let groupBox {
-            drawArea(groupBox, radius: S.boxRadius, fill: tokens.groupFill, dash: S.boxDash)
-            for handle in ResizeHandle.allCases { drawHandle(at: Self.center(of: handle, in: groupBox), side: S.handle) }
+            DeskMarks.drawChosen(groupBox, tokens)
+            for handle in ResizeHandle.allCases {
+                DeskMarks.drawHandle(at: Self.center(of: handle, in: groupBox), side: Metrics.Selection.handle, tokens, theme)
+            }
         }
-        if let lasso { drawArea(lasso, radius: S.lassoRadius, fill: tokens.lassoFill) }
+        if let lasso { DeskMarks.drawLasso(lasso, tokens) }
 
+        tokens.accent.ns.setStroke()
         let lines = NSBezierPath()
         lines.lineWidth = A.guideThickness
         for guide in guides {
@@ -59,42 +61,18 @@ final class ArrangeOverlayView: NSView {
         }
         lines.stroke()
 
-        if let handle { drawHandle(at: handle, side: A.handle) }
-    }
-
-    private func drawArea(_ area: CGRect, radius: CGFloat, fill: AlphaColor, dash: [CGFloat] = []) {
-        let outline = NSBezierPath(roundedRect: area, xRadius: radius, yRadius: radius)
-        fill.ns.setFill()
-        outline.fill()
-        outline.lineWidth = Metrics.border
-        outline.setLineDash(dash, count: dash.count, phase: 0)
-        outline.stroke()
-    }
-
-    private func drawHandle(at middle: CGPoint, side: CGFloat) {
-        typealias A = Metrics.Arrange
-        // The line is centered on the path, so half of it goes inside.
-        let inner = side - A.handleThickness
-        let square = NSBezierPath(
-            roundedRect: CGRect(x: middle.x - inner / 2, y: middle.y - inner / 2, width: inner, height: inner),
-            xRadius: A.handleRadius, yRadius: A.handleRadius
-        )
-        square.lineWidth = A.handleThickness
-        tokens.toolbarBackground.ns.setFill()
-        square.fill()
-        square.stroke()
+        if let handle { DeskMarks.drawHandle(at: handle, side: A.handle, tokens, theme) }
     }
 }
 
 /// What a gesture has to say while it goes on: the size of what is being resized, or how many terminals the lasso takes.
 final class TagView: NSView {
     let text: TextLabel
-    private var metrics = Metrics.Tag.size { didSet { needsDisplay = true } }
-    private var tokens: Tokens
+    private var theme: Theme
 
-    init(font: NSFont, theme: Theme) {
-        tokens = .of(theme)
-        text = TextLabel(font: font, color: tokens.primaryButtonText.ns, centered: true)
+    init(theme: Theme) {
+        self.theme = theme
+        text = TextLabel(font: Fonts.gestureTag, color: Tokens.of(theme).primaryButtonText.ns, centered: true)
         super.init(frame: .zero)
         isHidden = true
         addSubview(text)
@@ -104,22 +82,24 @@ final class TagView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        text.color = tokens.primaryButtonText.ns
+        self.theme = theme
+        text.color = Tokens.of(theme).primaryButtonText.ns
         needsDisplay = true
     }
 
-    /// Under the right corner of this area, and always whole inside the window.
+    /// Under this area, and always whole inside the window.
     func show(_ content: String, as metrics: Metrics.Tag, below area: CGRect, in window: CGRect) {
-        self.metrics = metrics
         text.text = content
         let width = text.naturalWidth + metrics.sideMargin * 2, height = metrics.height
         let limits = window.insetBy(dx: Metrics.Tag.windowMargin, dy: Metrics.Tag.windowMargin)
-        frame = CGRect(
-            x: max(min(area.maxX + metrics.overhang, limits.maxX) - width, limits.minX).rounded(),
-            y: max(min(area.maxY + metrics.distance, limits.maxY - height), limits.minY).rounded(),
+        let x = metrics.inset.map { area.maxX - $0 - width } ?? area.midX - width / 2
+        let place = CGRect(
+            x: max(min(x, limits.maxX - width), limits.minX).rounded(),
+            y: max(min(area.maxY + Metrics.Tag.distance, limits.maxY - height), limits.minY).rounded(),
             width: width, height: height
         )
+        if frame.size != place.size { needsDisplay = true }
+        frame = place
         needsLayout = true
         isHidden = false
     }
@@ -129,11 +109,12 @@ final class TagView: NSView {
 
     override func layout() {
         super.layout()
-        text.place(x: 0, midY: metrics.textY, width: bounds.width)
+        text.place(x: 0, midY: bounds.midY, width: bounds.width)
     }
 
+    /// Without the light of a button: it is not one.
     override func draw(_ dirtyRect: NSRect) {
-        tokens.primaryButtonBackground.ns.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: metrics.radius, yRadius: metrics.radius).fill()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        Surface.of(.primary, theme, options: .current).draw(in: bounds, radius: bounds.height / 2, context: context)
     }
 }

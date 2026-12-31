@@ -31,9 +31,9 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(area(100, 100) == CGRect(x: 100, y: 100, width: 400, height: 300))
         // Back to the start, it is still a drawing; an axis with no offset grows right/down.
         #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 0, height: 0))
-        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 500, y: 400, width: 120, height: 110))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 500, y: 400, width: 140, height: 130))
         #expect(area(499, 399) == CGRect(x: 499, y: 399, width: 1, height: 1))
-        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 380, y: 290, width: 120, height: 110))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 360, y: 270, width: 140, height: 130))
         #expect(area(-50, 5000) == CGRect(x: 0, y: 400, width: 500, height: 380))
     }
 
@@ -73,18 +73,18 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
     @Test func finalAreaAppliesMinimumOnlyOnReleaseAndStaysInView() {
         let min = CanvasElement.terminal.minimumSize
-        #expect(min == CGSize(width: 120, height: 110))
+        #expect(min == CGSize(width: 140, height: 130))
         for (start, end, preview, final) in [
-            (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 520), CGRect(x: 600, y: 400, width: 160, height: 120), CGRect(x: 600, y: 400, width: 160, height: 120)),
-            (CGPoint(x: 100, y: 100), CGPoint(x: 230, y: 700), CGRect(x: 100, y: 100, width: 130, height: 600), CGRect(x: 100, y: 100, width: 130, height: 600)),
-            (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 315), CGRect(x: 100, y: 200, width: 800, height: 115), CGRect(x: 100, y: 200, width: 800, height: 115)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 540), CGRect(x: 600, y: 400, width: 160, height: 140), CGRect(x: 600, y: 400, width: 160, height: 140)),
+            (CGPoint(x: 100, y: 100), CGPoint(x: 250, y: 700), CGRect(x: 100, y: 100, width: 150, height: 600), CGRect(x: 100, y: 100, width: 150, height: 600)),
+            (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 335), CGRect(x: 100, y: 200, width: 800, height: 135), CGRect(x: 100, y: 200, width: 800, height: 135)),
             (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), CGRect(x: 10, y: 70, width: 1100, height: 700)),
-            (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110)),
-            (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110)),
-            (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 30), CGRect(x: 600, y: 400, width: 300, height: 110)),
-            (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110)),
-            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 1100, y: 770, width: 10, height: 9), CGRect(x: 1000, y: 670, width: 120, height: 110)),
-            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 10, height: 8), CGRect(x: 0, y: 62, width: 120, height: 110)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 140, height: 130)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 460, y: 270, width: 140, height: 130)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 30), CGRect(x: 600, y: 400, width: 300, height: 130)),
+            (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 650, width: 220, height: 130)),
+            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 1100, y: 770, width: 10, height: 9), CGRect(x: 980, y: 650, width: 140, height: 130)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 10, height: 8), CGRect(x: 0, y: 62, width: 140, height: 130)),
             (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438), CGRect(x: 100, y: 62, width: 500, height: 438)),
         ] {
             var drawing = AreaDrawing(from: start, slack: 4)

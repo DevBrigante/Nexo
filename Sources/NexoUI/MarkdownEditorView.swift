@@ -3,7 +3,7 @@ import NexoCanvas
 import NexoProtocol
 
 /// A Markdown file in a card of its own, with room to write and what the disk says of it.
-final class MarkdownEditorView: CardModalView {
+final class MarkdownEditorView: WorktreeCardView {
     enum Answer: Equatable {
         case close, rename, openOther
         case act(MarkdownState.Action)
@@ -21,19 +21,17 @@ final class MarkdownEditorView: CardModalView {
     private(set) var state = MarkdownState()
     private let id: UUID
     private let onAnswer: (Answer) -> Void
-    private lazy var face: FaceView = FaceView { [unowned self] in
-        face.drawCard(
-            face.bounds, radius: Metrics.MarkdownEditor.radius, background: tokens.editorPaper.ns, border: tokens.editorBorder.ns
-        )
-    }
+    /// The paper of a note, the same in both themes.
+    private let face: SurfaceView
 
     init(_ id: UUID, clipboard: any Clipboard, theme: Theme, onAnswer: @escaping (Answer) -> Void) {
         let tokens = Tokens.of(theme)
         self.id = id
         self.onAnswer = onAnswer
-        path = TextLabel(font: Fonts.editorPath, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        path = TextLabel(font: Fonts.caption, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        face = SurfaceView(.note, radius: Metrics.MarkdownEditor.radius, theme: theme)
         paper = NotePaper(look: .editor, theme: theme)
-        status = TextLabel(font: Fonts.editorStatus, color: tokens.secondary.ns)
+        status = TextLabel(font: Fonts.body, color: tokens.secondary.ns)
         bar = ProgressBarView(label: "", progress: Metrics.MarkdownEditor.barProgress, theme: theme)
         renameButton = ActionButton("Renomear…", style: .normal, theme: theme)
         openButton = ActionButton("Abrir outra…", style: .normal, theme: theme)
@@ -42,7 +40,6 @@ final class MarkdownEditorView: CardModalView {
         bar.setAccessibilityElement(false)
         // It is the only way out while the other button is not there.
         closeButton.setAccessibilityElement(true)
-        for button in [renameButton, openButton] { button.label.font = Fonts.panelButton }
         for view in [path, face, paper, status, bar, renameButton, openButton] { card.addSubview(view) }
         renameButton.onClick = { onAnswer(.rename) }
         openButton.onClick = { onAnswer(.openOther) }
@@ -96,32 +93,40 @@ final class MarkdownEditorView: CardModalView {
         bar.apply(theme)
         renameButton.apply(theme)
         openButton.apply(theme)
-        face.needsDisplay = true
+        face.theme = theme
         showTone()
+    }
+
+    override func showLetters() {
+        for button in [renameButton, openButton] { showLetters(of: button) }
     }
 
     override func layout() {
         super.layout()
         typealias E = Metrics.MarkdownEditor
+        measureWindow()
+        let measures = measures, cardWidth = min(E.size.width, roomWidth)
         // The text gives way in a small window, and not what is around it.
-        let size = CGSize(width: E.size.width, height: min(E.size.height, max(0, bounds.height - E.margin * 2)))
-        placeCard(size, aboveMiddle: size.height < E.size.height ? 0 : E.aboveMiddle, titleX: E.titleX)
-        card.frame.origin.x = max(card.frame.minX, bounds.width - E.right - size.width)
-        let width = size.width - E.paperX * 2
-        path.place(x: E.titleX, midY: E.pathMiddle, width: width)
-        face.frame = CGRect(x: E.paperX, y: E.paperTop, width: width, height: max(0, size.height - E.paperTop - E.paperBottom))
-        paper.frame = face.frame
-        let middle = size.height - E.statusMiddle
-        let barX = size.width - E.barRight - E.bar.width
-        bar.frame = CGRect(origin: CGPoint(x: barX, y: middle - E.bar.height / 2), size: E.bar)
-        status.place(x: E.statusX, midY: middle, width: bar.isHidden ? size.width - E.statusX * 2 : barX - E.statusX)
-        let height = Metrics.Dialog.buttonHeight, top = size.height - E.buttonsBottom - height, end = size.width - E.buttonsRight
-        openButton.frame = CGRect(x: end - E.openWidth, y: top, width: E.openWidth, height: height)
-        renameButton.frame = CGRect(
-            x: openButton.frame.minX - E.buttonSpacing - E.renameWidth, y: top, width: E.renameWidth, height: height
+        let size = CGSize(width: cardWidth, height: min(E.size.height, roomHeight(forWidth: cardWidth)))
+        placeCard(size)
+        let x = measures.margin, width = size.width - x * 2
+        let pathHeight = Fonts.naturalLineHeight(of: path.font).rounded(.up)
+        let pathTop = measures.margin + measures.titleHeight + E.pathGap
+        path.place(x: x, midY: pathTop + pathHeight / 2, width: width)
+        let buttonsTop = size.height - measures.margin - measures.buttonHeight
+        let statusHeight = Fonts.naturalLineHeight(of: status.font).rounded(.up)
+        let statusMiddle = buttonsTop - measures.bodyGap - statusHeight / 2
+        let paperTop = pathTop + pathHeight + E.paperGap
+        face.frame = CGRect(
+            x: x, y: paperTop, width: width, height: max(0, statusMiddle - statusHeight / 2 - E.paperGap - paperTop)
         )
-        backButton.frame = CGRect(x: E.titleX, y: top, width: E.backWidth, height: height)
-        confirmButton.frame = CGRect(x: end - E.actionWidth, y: top, width: E.actionWidth, height: height)
+        paper.frame = face.frame
+        let barX = size.width - x - E.bar.width
+        bar.frame = CGRect(origin: CGPoint(x: barX, y: statusMiddle - E.bar.height / 2), size: E.bar)
+        status.place(x: x, midY: statusMiddle, width: (bar.isHidden ? size.width - x : barX - E.barGap) - x)
+        placeButtons([renameButton, openButton], y: buttonsTop)
+        placeButtons([confirmButton], y: buttonsTop)
+        backButton.frame = CGRect(x: x, y: buttonsTop, width: self.width(of: backButton), height: measures.buttonHeight)
     }
 
     // MARK: Keyboard

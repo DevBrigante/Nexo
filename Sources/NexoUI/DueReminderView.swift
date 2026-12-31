@@ -19,23 +19,33 @@ final class DueReminderView: NSView {
     let time: TextLabel
     let location: TextLabel
     private var tokens: Tokens
+    private let face: SurfaceView
+    private let disc: SurfaceView
+    private lazy var bell: FaceView = FaceView { [unowned self] in
+        DeskIcon.bell.draw(in: bell.bounds, color: tokens.blue.ns)
+    }
 
     init(_ content: Content, theme: Theme, onLater: @escaping () -> Void, onDone: @escaping () -> Void) {
         self.content = content
         tokens = .of(theme)
-        title = TextLabel(content.title, font: Fonts.dueTitle, color: tokens.text.ns)
-        time = TextLabel(content.time, font: Fonts.reminderHelp, color: tokens.secondary.ns)
-        location = TextLabel(content.place, font: Fonts.reminderHelp, color: tokens.secondary.ns)
-        laterButton = ActionButton("Adiar 15 minutos", style: .canvas, theme: theme)
-        doneButton = ActionButton("Concluir", style: .canvasPrimary, theme: theme)
+        face = SurfaceView(.menu, radius: Metrics.DueReminder.radius, theme: theme)
+        disc = SurfaceView(.disc, theme: theme)
+        title = TextLabel(content.title, font: Fonts.strongControl, color: tokens.text.ns)
+        time = TextLabel(content.time, font: Fonts.caption, color: tokens.secondary.ns)
+        location = TextLabel(content.place, font: Fonts.body, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        laterButton = ActionButton("Adiar 15 minutos", style: .normal, theme: theme)
+        doneButton = ActionButton("Concluir", style: .secondary, theme: theme)
         super.init(frame: .zero)
-        applyShadow(tokens, Metrics.DueReminder.shadow)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Lembrete: \(content.title)")
         laterButton.onClick = onLater
         doneButton.onClick = onDone
-        for view in [title, time, location, laterButton, doneButton] { addSubview(view) }
+        for button in [laterButton, doneButton] {
+            button.takesKeyboard = false
+            button.label.font = Metrics.Modal.compact.buttonFont(button.style)
+        }
+        for view in [face, disc, bell, title, time, location, laterButton, doneButton] { addSubview(view) }
     }
 
     @available(*, unavailable)
@@ -43,20 +53,27 @@ final class DueReminderView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
+        face.theme = theme
+        disc.theme = theme
         title.color = tokens.text.ns
         time.color = tokens.secondary.ns
         location.color = tokens.secondary.ns
         laterButton.apply(theme)
         doneButton.apply(theme)
-        applyShadow(tokens, Metrics.DueReminder.shadow)
-        needsDisplay = true
+        bell.needsDisplay = true
     }
 
+    private var height: CGFloat {
+        typealias R = Metrics.DueReminder
+        return R.padding * 2 + title.lineHeight + location.lineHeight + R.buttonsGap + Metrics.Button.smallHeight
+    }
+
+    /// At the corner of `area`, which is where the desk is.
     func place(in area: CGRect) {
         typealias R = Metrics.DueReminder
-        let width = min(R.size.width, area.width - R.margin * 2)
+        let width = min(R.width, max(0, area.width - R.margin * 2))
         frame = CGRect(
-            x: max(R.margin, area.width - R.right - width).rounded(), y: R.y, width: width, height: R.size.height
+            x: max(area.minX + R.margin, area.maxX - R.inset - width).rounded(), y: area.minY + R.inset, width: width, height: height
         )
     }
 
@@ -67,25 +84,20 @@ final class DueReminderView: NSView {
     override func layout() {
         super.layout()
         typealias R = Metrics.DueReminder
-        let end = bounds.width - R.endInset, timeWidth = time.naturalWidth
-        // Where the design has it, unless it is too long for that.
-        let timeX = min(R.timeX - R.size.width + bounds.width, end - timeWidth)
-        time.place(x: timeX, midY: R.titleMiddle, width: timeWidth)
-        title.place(x: R.titleX, midY: R.titleMiddle, width: max(0, timeX - R.gap - R.titleX))
-        location.place(x: R.iconX, midY: R.placeMiddle, width: max(0, end - R.iconX))
-        let height = Metrics.Dialog.buttonHeight, free = end - R.iconX - R.buttonSpacing
-        let later = (free * R.laterShare).rounded()
-        laterButton.frame = CGRect(x: R.iconX, y: R.buttonsTop, width: later, height: height)
-        doneButton.frame = CGRect(
-            x: laterButton.frame.maxX + R.buttonSpacing, y: R.buttonsTop, width: free - later, height: height
-        )
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        typealias R = Metrics.DueReminder
-        drawCard(bounds, radius: R.radius, background: tokens.toolbarBackground.ns, border: tokens.frameBorder.ns)
-        Icon.bell.draw(
-            in: CGRect(x: R.iconX, y: R.titleMiddle - R.icon / 2, width: R.icon, height: R.icon), color: tokens.noteAccent.ns
-        )
+        face.frame = bounds
+        disc.frame = CGRect(x: R.padding, y: R.padding, width: R.disc, height: R.disc)
+        bell.frame = disc.frame.insetBy(dx: (R.disc - R.icon) / 2, dy: (R.disc - R.icon) / 2)
+        let x = disc.frame.maxX + R.gap, end = bounds.width - R.padding, timeWidth = min(time.naturalWidth, max(0, end - x))
+        let middle = R.padding + title.lineHeight / 2
+        time.place(x: end - timeWidth, midY: middle, width: timeWidth)
+        title.place(x: x, midY: middle, width: max(0, end - timeWidth - R.gap - x))
+        location.place(x: x, midY: R.padding + title.lineHeight + location.lineHeight / 2, width: max(0, end - x))
+        let top = R.padding + title.lineHeight + location.lineHeight + R.buttonsGap
+        var left = x
+        for button in [laterButton, doneButton] {
+            let width = button.label.naturalWidth + Metrics.Button.smallPadding * 2
+            button.frame = CGRect(x: left, y: top, width: width, height: Metrics.Button.smallHeight)
+            left += width + R.buttonSpacing
+        }
     }
 }

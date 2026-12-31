@@ -20,7 +20,7 @@ final class HistoryBar: NSView {
         isHidden = position == nil
         guard let position else { return }
         typealias H = Metrics.HistoryBar
-        let track = surface.insetBy(dx: 0, dy: Metrics.Terminal.margin)
+        let track = surface.insetBy(dx: 0, dy: H.verticalInset)
         let height = min(max(track.height * position.visible, H.minHeight), track.height)
         frame = CGRect(
             x: surface.maxX - H.inset - H.width, y: track.minY + (track.height - height) * position.offset,

@@ -44,15 +44,15 @@ private actor OpenRelay {
 struct OpenTests {
     @Test(arguments: [
         // Down and to the right, up and to the left, and the two mixed.
-        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
+        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
+        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
         // Smaller than the minimum: the preview matches the stroke and grows only on release.
-        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110), Grid(columns: 11, rows: 1)),
-        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110), Grid(columns: 11, rows: 1)),
-        // Past the window and above y=62 (outside the toolbar), the area stays in view.
-        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110), Grid(columns: 23, rows: 1)),
-        (800, 400, 400, 20, CGRect(x: 400, y: 62, width: 400, height: 338), CGRect(x: 400, y: 62, width: 400, height: 338), Grid(columns: 46, rows: 13)),
+        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 140, height: 130), Grid(columns: 12, rows: 2)),
+        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 460, y: 270, width: 140, height: 130), Grid(columns: 12, rows: 2)),
+        // Past the window and over its header, the area stays on the desk.
+        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 204, height: 64), CGRect(x: 900, y: 634, width: 204, height: 130), Grid(columns: 20, rows: 2)),
+        (800, 400, 400, 20, CGRect(x: 400, y: 72, width: 400, height: 328), CGRect(x: 400, y: 72, width: 400, height: 328), Grid(columns: 45, rows: 12)),
     ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, CGRect, Grid)])
     func `the terminal takes exactly the area that was drawn`(
         x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, previewArea: CGRect, area: CGRect, grid: Grid
@@ -60,14 +60,12 @@ struct OpenTests {
         let scene = Scene()
         await scene.controller.start()
         scene.pickTool()
-        #expect(scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.createButton.isOpen)
         scene.mouse(.leftMouseDown, x, y)
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, endX, endY)
         #expect(scene.canvas.preview?.frame == previewArea)
-        // The point is where the drawing began, whatever the direction.
-        let preview = try #require(scene.canvas.preview), origin = preview.convert(preview.origin.frame, to: scene.canvas)
-        #expect(abs(origin.midX - x) < 0.01 && abs(origin.midY - y) < 0.01 && origin.width == 7.5, "\(origin)")
+        #expect(scene.canvas.preview?.name.text == "Terminal" && scene.canvas.preview?.showsName == (previewArea.height > 60))
         if previewArea.height >= Metrics.TerminalPreview.minHeightForText && previewArea.width >= 60 {
             #expect(scene.canvas.preview?.folder.text == "~")
         }
@@ -92,9 +90,9 @@ struct OpenTests {
     func `the tool turns off without creating anything`(scenario: AbortedGesture) async throws {
         let scene = Scene()
         await scene.controller.start()
-        let button = scene.canvas.toolbar.terminalButton
+        let button = scene.canvas.createButton
         scene.pickTool()
-        #expect(scene.canvas.isToolActive && button.isActive)
+        #expect(scene.canvas.isToolActive && button.isOpen)
         if scenario == .escWhileDrawing || scenario == .otherAppWhileDrawing {
             scene.mouse(.leftMouseDown, 300, 300)
             scene.mouse(.leftMouseDragged, 700, 600)
@@ -106,7 +104,7 @@ struct OpenTests {
         case .otherApp, .otherAppWhileDrawing:
             scene.leaveFront()
         }
-        #expect(!scene.canvas.isToolActive && !button.isActive)
+        #expect(!scene.canvas.isToolActive && !button.isOpen)
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, 720, 620)
         #expect(scene.canvas.preview == nil)
@@ -136,7 +134,7 @@ struct OpenTests {
         #expect(scene.service.shells.count == 1)
     }
 
-    @Test func `dragging the icon, or starting on the toolbar, draws nothing`() async throws {
+    @Test func `dragging the button that creates, or starting beside it, draws nothing`() async throws {
         let scene = Scene()
         await scene.controller.start()
         let icon = Scene.icon
@@ -147,8 +145,8 @@ struct OpenTests {
         #expect(!scene.canvas.isToolActive)
 
         scene.pickTool()
-        // The edge of the toolbar, out of the icon.
-        scene.mouse(.leftMouseDown, 538, 31)
+        // On the rail, out of its buttons.
+        scene.mouse(.leftMouseDown, 48, 400)
         scene.mouse(.leftMouseDragged, 300, 300)
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseUp, 300, 300)
@@ -189,21 +187,28 @@ struct OpenTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(!scene.canvas.isToolActive)
         scene.pickTool()
-        _ = scene.canvas.toolbar.terminalButton.accessibilityPerformPress()
-        #expect(!scene.canvas.isToolActive)
+        _ = scene.canvas.createButton.accessibilityPerformPress()
+        #expect(!scene.canvas.isToolActive && scene.canvas.createMenu == nil)
     }
 
-    @Test func `VoiceOver finds the tool as a button and turns it on`() {
+    @Test func `VoiceOver finds the tool in the menu of the button that creates, and turns it on`() throws {
         let scene = Scene()
-        let button = scene.canvas.toolbar.terminalButton
-        #expect(button.isAccessibilityElement())
-        #expect(button.accessibilityRole() == .button)
-        #expect(button.accessibilityLabel() == "Terminal")
-        #expect(button.accessibilityHelp() == "Clique e arraste no canvas para desenhar a área de um terminal")
-        #expect(button.accessibilityValue() as? Int == 0)
+        let button = scene.canvas.createButton
+        #expect(button.isAccessibilityElement() && button.accessibilityRole() == .button)
+        #expect(button.accessibilityLabel() == "Criar" && button.accessibilityValue() == nil)
+        #expect(!button.isAccessibilityExpanded())
         #expect(button.accessibilityPerformPress())
-        #expect(scene.canvas.isToolActive)
-        #expect(button.accessibilityValue() as? Int == 1)
+        #expect(button.isAccessibilityExpanded())
+
+        let item = try #require(scene.canvas.createMenu?.item(.terminal))
+        #expect(item.isAccessibilityElement() && item.accessibilityRole() == .menuItem)
+        #expect(item.accessibilityLabel() == "Terminal")
+        #expect(item.accessibilityHelp() == "Clique e arraste no canvas para desenhar a área de um terminal")
+        #expect(item.accessibilityPerformPress())
+        #expect(scene.canvas.isToolActive && scene.canvas.createMenu == nil)
+        #expect(!button.isAccessibilityExpanded() && button.accessibilityValue() as? String == "Terminal")
+        #expect(button.accessibilityPerformPress())
+        #expect(!scene.canvas.isToolActive && button.accessibilityValue() == nil)
     }
 
     @Test func `the frame waits for the service to confirm`() async throws {
@@ -227,14 +232,14 @@ struct OpenTests {
     ) async throws {
         let scene = Scene()
         await scene.controller.start()
-        let first = try await scene.open(at: 30, 83)
+        let first = try await scene.open(at: 100, 83)
         scene.service.holdsOpening = true
         scene.drawArea(CGRect(x: 600, y: 450, width: 300, height: 200))
         switch gesture {
         case .terminalInUseClicked:
             scene.click(first.surface)
             scene.key("a")
-        case .canvasClicked: scene.click(at: CGPoint(x: 20, y: 700))
+        case .canvasClicked: scene.click(at: Scene.empty)
         case .enlargedAndBack:
             scene.click(first.enlargeButton)
             try #require(scene.canvas.enlarged === first)
@@ -277,7 +282,7 @@ struct OpenTests {
         let relay = OpenRelay(), service = TestService()
         let scene = Scene(service: service) { try await relay.connect(to: service) }
         await scene.controller.start()
-        let inUse = try await scene.open(at: 30, 83)
+        let inUse = try await scene.open(at: 100, 83)
         await relay.hold()
         let areas = [CGRect(x: 600, y: 450, width: 300, height: 200), CGRect(x: 600, y: 100, width: 300, height: 200)]
         for (index, area) in areas.enumerated() {
@@ -390,7 +395,7 @@ struct CloseTests {
     @Test func `if the shell exits while the question is open, the question goes away too`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let other = try await scene.open(at: 30, 83)
+        let other = try await scene.open(at: 100, 83)
         try await scene.open(at: 430, 383)
         scene.service.shells[1].inForeground = .unknown
         scene.window.closeTerminal(nil)
@@ -473,32 +478,33 @@ struct CloseTests {
         func ringed(_ image: NSBitmapImageRep) -> [Bool] {
             [dialog.cancelButton, dialog.confirmButton].map {
                 let frame = scene.canvas.convert($0.bounds, from: $0)
-                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(tokens.blue)
+                return image.color(Int(frame.midX), Int(frame.minY) - 3).isClose(tokens.accent)
             }
         }
-        func checkCancelEdge(_ image: NSBitmapImageRep, focused: Bool) {
-            let cancelFrame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
-            let expectedEdge = focused ? tokens.buttonBackground : tokens.buttonBorder
-            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY)).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.maxY) - 1).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.minX), Int(cancelFrame.midY)).isClose(expectedEdge))
-            #expect(image.color(Int(cancelFrame.maxX) - 1, Int(cancelFrame.midY)).isClose(expectedEdge))
-            if focused {
-                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 1).isClose(tokens.blue))
-                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 2).isClose(tokens.blue))
-            }
+        /// The four edges of the button, and what is between it and the ring.
+        func cancelEdges(_ image: NSBitmapImageRep) -> (button: [ColorValue], gap: ColorValue) {
+            let frame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
+            let edges = [
+                image.color(Int(frame.midX), Int(frame.minY)), image.color(Int(frame.midX), Int(frame.maxY) - 1),
+                image.color(Int(frame.minX), Int(frame.midY)), image.color(Int(frame.maxX) - 1, Int(frame.midY)),
+            ]
+            return (edges, image.color(Int(frame.midX), Int(frame.minY) - 1))
         }
         let focused = try scene.screenshot()
         #expect(ringed(focused) == [true, false])
-        checkCancelEdge(focused, focused: true)
         scene.key("\t", code: 48)
         let unfocused = try scene.screenshot()
         #expect(ringed(unfocused) == [false, true])
-        checkCancelEdge(unfocused, focused: false)
+        // The ring is apart from the button, and changes nothing in it.
+        #expect(zip(cancelEdges(focused).button, cancelEdges(unfocused).button).allSatisfy { $0.isClose($1) })
+        #expect(cancelEdges(focused).button.allSatisfy { !$0.isClose(tokens.accent) })
+        #expect(cancelEdges(focused).gap.isClose(cancelEdges(unfocused).gap))
         scene.key("\t", code: 48)
         let focusedAgain = try scene.screenshot()
         #expect(ringed(focusedAgain) == [true, false])
-        checkCancelEdge(focusedAgain, focused: true)
+        #expect(zip(cancelEdges(focusedAgain).button, cancelEdges(unfocused).button).allSatisfy { $0.isClose($1) })
+        #expect(cancelEdges(focusedAgain).button.allSatisfy { !$0.isClose(tokens.accent) })
+        #expect(cancelEdges(focusedAgain).gap.isClose(cancelEdges(unfocused).gap))
     }
 
     @Test func `VoiceOver finds a modal dialog with its two buttons`() async throws {
@@ -526,7 +532,7 @@ struct CloseTests {
     func `the keyboard goes back to the terminal in use when the question ends`(end: DialogEnd) async throws {
         let scene = Scene()
         await scene.controller.start()
-        let busy = try await scene.open(at: 30, 83)
+        let busy = try await scene.open(at: 100, 83)
         let inUse = try await scene.open(at: 430, 383)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.click(busy.closeButton)
@@ -538,7 +544,7 @@ struct CloseTests {
         scene.window.closeTerminal(nil)
         let dialog = try #require(scene.canvas.dialog)
         let screenshot = try scene.screenshot()
-        #expect(screenshot.color(28, 250).isClose(Tokens.of(.light).text))
+        #expect(screenshot.color(98, 250).isClose(Tokens.of(.light).text))
         #expect(!screenshot.color(428, 600).isClose(Self.blueUnderDialog))
         #expect(!screenshot.color(428, 600).isClose(Tokens.of(.light).blue))
         switch end {
@@ -554,8 +560,7 @@ struct CloseTests {
         #expect(await waitUntil { scene.service.shells[1].typed == "a" })
         #expect(!scene.service.shells[1].terminated)
         // The outline follows the keyboard again.
-        scene.mouse(.leftMouseDown, 20, 700)
-        scene.mouse(.leftMouseUp, 20, 700)
+        scene.click(at: Scene.empty)
         #expect(!inUse.isOutlined)
     }
 
@@ -563,8 +568,7 @@ struct CloseTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.mouse(.leftMouseDown, 20, 700)
-        scene.mouse(.leftMouseUp, 20, 700)
+        scene.click(at: Scene.empty)
         #expect(!frameView.isFocused)
         scene.window.closeTerminal(nil)
         scene.service.shells[0].emit("still here")
@@ -675,7 +679,7 @@ struct CanvasTerminalTests {
     @Test func `the X has no tip where another terminal covers it`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let close = try await scene.open(at: 10, 120).closeButton
+        let close = try await scene.open(at: 100, 120).closeButton
         let x = scene.center(close)
         close.mouseEntered(with: scene.pointer(.mouseEntered, x))
         try #require(scene.canvas.tip != nil)
@@ -712,7 +716,7 @@ struct CanvasTerminalTests {
     @Test func `accents, control keys and pasted text reach the focused program`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        try await scene.open(at: 30, 83)
+        try await scene.open(at: 100, 83)
         let frameView = try await scene.open(at: 430, 383)
         let shell = scene.service.shells[1]
         let screen = frameView.surface.screen
@@ -806,7 +810,7 @@ struct CanvasTerminalTests {
         // The event comes with a place out of the terminal, and here only the one of the gesture counts.
         let point = scene.center(screen), gesture = try #require(PointerGesture(wheel, at: point))
         #expect(gesture.kind == .scroll(CGSize(width: 0, height: wheel.scrollingDeltaY * 19)))
-        scene.click(at: CGPoint(x: 20, y: 700))
+        scene.click(at: Scene.empty)
         #expect(!frameView.isFocused)
         scene.canvas.navigate(gesture)
         #expect(scene.canvas.camera.origin.y < 0)
@@ -832,8 +836,7 @@ struct CanvasTerminalTests {
         do {
             let frameView = try await scene.open()
             screen = frameView.surface.screen
-            scene.mouse(.leftMouseDown, 20, 700)
-            scene.mouse(.leftMouseUp, 20, 700)
+            scene.click(at: Scene.empty)
             #expect(!frameView.isFocused)
             let corner = frameView.surface.convert(CGPoint(x: 5, y: 5), to: scene.canvas)
             scene.mouse(.leftMouseDown, corner.x, corner.y)
@@ -853,22 +856,22 @@ struct CanvasTerminalTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         let fixed = ColorValue(r: 10, g: 200, b: 30)
         let light = try scene.screenshot(frameView.surface)
-        #expect(light.color(5, 200).isClose(ColorValue(0xFFFFFF)))
-        #expect(frameView.surface.screen.layerBackground == ColorValue(0xFFFFFF))
-        #expect(light.color(25, 25).isClose(TerminalPalette.of(.light).ansi[1]))
-        #expect(light.color(50, 25).isClose(fixed))
+        #expect(light.color(5, 200).isClose(ColorValue(0xFBFCFE)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0xFBFCFE))
+        #expect(light.color(25, 10).isClose(TerminalPalette.of(.light).ansi[1]))
+        #expect(light.color(50, 10).isClose(fixed))
 
         scene.window.appearance = NSAppearance(named: .darkAqua)
         #expect(await waitUntil { scene.canvas.theme == .dark })
         let dark = try scene.screenshot(frameView.surface)
-        #expect(dark.color(5, 200).isClose(ColorValue(0x1C1D20)))
-        #expect(frameView.surface.screen.layerBackground == ColorValue(0x1C1D20))
-        #expect(dark.color(25, 25).isClose(ColorValue(0xF28B82)))
-        #expect(dark.color(50, 25).isClose(fixed))
+        #expect(dark.color(5, 200).isClose(ColorValue(0x1B1C21)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0x1B1C21))
+        #expect(dark.color(25, 10).isClose(ColorValue(0xFF8E8E)))
+        #expect(dark.color(50, 10).isClose(fixed))
 
         #expect(await waitUntil {
             scene.service.shells[0].emit("\u{1B}]11;?\u{07}")
-            return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+            return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1b1b/1c1c/2121\u{07}")
         })
         #expect(scene.service.shells.count == 1)
     }
@@ -884,7 +887,7 @@ struct CanvasTerminalTests {
         // Nothing waits in between: the key goes out in the same turn as the theme.
         scene.key("\r", code: 36)
         #expect(await waitUntil { shell.typed.hasSuffix("\u{07}") })
-        #expect(shell.typed == "\r\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+        #expect(shell.typed == "\r\u{1B}]11;rgb:1b1b/1c1c/2121\u{07}")
     }
 }
 
@@ -903,45 +906,53 @@ struct DrawingTests {
 
         #expect(scene.canvas.bounds.size == CGSize(width: 1120, height: 780))
         #expect(scene.window.contentMinSize == CGSize(width: 640, height: 480))
-        #expect(scene.canvas.toolbar.frame == CGRect(x: 536, y: 12, width: 48, height: 38))
+        #expect(scene.canvas.desk == CGRect(x: 96, y: 72, width: 1008, height: 692))
+        #expect(scene.canvas.toolbar.frame == CGRect(x: 12, y: 72, width: 72, height: 692))
+        #expect(scene.canvas.createButton.frame == CGRect(x: 20, y: 80, width: 56, height: 56))
+        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
+        let map = scene.canvas.toolbar.mapButton
+        #expect(scene.canvas.convert(map.bounds, from: map) == CGRect(x: 22, y: 702, width: 52, height: 52))
         let screenshot = try scene.screenshot()
-        #expect(screenshot.color(10, 410).isClose(tokens.canvas))
-        #expect(screenshot.color(560, 15).isClose(tokens.toolbarBackground))
-        #expect(screenshot.color(500, 288).isClose(tokens.frameHeader))
-        #expect(screenshot.color(600, 620).isClose(tokens.frameFooter))
+        #expect(Surface.of(.well, theme).paints(screenshot.color(200, 410)) && Surface.of(.well, theme).paints(screenshot.color(48, 410)))
+        #expect(Surface.of(.window, theme).paints(screenshot.color(300, 15)) && Surface.of(.window, theme).paints(screenshot.color(90, 410)))
+        #expect(Surface.of(.focusedFrame, theme).paints(screenshot.color(500, 288)))
+        // From the end of the header on, all of the frame has the color of the terminal.
+        for y in [337, 600, 620] { #expect(screenshot.color(600, y).isNear(TerminalPalette.of(theme).background, 1), "\(y)") }
         #expect(screenshot.color(298, 500).isClose(TerminalPalette.of(theme).background))
         #expect(frameView.surface.screen.layerBackground == TerminalPalette.of(theme).background)
-        #expect(screenshot.color(289, 450).isClose(tokens.blue))
-        let shellIcon = CGRect(x: 303, y: 291, width: 18, height: 18), close = CGRect(x: 802, y: 293, width: 14, height: 14)
+        // The one in use has a light in its edge, and no ring.
+        #expect(Surface.of(.well, theme).paints(screenshot.color(200, 450)) && !screenshot.color(289, 450).isNear(tokens.accent, 40))
+        let shellIcon = CGRect(x: 310, y: 301, width: 20, height: 20), close = CGRect(x: 794, y: 302, width: 18, height: 18)
         #expect(screenshot.has(tokens.blue, in: shellIcon) && !screenshot.has(tokens.frameIcons, in: shellIcon))
         #expect(!screenshot.has(tokens.blue, in: close))
 
-        #expect(frameView.surface.frame == CGRect(x: 0, y: 34, width: 540, height: 282))
+        #expect(frameView.surface.frame == CGRect(x: 1, y: 56, width: 538, height: 252))
         #expect(frameView.focusFrame == CGRect(x: -2, y: -2, width: 544, height: 346))
-        #expect(isClose(frameView.closeButton.frame.midX, 540 - 28 + 7) && isClose(frameView.closeButton.frame.midY, 17))
-        #expect(frameView.closeButton.frame.size == CGSize(width: 24, height: 24))
-        #expect(frameView.name.frame.minX == 40 && frameView.folder.frame.minX == 34)
+        #expect(isClose(frameView.closeButton.frame.midX, 540 - 27) && isClose(frameView.closeButton.frame.midY, 28))
+        #expect(frameView.closeButton.frame.size == CGSize(width: 28, height: 28))
+        #expect(frameView.name.frame.minX == 51 && frameView.folder.frame.minX == 41)
 
         scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         scene.window.layoutIfNeeded()
         let dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.card.frame == CGRect(x: 330, y: 279, width: 460, height: 222))
-        // At 609 and 486 in the design, where the card starts at 330.
-        #expect(dialog.confirmButton.frame == CGRect(x: 279, y: 167, width: 157, height: 32))
-        #expect(dialog.cancelButton.frame == CGRect(x: 156, y: 167, width: 111, height: 32))
+        #expect(dialog.card.frame == CGRect(x: 307, y: 289, width: 506, height: 203))
+        #expect(dialog.confirmButton.frame == CGRect(x: 305, y: 133, width: 173, height: 42))
+        #expect(dialog.cancelButton.frame == CGRect(x: 173, y: 133, width: 122, height: 42))
         let withDialog = try scene.screenshot()
-        #expect(withDialog.color(620, 455).isClose(tokens.destructiveButtonBackground))
-        #expect(withDialog.color(400, 480).isClose(tokens.dialogBackground))
+        #expect(Surface.of(.destructive, theme).paints(withDialog.color(630, 443)))
+        #expect(Surface.of(.menu, theme).paints(withDialog.color(400, 480)))
     }
 
     @Test func `the outline follows the corners of the frame without a gap`() async throws {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        #expect(frameView.isOutlined)
-        let area = frameView.focusFrame, radius = 12.0
+        #expect(frameView.isOutlined && !frameView.hasRing)
+        frameView.isSelected = true
+        #expect(frameView.hasRing)
+        let area = frameView.focusFrame, radius = 28.0
         let image = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(area.width), pixelsHigh: Int(area.height), bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
@@ -964,41 +975,34 @@ struct DrawingTests {
         }
     }
 
-    @Test func `the notice has the width and the action place of the design`() throws {
+    @Test func `the notice has the size and the places of the design`() throws {
         let scene = Scene()
-        scene.canvas.show(notice: .shellFailedToOpen)
-        scene.window.layoutIfNeeded()
-        let notice = try #require(scene.canvas.notice), button = try #require(notice.button)
-        #expect(isClose(notice.frame.minX, 316) && isClose(notice.frame.maxX, 804))
-        #expect(notice.frame.minY == 654 && notice.frame.height == 46)
-        #expect(notice.text.frame.minX == 17)
-        #expect(isClose(button.frame.midX - button.label.naturalWidth / 2, notice.frame.width - 70))
-
-        // From the two sides of the notice, in the design. Only one with an action has a minimum width, and only when it is
-        // not about the folder of a project.
-        for (kind, minX, maxX) in [
-            (.layout(.resizeCancelled), 451, 669), (.layout(.undone(.align)), 405, 715),
-            (.folderLocated(path: "/a", restored: false), 414.4, 705.6), (.alreadyOpen("app-pedidos"), 364.4, 755.6),
-        ] as [(CanvasNotice, CGFloat, CGFloat)] {
+        for kind in [
+            CanvasNotice.shellFailedToOpen, .layout(.resizeCancelled), .layout(.undone(.align)),
+            .folderLocated(path: "/a", restored: false), .folderMissing("/tmp/a"), .alreadyOpen("app-pedidos"),
+        ] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
-            let frame = try #require(scene.canvas.notice).frame
-            // The width without an action is the one of the text, and AppKit does not measure it exactly as the browser.
-            let slack: CGFloat = kind.action == nil ? 2 : 1
-            #expect(abs(frame.minX - minX) <= slack && abs(frame.maxX - maxX) <= slack, "\(kind): \(frame)")
+            let notice = try #require(scene.canvas.notice), end = notice.text.frame.maxX
+            #expect(isClose(notice.frame.midX, 600) && notice.frame.minY == 694 && notice.frame.height == 52, "\(kind)")
+            // The icon has 19 points, and 12 after it.
+            #expect(notice.text.frame.minX == (kind.icon == nil ? 18 : 49), "\(kind)")
+            #expect((kind.icon == nil) == (kind.tone == .neutral), "\(kind)")
+            #expect(notice.text.text == kind.text && notice.text.frame.width == notice.text.naturalWidth, "\(kind)")
+            #expect((notice.button == nil) == (kind.action == nil))
+            guard let button = notice.button else {
+                #expect(notice.frame.width == end + 18, "\(kind)")
+                continue
+            }
+            button.layoutSubtreeIfNeeded()
+            // 14 points to each side of its text. All the end of the notice takes the click.
+            #expect(button.label.frame.width == button.label.naturalWidth + 28 && button.label.frame.minX == 12, "\(kind)")
+            #expect(button.frame.minX == end && button.frame.maxX == notice.frame.width && button.frame.height == 52, "\(kind)")
+            #expect(button.frame.maxX - (button.frame.minX + button.label.frame.maxX) == 9, "\(kind)")
         }
         let integration = CanvasNotice.merged(WorktreeCompareRequest(
             project: "/a", sourcePath: "/b", sourceBranch: "feat/filtros", targetBranch: "main"
         ))
-        for kind in [
-            CanvasNotice.shellFailedToOpen, .layoutNotSaved, .alreadyOpen("a"), .folderLocated(path: "/a", restored: true),
-            .layout(.done(.move, count: 2)), .layout(.done(.align)), .layout(.undone(.align)), .layout(.redone(.move)), integration,
-        ] { #expect(kind.isRounder, "\(kind)") }
-        for kind in [
-            CanvasNotice.destinationChanged, .damagedLayout, .newerLayout, .listFull, .serviceStopped, .textNotSaved,
-            .folderLocated(path: "/a", restored: false), .layout(.done(.move)), .layout(.done(.resize)), .layout(.resizeCancelled),
-        ] { #expect(!kind.isRounder, "\(kind)") }
-
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
         for kind in [
@@ -1016,12 +1020,12 @@ struct DrawingTests {
         }
     }
 
-    @Test func `the macOS buttons line up with the toolbar, also after resizing`() async throws {
+    @Test func `the macOS buttons are in the middle of the header, also after resizing`() async throws {
         let scene = Scene()
         let closeButton = try #require(scene.window.standardWindowButton(.closeButton))
         func isInPlace() -> Bool {
             let center = scene.canvas.convert(CGPoint(x: closeButton.bounds.midX, y: closeButton.bounds.midY), from: closeButton)
-            return isClose(center.x, 26) && isClose(center.y, 31)
+            return isClose(center.x, 28) && isClose(center.y, 34)
         }
         // macOS redoes the title bar in each of these, and the buttons come back once it is done.
         for name in [NSAppearance.Name.darkAqua, .aqua] {
@@ -1035,11 +1039,15 @@ struct DrawingTests {
         for size in [Metrics.window, Metrics.minWindow, CGSize(width: 1400, height: 900)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            for (kind, x) in [(NSWindow.ButtonType.closeButton, 26), (.miniaturizeButton, 45), (.zoomButton, 64)] as [(NSWindow.ButtonType, CGFloat)] {
+            // A narrow window has a lower header.
+            let isNarrow = size == Metrics.minWindow, first: CGFloat = isNarrow ? 24 : 28, middleY: CGFloat = isNarrow ? 30 : 34
+            for (kind, x) in [
+                (NSWindow.ButtonType.closeButton, first), (.miniaturizeButton, first + 20), (.zoomButton, first + 40),
+            ] as [(NSWindow.ButtonType, CGFloat)] {
                 let button = try #require(scene.window.standardWindowButton(kind))
                 let middle = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
                 let center = scene.canvas.convert(middle, from: button)
-                #expect(isClose(center.x, x) && isClose(center.y, 31), "\(center)")
+                #expect(isClose(center.x, x) && isClose(center.y, middleY), "\(center)")
                 // Outside its container a button shows but does not take the click.
                 let windowView = try #require(scene.canvas.superview)
                 #expect(windowView.hitTest(windowView.convert(middle, from: button)) === button)
@@ -1278,9 +1286,9 @@ struct PointerTests {
         #expect(cursor(scene, CGPoint(x: 400, y: 165)) == .arrow)
         #expect(cursor(scene, CGPoint(x: 400, y: 480)) == .arrow)
         #expect(cursor(scene, scene.center(frameView.closeButton)) == .pointingHand)
-        #expect(cursor(scene, CGPoint(x: 50, y: 700)) == .arrow)
+        #expect(cursor(scene, Scene.empty) == .arrow)
         #expect(cursor(scene, Scene.icon) == .pointingHand)
-        #expect(cursor(scene, CGPoint(x: 538, y: 31)) == .arrow)
+        #expect(cursor(scene, CGPoint(x: 400, y: 34)) == .arrow && cursor(scene, CGPoint(x: 48, y: 400)) == .arrow)
 
         scene.canvas.show(notice: .shellFailedToOpen)
         let notice = try #require(scene.canvas.notice)
@@ -1322,7 +1330,7 @@ struct PointerTests {
             #expect(screen.pointerCursor(modifiers: []) == .iBeam)
         }
         scene.canvas.show(dialog: dialog(frameView))
-        for point in [Scene.icon, scene.center(frameView.closeButton), CGPoint(x: 50, y: 700)] {
+        for point in [Scene.icon, scene.center(frameView.closeButton), Scene.empty] {
             #expect(cursor(scene, point) == .arrow)
         }
     }
@@ -1333,7 +1341,7 @@ struct PointerTests {
         let frameView = try await scene.open()
         let text = scene.center(frameView.surface)
         scene.pickTool()
-        for point in [CGPoint(x: 50, y: 700), text, scene.center(frameView.closeButton)] {
+        for point in [Scene.empty, text, scene.center(frameView.closeButton)] {
             #expect(cursor(scene, point) == Cursors.drawing)
         }
         #expect(frameView.surface.screen.pointerCursor(modifiers: []) == Cursors.drawing)
@@ -1431,7 +1439,7 @@ struct PointerTests {
         #expect(!scene.canvas.isToolActive && applied == [.arrow] && NSCursor.current == .arrow)
         mouse(scene, .leftMouseUp, outside)
         applied.removeAll()
-        scene.canvas.toolbar.terminalButton.onClick?()
+        scene.canvas.toggleTool(.terminal)
         #expect(scene.canvas.isToolActive && applied.isEmpty)
         Cursors.drawing.set()
         scene.window.sendEvent(scene.pointer(.mouseMoved, empty))
@@ -1469,7 +1477,7 @@ struct PointerTests {
         #expect(applied == [.pointingHand])
 
         // Completing a drawing drag out of the window resets to arrow on release and re-applies on return.
-        let lowerEmpty = CGPoint(x: 50, y: 700)
+        let lowerEmpty = Scene.empty
         scene.pickTool()
         #expect(cursor(scene, lowerEmpty) == Cursors.drawing)
         mouse(scene, .leftMouseDown, lowerEmpty)
@@ -1485,7 +1493,7 @@ struct PointerTests {
         // Turning the tool on while the pointer is still outside also re-applies its cursor on return.
         scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
         applied.removeAll()
-        scene.canvas.toolbar.terminalButton.onClick?()
+        scene.canvas.toggleTool(.terminal)
         #expect(scene.canvas.isToolActive && applied.isEmpty)
         Cursors.drawing.set()
         scene.window.sendEvent(scene.pointer(.mouseMoved, lowerEmpty))
@@ -1649,7 +1657,7 @@ struct PointerTests {
         #expect(drawings.map(\.pixelsWide) == [20, 40] && drawings.map(\.pixelsHigh) == [20, 40])
         #expect(drawings.allSatisfy { $0.size == CGSize(width: 20, height: 20) })
         let image = try #require(drawings.last)
-        let blue = ColorValue(0x076DD7), black = ColorValue(0x202124), white = ColorValue(0xFFFFFF)
+        let blue = ColorValue(0x2261F0), black = ColorValue(0x14161D), white = ColorValue(0xFFFFFF)
         // Two pixels per point, and the middle is between the 19 and the 20.
         for (a, b) in [(19, 19), (19, 20), (20, 19), (20, 20)] { #expect(image.color(a, b).isClose(blue)) }
         for along in [10, 29] {
@@ -1663,7 +1671,7 @@ struct PointerTests {
 
     @Test func `the edges and the macOS buttons keep what macOS does with them`() {
         let scene = Scene()
-        #expect(cursor(scene, CGPoint(x: 50, y: 700)) == .arrow)
+        #expect(cursor(scene, Scene.empty) == .arrow)
         NSCursor.crosshair.set()
         #expect(cursor(scene, CGPoint(x: 2, y: 400)) == .crosshair)
         scene.pickTool()
@@ -1700,11 +1708,11 @@ struct PointerTests {
     @Test func `the icon, the terminals, the question and the canvas do not act as the title bar`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 200, 62)
+        let frameView = try await scene.open(at: 200, 80)
         doubleClick(scene, Scene.icon.x, Scene.icon.y)
-        doubleClick(scene, 538, 31)
-        doubleClick(scene, 400, 75)
-        doubleClick(scene, 50, 700)
+        doubleClick(scene, 48, 400)
+        doubleClick(scene, 400, 95)
+        doubleClick(scene, Scene.empty.x, Scene.empty.y)
         scene.canvas.show(dialog: dialog(frameView))
         doubleClick(scene, 300, 20)
         #expect(scene.window.actions.isEmpty)
@@ -1725,11 +1733,11 @@ struct PointerTests {
         #expect(scene.window.actions == [.move])
         #expect(frameView.isFocused)
 
-        // With the tool on, the strip is canvas like the rest.
+        // With the tool on it is still of the window: a terminal starts on the desk.
         scene.pickTool()
         scene.mouse(.leftMouseDown, 300, 20)
         scene.mouse(.leftMouseDragged, 700, 400)
-        #expect(scene.canvas.preview?.frame == CGRect(x: 300, y: 62, width: 400, height: 338))
-        #expect(scene.window.actions == [.move])
+        #expect(scene.canvas.preview == nil && scene.canvas.isToolActive)
+        #expect(scene.window.actions == [.move, .move])
     }
 }

@@ -44,6 +44,6 @@ extension CanvasModel {
     /// The one in front among those in view. With none in view, among all.
     private func first(in viewport: CGSize) -> UUID? {
         let shown = shownNodes
-        return (shown.last { camera.shows($0.frame, in: viewport) } ?? shown.last)?.id
+        return (shown.last { camera.shows($0.frame, in: CanvasMetrics.desk(in: viewport)) } ?? shown.last)?.id
     }
 }

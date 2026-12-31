@@ -175,7 +175,7 @@ struct WorktreeScreensTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleReadings()
-        let terminal = try await scene.open(at: 20, 100)
+        let terminal = try await scene.open(at: 100, 100)
         try #require(terminal.isFocused)
 
         git.isHeld = true
@@ -232,6 +232,64 @@ struct WorktreeScreensTests {
         #expect(model.selectedPath == homePath)
     }
 
+    @Test func `in a low window the rows are smaller, the list ends in half of one, and "Nova worktree" stays below it`() {
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        func model(_ count: Int) -> WorktreePanelModel {
+            let others = (0..<count).map { Worktree(path: "/wt/\($0)", branch: "b\($0)", commit: detachedCommit) }
+            let model = WorktreePanelModel(
+                theme: .light, report: .repository(others + [main], .complete), isReading: false, activeFolder: nil,
+                onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
+            )
+            model.canCreate = true
+            return model
+        }
+        // What is above the rows, the line, `Nova worktree` and what is below it.
+        let few = model(2), around: CGFloat = 10 + 17 + 48 + 10
+        #expect(few.height(in: 1000, isCompact: true) == around + 48 * 3)
+        #expect(few.height(in: 1000, isCompact: false) == few.desiredHeight(isCompact: false))
+        #expect(!few.hasFixedCreate)
+        few.isCompact = true
+        #expect(few.hasFixedCreate && few.desiredHeight == around + 48 * 3)
+        let many = model(20)
+        for room in stride(from: around + 80, through: around + 48 * 21 - 1, by: 7) {
+            let height = many.height(in: room, isCompact: true), rows = (height - around) / 48
+            #expect(height <= room && room - height < 48 && rows - rows.rounded(.down) == 0.5, "\(room)")
+        }
+        // Without one the last row goes up to the end.
+        many.canCreate = false
+        #expect(many.height(in: 10 + 48 * 4, isCompact: true) == 10 + 48 * 3.5)
+        #expect(many.height(in: 300, isCompact: false) == 300)
+        #expect([0, 20].map { ListMove.height(in: $0, rows: 4, of: 48) } == [0, 20])
+    }
+
+    @Test func `the X of the list comes with the keyboard, and without Git it is always there`() {
+        let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        func model(_ report: WorktreeReport?, isReading: Bool = false) -> WorktreePanelModel {
+            WorktreePanelModel(
+                theme: .light, report: report, isReading: isReading, activeFolder: nil, onCanvasFolders: [],
+                onSelect: { _ in }, onRetry: {}, onClose: {}
+            )
+        }
+        for model in [model(.repository([other], .complete)), model(.unreadable), model(nil, isReading: true)] {
+            #expect(!model.showsClose && model.focusOrder.last == .close)
+            model.moveFocus(step: -1)
+            #expect(model.focus == .close && model.showsClose && model.showsFocusRing)
+            // A click takes the ring away, and not what it may be on.
+            model.hideFocusRing()
+            #expect(model.showsClose)
+            model.moveFocus(step: 1)
+            #expect(model.showsClose == (model.focusOrder == [.close]))
+        }
+        #expect(model(.noRepository).showsClose)
+    }
+
+    @Test func `the arrows leave the chosen row out of what fades at the end of a list`() {
+        let rows = ["a", "b", "c", "d"]
+        #expect(ListMove.target(from: "a", to: "b", in: rows) == "c" && ListMove.target(from: "c", to: "d", in: rows) == "d")
+        #expect(ListMove.target(from: "d", to: "c", in: rows) == "c" && ListMove.target(from: "a", to: "a", in: rows) == "a")
+        #expect(ListMove.target(from: nil, to: "b", in: rows) == "b" && ListMove.target(from: "a", to: "z", in: rows) == "z")
+    }
+
     @Test func `the last row makes another worktree, and the panel has room for it`() {
         let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
         let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
@@ -244,7 +302,7 @@ struct WorktreeScreensTests {
             model.onCreate = { created += 1 }
             return model
         }
-        for (worktrees, height) in [([main], 64), ([main, other], 91)] as [([Worktree], CGFloat)] {
+        for (worktrees, height) in [([main], 60), ([main, other], 77)] as [([Worktree], CGFloat)] {
             let model = model(worktrees), before = model.desiredHeight
             model.canCreate = true
             #expect(model.desiredHeight == before + height)
@@ -370,7 +428,7 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreeBar.label == "Sem Git")
         scene.click(scene.canvas.worktreeBar)
         #expect(scene.canvas.worktreePanel?.model.content == .noRepository)
-        #expect(scene.canvas.worktreePanel?.frame == rect(16, 545, 344, 159))
+        #expect(scene.canvas.worktreePanel?.frame == rect(724, 62, 380, 98))
         scene.esc()
 
         // (b) Zero commits
@@ -437,7 +495,7 @@ struct WorktreeScreensTests {
         #expect(!scene.canvas.emptyCanvasView.isHidden && scene.canvas.areaViews.isEmpty)
         #expect(scene.canvas.worktreeBar.label == "main")
 
-        // Choose feat/exportar -> its empty dashed area takes the place of the hint of an empty canvas.
+        // Choose feat/exportar -> its empty area takes the place of the hint of an empty canvas.
         scene.click(scene.canvas.worktreeBar)
         try await scene.settleReadings()
         scene.canvas.worktreePanel?.model.select(exportar)
@@ -451,13 +509,13 @@ struct WorktreeScreensTests {
         // No project label while project area has no terminals.
         #expect(scene.areaView(nil) == nil)
 
-        // Activating the terminal tool hides the folder icon and path inside the empty area.
+        // Activating the terminal tool hides the path inside the empty area.
         scene.pickTool()
         #expect(emptyAreaView.pathLabel.isHidden && emptyAreaView.isEmpty)
         scene.esc()
         #expect(!emptyAreaView.pathLabel.isHidden)
 
-        // Draw a terminal inside feat/exportar -> dashed box disappears, bounds match terminal.
+        // Draw a terminal inside feat/exportar -> the box disappears, bounds match terminal.
         let areaOrigin = emptyAreaView.areaFrame.origin
         let firstRect = rect(areaOrigin.x + 20, areaOrigin.y + 20, 300, 200)
         scene.drawArea(firstRect)
@@ -486,7 +544,7 @@ struct WorktreeScreensTests {
 
         // Open a project terminal, then scroll far away: "Mostrar os 2 itens do canvas" counts empty area + terminal.
         scene.project.choose(main)
-        scene.drawArea(rect(60, 100, 300, 200))
+        scene.drawArea(rect(100, 100, 300, 200))
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         // The area of the project now has a terminal -> its label appears and is blue (active).
         let projectLabel = try #require(scene.areaView(nil))
@@ -529,7 +587,7 @@ struct WorktreeScreensTests {
         try await scene.settleReadings()
 
         // One terminal in the area of the project, and feat/exportar is the active one.
-        _ = try await scene.open(at: 80, 120)
+        _ = try await scene.open(at: 100, 120)
         scene.project.choose(longWT)
         scene.project.choose(exportar)
         #expect(scene.controller.document.areas.map(\.folder) == [longWT.path, exportar.path])
@@ -542,16 +600,18 @@ struct WorktreeScreensTests {
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            let bar = scene.canvas.worktreeBar, zoom = scene.canvas.zoomControls
-            #expect(bar.frame == rect(16, size.height - 16 - 38, 176, 38))
-            #expect(bar.frame.maxX < zoom.frame.minX)
+            let bar = scene.canvas.worktreeBar
+            // What it shows ends 22 points before the window, or 18 in a narrow one, and it takes clicks 12 points around it.
+            let isNarrow = size == Metrics.minWindow
+            #expect(bar.frame.maxX == size.width - (isNarrow ? 6 : 10) && bar.frame.minY == (isNarrow ? 7 : 11))
+            #expect(bar.frame.height == 46)
+            #expect(scene.canvas.workspaceStrip.frame.maxX < bar.frame.minX)
 
             scene.click(bar)
             scene.window.layoutIfNeeded()
             let panel = try #require(scene.canvas.worktreePanel)
             #expect(scene.canvas.bounds.contains(panel.frame))
-            #expect(panel.frame.maxY < bar.frame.minY)
-            #expect(panel.frame.maxX < zoom.frame.minX)
+            #expect(panel.frame.minY > bar.frame.maxY && panel.frame.maxX == size.width - 16)
             scene.esc()
         }
 
@@ -566,7 +626,7 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
 
         scene.click(scene.canvas.worktreeBar)
-        scene.click(at: CGPoint(x: scene.canvas.bounds.maxX - 20, y: scene.canvas.bounds.midY))
+        scene.click(at: CGPoint(x: 120, y: scene.canvas.bounds.midY))
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
 
         // Active label is blue, others are gray (including main).
@@ -588,7 +648,7 @@ struct WorktreeScreensTests {
         scene.canvas.request(.fitAll)
         scene.window.layoutIfNeeded()
         let projectLabelPoint = scene.canvas.convert(CGPoint(x: 40, y: 10), from: projectArea)
-        try #require(scene.canvas.bounds.contains(projectLabelPoint))
+        try #require(scene.canvas.desk.contains(projectLabelPoint))
         scene.click(at: projectLabelPoint)
         #expect(scene.controller.document.activeArea == exportingID)
 

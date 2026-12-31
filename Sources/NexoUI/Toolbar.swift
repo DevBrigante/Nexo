@@ -1,145 +1,118 @@
 import AppKit
 import NexoCanvas
 
-/// The top toolbar: the terminal tool, and the ones of the other elements that have one.
-/// `CanvasView` hands it the clicks, because the window title bar would get them first.
+/// The buttons beside the desk that do not belong to anything else. The window draws what they are on.
+/// `CanvasView` hands it the clicks, and puts the search and the button that creates over it.
 final class ToolbarView: NSView {
-    let terminalButton: ToolButton
-    /// After the one of the terminal, in this order.
-    private(set) var elementButtons: [(element: CanvasElement, button: ToolButton)] = []
-    private var theme: Theme
-    private var tokens: Tokens
+    let mapButton: RailButton
 
     init(theme: Theme) {
-        self.theme = theme
-        tokens = .of(theme)
-        terminalButton = ToolButton(
-            .terminal, label: "Terminal", help: "Clique e arraste no canvas para desenhar a área de um terminal", theme: theme
-        )
+        mapButton = RailButton(.map, label: "Mapa do projeto", theme: theme)
         super.init(frame: .zero)
-        applyShadow(tokens, Metrics.Toolbar.shadow)
-        addSubview(terminalButton)
+        mapButton.setAccessibilityExpanded(false)
+        addSubview(mapButton)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func add(_ tool: ElementTool, for element: CanvasElement, onClick: @escaping () -> Void) {
-        let button = ToolButton(tool.icon, label: tool.label, help: tool.help, theme: theme)
-        button.onClick = onClick
-        elementButtons.append((element, button))
-        addSubview(button)
-        needsLayout = true
-    }
-
-    /// The one that draws, if any.
-    func show(tool: CanvasElement?) {
-        terminalButton.isActive = tool == .terminal
-        for (element, button) in elementButtons { button.isActive = tool == element }
-    }
-
-    func apply(_ theme: Theme) {
-        self.theme = theme
-        tokens = .of(theme)
-        terminalButton.apply(theme)
-        for (_, button) in elementButtons { button.apply(theme) }
-        applyShadow(tokens, Metrics.Toolbar.shadow)
-        needsDisplay = true
-    }
+    func apply(_ theme: Theme) { mapButton.apply(theme) }
 
     override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
-        typealias B = Metrics.Toolbar
-        for (i, button) in ([terminalButton] + elementButtons.map(\.button)).enumerated() {
-            let place = CGRect(x: CGFloat(i) * B.step, y: 0, width: B.size.width, height: bounds.height)
-            button.frame = place.centered(B.highlight)
-        }
-    }
-
-    /// Wider with each tool.
-    var size: CGSize {
-        typealias B = Metrics.Toolbar
-        return CGSize(width: B.size.width + CGFloat(elementButtons.count) * B.step, height: B.size.height)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        drawCard(
-            bounds, radius: Metrics.Toolbar.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns
+        typealias R = Metrics.Rail
+        let side = Metrics.Button.rail
+        mapButton.frame = CGRect(
+            x: (bounds.width - side) / 2, y: bounds.height - R.bottomInset - side, width: side, height: side
         )
     }
 }
 
-/// An icon that turns a canvas tool on and off.
-final class ToolButton: Clickable {
-    var isActive = false {
-        didSet {
-            setAccessibilityValue(isActive ? 1 : 0)
-            needsDisplay = true
-        }
-    }
-    private let icon: Icon
-    private var tokens: Tokens
+/// A round button of the rail, or the one that creates, which is blue.
+final class RailButton: Clickable {
+    /// What it opened, or the tool it turned on, is still there.
+    var isOpen = false { didSet { if isOpen != oldValue { showLook() } } }
+    private let icon: DeskIcon
+    private var theme: Theme
+    private let face: SurfaceView
+    private lazy var drawing = FaceView { [unowned self] in drawIcon() }
+    private var creates: Bool { icon == .plus }
 
-    init(_ icon: Icon, label: String, help: String, theme: Theme) {
+    init(_ icon: DeskIcon, label: String, help: String? = nil, theme: Theme) {
         self.icon = icon
-        tokens = .of(theme)
+        self.theme = theme
+        face = SurfaceView(icon == .plus ? .create : .railButton, theme: theme)
         super.init(label: label)
-        setAccessibilitySubrole(.toggle)
-        setAccessibilityValue(0)
-        setAccessibilityHelp(help)
+        if let help { setAccessibilityHelp(help) }
+        addSubview(face)
+        addSubview(drawing)
     }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        needsDisplay = true
+        self.theme = theme
+        face.theme = theme
+        drawing.needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        typealias B = Metrics.Toolbar
-        if isActive {
-            tokens.activeIconBackground.ns.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: B.highlightRadius, yRadius: B.highlightRadius).fill()
+    override func hoverChanged() { showLook() }
+    override func pressChanged() { showLook() }
+
+    /// Under the pointer one of the rail rises. Pressed, it stays up and gets darker.
+    private func showLook() {
+        if creates {
+            face.state = isOpen ? .pressed : look
+        } else {
+            face.kind = isOpen || look != .normal ? .raised : .railButton
+            face.state = !isOpen && look == .hovered ? .normal : look
         }
-        icon.draw(
-            in: bounds.centered(CGSize(width: B.icon, height: B.icon)), color: (isActive ? tokens.blue : tokens.text).ns
-        )
+        drawing.needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        face.frame = bounds
+        drawing.frame = bounds
+    }
+
+    private func drawIcon() {
+        let tokens = Tokens.of(theme), side = creates ? Metrics.Rail.createIcon : Metrics.Button.roundIcon
+        let color = creates ? tokens.primaryButtonText : isOpen ? tokens.blue : look == .normal ? tokens.secondary : tokens.text
+        icon.draw(in: CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side), color: color.ns)
     }
 }
 
-private extension CGRect {
-    func centered(_ size: CGSize) -> CGRect {
-        CGRect(x: midX - size.width / 2, y: midY - size.height / 2, width: size.width, height: size.height)
-    }
-}
-
-/// The dashed rectangle where the element will appear.
+/// The dashed place of the element that is being drawn, with what it will be and where a terminal starts.
 final class TerminalPreviewView: NSView {
+    let name: TextLabel
     let folder: TextLabel
     let branch: TextLabel
+    private let separator: TextLabel
+    private let icon: DeskIcon
     private var tokens: Tokens
     private var fullFolder: String
     private var fullBranch: String?
     /// Whether what is being drawn starts in a folder.
     private let hasDestination: Bool
-    private(set) var showsIcon = false
-    /// The point where the drawing began, on the corner that stays.
-    private(set) lazy var origin = FaceView { [unowned self] in drawOrigin() }
-    /// Where the drawing began, in the same points as the frame of this view.
-    var start = CGPoint.zero
+    var showsName: Bool { !name.isHidden }
 
-    init(theme: Theme, folder: String = "~", branch: String? = nil, hasDestination: Bool = true) {
+    init(
+        _ tool: ElementTool = CreateMenuView.Entry.terminal.tool, theme: Theme, folder: String = "~", branch: String? = nil,
+        hasDestination: Bool = true
+    ) {
         tokens = .of(theme)
+        icon = tool.icon
         fullFolder = folder
         fullBranch = branch
         self.hasDestination = hasDestination
-        self.folder = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
-        self.branch = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
+        name = TextLabel(tool.label, font: Fonts.frameTitle, color: tokens.text.ns)
+        self.folder = TextLabel(font: Fonts.preview, color: tokens.secondary.ns)
+        self.branch = TextLabel(font: Fonts.preview, color: tokens.secondary.ns)
+        separator = TextLabel("·", font: Fonts.preview, color: tokens.secondary.ns)
+        separator.setAccessibilityElement(false)
         super.init(frame: .zero)
-        addSubview(self.folder)
-        addSubview(self.branch)
-        addSubview(origin)
+        for label in [name, self.folder, separator, self.branch] { addSubview(label) }
     }
 
     @available(*, unavailable)
@@ -153,113 +126,82 @@ final class TerminalPreviewView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        folder.color = tokens.blue.ns
-        branch.color = tokens.blue.ns
-        origin.needsDisplay = true
+        name.color = tokens.text.ns
+        for label in [folder, separator, branch] { label.color = tokens.secondary.ns }
         needsDisplay = true
     }
 
     override var isFlipped: Bool { true }
 
-    private var folderLineY: CGFloat { bounds.height - Metrics.TerminalPreview.textBase + Metrics.TerminalPreview.icon / 2 }
-
     private func placeTexts() {
         typealias P = Metrics.TerminalPreview
-        guard hasDestination, bounds.height >= P.minHeightForText else {
-            hideDestination()
-            return
-        }
-        let charWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
-        let available = bounds.width - P.textX - P.rightMargin
-        let columns = charWidth > 0 ? Int(available / charWidth) : 0
-        guard var fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
-            hideDestination()
-            return
-        }
-        // These are not the name of a branch, and shortened they say nothing.
-        if let label = fullBranch, [WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(label),
-           fitted.branch != label {
-            fitted = (truncateMiddle(fullFolder, to: columns), nil)
-        }
-        if !showsIcon {
-            showsIcon = true
+        let nameX = P.margin + P.icon + P.iconGap, nameWidth = name.naturalWidth
+        let hidesName = bounds.height < P.minHeightForName || bounds.width < nameX + nameWidth + P.margin
+        if name.isHidden != hidesName {
+            name.isHidden = hidesName
             needsDisplay = true
         }
-        folder.isHidden = false
-        folder.text = fitted.folder
-        branch.isHidden = fitted.branch == nil
-        branch.text = fitted.branch ?? ""
-        placeDestination(
-            folder: folder, branch: branch, charWidth: charWidth, midY: folderLineY,
-            from: P.textX, to: bounds.width - P.rightMargin, branchX: bounds.width - P.branchInset
-        )
+        name.place(x: nameX, midY: P.iconY + P.icon / 2, width: nameWidth)
+
+        let hasRoom = hasDestination && bounds.height >= P.minHeightForText
+        let shown = hasRoom ? destination(in: bounds.width - P.margin * 2) : nil
+        folder.isHidden = shown == nil
+        branch.isHidden = shown?.branch == nil
+        separator.isHidden = branch.isHidden
+        if folder.text != shown?.folder ?? "" { folder.text = shown?.folder ?? "" }
+        if branch.text != shown?.branch ?? "" { branch.text = shown?.branch ?? "" }
+        var x = P.margin
+        for label in [folder, separator, branch] where !label.isHidden {
+            label.place(x: x, midY: bounds.height - P.destination, width: label.naturalWidth)
+            x = label.frame.maxX + P.separatorGap
+        }
     }
 
-    private func hideDestination() {
-        folder.text = ""
-        branch.text = ""
-        folder.isHidden = true
-        branch.isHidden = true
-        if showsIcon {
-            showsIcon = false
-            needsDisplay = true
+    /// `nil` when not even the start and the end of the folder fit.
+    private func destination(in room: CGFloat) -> (folder: String, branch: String?)? {
+        let font = folder.font
+        if let fullBranch, !fullBranch.isEmpty {
+            // These are not the name of a branch, and shortened they say nothing.
+            let isWhole = [WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(fullBranch)
+            let gap = separator.naturalWidth + Metrics.TerminalPreview.separatorGap * 2
+            if let share = shareDestination(
+                folder: fullFolder, branch: fullBranch, keepsBranch: isWhole, gap: gap, in: room, font: font
+            ) {
+                return (
+                    fitMiddle(fullFolder, width: share.folder, font: font), fitMiddle(fullBranch, width: share.branch, font: font)
+                )
+            }
         }
+        guard !fullFolder.isEmpty, shortestWidth(fullFolder, font) <= room else { return nil }
+        return (fitMiddle(fullFolder, width: room, font: font), nil)
     }
 
     override func layout() {
         super.layout()
         placeTexts()
-        // A drawing that began out of view has its point on the nearest corner.
-        let side = Metrics.TerminalPreview.origin
-        origin.frame = CGRect(
-            x: (start.x > frame.midX ? bounds.maxX : 0) - side / 2, y: (start.y > frame.midY ? bounds.maxY : 0) - side / 2,
-            width: side, height: side
-        )
-    }
-
-    private func drawOrigin() {
-        let thickness = Metrics.TerminalPreview.thickness
-        let circle = NSBezierPath(ovalIn: origin.bounds.insetBy(dx: thickness / 2, dy: thickness / 2))
-        circle.lineWidth = thickness
-        tokens.toolbarBackground.ns.setFill()
-        circle.fill()
-        tokens.blue.ns.setStroke()
-        circle.stroke()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         typealias P = Metrics.TerminalPreview
-        let insetX = min(P.thickness / 2, bounds.width / 2)
-        let insetY = min(P.thickness / 2, bounds.height / 2)
-        let rect = bounds.insetBy(dx: insetX, dy: insetY)
-        let radius = min(P.radius, min(rect.width, rect.height) / 2)
-        let outline = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        tokens.previewFill.ns.setFill()
-        outline.fill()
-        outline.lineWidth = P.thickness
-        outline.setLineDash(P.dash, count: P.dash.count, phase: 0)
-        tokens.blue.ns.setStroke()
-        outline.stroke()
-        if showsIcon {
-            Icon.folder.draw(
-                in: CGRect(x: P.iconX, y: folderLineY - P.icon / 2, width: P.icon, height: P.icon), color: tokens.blue.ns
-            )
-        }
+        DeskMarks.drawPlace(bounds, tokens)
+        guard showsName else { return }
+        icon.draw(in: CGRect(x: P.margin, y: P.iconY, width: P.icon, height: P.icon), color: tokens.blue.ns)
     }
 }
 
 /// The tip of the X. The system one is slow and does not follow the design.
 final class TipView: NSView {
     let text: TextLabel
-    private var tokens: Tokens
+    private let card: SurfaceView
 
     init(theme: Theme) {
-        tokens = .of(theme)
-        text = TextLabel("Fechar terminal", font: Fonts.tip, color: tokens.tipText.ns, centered: true)
-        super.init(frame: CGRect(origin: .zero, size: Metrics.TerminalFrame.tip))
+        text = TextLabel("Fechar terminal", font: Fonts.tip, color: Tokens.of(theme).tipText.ns, centered: true)
+        card = SurfaceView(.menu, theme: theme)
+        typealias T = Metrics.Tip
+        super.init(frame: CGRect(x: 0, y: 0, width: text.naturalWidth + T.padding * 2, height: T.height))
         setAccessibilityElement(false)
         text.setAccessibilityElement(false)
-        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
+        addSubview(card)
         addSubview(text)
     }
 
@@ -267,10 +209,8 @@ final class TipView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        text.color = tokens.tipText.ns
-        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
-        needsDisplay = true
+        text.color = Tokens.of(theme).tipText.ns
+        card.theme = theme
     }
 
     override var isFlipped: Bool { true }
@@ -278,12 +218,7 @@ final class TipView: NSView {
 
     override func layout() {
         super.layout()
+        card.frame = bounds
         text.place(x: 0, midY: bounds.midY, width: bounds.width)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        tokens.tipBackground.ns.setFill()
-        let radius = Metrics.TerminalFrame.tipRadius
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
 }

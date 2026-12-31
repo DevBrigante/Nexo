@@ -6,7 +6,7 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
-private let enlargedFrame = CGRect(x: 42, y: 76, width: 1036, height: 658)
+private let enlargedFrame = CGRect(x: 32, y: 84, width: 1056, height: 664)
 private let documentFrame = CGRect(x: 100, y: 200, width: 540, height: 342)
 
 /// Stands between the window and the service, and decides what happens to the requests for another size.
@@ -57,7 +57,7 @@ actor ResizeRelay {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct EnlargedTests {
-    private static let saved = SavedCamera(camera: Camera(origin: CGPoint(x: -50, y: -30), scale: 0.42), viewport: Metrics.window)
+    private static let saved = SavedCamera(camera: Camera(origin: CGPoint(x: -150, y: -30), scale: 0.42), viewport: Metrics.window)
 
     /// Two terminals, with the camera of the scenarios already in the file. A is in front, with 200 lines.
     private func scene(
@@ -86,13 +86,13 @@ struct EnlargedTests {
     private func enlarge(_ scene: Scene, _ frameView: TerminalFrameView) async throws {
         scene.click(frameView.enlargeButton)
         try #require(scene.canvas.enlarged === frameView)
-        try #require(await waitUntil { frameView.columns == 125 && frameView.rows == 29 })
+        try #require(await waitUntil { frameView.columns == Scene.enlargedGrid.columns && frameView.rows == Scene.enlargedGrid.rows })
     }
 
     private func isBack(_ scene: Scene) -> Bool {
         let canvas = scene.canvas
         return canvas.enlarged == nil && canvas.camera == Self.saved.camera && canvas.exitButton.isHidden
-            && !canvas.toolbar.isHidden && !canvas.zoomControls.isHidden && canvas.frameViews.allSatisfy { !$0.isHidden }
+            && !canvas.toolbar.isHidden && !canvas.createButton.isHidden && canvas.frameViews.allSatisfy { !$0.isHidden }
     }
 
     /// The button moves away from a still pointer, and comes back to a place the pointer may have left.
@@ -162,11 +162,12 @@ struct EnlargedTests {
         #expect(scene.canvas.enlarged === a)
         #expect(scene.shownFrame(a) == enlargedFrame)
         #expect(a.isFocused && !a.isOutlined && b.isHidden)
-        #expect(scene.canvas.toolbar.isHidden && scene.canvas.zoomControls.isHidden && scene.canvas.showItems == nil)
+        #expect(scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden && scene.canvas.showItems == nil)
+        #expect(scene.canvas.workspaceStrip.isHidden)
         #expect(!scene.canvas.exitButton.isHidden)
-        #expect(scene.canvas.exitButton.frame == CGRect(x: 114, y: 16, width: 150, height: 32))
-        try #require(await waitUntil { a.columns == 125 && a.rows == 29 })
-        #expect(a.state.grid == Grid(columns: 125, rows: 29))
+        #expect(scene.canvas.exitButton.frame == CGRect(x: 112, y: 17, width: 150, height: 34))
+        try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns && a.rows == Scene.enlargedGrid.rows })
+        #expect(a.state.grid == Scene.enlargedGrid)
         #expect(shell.resizes == 1 && a.lastLine == 200)
 
         scene.scroll(0, 190, at: scene.center(a.surface))
@@ -175,7 +176,7 @@ struct EnlargedTests {
         #expect(isBack(scene))
         #expect(scene.shownFrame(a) == before && a.frame == documentFrame)
         #expect(a.isFocused && a.isOutlined)
-        try #require(await waitUntil { a.columns == 63 && a.rows == 13 })
+        try #require(await waitUntil { a.columns == Scene.grid.columns && a.rows == Scene.grid.rows })
         #expect(a.lastLine == 200 && a.surface.historyBar.isHidden)
         #expect(shell.resizes == 2 && shell.typed.isEmpty)
         #expect(scene.service.shells[1].resizes == 0)
@@ -186,16 +187,16 @@ struct EnlargedTests {
         await scene.controller.start()
         scene.drawArea(CGRect(x: 600, y: 400, width: 10, height: 10))
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
-        let frameView = scene.canvas.frameViews[0], small = CGRect(x: 600, y: 400, width: 120, height: 110)
+        let frameView = scene.canvas.frameViews[0], small = CGRect(x: 600, y: 400, width: 140, height: 130)
         scene.window.layoutIfNeeded()
         #expect(frameView.frame == small && frameView.enlargeButton.isHidden)
         scene.doubleClick(scene.center(frameView.name))
-        #expect(await waitUntil { frameView.columns == 125 && frameView.rows == 29 })
+        #expect(await waitUntil { frameView.columns == Scene.enlargedGrid.columns && frameView.rows == Scene.enlargedGrid.rows })
         #expect(scene.shownFrame(frameView) == enlargedFrame)
         scene.window.layoutIfNeeded()
         #expect(!frameView.enlargeButton.isHidden)
         scene.click(frameView.enlargeButton)
-        #expect(await waitUntil { frameView.columns == 11 && frameView.rows == 1 })
+        #expect(await waitUntil { frameView.columns == 12 && frameView.rows == 2 })
         #expect(frameView.frame == small)
     }
 
@@ -203,7 +204,7 @@ struct EnlargedTests {
         let (scene, a, _) = try await scene()
         #expect(a.enlargeButton.accessibilityLabel() == "Ampliar terminal")
         // At the left of the X, as in the design.
-        #expect(a.enlargeButton.frame.midX == 540 - 54 + 7 && a.enlargeButton.frame.midY == 17)
+        #expect(a.enlargeButton.frame.midX == 540 - 58.5 && a.enlargeButton.frame.midY == 28)
         #expect(a.closeButton.frame.minX - a.enlargeButton.frame.maxX >= 0)
         try await enlarge(scene, a)
         let button = scene.canvas.exitButton
@@ -216,7 +217,7 @@ struct EnlargedTests {
         for theme in Theme.allCases {
             scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
             let image = try scene.screenshot(), tokens = Tokens.of(theme)
-            #expect(image.color(120, 22).isClose(tokens.buttonBackground))
+            #expect(Surface.of(.subtle, theme).paints(image.color(120, 34), over: image.color(100, 34)))
             #expect(image.has(tokens.buttonText, in: button.frame.insetBy(dx: 10, dy: 6)))
         }
         #expect(button.accessibilityPerformPress())
@@ -233,12 +234,12 @@ struct EnlargedTests {
             _ = scene.window.tryToPerform(item.action!, with: item)
         }
         for key in ["+", "=", "-", "0", "9"] { scene.key(key, .command) }
-        _ = scene.canvas.toolbar.terminalButton.accessibilityPerformPress()
+        _ = scene.canvas.createButton.accessibilityPerformPress()
         #expect(!scene.canvas.isToolActive)
-        // Where the hidden bars were there is only the canvas.
-        for point in [CGPoint(x: 560, y: 31), CGPoint(x: 960, y: 745)] {
+        // Where the hidden buttons were there is only the window.
+        for point in [CGPoint(x: 560, y: 31), Scene.icon, scene.center(scene.canvas.toolbar.mapButton)] {
             scene.click(at: point)
-            #expect(!scene.canvas.isToolActive)
+            #expect(!scene.canvas.isToolActive && scene.canvas.createMenu == nil && scene.canvas.mapPanel == nil)
         }
         #expect(scene.canvas.enlarged === a && scene.shownFrame(a) == enlargedFrame)
         #expect(scene.canvas.camera == Self.saved.camera)
@@ -350,14 +351,14 @@ struct EnlargedTests {
         }
         try await enlarge(scene, a)
         scene.service.shells[0].emit("\r\n" + line)
-        #expect(await shows(a, columns: 125))
+        #expect(await shows(a, columns: Scene.enlargedGrid.columns))
         scene.esc()
-        #expect(await shows(a, columns: 63))
+        #expect(await shows(a, columns: Scene.grid.columns))
         // What the service has.
         let reopened = await scene.reopen(), copy = try #require(reopened.canvas.frameView(a.id))
-        #expect(await shows(copy, columns: 63))
+        #expect(await shows(copy, columns: Scene.grid.columns))
         reopened.click(copy.enlargeButton)
-        #expect(await shows(copy, columns: 125))
+        #expect(await shows(copy, columns: Scene.enlargedGrid.columns))
         #expect(copy.text.contains(line))
     }
 
@@ -369,7 +370,7 @@ struct EnlargedTests {
             if isEnlarged { try await enlarge(scene, a) }
             scene.clipboard.text = nil
             // The sixth column of the first line.
-            scene.doubleClick(a.surface.convert(CGPoint(x: 15 + 5 * 8 + 4, y: 15 + 9), to: scene.canvas))
+            scene.doubleClick(a.surface.convert(CGPoint(x: 19 + 5 * 8 + 4, y: 2 + 9), to: scene.canvas))
             a.surface.screen.copy(self)
             #expect(scene.clipboard.text == "exemplo")
             #expect((scene.canvas.enlarged != nil) == isEnlarged)
@@ -396,18 +397,18 @@ struct EnlargedTests {
         // While the person drags the edge, the canvas tells no one.
         let onResize = scene.canvas.onResize
         scene.canvas.onResize = nil
-        for size in [CGSize(width: 1000, height: 740), CGSize(width: 920, height: 700)] {
+        for size in [CGSize(width: 1000, height: 740), CGSize(width: 900, height: 730), CGSize(width: 920, height: 700)] {
             scene.window.setContentSize(size)
-            #expect(scene.shownFrame(a) == CGRect(x: 42, y: 76, width: size.width - 84, height: size.height - 122))
+            #expect(scene.shownFrame(a) == CGRect(x: 32, y: 84, width: size.width - 64, height: size.height - 116))
         }
         scene.canvas.onResize = onResize
-        #expect(shell.resizes == 1 && a.columns == 125)
+        #expect(shell.resizes == 1 && a.columns == Scene.enlargedGrid.columns)
         scene.canvas.viewDidEndLiveResize()
-        #expect(await waitUntil { a.columns == 100 && a.rows == 25 })
+        #expect(await waitUntil { a.columns == 102 && a.rows == 25 })
         #expect(shell.resizes == 2)
         scene.esc()
         #expect(isBack(scene) && a.frame == documentFrame)
-        #expect(await waitUntil { a.columns == 63 && a.rows == 13 })
+        #expect(await waitUntil { a.columns == Scene.grid.columns && a.rows == Scene.grid.rows })
     }
 
     // MARK: Other events
@@ -475,11 +476,11 @@ struct EnlargedTests {
             // Goes through the same relay, so what came before it has arrived.
             service.shells[0].emit("after\r\n")
             try #require(await waitUntil { a.text.contains("after") })
-            #expect(a.columns == 63 && a.rows == 13 && a.state.grid == Grid(columns: 63, rows: 13))
+            #expect(a.columns == Scene.grid.columns && a.rows == Scene.grid.rows && a.state.grid == Scene.grid)
             await relay.set(.pass)
-            if answer == .hold { #expect(await waitUntil { a.columns == 125 && a.rows == 29 }) }
+            if answer == .hold { #expect(await waitUntil { a.columns == Scene.enlargedGrid.columns && a.rows == Scene.enlargedGrid.rows }) }
             scene.esc()
-            #expect(await waitUntil { a.columns == 63 && a.rows == 13 })
+            #expect(await waitUntil { a.columns == Scene.grid.columns && a.rows == Scene.grid.rows })
             service.shells[0].emit("\u{1B}[H\u{1B}[2J")
             try #require(await waitUntil { !a.text.contains("after") })
         }
@@ -502,7 +503,7 @@ struct EnlargedTests {
         try #require(await waitUntil { scene.canvas.notice == nil })
         let returned = try #require(scene.canvas.frameView(a.id))
         #expect(isBack(scene) && returned !== a && returned.frame == documentFrame && returned.state.pid == a.state.pid)
-        #expect(await waitUntil { returned.columns == 63 && returned.rows == 13 && returned.lastLine == 200 })
+        #expect(await waitUntil { returned.columns == Scene.grid.columns && returned.rows == Scene.grid.rows && returned.lastLine == 200 })
         #expect(try Data(contentsOf: scene.json) == before)
     }
 
@@ -518,7 +519,7 @@ struct EnlargedTests {
         let frameView = try #require(reopened.canvas.frameView(a.id))
         #expect(isBack(reopened) && frameView.frame == documentFrame && frameView.state.pid != a.state.pid)
         #expect(await waitUntil {
-            frameView.columns == 63 && frameView.rows == 13 && frameView.lastLine == 200 && frameView.text.contains("Sessão restaurada")
+            frameView.columns == Scene.grid.columns && frameView.rows == Scene.grid.rows && frameView.lastLine == 200 && frameView.text.contains("Sessão restaurada")
         })
     }
 
@@ -540,7 +541,7 @@ struct EnlargedTests {
         }
         let frameView = try #require(reopened.canvas.frameView(a.id))
         #expect(isBack(reopened) && frameView.frame == documentFrame && frameView.state.pid == pid)
-        #expect(await waitUntil { frameView.columns == 63 && frameView.rows == 13 && frameView.lastLine == 200 })
+        #expect(await waitUntil { frameView.columns == Scene.grid.columns && frameView.rows == Scene.grid.rows && frameView.lastLine == 200 })
         #expect(shell.resizes == 2)
         #expect(scene.service.shells[1].resizes == 0)
     }
@@ -553,15 +554,15 @@ struct EnlargedTests {
             scene.type("echo \"\(mark)<$(stty size) $$>\"")
             return await waitUntil { a.text.contains("\(mark)<\(size) \(pid)>") }
         }
-        let before = await answers("13 63", "a")
+        let before = await answers("13 62", "a")
         #expect(before)
         scene.click(a.enlargeButton)
-        try #require(await waitUntil { a.columns == 125 })
-        let enlarged = await answers("29 125", "b")
+        try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns })
+        let enlarged = await answers("30 127", "b")
         #expect(enlarged)
         scene.click(scene.canvas.exitButton)
-        try #require(await waitUntil { a.columns == 63 })
-        let after = await answers("13 63", "c")
+        try #require(await waitUntil { a.columns == Scene.grid.columns })
+        let after = await answers("13 62", "c")
         #expect(after)
         #expect(isBack(scene))
     }

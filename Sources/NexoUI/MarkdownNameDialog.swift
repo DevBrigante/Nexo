@@ -3,7 +3,7 @@ import NexoCanvas
 import NexoStorage
 
 /// Asks for the name of a Markdown file: another one for it, or the one of a copy and where it goes. It only shows and reports.
-final class MarkdownNameDialog: CardModalView {
+final class MarkdownNameDialog: WorktreeCardView {
     enum Kind: Equatable {
         case rename
         case copy(folder: String)
@@ -49,13 +49,14 @@ final class MarkdownNameDialog: CardModalView {
         self.onAnswer = onAnswer
         old = name
         let title = isCopy ? "Nome" : "Nome do arquivo"
-        nameLabel = TextLabel(title, font: Fonts.fieldLabel, color: secondary)
-        folderLabel = TextLabel("Onde", font: Fonts.fieldLabel, color: secondary)
+        let letters = Fonts.worktreeLabel(.regular)
+        nameLabel = TextLabel(title, font: letters, color: secondary)
+        folderLabel = TextLabel("Onde", font: letters, color: secondary)
         field = FormField(label: title, placeholder: "Nome da nota", theme: theme)
         folder = ChoiceField(label: "Onde", theme: theme)
-        nameProblem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
-        folderProblem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
-        help = TextLabel("Alterações futuras ficam apenas na nota local.", font: Fonts.reminderHelp, color: secondary)
+        nameProblem = TextLabel(font: letters, color: tokens.error.ns)
+        folderProblem = TextLabel(font: letters, color: tokens.error.ns)
+        help = TextLabel("Alterações futuras ficam apenas na nota local.", font: letters, color: secondary)
         help.isHidden = !isCopy
         super.init(
             title: isCopy ? "Salvar uma cópia" : "Renomear nota", back: "Cancelar", confirm: isCopy ? "Salvar cópia" : "Renomear",
@@ -153,27 +154,34 @@ final class MarkdownNameDialog: CardModalView {
 
     // MARK: Layout
 
+    override func showLetters() {
+        let letters = Fonts.worktreeLabel(measures)
+        for label in [nameLabel, folderLabel, nameProblem, folderProblem, help] { label.font = letters }
+    }
+
     override func layout() {
         super.layout()
         typealias M = Metrics.MarkdownName
-        let size = isCopy ? M.copySize : M.renameSize, width = size.width - M.x * 2
-        placeCard(size, aboveMiddle: isCopy ? M.copyAboveMiddle : M.renameAboveMiddle, titleX: M.titleX)
-        field.frame = CGRect(x: M.x, y: isCopy ? M.nameTop : M.renameTop, width: width, height: M.fieldHeight)
-        nameLabel.place(x: M.x, midY: field.frame.minY - M.labelAbove, width: width)
-        nameProblem.place(
-            x: M.x, midY: isCopy ? field.frame.maxY + M.problemBelow : M.renameHelpMiddle, width: width
-        )
-        folder.frame = CGRect(x: M.x, y: M.folderTop, width: width, height: M.fieldHeight)
-        folderLabel.place(x: M.x, midY: folder.frame.minY - M.labelAbove, width: width)
-        folderProblem.place(x: M.x, midY: folder.frame.maxY + M.problemBelow, width: width)
-        help.place(x: M.x, midY: M.copyHelpMiddle, width: width)
-        let height = Metrics.Dialog.buttonHeight
-        let top = size.height - height - (isCopy ? M.copyButtonsBottom : M.renameButtonsBottom)
-        let confirmWidth = isCopy ? M.copyWidth : M.renameWidth, backWidth = isCopy ? M.copyCancelWidth : M.renameCancelWidth
-        confirmButton.frame = CGRect(x: size.width - M.buttonsRight - confirmWidth, y: top, width: confirmWidth, height: height)
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - M.buttonSpacing - backWidth, y: top, width: backWidth, height: height
-        )
+        typealias F = Metrics.NoteForm
+        measureWindow()
+        let measures = measures, x = measures.margin
+        let width = min(isCopy ? M.copyWidth : M.renameWidth, roomWidth) - x * 2
+        // Each field is below its name, and what is wrong with it is said below the field.
+        func place(_ label: TextLabel, _ field: NSView, _ problem: TextLabel, top: CGFloat) -> CGFloat {
+            label.place(x: x, midY: top + label.lineHeight / 2, width: width)
+            field.frame = CGRect(x: x, y: top + F.labelToField, width: width, height: F.field)
+            problem.place(x: x, midY: field.frame.maxY + F.gap / 2, width: width)
+            return field.frame.maxY + F.gap
+        }
+        var end = place(nameLabel, field, nameProblem, top: measures.header)
+        if isCopy {
+            end = place(folderLabel, folder, folderProblem, top: end)
+            help.place(x: x, midY: end + help.lineHeight / 2, width: width)
+            end += help.lineHeight
+        }
+        let buttonsTop = end + measures.bodyGap
+        placeCard(CGSize(width: width + x * 2, height: buttonsTop + measures.buttonHeight + measures.margin))
+        placeButtons([backButton, confirmButton], y: buttonsTop)
     }
 
     // MARK: Keyboard

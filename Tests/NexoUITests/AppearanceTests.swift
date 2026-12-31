@@ -5,7 +5,7 @@ import NexoProtocol
 import Testing
 @testable import NexoUI
 
-private enum Contrast {
+enum Contrast {
     static func ratio(_ a: ColorValue, _ b: ColorValue) -> Double {
         func channel(_ value: UInt8) -> Double {
             let c = Double(value) / 255
@@ -45,14 +45,15 @@ struct ContrastTests {
             return ColorValue(r: mix(top.color.r, bottom.r), g: mix(top.color.g, bottom.g), b: mix(top.color.b, bottom.b))
         }
         let emptyAreaBackground = composite(t.emptyAreaFill, over: t.canvas)
+        let areaInUse = composite(AlphaColor(0x3781FC, 0.08), over: t.canvas), preview = composite(t.previewFill, over: t.canvas)
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame title", t.frameTitle, t.frameHeader),
             ("footer", t.frameFooterText, t.frameFooter),
-            ("notice", t.text, t.toolbarBackground),
-            ("error notice", t.error, t.toolbarBackground),
-            ("success notice", t.success, t.toolbarBackground),
-            ("warning notice", t.warning, t.toolbarBackground),
-            ("notice action", t.blue, t.toolbarBackground),
+            ("notice", t.text, t.dialogBackground),
+            ("error notice", t.error, t.dialogBackground),
+            ("success notice", t.success, t.dialogBackground),
+            ("warning notice", t.warning, t.dialogBackground),
+            ("notice action", t.blue, t.dialogBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
             ("dialog warning", t.warning, t.dialogBackground),
@@ -60,59 +61,73 @@ struct ContrastTests {
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
-            ("filter field placeholder", t.text, t.fieldBackground),
+            ("filter field placeholder", t.secondary, t.fieldBackground),
             ("search placeholder", t.secondary, t.fieldBackground),
             ("map active branch", t.blue, t.dialogBackground),
             ("map empty label", t.secondary, t.mapSurface),
             ("map active terminal", t.mapTerminal, t.mapSurface),
-            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
+            ("active worktree and selected search row title", t.blue, t.selectedRowBackground),
+            ("active diff file", t.blue, t.diffActiveRow),
+            ("worktree being made", t.text, areaInUse),
+            ("empty area in use", t.blue, areaInUse),
+            ("path of the empty area in use", t.secondary, areaInUse),
+            ("folder and branch of a stroke", t.secondary, preview),
+            ("added lines of an area", t.success, t.canvas),
+            ("removed lines of an area", t.error, t.canvas),
+            ("progress", t.progress, t.dialogBackground),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
             ("active area label", t.blue, t.canvas),
             ("inactive area label", t.secondary, t.canvas),
             ("detached area label", t.warning, t.canvas),
             ("empty area path", t.secondary, emptyAreaBackground),
-            ("worktree bar", t.text, t.toolbarBackground),
+            ("worktree bar", t.secondary, Surface.solid(.window, theme)),
+            ("name of a project", t.secondary, Surface.solid(.well, theme)),
             ("button", t.buttonText, t.buttonBackground),
             ("primary button", t.primaryButtonText, t.primaryButtonBackground),
             ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
             ("loading title", t.text, t.canvas),
             ("loading subtitle", t.secondary, t.canvas),
             ("tip", t.tipText, t.tipBackground),
-            ("zoom percentage", t.text, t.toolbarBackground),
+            ("zoom percentage", t.text, t.dialogBackground),
             ("show items", t.primaryButtonText, t.primaryButtonBackground),
             ("unavailable button", t.secondary, t.frameHeader),
             ("diff summary", t.success, t.dialogBackground),
             ("diff context line", t.text, t.diffContextBackground),
-            ("diff removed line", t.error, t.diffRemovedBackground),
-            ("diff added line", t.success, t.diffAddedBackground),
+            ("diff removed line", t.text, t.diffRemovedBackground),
+            ("sign of a removed line", t.error, t.diffRemovedBackground),
+            ("diff added line", t.text, t.diffAddedBackground),
+            ("sign of an added line", t.success, t.diffAddedBackground),
             ("diff note", t.secondary, t.diffContextBackground),
             ("chosen line", t.text, t.previewChosenBackground),
+            ("sign of a chosen line", t.success, t.previewChosenBackground),
+            ("active diff file name", t.text, t.diffActiveRow),
+            ("lines that came in, in the selected row", t.success, t.selectedRowBackground),
+            ("lines that went out, in the selected row", t.error, t.selectedRowBackground),
+            ("lines that went out", t.error, t.dialogBackground),
             ("line of a file with a choice", t.text, t.previewKeptBackground),
             ("note of a file with a choice", t.secondary, t.previewKeptBackground),
             ("cancel in a conversation", t.blue, t.dialogBackground),
             ("problem of a wire", t.warning, t.dialogBackground),
             ("question that was not delivered", t.error, t.dialogBackground),
+            ("on a wire", t.wireText, t.wire),
+            ("on a paused wire", t.wireText, t.wirePaused),
+            ("on a wire that may type", t.wireTypingText, t.wireTyping),
             ("note", t.noteText, t.notePaper),
+            ("note, where its paper starts", t.noteText, t.notePaperTop),
             ("selected text of a note", t.noteText, t.noteSelection),
-            ("kind of a note", t.noteText, t.noteHeader),
+            ("kind of a note", t.noteAccent, t.notePaper),
+            ("kind of a note, where its paper starts", t.noteAccent, t.notePaperTop),
             ("done task", t.noteFaint, t.notePaper),
-            ("reminder of a note", t.noteAccent, t.notePaper),
-            ("link in a note", t.blue, t.notePaper),
+            ("done task, where the paper starts", t.noteFaint, t.notePaperTop),
+            ("link in a note", t.noteLink, t.notePaper),
+            ("link in a note, where its paper starts", t.noteLink, t.notePaperTop),
             ("delete a note", t.error, t.dialogBackground),
-            ("place of a reminder that is due", t.secondary, t.toolbarBackground),
+            ("place of a reminder that is due", t.secondary, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // One of the two exceptions: the approved design has the title of the active worktree and selected search row in this blue on
-        // this background, and in the light theme that is 4.40. Nothing else may go below the limit because of it.
-        #expect(
-            Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5),
-            "active worktree and selected search row title"
-        )
-        // The other is the active file of a comparison, at 4.296 in the light theme.
-        #expect(Contrast.ratio(t.blue, t.diffActiveRow) >= (theme == .light ? 4.29 : 4.5), "active diff file")
     }
 
     @Test("icons", arguments: Theme.allCases)
@@ -122,23 +137,33 @@ struct ContrastTests {
             ("frame header", t.frameIcons, t.frameHeader),
             ("shell", t.blue, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
-            ("toolbar", t.text, t.toolbarBackground),
-            ("worktree bar", t.blue, t.toolbarBackground),
+            ("toolbar", t.text, t.dialogBackground),
+            ("worktree bar", t.secondary, Surface.solid(.window, theme)),
+            ("list of the projects", t.secondary, Surface.solid(.well, theme)),
             ("active area icon", t.blue, t.canvas),
             ("inactive area icon", t.secondary, t.canvas),
             ("dialog close", t.frameIcons, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
             ("selected row", t.blue, t.selectedRowBackground),
             ("loading progress", t.blue, t.canvas),
-            ("zoom controls", t.secondary, t.toolbarBackground),
+            ("zoom controls", t.secondary, t.dialogBackground),
             ("check mark", t.primaryButtonText, t.primaryButtonBackground),
-            ("checked box", t.primaryButtonBackground, t.dialogBackground),
-            ("note header", t.noteAccent, t.noteHeader),
-            ("done task", t.noteCheck, t.noteDoneBox),
-            ("box of a task", t.noteAccent, t.notePaper),
-            ("edge of the box of a task", t.noteAccent, t.noteBox),
+            ("checked box", t.accent, t.dialogBackground),
+            ("mark of a checked box", t.primaryButtonText, t.accent),
+            ("box to check", t.checkBoxBorder, t.dialogBackground),
+            ("ring of the keyboard", t.accent, t.dialogBackground),
+            ("ring of the keyboard on the canvas", t.accent, t.canvas),
+            ("switch that is off", t.trackBorder, t.dialogBackground),
+            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
+            ("wire", t.wire, t.canvas),
+            ("paused wire", t.wirePaused, t.canvas),
+            ("wire that may type", t.wireTyping, t.canvas),
+            ("mark of a note", t.noteAccent, t.notePaper),
+            ("mark of a done task", t.noteCheck, t.noteAccent),
+            ("box of a task", t.noteBox, t.notePaper),
+            ("box of a task, where the paper starts", t.noteBox, t.notePaperTop),
             ("options of a note", t.secondary, t.dialogBackground),
-            ("reminder that is due", t.noteAccent, t.toolbarBackground),
+            ("reminder that is due", t.blue, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
@@ -166,15 +191,13 @@ struct ContrastTests {
     func minimumTerminalSizeMatchesMetrics() {
         typealias M = Metrics.TerminalFrame
         let minSize = CanvasElement.terminal.minimumSize
-        // Height: header + footer + top/bottom margins + at least 1 terminal row.
-        let requiredHeight = M.header + M.footer + Metrics.Terminal.margin * 2 + TerminalScreenView.cell.height
-        #expect(minSize.height >= requiredHeight)
-        #expect(minSize.height - requiredHeight < 2)
-        // Width: icon, name, close button without overlap, and enough room for 11 columns.
-        let closeLeft = minSize.width - M.closeInset + M.close / 2 - M.highlight.width / 2
-        #expect(closeLeft > M.nameX)
-        let grid = TerminalFrameView.grid(for: minSize)
-        #expect(grid == Grid(columns: 11, rows: 1))
+        // Height: header, footer, the space above the text, and two rows.
+        #expect(minSize.height == M.header + M.footer + Metrics.Terminal.topMargin + TerminalScreenView.cell.height * 2)
+        #expect(minSize == Metrics.Frame.minimum && CanvasMetrics.footer == Metrics.Frame.footer)
+        // Width: icon, name and close button without overlap, and enough room for 12 columns.
+        let closeLeft = minSize.width - M.closeInset - Metrics.Button.frame / 2
+        #expect(closeLeft - (M.iconX + M.icon + M.iconGap) == M.minName)
+        #expect(TerminalFrameView.grid(for: minSize) == Grid(columns: 12, rows: 2))
     }
 }
 
@@ -197,20 +220,24 @@ struct FontTests {
     }
 
     /// SwiftTerm gets the bold this way.
-    private var terminalBold: NSFont { NSFontManager.shared.convert(Fonts.terminal, toHaveTrait: .boldFontMask) }
+    private func bold(_ font: NSFont) -> NSFont { NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+    private var terminalBold: NSFont { bold(Fonts.terminal) }
 
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
-        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
-            #expect(font.familyName?.hasPrefix("Inter") == true)
+        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.heading] {
+            #expect(font.familyName?.hasPrefix("Instrument Sans") == true)
         }
-        #expect(Fonts.terminal.familyName == "JetBrains Mono")
-        for font in [Fonts.terminal, terminalBold] {
+        #expect(Fonts.terminal.familyName == "Geist Mono" && Fonts.terminalReserve.familyName == "JetBrains Mono")
+        for (font, name) in [
+            (Fonts.terminal, Fonts.monoFile), (terminalBold, Fonts.monoFile),
+            (Fonts.terminalReserve, Fonts.reserveFile), (bold(Fonts.terminalReserve), Fonts.reserveFile),
+        ] {
             let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
             // Apart from the macro, which would write the folder of the project in the log.
             let isFromTheApp = file != nil
-                && file?.resolvingSymlinksInPath().path == Resources.url(Fonts.monoFile)?.resolvingSymlinksInPath().path
+                && file?.resolvingSymlinksInPath().path == Resources.url(name)?.resolvingSymlinksInPath().path
             #expect(isFromTheApp)
         }
     }
@@ -232,13 +259,16 @@ struct FontTests {
             return inside
         }
         #expect(area(terminalBold) > area(Fonts.terminal))
+        #expect(area(bold(Fonts.terminalReserve)) > area(Fonts.terminalReserve))
     }
 
     @Test("the mono cell is 8.1 wide", arguments: [400.0, 700.0])
     func cell(weight: Double) {
-        let font = Fonts.mono(13.5, weight: weight)
-        for text in ["a", "M", "--", "=>", "!=", "ção"] {
-            #expect(abs(glyphs(text, font).width - 8.1 * Double(text.count)) < 0.001, "\(text)")
+        for file in [Fonts.monoFile, Fonts.reserveFile] {
+            let font = Fonts.mono(13.5, weight: weight, file: file)
+            for text in ["a", "M", "--", "=>", "!=", "ção"] {
+                #expect(abs(glyphs(text, font).width - 8.1 * Double(text.count)) < 0.001, "\(text) of \(file)")
+            }
         }
     }
 
@@ -258,11 +288,11 @@ struct FontTests {
         }
     }
 
-    @Test("the zoom percentage uses weight 600 and fits its label width")
+    @Test("the zoom percentage uses weight 500 and fits its label width")
     func zoomPercentageFits() {
-        #expect(Fonts.zoom == Fonts.inter(13, weight: 600))
+        #expect(Fonts.zoom == Fonts.inter(15, weight: 500))
         let zoom = ZoomControls(theme: .light) { _ in }
-        zoom.place(in: CGRect(origin: .zero, size: Metrics.window))
+        zoom.frame = CGRect(x: 0, y: 0, width: Metrics.Map.mini.width, height: Metrics.Map.zoomRow)
         zoom.layout()
         zoom.percentage.layout()
         let label = zoom.percentage.label

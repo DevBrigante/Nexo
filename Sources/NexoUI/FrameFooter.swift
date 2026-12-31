@@ -1,48 +1,31 @@
 import AppKit
 import NexoProtocol
 
-/// Fits folder and optional branch into a fixed number of monospace columns.
-///
-/// Each text needs 5 characters (or its full length if shorter), with 1 column between them.
-/// When both do not fit, the branch drops. When even the folder does not fit, returns `nil`.
-func fitDestination(folder: String, branch: String?, columns: Int) -> (folder: String, branch: String?)? {
-    let minLength = 5
-    let gap = 1
-    let minFolder = min(minLength, folder.count)
-    guard !folder.isEmpty, columns >= minFolder else { return nil }
-
-    if let branch, !branch.isEmpty {
-        let minBranch = min(minLength, branch.count)
-        if columns >= minFolder + gap + minBranch {
-            let rest = columns - gap
-            let branchLimit = min(branch.count, max(rest / 2, rest - folder.count))
-            let folderLimit = rest - branchLimit
-            return (truncateMiddle(folder, to: folderLimit), truncateMiddle(branch, to: branchLimit))
-        }
-    }
-    return (truncateMiddle(folder, to: columns), nil)
-}
-
-/// Places on one line what `fitDestination` returned. The branch starts `branchInset` from the right edge, or earlier to end
-/// before the margin, or later to stay clear of the folder.
-///
-/// The labels measure themselves in whole points, and together may ask for up to 2 more than there is. That comes out of
-/// the space between them, never out of the branch.
+/// Of the start and the end of a text, the least that still says something.
 @MainActor
-func placeDestination(
-    folder: TextLabel, branch: TextLabel, charWidth: CGFloat, midY: CGFloat, from start: CGFloat, to end: CGFloat,
-    branchX preferredX: CGFloat
-) {
-    guard !branch.isHidden else { return folder.place(x: start, midY: midY, width: max(0, end - start)) }
-    let branchWidth = min(branch.naturalWidth, max(0, end - start))
-    let branchX = min(max(start + folder.naturalWidth + charWidth, preferredX), end - branchWidth)
-    // Only a folder with letters wider than the others reaches this limit.
-    let folderWidth = min(folder.naturalWidth, max(0, branchX - charWidth / 2 - start))
-    folder.place(x: start, midY: midY, width: folderWidth)
-    branch.place(x: branchX, midY: midY, width: branchWidth)
+func shortestWidth(_ text: String, _ font: NSFont) -> CGFloat {
+    width(of: truncateMiddle(text, to: Metrics.Footer.minLetters), font)
 }
 
-/// The bottom strip of a terminal frame: folder icon, folder path and optional Git branch.
+@MainActor
+private func width(of text: String, _ font: NSFont) -> CGFloat {
+    (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+}
+
+/// How much of a line each one gets, with this gap between them. The branch keeps half of the room when both are long.
+/// `nil` when not even the start and the end of the two fit, or not all of a branch that has to stay whole.
+@MainActor
+func shareDestination(
+    folder: String, branch: String, keepsBranch: Bool = false, gap: CGFloat, in room: CGFloat, font: NSFont
+) -> (folder: CGFloat, branch: CGFloat)? {
+    let rest = room - gap, folderWidth = width(of: folder, font), branchWidth = width(of: branch, font)
+    let leastFolder = shortestWidth(folder, font), leastBranch = keepsBranch ? branchWidth : shortestWidth(branch, font)
+    guard !folder.isEmpty, leastFolder + leastBranch <= rest else { return nil }
+    let share = max(leastBranch, min(branchWidth, max(rest / 2, rest - folderWidth), rest - leastFolder))
+    return (min(folderWidth, rest - share), share)
+}
+
+/// The bottom strip of a terminal frame: folder icon, folder path and optional Git branch, at the other end.
 final class FrameFooter: NSView {
     let folder: TextLabel
     let branch: TextLabel
@@ -51,7 +34,8 @@ final class FrameFooter: NSView {
     /// Without control characters.
     private(set) var fullFolder = ""
     private var fullBranch: String?
-    private var showsIcon = false
+    private var folderIcon: CGRect? { didSet { if folderIcon != oldValue { needsDisplay = true } } }
+    private var branchIcon: CGRect? { didSet { if branchIcon != oldValue { needsDisplay = true } } }
 
     init(folder: String, branch: String?, home: String, theme: Theme) {
         self.home = home
@@ -59,9 +43,17 @@ final class FrameFooter: NSView {
         self.folder = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         self.branch = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
         addSubview(self.folder)
         addSubview(self.branch)
         update(folder: folder, branch: branch)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
     }
 
     @available(*, unavailable)
@@ -85,34 +77,38 @@ final class FrameFooter: NSView {
         needsDisplay = true
     }
 
+    /// In a narrow frame the icon of the branch goes first, then the branch. `nil` when not even the start and the end of the
+    /// folder fit.
+    private func shares(of room: CGFloat) -> (folder: CGFloat, branch: CGFloat, hasBranchIcon: Bool)? {
+        typealias F = Metrics.Footer
+        guard !fullFolder.isEmpty, shortestWidth(fullFolder, folder.font) <= room else { return nil }
+        if let fullBranch {
+            for hasIcon in [true, false] {
+                let gap = F.gap + (hasIcon ? F.icon + F.branchIconGap : 0)
+                if let share = shareDestination(folder: fullFolder, branch: fullBranch, gap: gap, in: room, font: folder.font) {
+                    return (share.folder, share.branch, hasIcon)
+                }
+            }
+        }
+        return (min(width(of: fullFolder, folder.font), room), 0, false)
+    }
+
     private func placeTexts() {
         typealias F = Metrics.Footer
-        let charWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
-        let available = bounds.width - F.textX - F.rightMargin
-        let columns = charWidth > 0 ? Int(available / charWidth) : 0
-        guard let fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
-            folder.text = ""
-            branch.text = ""
-            folder.isHidden = true
-            branch.isHidden = true
-            if showsIcon {
-                showsIcon = false
-                needsDisplay = true
-            }
-            return
-        }
-        if !showsIcon {
-            showsIcon = true
-            needsDisplay = true
-        }
-        folder.isHidden = false
-        folder.text = fitted.folder
-        branch.isHidden = fitted.branch == nil
-        branch.text = fitted.branch ?? ""
-        placeDestination(
-            folder: folder, branch: branch, charWidth: charWidth, midY: F.midY,
-            from: F.textX, to: bounds.width - F.rightMargin, branchX: bounds.width - F.branchInset
-        )
+        let end = bounds.width - F.rightMargin
+        func icon(_ x: CGFloat) -> CGRect { CGRect(x: x, y: F.midY - F.icon / 2, width: F.icon, height: F.icon) }
+        let shares = shares(of: end - F.textX)
+        folder.isHidden = shares == nil
+        branch.isHidden = (shares?.branch ?? 0) == 0
+        let folderText = shares.map { fitMiddle(fullFolder, width: $0.folder, font: folder.font) } ?? ""
+        let branchText = branch.isHidden ? "" : fitMiddle(fullBranch ?? "", width: shares?.branch ?? 0, font: branch.font)
+        if folder.text != folderText { folder.text = folderText }
+        if branch.text != branchText { branch.text = branchText }
+        folderIcon = shares == nil ? nil : icon(F.iconX)
+        folder.place(x: F.textX, midY: F.midY, width: folder.isHidden ? 0 : folder.naturalWidth)
+        let branchX = end - (branch.isHidden ? 0 : branch.naturalWidth)
+        branch.place(x: branchX, midY: F.midY, width: end - branchX)
+        branchIcon = shares?.hasBranchIcon == true ? icon(branchX - F.branchIconGap - F.icon) : nil
     }
 
     override var isFlipped: Bool { true }
@@ -124,11 +120,7 @@ final class FrameFooter: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard showsIcon else { return }
-        typealias F = Metrics.Footer
-        Icon.folder.draw(
-            in: CGRect(x: F.iconX, y: (F.midY - F.icon / 2).rounded(.down), width: F.icon, height: F.icon),
-            color: tokens.frameIcons.ns
-        )
+        if let folderIcon { DeskIcon.folder.draw(in: folderIcon, color: tokens.frameIcons.ns) }
+        if let branchIcon { DeskIcon.branch.draw(in: branchIcon, color: tokens.frameIcons.ns) }
     }
 }

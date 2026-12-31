@@ -93,7 +93,9 @@ private final class NoteDesk {
     }
 
     var notes: [NoteFrameView] { scene.canvas.elementViews.compactMap { $0 as? NoteFrameView } }
-    var tool: ToolButton { scene.canvas.toolbar.elementButtons[0].button }
+    /// Whether the next stroke is a note.
+    var isDrawing: Bool { scene.canvas.tool == NoteFrameView.element }
+    func pickTool() { scene.pickTool(NoteFrameView.element) }
     var due: DueReminderView? { scene.canvas.dueReminder }
     var wall: WallTime { WallTime(now, in: zone) }
     var folder: NotesFolder { NotesFolder(base: scene.base, project: Scene.project) }
@@ -106,7 +108,7 @@ private final class NoteDesk {
     /// With the button and the pointer, as the person does.
     @discardableResult
     func draw(_ area: CGRect = NoteDesk.area) throws -> NoteFrameView {
-        scene.click(tool)
+        pickTool()
         scene.mouse(.leftMouseDown, area.minX, area.minY)
         scene.mouse(.leftMouseDragged, area.maxX, area.maxY)
         scene.mouse(.leftMouseUp, area.maxX, area.maxY)
@@ -157,21 +159,23 @@ struct NoteFlowTests {
 
     @Test func `a note is born from a stroke, with its size, and a click makes none`() async throws {
         let desk = await NoteDesk(), scene = desk.scene
-        #expect(desk.tool.accessibilityLabel() == "Nota")
-        scene.click(desk.tool)
-        #expect(scene.canvas.tool == NoteFrameView.element && desk.tool.isActive && !scene.canvas.toolbar.terminalButton.isActive)
+        scene.click(at: Scene.icon)
+        let items = try #require(scene.canvas.createMenu).items
+        #expect(items.map(\.text.text) == ["Terminal", "Nota", "Cabo", "Worktree"] && items[1].isEnabled)
+        scene.click(items[1])
+        #expect(desk.isDrawing && scene.canvas.createButton.accessibilityValue() as? String == "Nota")
         scene.click(at: CGPoint(x: 400, y: 400))
         #expect(desk.notes.isEmpty)
-        if scene.canvas.isToolActive { scene.click(desk.tool) }
-        // The one of the terminal is beside it.
+        if scene.canvas.isToolActive { desk.pickTool() }
+        // The one of the terminal is above it.
         for isOn in [true, false] {
             scene.pickTool()
-            #expect(scene.canvas.toolbar.terminalButton.isActive == isOn && !desk.tool.isActive)
+            #expect((scene.canvas.tool == .terminal) == isOn && !desk.isDrawing)
         }
 
         let note = try desk.draw()
         #expect(desk.notes.count == 1 && note.isFocused && scene.window.firstResponder === note.text)
-        #expect(scene.canvas.convert(note.bounds, from: note) == NoteDesk.area && !desk.tool.isActive)
+        #expect(scene.canvas.convert(note.bounds, from: note) == NoteDesk.area && !desk.isDrawing)
         #expect(note.name.text == "Sem título" && !note.paper.placeholder.isHidden)
         // Nothing for the service, and nothing on the disk before there is something to keep.
         #expect(scene.service.shells.isEmpty && scene.controller.notes.save() && desk.folder.ids() == [])
@@ -189,7 +193,7 @@ struct NoteFlowTests {
     @Test func `the tools of a note show only while the keyboard is in it`() async throws {
         let desk = await NoteDesk(), note = try desk.draw()
         #expect(desk.scene.canvas.elementTools === note.tools)
-        #expect(note.tools.frame.minY >= NoteDesk.area.maxY && desk.scene.canvas.bounds.contains(note.tools.frame))
+        #expect(note.tools.frame.minY >= NoteDesk.area.maxY && desk.scene.canvas.desk.contains(note.tools.frame))
         desk.scene.esc()
         #expect(desk.scene.canvas.elementTools == nil && !note.isFocused && note.isSelected)
     }
@@ -357,6 +361,24 @@ struct NoteFlowTests {
         #expect(both.allSatisfy { desk.onDisk($0.id)?.text == $0.text && desk.onDisk($0.id)?.reminder == nil })
     }
 
+    @Test func `a due reminder does not take or accept keyboard focus from the active terminal`() async throws {
+        let start = Date(timeIntervalSince1970: 1_799_067_600), time = WallTime(start, in: NoteDesk.zone).adding(minutes: 10)
+        let note = Note(id: UUID(), kind: .reminder, text: "Ligar para a gráfica", reminder: NoteReminder(at: time))
+        let desk = await NoteDesk(written: [(Scene.project, note)])
+        try await desk.scene.open(at: 650, 450)
+        let terminal = try #require(desk.scene.canvas.frameViews.first)
+        terminal.takeKeyboard()
+        try #require(terminal.isFocused)
+
+        desk.pass(minutes: 10)
+        let due = try #require(desk.due)
+        #expect(terminal.isFocused)
+        for button in [due.laterButton, due.doneButton] {
+            #expect(!button.takesKeyboard && !button.acceptsFirstResponder)
+        }
+        #expect(terminal.isFocused)
+    }
+
     @Test func `what is pasted is only letters, and one that does not fit changes nothing`() async throws {
         let desk = await NoteDesk(), note = try desk.draw()
         desk.scene.clipboard.text = "um\r\ndois\u{07}"
@@ -401,7 +423,7 @@ struct NoteFlowTests {
         // These would go over the ones of the selection.
         #expect(note.text.linkTextAttributes?[.foregroundColor] == nil && selected[.underlineStyle] == nil)
         let link = storage.attributes(at: 4, effectiveRange: nil)
-        #expect(link[.foregroundColor] as? NSColor == tokens.blue.ns)
+        #expect(link[.foregroundColor] as? NSColor == tokens.noteLink.ns)
         #expect(link[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
         #expect(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
     }
@@ -531,7 +553,7 @@ struct NoteFlowTests {
         let desk = await NoteDesk(), note = try desk.draw(), scene = desk.scene
         desk.write("Lista\num", in: note)
         try desk.pick(.convert(to: .tasks), in: note)
-        scene.click(at: CGPoint(x: 20, y: 700))
+        scene.click(at: Scene.empty)
         try #require(!note.isFocused)
         scene.service.holdsOpening = true
         scene.drawArea(CGRect(x: 650, y: 450, width: 300, height: 200))
@@ -553,7 +575,7 @@ struct NoteFlowTests {
     /// Nothing but the keys says where the person wants to go on.
     @Test(arguments: [true, false])
     func `whoever goes on typing keeps the keyboard when a terminal opens`(inNote: Bool) async throws {
-        let desk = await NoteDesk(), scene = desk.scene, first = try await scene.open(at: 20, 100)
+        let desk = await NoteDesk(), scene = desk.scene, first = try await scene.open(at: 100, 100)
         let note = try desk.draw(CGRect(x: 700, y: 100, width: 320, height: 240)), shell = try #require(scene.service.shells.last)
         if !inNote { scene.click(first.surface) }
         scene.key("a")
@@ -580,11 +602,11 @@ struct NoteFlowTests {
         desk.write((0...12).map(String.init).joined(separator: "\n"), in: note)
         try desk.pick(.convert(to: .tasks), in: note)
         let count = note.paper.count
-        #expect(count.text == "0 / 12" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+        #expect(count.text == "0 / 12" && count.frame.minX == min(width - 60, width - 20 - count.naturalWidth))
         #expect(note.paper.addButton.frame.maxX <= count.frame.minX)
         note.paper.text.selectAll(nil)
         desk.write("Lista\num\ndois\ntrês", in: note)
-        #expect(count.text == "0 / 3" && count.frame.minX == min(width - 61, width - 20 - count.naturalWidth))
+        #expect(count.text == "0 / 3" && count.frame.minX == min(width - 60, width - 20 - count.naturalWidth))
     }
 
     @Test func `the menu bar marks a task only from a line that is one`() async throws {
@@ -605,8 +627,13 @@ struct NoteFlowTests {
 
     @Test func `an empty note has its hint beside the insertion point`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), hint = note.paper.placeholder
-        // Around 64.5 from the top of the note, which puts the letters on this line.
-        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 69.9) <= 0.5)
+        // The first line is a title. The smaller hint is centered beside its insertion point.
+        let start = note.paper.convert(note.text.textContainerOrigin, from: note.text)
+        let font = try #require(note.text.typingAttributes[.font] as? NSFont)
+        let middle = hint.baseline - (hint.font.ascender + hint.font.descender) / 2
+        #expect(hint.frame.minX == 29 && hint.frame.minX - start.x == 9)
+        #expect(abs(middle - start.y - Fonts.naturalLineHeight(of: font) / 2) <= 0.5)
+        #expect(abs(note.paper.frame.minY + hint.baseline - 66.4) <= 0.5)
     }
 
     // MARK: Out of the canvas
@@ -680,7 +707,7 @@ struct NoteFlowTests {
     ) async throws {
         let first = await NoteDesk(), drawn = try first.draw()
         first.write("Lista\num", in: drawn)
-        if hasTerminal { try await first.scene.open(at: 20, 400) }
+        if hasTerminal { try await first.scene.open(at: 100, 400) }
         first.scene.controller.shutDown()
         let list = first.scene.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
         try newer.write(to: list)
@@ -698,8 +725,8 @@ struct NoteFlowTests {
         }
         _ = isTold()
         try #require(scene.canvas.notice == nil)
-        scene.click(desk.tool)
-        #expect(!desk.tool.isActive && !scene.canvas.isToolActive && isTold())
+        desk.pickTool()
+        #expect(!desk.isDrawing && !scene.canvas.isToolActive && isTold())
         // It is only about the notes.
         scene.pickTool()
         #expect(scene.canvas.tool == .terminal)
@@ -1011,8 +1038,8 @@ struct NoteFlowTests {
         note.dotsButton.onClick?()
         desk.scene.window.layoutIfNeeded()
         let options = try #require(desk.scene.canvas.modal as? NoteOptionsView), place = options.closeButton.frame
-        // An icon of 18 points, at 20 from the top and from the right.
-        #expect(place.midX == options.card.bounds.width - 29 && place.midY == 29)
+        // An icon of 19 points, at 24 from the right and in line with the title.
+        #expect(place.midX == options.card.bounds.width - 33.5 && place.midY == 27)
         desk.scene.click(options.closeButton)
         #expect(desk.scene.canvas.modal == nil && desk.notes.count == 1)
     }

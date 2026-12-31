@@ -82,6 +82,7 @@ final class NoteFrameView: PaperFrameView {
     override var hasOptions: Bool { problem == nil || problem == .damaged }
     override func showOptions(fromKeyboard: Bool) { onAction?(.showOptions(fromKeyboard: fromKeyboard)) }
     override var icon: Icon { note.kind.icon }
+    override var mark: DeskIcon { note.kind.mark }
 
     private var isUntitled: Bool { problem == nil && note.kind == .text && note.isBlank }
 
@@ -148,6 +149,15 @@ extension Note.Kind {
     }
 
     var icon: Icon {
+        switch self {
+        case .text: .note
+        case .tasks: .tasks
+        case .reminder: .bell
+        }
+    }
+
+    /// On the note itself, and in what is about it.
+    var mark: DeskIcon {
         switch self {
         case .text: .note
         case .tasks: .tasks

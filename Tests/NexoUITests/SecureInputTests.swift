@@ -18,7 +18,7 @@ struct SecureInputTests {
         scene.comeToFront()
         scene.window.becomeKey()
         scene.window.becomeMain()
-        let asking = try await scene.open(at: 20, 100), other = try await scene.open(at: 575, 100)
+        let asking = try await scene.open(at: 100, 76), other = try await scene.open(at: 560, 420)
         scene.click(asking.surface)
         try #require(asking.isFocused)
         return (scene, asking, other)
@@ -241,7 +241,7 @@ struct ClosedTextTests {
         let service = RestartingService(timing: .init(retry: .seconds(1)))
         let scene = Scene(connect: service.connect)
         await scene.controller.start()
-        for x in [20, 300, 575] as [CGFloat] {
+        for x in [100, 370, 640] as [CGFloat] {
             let count = scene.canvas.frameViews.count
             scene.drawArea(CGRect(x: x, y: 100, width: 250, height: 200))
             try #require(await waitUntil { scene.canvas.frameViews.count == count + 1 })

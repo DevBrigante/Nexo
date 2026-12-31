@@ -156,11 +156,11 @@ struct GroupCanvasTests {
     @Test func `the node goes to the nearest free place, with a line to each terminal and nothing else moved`() async throws {
         let team = try await Team(), scene = team.scene, node = try await team.make()
         #expect(node.frame.origin == nodeOrigin && node.frame.size == GroupNodeView.size(name: "Filtros", count: 2))
-        #expect(node.frame.height == 32 && team.frames.map(\.frame) == places)
+        #expect(node.frame.height == Metrics.GroupNode.height && team.frames.map(\.frame) == places)
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais" && node.accessibilityRole() == .button)
         let lines = team.canvas.groupWires
         #expect(lines.map(\.terminal) == Array(team.ids.prefix(2)))
-        #expect(lines.map(\.path?.start) == [CGPoint(x: 534, y: 304.5), CGPoint(x: 637, y: 296.5)])
+        #expect(lines.compactMap(\.path) == places.prefix(2).map { CanvasGroup.path(from: $0, to: node.frame) })
         // Everybody inside talks to everybody.
         #expect(lines.allSatisfy { $0.style == .init(isBlue: true, isDashed: false) && !$0.isAccessibilityElement() })
         #expect(scene.savedGroups.map(\.name) == ["Filtros"] && scene.savedGroups.map(\.frame) == [node.frame])
@@ -174,7 +174,7 @@ struct GroupCanvasTests {
         let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: CGRect(x: 545, y: 456, width: 200, height: 150))
         let team = try await Team([.claudeCode, .claudeCode], notes: [note]), scene = team.scene
         let view = try #require(team.canvas.elementView(note.id))
-        func lasso() { scene.dragAndDrop(CGPoint(x: 30, y: 640), by: 1050, -540) }
+        func lasso() { scene.dragAndDrop(CGPoint(x: 100, y: 640), by: 980, -540) }
         lasso()
         #expect(Set(team.canvas.arrange.selectedTerminals) == Set(team.ids) && scene.actions.first == "Agrupar…")
         scene.click(team.canvas.arrange.bar.group)
@@ -306,29 +306,30 @@ struct GroupCanvasTests {
         let team = try await Team(), scene = team.scene, node = try await team.make(), id = node.group.id
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let tokens = Tokens.of(theme)
-        /// Beside the text, and on the border.
-        func colors() throws -> [ColorValue] {
-            let image = try scene.screenshot(pixelsPerPoint: 2), area = node.frame
-            return [image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)), image.color(Int(area.midX * 2), Int(area.minY * 2))]
-        }
-        func isClose(_ colors: [ColorValue], _ background: ColorValue) -> Bool {
-            colors[0].isClose(background) && colors[1].isClose(tokens.wireSignBorder)
+        // Beside the text, and above it, in the full canvas.
+        func expectColor(_ color: ColorValue) throws {
+            let image = try scene.screenshot(pixelsPerPoint: 2), area = scene.canvas.convert(node.bounds, from: node)
+            #expect(area == node.frame && area.height == 42)
+            #expect(image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)).isClose(color))
+            #expect(image.color(Int(area.midX * 2), Int(area.minY * 2) + 6).isClose(color))
         }
         let width = node.frame.width
-        #expect(isClose(try colors(), ColorValue(0x076DD7)))
+        try expectColor(tokens.wire)
         team.groups.change(id) { $0.isPaused = true }
-        #expect(isClose(try colors(), ColorValue(0x65696F)) && node.group.suffix == " · Em pausa" && node.frame.width == width)
+        try expectColor(tokens.wirePaused)
+        #expect(node.group.suffix == " · Em pausa" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: false) })
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais, em pausa")
         team.groups.ledger = GroupLedger()
-        #expect(isClose(try colors(), ColorValue(0x65696F)) && team.looks == [.inactive] && node.group.suffix == " · 2")
+        try expectColor(tokens.wirePaused)
+        #expect(team.looks == [.inactive] && node.group.suffix == " · 2" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: true) })
     }
 
     @Test func `a long name ends in three dots in the node, and VoiceOver reads all of it`() async throws {
         let name = String(repeating: "Filtros da vitrine ", count: 4) + "x"
         let team = try await Team([.claudeCode, .claudeCode]), node = try await team.make(named: name)
-        let widest = Metrics.Group.nameWidth + Metrics.Group.margin * 2
+        let widest = Metrics.GroupNode.nameWidth + Metrics.GroupNode.padding * 2
         #expect(node.frame.width > widest && node.frame.width < widest + 100)
         #expect(node.accessibilityLabel() == "Grupo \(name), 2 terminais")
     }
@@ -767,7 +768,6 @@ struct GroupPanelTests {
         }
         fill(1...12)
         team.groups.change(id) { $0.isPaused = true }
-        let tokens = Tokens.of(.light)
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)
             scene.controller.groups.open(id)
@@ -777,13 +777,10 @@ struct GroupPanelTests {
             fill(1...1)
             #expect(await isAtEnd() && height > before + 1, "\(size)")
             // The first line of the reason, and the divider that the messages go by.
-            let panel = try #require(team.canvas.groupPanel).frame
-            #expect(await waitUntil {
-                guard let shot = try? scene.screenshot() else { return false }
-                func color(_ x: Int, _ y: Int) -> ColorValue { shot.color(Int(panel.minX) + x, Int(panel.minY) + y) }
-                return [30, 200, 400].allSatisfy { color($0, 132).isClose(tokens.frameBorder) }
-                    && (78..<96).contains { y in (26..<404).contains { color($0, y).isClose(tokens.warning) } }
-            }, "\(size)")
+            let panel = try #require(team.canvas.groupPanel)
+            let look = Metrics.WirePanel.of(windowHeight: size.height), group = Metrics.GroupPanel.of(look)
+            let reason = Int(look.modal.header + group.top), divider = reason + Int(look.titleAdvance + look.optionNoteAdvance)
+            try scene.expectPause(in: panel, reason: reason, divider: divider)
             scene.esc()
         }
     }
@@ -878,7 +875,7 @@ struct GroupPanelTests {
         scene.controller.groups.propose(team.ids)
         try check("new")
         let field = try #require(team.canvas.groupPanel?.nameField)
-        #expect(field.frame.height == 35 && team.canvas.bounds.contains(team.canvas.convert(field.bounds, from: field)))
+        #expect(field.frame.height == Metrics.GroupPanel.compact.fieldHeight && team.canvas.bounds.contains(team.canvas.convert(field.bounds, from: field)))
         try scene.act(.create)
         try #require(await waitUntil { team.looks == [.active] && scene.groupPanel == nil })
         let id = try #require(team.node).group.id
@@ -896,13 +893,29 @@ struct GroupPanelTests {
         try check("inactive")
     }
 
+    @Test func `the group panel keeps its width and measures in step across window heights`() async throws {
+        let team = try await Team(), scene = team.scene
+        for (height, look) in [
+            (599, Metrics.WirePanel.compact), (600, .regular), (627, .regular), (628, .regular),
+        ] as [(CGFloat, Metrics.WirePanel)] {
+            scene.window.setContentSize(CGSize(width: 900, height: height))
+            scene.controller.groups.propose(team.ids)
+            scene.window.layoutIfNeeded()
+            let panel = try #require(team.canvas.groupPanel)
+            let field = try #require(panel.nameField)
+            #expect(panel.frame.width == look.width && panel.model.look == look, "\(height)")
+            #expect(field.frame.height == Metrics.GroupPanel.of(look).fieldHeight, "\(height)")
+            scene.esc()
+        }
+    }
+
     @Test func `the bar of the selection fits the smallest window with one more button`() throws {
         let scene = Scene(), bar = scene.canvas.arrange.bar
         scene.window.setContentSize(Metrics.minWindow)
         bar.show(count: 100, canUndo: true, canGroup: true)
-        bar.place(in: scene.canvas.bounds)
+        bar.place(in: scene.canvas.desk)
         scene.window.layoutIfNeeded()
-        #expect(scene.canvas.bounds.contains(bar.frame))
+        #expect(scene.canvas.desk.contains(bar.frame))
         for button in [bar.group, bar.align, bar.distribute, bar.undo] {
             #expect(bar.bounds.contains(button.frame) && button.label.frame.width >= button.label.naturalWidth)
         }

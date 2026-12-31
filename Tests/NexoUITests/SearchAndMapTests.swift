@@ -76,6 +76,60 @@ private actor CloseRelay {
     }
 }
 
+/// Stands between the window and the service so a test can hold a `.createWorktree` request and fail it while the Create menu
+/// covers the canvas over an open map.
+private actor CreateWorktreeRelay {
+    private var held: (n: Int, channel: Channel)?
+
+    var hasHeld: Bool { held != nil }
+
+    func failCreate() throws {
+        let pending = try #require(held)
+        held = nil
+        send(WorktreeOutcome.failed(.tooSlow, leavesWorktree: false), pending.n, pending.channel)
+    }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body) {
+                    switch call.request {
+                    case .checkWorktree:
+                        send(WorktreeCheck(problem: nil), call.n, near)
+                        continue
+                    case .branches:
+                        send(
+                            BranchReport.branches(
+                                [Branch(name: "main", isInUse: true, worktree: projectFolder)], isTruncated: false
+                            ),
+                            call.n, near
+                        )
+                        continue
+                    case .createWorktree:
+                        held = (call.n, near)
+                        continue
+                    default:
+                        break
+                    }
+                }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(frame) }
+            near.close()
+        }
+        return windowSide
+    }
+
+    private func send(_ answer: some Encodable, _ n: Int, _ channel: Channel) {
+        if let frame = try? Message.encode(Result<_, NexoError>.success(answer), n: n) { channel.send(frame) }
+    }
+}
+
 @MainActor
 private extension Scene {
     var project: CanvasController { window.controller! }
@@ -122,7 +176,7 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
 
         // Open a terminal on main and another inside feat/filtros (to the right of main).
-        let mainTerm = try await scene.open(at: 80, 100)
+        let mainTerm = try await scene.open(at: 100, 100)
         scene.project.choose(worktrees[1])
         try #require(scene.project.activeAreaFolder == "/wt/filtros")
         let filtrosArea = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
@@ -138,10 +192,10 @@ struct SearchAndMapTests {
         scene.project.choose(worktrees[0])
         scene.scroll(1200, 0)
         try #require(mainTerm.isFocused && scene.project.activeAreaFolder == nil)
-        try #require(!scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.bounds.size))
+        try #require(!scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.desk))
         let cameraBeforeSearch = scene.canvas.camera
 
-        // Click the top-right magnifying glass button to open search.
+        // Click the magnifying glass in the rail to open search.
         scene.click(scene.canvas.searchButton)
         let panel = try #require(scene.canvas.searchPanel)
         #expect(panel.model.headerTitle == "Buscar em tmp")
@@ -170,7 +224,7 @@ struct SearchAndMapTests {
         #expect(filtrosTerm.isFocused)
         #expect(scene.project.activeAreaFolder == "/wt/filtros")
         #expect(scene.canvas.camera != cameraBeforeSearch)
-        #expect(scene.canvas.bounds.contains(scene.shownFrame(filtrosTerm)))
+        #expect(scene.canvas.desk.contains(scene.shownFrame(filtrosTerm)))
 
         // Searching a worktree that is not on canvas yet creates and focuses its area on Return.
         scene.click(scene.canvas.searchButton)
@@ -189,7 +243,7 @@ struct SearchAndMapTests {
         #expect(panel3.model.results.map(\.target) == [.project(other.id)])
         #expect(panel3.model.results[0].subtitleLeading == "Projeto")
         scene.pressReturn()
-        try #require(await waitUntil { scene.canvas.workspaceBar.projectName == "pagamentos" })
+        try #require(await waitUntil { scene.canvas.workspaceStrip.openTab?.name.text == "pagamentos" })
     }
 
     @Test func `Return reveals the original file in Finder and Esc cancels a pending file search`() async throws {
@@ -320,7 +374,7 @@ struct SearchAndMapTests {
         // Enlarged terminal hides search button and zoom controls (with map button) and blocks opening both panels.
         scene.click(terminal.enlargeButton)
         try #require(scene.canvas.enlarged === terminal)
-        #expect(scene.canvas.searchButton.isHidden && scene.canvas.zoomControls.isHidden)
+        #expect(scene.canvas.searchButton.isHidden && scene.canvas.toolbar.isHidden)
         #expect(!scene.controller.openSearchPanel())
         #expect(!scene.controller.openMapPanel())
         scene.click(scene.canvas.exitButton)
@@ -365,7 +419,7 @@ struct SearchAndMapTests {
         await scene.controller.start()
         try await scene.settleWorktrees()
 
-        let tMain = try await scene.open(at: 80, 100)
+        let tMain = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let filtrosArea = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let filtrosShown = scene.canvas.shown(filtrosArea.frame)
@@ -374,8 +428,8 @@ struct SearchAndMapTests {
         )
         let beforePositions = Dictionary(uniqueKeysWithValues: scene.controller.document.nodes.map { ($0.id, $0.frame) })
 
-        // Open map from the map icon in the zoom bar.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        // Open map from the map icon in the rail.
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.branches.map(\.title) == ["feat/filtros", "fix/timeout", "main"])
         #expect(map.model.branches.first { $0.isActive }?.title == "feat/filtros")
@@ -389,12 +443,12 @@ struct SearchAndMapTests {
         #expect(scene.canvas.camera == camBeforeEsc && tFiltros.isFocused)
 
         // X (onClose) closes map preserving camera.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel).model.onClose()
         #expect(scene.canvas.mapPanel == nil && scene.canvas.camera == camBeforeEsc)
 
         // Selecting main via arrows + Return jumps to main without moving any terminal.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map2 = try #require(scene.canvas.mapPanel)
         scene.downArrow() // fix/timeout
         scene.downArrow() // main
@@ -410,15 +464,15 @@ struct SearchAndMapTests {
     @Test func `map updates live while open when moving, creating and closing terminals`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let first = try await scene.open(in: CGRect(x: 80, y: 120, width: 300, height: 200))
+        let first = try await scene.open(in: CGRect(x: 100, y: 120, width: 300, height: 200))
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.terminals.count == 1)
         let initialFrame = try #require(map.model.terminals.first).frame
 
         // Create a second terminal on the left side while map stays open on the bottom right.
-        let second = try await scene.open(in: CGRect(x: 80, y: 420, width: 300, height: 200))
+        let second = try await scene.open(in: CGRect(x: 100, y: 420, width: 300, height: 200))
         #expect(scene.canvas.mapPanel != nil)
         #expect(map.model.terminals.count == 2)
 
@@ -451,15 +505,15 @@ struct SearchAndMapTests {
         await emptyScene.controller.start()
         try await emptyScene.settleWorktrees()
 
-        emptyScene.click(emptyScene.canvas.zoomControls.mapButton)
+        emptyScene.pressMap()
         let emptyMap = try #require(emptyScene.canvas.mapPanel)
         emptyScene.window.layoutIfNeeded()
         #expect(emptyMap.model.branchContent == .noRepository)
         #expect(emptyMap.model.areas.isEmpty && emptyMap.model.terminals.isEmpty)
         #expect(emptyScene.canvas.bounds.contains(emptyMap.frame))
-        #expect(emptyMap.frame.maxY < emptyScene.canvas.zoomControls.frame.minY)
+        #expect(emptyMap.frame.contains(emptyScene.canvas.zoomControls.frame))
 
-        emptyScene.click(emptyScene.canvas.searchButton)
+        emptyScene.pressSearch()
         let emptySearch = try #require(emptyScene.canvas.searchPanel)
         emptyScene.window.layoutIfNeeded()
         #expect(emptyScene.canvas.bounds.contains(emptySearch.cardFrame))
@@ -488,17 +542,17 @@ struct SearchAndMapTests {
         reopened.window.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
         try await reopened.settleWorktrees()
 
-        reopened.click(reopened.canvas.zoomControls.mapButton)
+        reopened.pressMap()
         let manyMap = try #require(reopened.canvas.mapPanel)
         reopened.window.layoutIfNeeded()
         #expect(manyMap.model.branches.count == 26)
         #expect(reopened.canvas.bounds.contains(manyMap.frame))
-        #expect(manyMap.frame.minY >= Metrics.MapPanel.topMargin)
-        let minimapLayout = manyMap.model.layout(in: CGSize(width: 331, height: Metrics.MapPanel.mapHeight))
+        #expect(manyMap.frame.minY >= Metrics.Map.topMargin)
+        let minimapLayout = manyMap.model.layout(in: Metrics.Map.mini)
         #expect(minimapLayout.areas.count == 2)
         for area in minimapLayout.areas {
-            #expect(area.frame.width >= Metrics.MapPanel.mapMinArea.width)
-            #expect(area.frame.height >= Metrics.MapPanel.mapMinArea.height)
+            #expect(area.frame.width >= Metrics.Map.minArea.width)
+            #expect(area.frame.height >= Metrics.Map.minArea.height)
         }
     }
 
@@ -511,10 +565,10 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let terminal = try await scene.open(in: CGRect(x: 80, y: 100, width: 420, height: 260))
+        let terminal = try await scene.open(in: CGRect(x: 100, y: 100, width: 420, height: 260))
 
         // Opening the map gives the canvas the keyboard so arrows move its highlight.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.upArrow()
         #expect(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
@@ -533,7 +587,7 @@ struct SearchAndMapTests {
         try #require(await waitUntil { scene.service.shells[0].typed == "\u{1B}[B\r\u{1B}" })
 
         // Closing via the map button dismisses the map while preserving terminal focus.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         #expect(scene.canvas.mapPanel == nil && terminal.isFocused)
     }
 
@@ -546,9 +600,9 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let first = try await scene.open(in: CGRect(x: 80, y: 120, width: 300, height: 200))
+        let first = try await scene.open(in: CGRect(x: 100, y: 120, width: 300, height: 200))
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.selectedID == nil)
 
@@ -587,7 +641,7 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        let mainTerm = try await scene.open(at: 80, 100)
+        let mainTerm = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let shown = scene.canvas.shown(area.frame)
@@ -643,7 +697,7 @@ struct SearchAndMapTests {
         #expect(worktreeResults.map(\.target) == [.worktree(CanvasController.worktreeKey(newWt)), .area(preserved.id)])
         scene.esc()
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         let branchIDs = map.model.branches.map(\.id)
         #expect(branchIDs.contains(CanvasController.worktreeKey(newWt)))
@@ -664,7 +718,7 @@ struct SearchAndMapTests {
 
         // A later read fails after a good reading: branches remain navigable and readFailed turns on.
         git.set(.unreadable, for: projectFolder)
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         try await scene.settleWorktrees()
         #expect(map.model.branches.map(\.title) == ["feat/filtros", "main"])
@@ -690,28 +744,23 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
         scene.window.layoutIfNeeded()
 
-        // Search magnifying glass icon starts at x=1073.
-        let iconX = scene.canvas.searchButton.frame.minX + (Metrics.SearchButton.size.width - Metrics.SearchButton.icon) / 2
-        #expect(iconX == 1073)
+        // The magnifying glass is the second button of the rail.
+        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
 
-        // Recent item row starts at x=298 with width 480.
+        // The search card is 640 wide, in the middle, and starts at y=126. Its rows start 14 from its side.
         scene.click(scene.canvas.searchButton)
         let search = try #require(scene.canvas.searchPanel)
         scene.window.layoutIfNeeded()
-        #expect(search.cardFrame.minX + Metrics.SearchPanel.recentRowLeading == 298)
-        #expect(Metrics.SearchPanel.recentRowWidth == 480)
+        #expect(search.cardFrame.minX == 240 && search.cardFrame.width == 640 && search.cardFrame.minY == 126)
+        #expect(search.model.layout == .regular && search.cardFrame.minX + search.model.layout.padding == 254)
         scene.esc()
 
-        // Map card starts at x=735 with 18pt right margin, and its first branch icon starts at y=582.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        // The map card has the small map, the zoom and a row for each branch, 34 from the end of the window.
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.window.layoutIfNeeded()
-        #expect(map.frame.minX == 735)
-        #expect(Metrics.window.width - map.frame.maxX == 18)
-        typealias P = Metrics.MapPanel
-        let firstBranchIconY = map.frame.minY + P.header + Metrics.border + P.mapTop + P.mapHeight + P.listTop
-            + (P.rowHeight - P.rowIcon) / 2
-        #expect(firstBranchIconY == 582)
+        #expect(map.frame == CGRect(x: 786, y: 396, width: 300, height: 350))
+        #expect(scene.canvas.zoomControls.frame == CGRect(x: 800, y: 568, width: 272, height: 44))
     }
 
     @Test("search and map navigation reveal the whole target from a panned canvas at 42%, 100% and 156%", arguments: [0.42, 1.0, 1.56] as [CGFloat])
@@ -725,7 +774,7 @@ struct SearchAndMapTests {
         await scene.controller.start()
         try await scene.settleWorktrees()
 
-        _ = try await scene.open(at: 80, 100)
+        _ = try await scene.open(at: 100, 100)
         scene.project.choose(wtFiltros)
         let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
         let shownArea = scene.canvas.shown(area.frame)
@@ -734,10 +783,7 @@ struct SearchAndMapTests {
         scene.service.shells[1].emit("ok")
         try #require(await waitUntil { filtrosTerm.state.agent == .codex })
 
-        let visible = CGRect(
-            x: 0, y: CanvasMetrics.topInset,
-            width: scene.canvas.bounds.width, height: scene.canvas.bounds.height - CanvasMetrics.topInset
-        ).insetBy(dx: -1, dy: -1)
+        let visible = scene.canvas.desk.insetBy(dx: -1, dy: -1)
 
         // Pan away and zoom, then navigate to the terminal via search.
         scene.project.choose(wtMain)
@@ -754,7 +800,7 @@ struct SearchAndMapTests {
         scene.project.choose(wtMain)
         scene.pinch(to: scale, at: CGPoint(x: 560, y: 390))
         scene.scroll(1600, 900)
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.upArrow()
         try #require(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
@@ -812,7 +858,7 @@ struct SearchAndMapTests {
         scene.esc()
 
         // Map lists underway and unfinished worktrees as disabled and never navigates to them.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         let underwayRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnderway) })
         let unfinishedRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnfinished) })
@@ -833,12 +879,12 @@ struct SearchAndMapTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleWorktrees()
-        _ = try await scene.open(at: 80, 100)
+        _ = try await scene.open(at: 100, 100)
 
         // Baseline map framing before any preparing area exists.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let initialMap = try #require(scene.canvas.mapPanel)
-        let mapSize = CGSize(width: 331, height: Metrics.MapPanel.mapHeight)
+        let mapSize = Metrics.Map.mini
         let baselineFrames = initialMap.model.areas.map(\.frame)
         let baselineWorld = initialMap.model.layout(in: mapSize).worldBounds
         scene.esc()
@@ -848,7 +894,7 @@ struct SearchAndMapTests {
         scene.project.startMaking(plan1)
         try #require(scene.canvas.areaViews.contains { $0.isPreparing })
 
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.areas.map(\.frame) == baselineFrames)
         #expect(map.model.layout(in: mapSize).worldBounds == baselineWorld)
@@ -914,7 +960,7 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
 
         // Opening the worktree form while the map is open closes the map and blocks reopening both.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel != nil)
         scene.project.creator.open()
         try #require(scene.canvas.modal is WorktreeFormView)
@@ -945,13 +991,14 @@ struct SearchAndMapTests {
         #expect(scene.service.shells[0].typed.isEmpty)
 
         // Holding Esc to deactivate the drawing tool does not also close the open map behind it.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         scene.pickTool()
         try #require(scene.canvas.isToolActive)
         scene.esc()
         scene.key("\u{1B}", code: 53, isRepeat: true)
         #expect(!scene.canvas.isToolActive && scene.canvas.mapPanel === map)
+        #expect(!terminal.isFocused)
 
         // Holding Esc to close the map does not leak Esc into the terminal that regains focus.
         scene.esc()
@@ -970,6 +1017,60 @@ struct SearchAndMapTests {
         #expect(scene.canvas.modal is WorktreeFormView)
         scene.esc()
         try #require(scene.canvas.modal == nil)
+    }
+
+    @Test func `Esc closing Create menu over open map keeps focus out of terminal and still shows a pending failure`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+        let relay = CreateWorktreeRelay(), service = git.service()
+        let scene = Scene(service: service) { try await relay.connect(to: service) }
+        scene.controller.environment.typingPause = .zero
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        let terminal = try await scene.open(in: CGRect(x: 100, y: 120, width: 320, height: 220))
+        try #require(terminal.isFocused)
+
+        // Start a worktree creation and hold its reply until the map and Create menu are open.
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        form.branch.onChange?("feat/nova")
+        try #require(await waitUntil { form.confirmButton.isEnabled })
+        scene.click(form.confirmButton)
+        try #require(await waitUntil { await relay.hasHeld })
+        try #require(scene.canvas.modal == nil)
+
+        // Refocus the terminal so opening the map records it as the previous focus target.
+        scene.click(terminal.surface)
+        try #require(terminal.isFocused)
+
+        // Open the map (taking focus out of the terminal), then open the Create menu over it.
+        scene.click(scene.canvas.toolbar.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        #expect(!terminal.isFocused)
+        scene.click(scene.canvas.createButton)
+        try #require(scene.canvas.createMenu != nil && scene.canvas.mapPanel === map)
+
+        // Closing the Create menu with Esc while no failure is waiting leaves the map open and the terminal unfocused.
+        scene.esc()
+        #expect(scene.canvas.createMenu == nil && scene.canvas.mapPanel === map && !terminal.isFocused)
+
+        // Reopen the Create menu over the map, deliver the failure while the menu covers the canvas, then dismiss with Esc.
+        scene.click(scene.canvas.createButton)
+        try #require(scene.canvas.createMenu != nil && scene.canvas.mapPanel === map)
+        try await relay.failCreate()
+        try #require(await waitUntil { !scene.project.creator.isMaking && scene.project.nextTurn != nil })
+        #expect(scene.canvas.dialog == nil)
+
+        scene.esc()
+        #expect(scene.canvas.createMenu == nil && scene.canvas.mapPanel === map && !terminal.isFocused)
+        await scene.project.finishTelling()
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.title.text == "A worktree não foi criada")
+        #expect(!terminal.isFocused)
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.service.shells[0].typed.isEmpty)
     }
 
     @Test func `creating a new worktree remains accessible from the Worktrees panel after closing search or map`() async throws {
@@ -996,7 +1097,7 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
 
         // Close map, open Worktrees panel, trigger Nova worktree.
-        scene.click(scene.canvas.zoomControls.mapButton)
+        scene.click(scene.canvas.toolbar.mapButton)
         try #require(scene.canvas.mapPanel != nil)
         scene.esc()
         try #require(scene.canvas.mapPanel == nil)
@@ -1049,52 +1150,61 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
         scene.window.layoutIfNeeded()
 
-        scene.click(scene.canvas.searchButton)
+        scene.pressSearch()
         let search = try #require(scene.canvas.searchPanel)
         scene.window.layoutIfNeeded()
 
         typealias P = Metrics.SearchPanel
         let isLow = windowSize == Metrics.minWindow, maxAvailable = windowSize.height - P.minTop - P.bottomMargin
+        let layout = P.layout(windowHeight: windowSize.height)
         let allowed = CGRect(x: P.margin, y: P.minTop, width: windowSize.width - P.margin * 2, height: maxAvailable)
-        if isLow { #expect(search.cardFrame.minY == P.minTop) }
+        #expect(search.model.layout == (isLow ? .compact : .regular))
+        if isLow { #expect(search.cardFrame.minY == P.minTop && search.cardFrame.width == 560) }
 
-        // 0 results ("Nenhum resultado"): stays at minHeight (359).
+        // 0 results: the card is as tall as what it says. First that it looks at the files (251, or 199 at 640x480), and
+        // then that it found nothing (271, or 226), with the notice when a folder could not be read.
         search.model.query = "nao-existe"
-        #expect(search.model.results.isEmpty)
-        #expect(search.cardFrame.height == P.minHeight)
+        #expect(search.model.results.isEmpty && search.model.isLoadingFiles)
+        #expect(search.cardFrame.height == (isLow ? 199 : 251))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
+        try #require(await waitUntil { !search.model.isLoadingFiles })
+        try #require(search.model.results.isEmpty)
+        let notice = search.model.fileNotice == nil ? 0 : layout.noticeHeight
+        #expect(search.cardFrame.height == (isLow ? 226 : 271) + notice)
+        #expect(allowed.contains(search.cardFrame))
 
-        // 3 results: matches the search board height (359).
+        // 3 results: three rows (312, or 250 at 640x480).
         search.model.query = "beta"
         #expect(search.model.results.count == 3)
-        #expect(search.cardFrame.height == P.minHeight)
+        let threeHeight = search.cardFrame.height
+        #expect(threeHeight == (isLow ? 250 : 312))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
 
-        // 4 results: grows beyond 359 (to 419). At 640x480 there is room for three rows and a half.
+        // 4 results: one more row.
         search.model.query = "alpha"
         #expect(search.model.results.count == 4)
         let fourHeight = search.cardFrame.height
-        #expect(fourHeight > P.minHeight && fourHeight <= min(P.maxHeight, maxAvailable))
-        #expect(fourHeight == (isLow ? 382 : P.minHeight + P.rowHeight + P.rowSpacing))
+        #expect(fourHeight > threeHeight && fourHeight <= min(P.maxHeight, maxAvailable))
+        #expect(fourHeight == threeHeight + layout.row)
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
 
-        // Many results (10): below 520 (or window height minus margins), with the last visible row cut in the middle.
+        // Many results (10): below 552 (or window height minus margins), with the last visible row cut in the middle. Six rows
+        // and a half show in both windows.
         search.model.query = "feat"
         #expect(search.model.results.count == 10)
-        #expect(search.cardFrame.height == (isLow ? 382 : 502))
+        #expect(search.cardFrame.height == (isLow ? 418 : 522))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
-        let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
-        let step = P.rowHeight + P.rowSpacing
-        let partialOffset = (listViewport - P.listTop).truncatingRemainder(dividingBy: step)
-        #expect(abs(partialOffset - P.rowHeight / 2) <= 1)
+        let listViewport = search.cardFrame.height - layout.frameHeight
+        #expect(listViewport.truncatingRemainder(dividingBy: layout.row) == layout.row / 2)
 
-        // Click outside uses the current grown card height: inside the grown footer keeps search open, below closes it.
+        // Click outside uses the current grown card height: below the keys of the grown card keeps search open, below the
+        // card closes it.
         if windowSize == Metrics.window {
-            let insideGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY - 12)
-            try #require(insideGrown.y > P.top + P.minHeight && search.cardFrame.contains(insideGrown))
+            let insideGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY - layout.padding / 2)
+            try #require(insideGrown.y > P.top + threeHeight && search.cardFrame.contains(insideGrown))
             scene.click(at: insideGrown)
             #expect(scene.canvas.searchPanel === search)
 
@@ -1108,6 +1218,7 @@ struct SearchAndMapTests {
     @Test(arguments: [Metrics.minWindow, Metrics.window])
     func existingRowsStayPutWhenFilesAndNoticeArrive(size: CGSize) async throws {
         typealias P = Metrics.SearchPanel
+        let layout = P.layout(windowHeight: size.height)
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for index in 0...64 { try Data().write(to: folder.appending(path: "find-\(index).md")) }
@@ -1129,7 +1240,7 @@ struct SearchAndMapTests {
         model.moveSelection(delta: 1)
         func frames() -> [CGRect] {
             func rows(_ view: NSView) -> [CGRect] {
-                if view is ClickArea, view.bounds.height == P.rowHeight {
+                if view is ClickArea, view.bounds.height == layout.row {
                     return [panel.convert(view.bounds, from: view)]
                 }
                 return view.subviews.flatMap { rows($0) }
@@ -1145,7 +1256,7 @@ struct SearchAndMapTests {
         #expect(model.fileNotice?.isWarning == false && model.scroll == scroll)
         #expect(model.selectedTarget == items[1].target && panel.cardFrame.minY == top)
         #expect(Array(frames().prefix(items.count)) == before)
-        let listBottom = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+        let listBottom = panel.cardFrame.maxY - layout.padding - layout.legendHeight - layout.noticeHeight - layout.listBottom
         let cut = try #require(frames().last { $0.minY < listBottom })
         #expect(abs(cut.midY - listBottom) <= 1)
     }
@@ -1170,18 +1281,21 @@ struct SearchAndMapTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
+        // A low window has lower rows.
+        let full = Metrics.SearchPanel.layout(windowHeight: size.height).row
         /// How much of each row shows, from the first one down.
         func rows() -> [CGFloat] {
             func areas(_ view: NSView) -> [ClickArea] {
                 view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
             }
             scene.window.layoutIfNeeded()
-            return areas(panel).filter { $0.bounds.height == Metrics.SearchPanel.rowHeight }
+            return areas(panel).filter { $0.bounds.height == full }
                 .sorted { panel.convert($0.bounds, from: $0).minY < panel.convert($1.bounds, from: $1).minY }
                 .map { $0.bounds.intersection($0.visibleRect).height }
         }
 
         let available = SearchPanelHostView.verticalPlace(in: size.height).available
+        #expect(model.layout == (size.height < Metrics.SearchPanel.lowWindow ? .compact : .regular))
         for query in ["", "feat"] {
             var cut = 0
             for count in 1...10 {
@@ -1189,7 +1303,7 @@ struct SearchAndMapTests {
                 try #require(await waitUntil { rows().count == count })
                 // SwiftUI may still have something to do about the last change.
                 await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
-                let shown = rows(), full = Metrics.SearchPanel.rowHeight, whole = shown.filter { $0 > full - 1 }.count
+                let shown = rows(), whole = shown.filter { $0 > full - 1 }.count
                 #expect(panel.cardFrame.height <= available)
                 if model.desiredHeight <= available {
                     #expect(panel.cardFrame.height == model.desiredHeight && whole == count)
@@ -1205,7 +1319,7 @@ struct SearchAndMapTests {
     }
 
     @Test(arguments: [Metrics.window, Metrics.minWindow])
-    func `the footer has a line above it only while rows are below`(size: CGSize) async throws {
+    func `the end of the list fades only while rows are below`(size: CGSize) async throws {
         typealias P = Metrics.SearchPanel
         func items(_ count: Int) -> [SearchItem] {
             (0..<count).map { index in
@@ -1222,23 +1336,31 @@ struct SearchAndMapTests {
         )
         let panel = SearchPanelHostView(model: model)
         scene.canvas.show(searchPanel: panel)
-        let line = Tokens.of(.light).frameBorder
-        /// Between the edge of the card and the rows, where nothing else is drawn.
-        func hasLine() throws -> Bool {
-            let screenshot = try scene.screenshot(panel), card = panel.cardFrame
-            let x = Int(card.minX + P.contentHorizontal / 2), y = Int(card.maxY - P.footerHeight)
-            return (y - 3...y + 3).contains { screenshot.color(x, $0).isClose(line) }
+        let layout = P.layout(windowHeight: size.height)
+        /// Where the fade is, while the card has one.
+        func fade() -> CGRect? {
+            func find(_ view: NSView) -> ListFadeView? {
+                (view as? ListFadeView) ?? view.subviews.lazy.compactMap { find($0) }.first
+            }
+            scene.window.layoutIfNeeded()
+            guard let view = find(panel), !view.isHiddenOrHasHiddenAncestor, !view.bounds.isEmpty else { return nil }
+            return panel.convert(view.bounds, from: view)
         }
         model.query = "feat"
-        try #require(await waitUntil { (try? hasLine()) == true })
-        let height = panel.cardFrame.height
+        try #require(await waitUntil { fade() != nil })
+        // Over the end of the rows, from one side of them to the other, and above the keys.
+        let card = panel.cardFrame, over = try #require(fade())
+        let listBottom = card.maxY - layout.padding - layout.legendHeight - layout.listBottom
+        #expect(abs(over.maxY - listBottom) <= 0.5 && abs(over.height - layout.fade) <= 0.5, "\(over)")
+        #expect(abs(over.minX - (card.minX + layout.padding)) <= 0.5 && abs(over.maxX - (card.maxX - layout.padding)) <= 0.5)
+        let height = card.height
         for _ in 1..<10 { model.moveSelection(delta: 1) }
-        try #require(await waitUntil { (try? hasLine()) == false })
+        try #require(await waitUntil { fade() == nil })
         #expect(panel.cardFrame.height == height)
         model.moveSelection(delta: -9)
-        try #require(await waitUntil { (try? hasLine()) == true })
+        try #require(await waitUntil { fade() != nil })
         model.items = items(3)
-        try #require(await waitUntil { (try? hasLine()) == false })
+        try #require(await waitUntil { fade() == nil })
     }
 
     @Test(arguments: [Metrics.window, Metrics.minWindow])
@@ -1253,19 +1375,26 @@ struct SearchAndMapTests {
         scene.canvas.show(searchPanel: panel)
         // The folder does not exist.
         model.fileScope = .init(folder: TestFolder.new().path, name: "app", report: .noRepository)
+        let layout = P.layout(windowHeight: size.height)
         func button() -> CGRect? {
             func areas(_ view: NSView) -> [ClickArea] {
                 view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
             }
             scene.window.layoutIfNeeded()
-            return areas(panel).first { $0.bounds.width == P.clearButtonWidth }.map { panel.convert($0.bounds, from: $0) }
+            let small = areas(panel).first { $0.bounds.height == Metrics.Button.smallHeight }
+            return small.map { panel.convert($0.bounds, from: $0) }
         }
-        for query in ["missing", String(repeating: "missing-", count: 20)] {
+        for (query, lines) in [("missing", 1), (String(repeating: "missing-", count: 20), 2)] {
             model.query = query
             try #require(await waitUntil { !model.isLoadingFiles && button() != nil })
-            #expect(model.fileNotice?.isWarning == true && panel.cardFrame.height == P.minHeight)
-            let noticeTop = panel.cardFrame.maxY - P.footerHeight - P.noticeHeight
+            // The card is as tall as its texts, and the title may take two lines.
+            #expect(model.fileNotice?.isWarning == true && model.emptyTitleLines == lines)
+            #expect(panel.cardFrame.height == layout.frameHeight + layout.emptyHeight(titleLines: lines) + layout.noticeHeight)
+            let noticeTop = panel.cardFrame.maxY - layout.padding - layout.legendHeight - layout.noticeHeight
             let clear = try #require(button())
+            let textsBottom = panel.cardFrame.minY + layout.padding + layout.field + layout.listTop + layout.emptyTop
+                + CGFloat(lines) * layout.emptyTitleLine + P.emptyTextGap + layout.emptyTextLine
+            #expect(clear.minY >= textsBottom - 0.5, "\(clear) and \(textsBottom)")
             #expect(clear.maxY <= noticeTop, "\(clear) and \(noticeTop)")
         }
     }

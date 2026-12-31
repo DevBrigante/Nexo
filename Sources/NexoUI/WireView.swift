@@ -47,7 +47,7 @@ class WireLineView: Clickable {
     enum Sign {
         case arrow, bothWays, pause
 
-        var icon: Icon {
+        var icon: DeskIcon {
             switch self {
             case .arrow: .arrow
             case .bothWays: .bothWays
@@ -59,6 +59,8 @@ class WireLineView: Clickable {
     var style: Style { didSet { if style != oldValue { needsDisplay = true } } }
     /// Without this, a press goes through it.
     var takesPresses = true
+    /// Where it ends there is something of its own color, which covers it.
+    var endsUnderNode = false
     /// In the document. `nil` while one of its ends is not there.
     private(set) var path: WirePath?
     /// How far from the line a click still counts, in document points.
@@ -79,26 +81,39 @@ class WireLineView: Clickable {
 
     /// `scale` is the one of the camera: from afar, the line takes clicks from farther away in the document.
     func place(_ replacement: WirePath?, scale: CGFloat) {
-        let nearby = max(Metrics.Wire.thickness / 2, Metrics.Wire.clickDistance / scale)
+        typealias W = Metrics.WireLook
+        let nearby = max(W.thickness / 2, Metrics.Wire.clickDistance / scale)
         guard path != replacement || reach != nearby else { return }
         path = replacement
         reach = nearby
         isHidden = replacement == nil
         guard let replacement else { return }
-        frame = replacement.bounds.union(Self.sign(of: replacement)).insetBy(dx: -reach, dy: -reach)
+        // With room for the circles at the ends and for the ring of the one in the middle.
+        let around = max(reach, W.end + W.endRing / 2, W.halo / 2)
+        frame = replacement.bounds
+            .union(Self.sign(of: replacement).insetBy(dx: -W.markRing, dy: -W.markRing))
+            .insetBy(dx: -around, dy: -around)
         needsDisplay = true
     }
 
     /// Where the direction shows, in the document.
     private static func sign(of path: WirePath) -> CGRect {
-        let side = Metrics.Wire.sign
+        let side = Metrics.WireLook.mark
         return CGRect(x: path.middle.x - side / 2, y: path.middle.y - side / 2, width: side, height: side)
+    }
+
+    /// The middle of the circle of an end: just out of the frame the wire leaves, which is over the line.
+    private static func dot(at end: CGPoint, toward control: CGPoint) -> CGPoint {
+        let x = control.x - end.x, y = control.y - end.y, length = hypot(x, y)
+        guard length > 0 else { return end }
+        let distance = Metrics.WireLook.end / 2
+        return CGPoint(x: end.x + x / length * distance, y: end.y + y / length * distance)
     }
 
     /// `point` is in the document. Near the ends the edge of the frame has the press, to resize it.
     func takesClick(at point: CGPoint) -> Bool {
         guard let path, takesPresses else { return false }
-        if style.sign != nil, hypot(point.x - path.middle.x, point.y - path.middle.y) <= Metrics.Wire.sign / 2 { return true }
+        if style.sign != nil, hypot(point.x - path.middle.x, point.y - path.middle.y) <= Metrics.WireLook.mark / 2 { return true }
         let isAtEnd = [path.start, path.end].contains { hypot(point.x - $0.x, point.y - $0.y) <= reach }
         return !isAtEnd && path.isNear(point, within: reach)
     }
@@ -108,39 +123,50 @@ class WireLineView: Clickable {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        typealias W = Metrics.Wire
-        guard let path else { return }
+        typealias W = Metrics.WireLook
+        guard let path, let context = NSGraphicsContext.current?.cgContext else { return }
         // From the document to this view.
         func inside(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x - frame.minX, y: point.y - frame.minY) }
         let start = inside(path.start), control = inside(path.control), end = inside(path.end)
+        let color = style.isBlue ? tokens.wire : tokens.wirePaused, ground = tokens.canvas.ns.cgColor
 
-        let line = NSBezierPath()
+        let line = CGMutablePath()
         line.move(to: start)
-        // The same curve, for a path that takes two points.
-        func toward(_ end: CGPoint) -> CGPoint {
-            CGPoint(x: end.x + (control.x - end.x) * 2 / 3, y: end.y + (control.y - end.y) * 2 / 3)
+        line.addQuadCurve(to: end, control: control)
+        context.setLineCap(.round)
+        // The light along it is a wider line, and not a blur.
+        if !DisplayOptions.reducesTransparency {
+            context.addPath(line)
+            context.setStrokeColor(color.ns(W.haloOpacity).cgColor)
+            context.setLineWidth(W.halo)
+            context.strokePath()
         }
-        line.curve(to: end, controlPoint1: toward(start), controlPoint2: toward(end))
-        line.lineWidth = W.thickness
-        line.lineCapStyle = .round
-        if style.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
-        (style.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
-        line.stroke()
+        context.addPath(line)
+        context.setStrokeColor(color.ns.cgColor)
+        context.setLineWidth(W.thickness)
+        if style.isDashed { context.setLineDash(phase: 0, lengths: W.dash) }
+        context.strokePath()
+        context.setLineDash(phase: 0, lengths: [])
+
+        context.setFillColor(color.ns.cgColor)
+        context.setStrokeColor(ground)
+        context.setLineWidth(W.endRing)
+        for middle in [Self.dot(at: start, toward: control)] + (endsUnderNode ? [] : [Self.dot(at: end, toward: control)]) {
+            let dot = CGRect(x: middle.x - W.end / 2, y: middle.y - W.end / 2, width: W.end, height: W.end)
+            context.fillEllipse(in: dot)
+            // Half of the ring is over the circle, as in the design.
+            context.strokeEllipse(in: dot)
+        }
 
         guard let mark = style.sign else { return }
-        let place = Self.sign(of: path), corner = inside(place.origin)
-        let sign = CGRect(origin: corner, size: place.size), half = Metrics.border / 2
-        let circle = NSBezierPath(ovalIn: sign.insetBy(dx: half, dy: half))
-        (style.isBlue ? tokens.primaryButtonBackground : tokens.wireSignIdle).ns.setFill()
-        circle.fill()
-        tokens.wireSignBorder.ns.setStroke()
-        circle.lineWidth = Metrics.border
-        circle.stroke()
-        drawIcon(mark, toward: path.heading, in: sign)
+        let place = Self.sign(of: path), sign = CGRect(origin: inside(place.origin), size: place.size)
+        context.fillEllipse(in: sign)
+        context.setLineWidth(W.markRing)
+        context.strokeEllipse(in: sign.insetBy(dx: -W.markRing / 2, dy: -W.markRing / 2))
+        drawIcon(mark, toward: path.heading, in: sign, context: context)
     }
 
-    private func drawIcon(_ mark: Sign, toward heading: WirePort.Side, in sign: CGRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+    private func drawIcon(_ mark: Sign, toward heading: WirePort.Side, in sign: CGRect, context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: sign.midX, y: sign.midY)
@@ -152,8 +178,8 @@ class WireLineView: Clickable {
         case .top: -.pi / 2
         }
         if mark != .pause { context.rotate(by: turn) }
-        let side = Metrics.Wire.arrow
-        mark.icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: tokens.primaryButtonText.ns)
+        let side = Metrics.WireLook.markIcon
+        mark.icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: tokens.wireText.ns, context: context)
     }
 }
 

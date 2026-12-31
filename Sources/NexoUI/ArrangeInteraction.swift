@@ -18,6 +18,8 @@ final class ArrangeInteraction {
     /// Whether there is something to carry what the terminals of a group say.
     var offersGroups = false
     private unowned let canvas: CanvasView
+    /// Where the notice and the map last saw the bar.
+    private var shownBar: CGRect?
     private var gesture: Gesture?
     /// The one of the model. A lasso shows another until the release.
     private var selection: Set<UUID> = []
@@ -34,8 +36,8 @@ final class ArrangeInteraction {
     init(canvas: CanvasView) {
         self.canvas = canvas
         overlay = ArrangeOverlayView(theme: canvas.theme)
-        sizeTag = TagView(font: Fonts.sizeTag, theme: canvas.theme)
-        countTag = TagView(font: Fonts.lassoCount, theme: canvas.theme)
+        sizeTag = TagView(theme: canvas.theme)
+        countTag = TagView(theme: canvas.theme)
         bar = SelectionBar(theme: canvas.theme)
     }
 
@@ -50,13 +52,23 @@ final class ArrangeInteraction {
     func show(selection: Set<UUID>, canUndo: Bool) {
         self.selection = selection
         bar.show(count: selection.count, canUndo: canUndo, canGroup: offersGroups && selectedTerminals.count > 1)
-        bar.place(in: canvas.bounds)
+        placeBar()
     }
 
     /// From left to right.
     var selectedTerminals: [UUID] {
         canvas.elementViews.filter { selection.contains($0.elementID) && $0.element == .terminal }
             .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map(\.elementID)
+    }
+
+    /// Beside the card of the map when there is room, and otherwise the card leaves it free.
+    func placeBar() {
+        typealias B = Metrics.SelectionBar
+        let map = canvas.mapPanel?.frame(fitting: canvas.bounds)
+        bar.place(
+            in: canvas.desk, bottomInset: canvas.isNarrow ? B.narrowBottomInset : B.bottomInset,
+            endingBefore: map.map { $0.minX - B.mapGap }
+        )
     }
 
     // MARK: Target
@@ -115,8 +127,8 @@ final class ArrangeInteraction {
 
     private func handle(of area: CGRect, header: CGFloat, at point: CGPoint) -> ResizeHandle? {
         typealias A = Metrics.Arrange
-        // Outside a frame, the strip at the top is still the title bar.
-        let outside = point.y < CanvasMetrics.topInset ? 0 : A.edgeOutside
+        // Beyond the desk is the title bar.
+        let outside = canvas.desk.contains(point) ? A.edgeOutside : 0
         let inside = min(A.edgeInside, header * A.edgeShareOfHeader)
         guard area.insetBy(dx: -outside, dy: -outside).contains(point) else { return nil }
         /// -1 near the start of the side, 1 near its end.
@@ -167,7 +179,7 @@ final class ArrangeInteraction {
             let others = canvas.elementViews.filter { arranging.original[$0.elementID] == nil }.map(\.frame)
             arranging.move(
                 to: canvas.camera.toDocument(point),
-                others: others.filter { canvas.camera.shows($0, in: canvas.bounds.size) }, snapping: snapping
+                others: others.filter { canvas.camera.shows($0, in: canvas.desk) }, snapping: snapping
             )
             gesture = .arranging(arranging, clicked: clicked)
             if let result = arranging.result { canvas.place(result.frames) }
@@ -253,6 +265,8 @@ final class ArrangeInteraction {
         for view in canvas.elementViews { view.isSelected = (lassoed ?? selection).contains(view.elementID) }
         overlay.groupBox = lassoed == nil ? groupBox : nil
         bar.isHidden = lassoed != nil || selection.count < 2
+        if shownBar != (bar.isHidden ? nil : bar.frame) { canvas.placePanelAndNotice() }
+        shownBar = bar.isHidden ? nil : bar.frame
         showLasso(taking: lassoed ?? [])
         showArranging()
     }
@@ -264,7 +278,7 @@ final class ArrangeInteraction {
         overlay.lasso = area
         guard !elements.isEmpty else { return }
         let areTerminals = elements.allSatisfy { canvas.elementView($0)?.element == .terminal }
-        countTag.show(ElementCount.text(elements.count, areTerminals: areTerminals), as: .count, below: area, in: canvas.bounds)
+        countTag.show(ElementCount.text(elements.count, areTerminals: areTerminals), as: .count, below: area, in: canvas.desk)
     }
 
     private func showArranging() {
@@ -285,11 +299,7 @@ final class ArrangeInteraction {
             // The points of the group are always there.
             if arranging.original.count == 1 { overlay.handle = ArrangeOverlayView.center(of: handle, in: area) }
             let measure = "\(Int(box.width.rounded())) × \(Int(box.height.rounded()))"
-            if result.isAtMinimum {
-                sizeTag.show("Mínimo · \(measure)", as: .minimumSize, below: area, in: canvas.bounds)
-            } else {
-                sizeTag.show(measure, as: .size, below: area, in: canvas.bounds)
-            }
+            sizeTag.show(result.isAtMinimum ? "Mínimo · \(measure)" : measure, as: .size, below: area, in: canvas.desk)
         }
     }
 

@@ -152,45 +152,113 @@ struct FileSearchPanelTests {
         #expect(model.noResultsTitle == "Nenhum resultado para “missing”")
         #expect(SearchPanelModel.noResultsHint == "Tente outro nome.")
         #expect(announcements == [model.loadingTitle, "Nenhum resultado. " + notice])
-        #expect(model.desiredHeight == Metrics.SearchPanel.minHeight)
-        #expect(model.height(fitting: Metrics.SearchPanel.maxHeight) == Metrics.SearchPanel.minHeight)
+        // The card is as tall as what it says: the field, the title, the text, the button, the notice and the keys.
+        #expect(model.emptyTitleLines == 1 && model.desiredHeight == 311)
+        #expect(model.height(fitting: Metrics.SearchPanel.maxHeight) == 311)
     }
 
     @Test func legendOffersOnlyWhatTheRowsAllow() async throws {
         let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data().write(to: folder.appending(path: "notes.md"))
-        let model = makeModel(folder.path), onlyClose = "Esc  Fechar"
-        #expect(model.legend == onlyClose)
+        let model = makeModel(folder.path)
+        // The key that closes is always there, and it is the button that closes.
+        #expect(SearchPanelModel.closeLegend == "Esc  Fechar" && model.focusOrder.last == .close)
+        #expect(model.legendKeys.isEmpty)
         model.query = "notes"
-        #expect(model.isLoadingFiles && model.results.isEmpty && model.legend == onlyClose)
+        #expect(model.isLoadingFiles && model.results.isEmpty && model.legendKeys.isEmpty)
         try #require(await waitUntil { !model.isLoadingFiles })
         #expect(model.results.first?.icon == .symbol(.file))
-        #expect(model.legend == "↑ ↓  Navegar       ↵  Mostrar no Finder       Esc  Fechar")
+        #expect(model.legendKeys == ["↑ ↓  Navegar", "↵  Mostrar no Finder"])
         model.query = "main"
-        #expect(model.isLoadingFiles && model.legend == "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar")
+        #expect(model.isLoadingFiles && model.legendKeys == ["↑ ↓  Navegar", "↵  Abrir"])
         model.query = "absent"
         try #require(await waitUntil { !model.isLoadingFiles })
-        #expect(model.legend == onlyClose)
+        #expect(model.legendKeys.isEmpty && model.focusOrder.last == .close)
+    }
+
+    @Test func theKeyThatClosesLooksLikeTheOthersUntilThePointerOrTheKeyboardGetsToIt() {
+        for theme in Theme.allCases {
+            let tokens = Tokens.of(theme)
+            #expect(KeyButtonStyle.text(isUnderPointer: false, isFocused: false, tokens) == tokens.secondary)
+            #expect(KeyButtonStyle.text(isUnderPointer: true, isFocused: false, tokens) == tokens.text)
+            #expect(KeyButtonStyle.text(isUnderPointer: false, isFocused: true, tokens) == tokens.text)
+            #expect(tokens.text != tokens.secondary)
+        }
     }
 
     @Test(arguments: [
-        (780, 126, 520), (658, 126, 520), (657, 125, 520), (600, 68, 520), (584, 52, 520), (583, 52, 519), (480, 52, 416), (40, 52, 0),
+        (780, 126, 552), (690, 126, 552), (689, 125, 552), (632, 68, 552), (612, 48, 552), (611, 48, 551), (480, 48, 420), (40, 48, 0),
     ] as [(CGFloat, CGFloat, CGFloat)])
     func cardStaysBelowTheWindowButtonsAndAboveTheBottom(window: CGFloat, top: CGFloat, available: CGFloat) {
         let place = SearchPanelHostView.verticalPlace(in: window)
         #expect(place.top == top && place.available == available)
     }
 
-    @Test func dividerShowsOnlyWhileRowsAreBelow() {
+    @Test func lowWindowHasTheCompactCardAndTheRowsThatFitInIt() {
         typealias P = Metrics.SearchPanel
-        let content: CGFloat = 1000, lastRowEnd = content - P.listBottom
-        #expect(MoreRowsDivider.hidesRows(visibleEnd: 300, contentHeight: content))
-        #expect(MoreRowsDivider.hidesRows(visibleEnd: lastRowEnd - P.rowHeight / 2, contentHeight: content))
-        #expect(!MoreRowsDivider.hidesRows(visibleEnd: lastRowEnd, contentHeight: content))
-        #expect(!MoreRowsDivider.hidesRows(visibleEnd: content, contentHeight: content))
+        #expect(P.layout(windowHeight: 600) == .regular && P.layout(windowHeight: 599) == .compact)
+        #expect(P.Layout.regular.width == 640 && P.Layout.regular.field == 56 && P.Layout.regular.row == 60)
+        #expect(P.Layout.compact.width == 560 && P.Layout.compact.field == 46 && P.Layout.compact.row == 48)
+        func items(_ count: Int) -> [SearchItem] {
+            (0..<count).map { index in
+                SearchItem(
+                    target: .worktree("row-\(index)"), kind: .worktree, icon: .symbol(.branch), title: "row-\(index)",
+                    subtitleLeading: "Worktree", subtitleTrailing: "", searchableContext: nil, action: .area(UUID())
+                )
+            }
+        }
+        let model = SearchPanelModel(theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {})
+        // What is left of 640 × 480 below the buttons of the window.
+        let low = SearchPanelHostView.verticalPlace(in: Metrics.minWindow.height).available
+        model.fit(.compact, width: P.Layout.compact.width)
+        model.query = "row"
+        // Six rows fit whole. With more, six and a half show.
+        for (count, height) in [(1, 154), (6, 394), (7, 418), (40, 418)] as [(Int, CGFloat)] {
+            model.items = items(count)
+            #expect(model.height(fitting: low) == height, "\(count) rows")
+        }
+        // Under "Itens recentes" there is room for one less.
+        model.query = ""
+        for (count, height) in [(5, 375), (6, 399), (40, 399)] as [(Int, CGFloat)] {
+            model.recentItems = items(count)
+            #expect(model.height(fitting: low) == height, "\(count) recent rows")
+        }
+        // In a window of the usual size, seven rows fit whole.
+        model.fit(.regular, width: P.Layout.regular.width)
+        model.query = "row"
+        for (count, height) in [(3, 312), (7, 552), (8, 522), (40, 522)] as [(Int, CGFloat)] {
+            model.items = items(count)
+            #expect(model.height(fitting: P.maxHeight) == height, "\(count) rows")
+        }
+    }
+
+    @Test func endOfTheListFadesOnlyWhileRowsAreBelow() {
+        let content: CGFloat = 1000, row = Metrics.SearchPanel.Layout.regular.row
+        #expect(ListEnd.hidesRows(visibleEnd: 300, contentHeight: content))
+        #expect(ListEnd.hidesRows(visibleEnd: content - row / 2, contentHeight: content))
+        #expect(!ListEnd.hidesRows(visibleEnd: content, contentHeight: content))
         // A list shorter than its place.
-        #expect(!MoreRowsDivider.hidesRows(visibleEnd: 300, contentHeight: 200))
+        #expect(!ListEnd.hidesRows(visibleEnd: 300, contentHeight: 200))
+    }
+
+    @Test func barAtTheSideShowsHowFarDownAListThatGoesOnIs() throws {
+        typealias P = Metrics.SearchPanel
+        // The whole list shows.
+        #expect(ListEnd.bar(offset: 0, visible: 300, content: 300) == nil)
+        #expect(ListEnd.bar(offset: 0, visible: 300, content: 200) == nil)
+        let top = try #require(ListEnd.bar(offset: 0, visible: 300, content: 600))
+        let middle = try #require(ListEnd.bar(offset: 150, visible: 300, content: 600))
+        let end = try #require(ListEnd.bar(offset: 300, visible: 300, content: 600))
+        // Half of the list shows, and the bar is half of its place.
+        #expect(top == ListEnd.Bar(y: P.scrollerInset, height: 148))
+        #expect(middle.y == 76 && middle.height == 148)
+        #expect(end.y + end.height == 300 - P.scrollerInset)
+        // Pulled past an end, it stays there.
+        #expect(ListEnd.bar(offset: -40, visible: 300, content: 600) == top)
+        #expect(ListEnd.bar(offset: 340, visible: 300, content: 600) == end)
+        // However long the list is, the bar can be seen.
+        #expect(ListEnd.bar(offset: 0, visible: 300, content: 30_000)?.height == P.scrollerMinHeight)
     }
 
     @Test func newQueryAndPartialResults() async throws {

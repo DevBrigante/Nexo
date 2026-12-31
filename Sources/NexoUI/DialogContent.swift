@@ -15,31 +15,32 @@ struct DialogContent {
         /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
         case worktree, occupied
 
-        var shape: Metrics.Dialog.Shape {
+        /// Of the card, at the least, in the compact measures. Like the ones of the buttons.
+        var width: CGFloat {
             switch self {
-            case .closing: .closing
-            case .alert: .alert
-            case .quit: .quit
-            case .save: .save
-            case .folder, .worktree: .folder
-            case .locate: .locate
-            case .occupied: .occupied
+            case .closing: Metrics.Modal.closingWidth
+            case .alert, .quit, .save, .folder, .worktree: Metrics.Modal.questionWidth
+            case .locate, .occupied: Metrics.Modal.locateWidth
             }
         }
 
-        /// Those of a worktree are lighter.
-        private var isLight: Bool { [.worktree, .occupied].contains(self) }
-        var titleFont: NSFont { isLight ? Fonts.formTitle : Fonts.dialogTitle }
-        var buttonFont: NSFont { isLight ? Fonts.panelButton : Fonts.button }
+        /// Where the lines below the first one end, when they end sooner than the card does, for letters of 14.
+        var secondaryWidth: CGFloat? {
+            switch self {
+            case .quit: Metrics.Modal.leaveLine
+            case .occupied: Metrics.Modal.occupiedLine
+            default: nil
+            }
+        }
+        var noteWidth: CGFloat? { self == .quit ? Metrics.Modal.endLine : nil }
 
         /// Of the first line, which stands out.
-        var textFont: NSFont {
+        var textWeight: CGFloat {
             switch self {
-            case .closing: Fonts.dialogText
-            case .alert, .quit, .save: Fonts.alertText
-            case .folder, .worktree: Fonts.folderText
-            case .locate: Fonts.locateText
-            case .occupied: Fonts.secondaryText
+            case .closing, .alert, .quit, .save: 600
+            case .folder, .worktree: 500
+            case .locate: 550
+            case .occupied: 400
             }
         }
     }

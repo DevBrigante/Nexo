@@ -106,7 +106,7 @@ struct LocalFilesState: Equatable {
 }
 
 /// Shows the files without a commit that may go with a new worktree. It only shows and reports, as the form.
-final class LocalFilesView: CardModalView {
+final class LocalFilesView: WorktreeCardView {
     enum Action: Equatable {
         case back, confirm, retry
         case toggle(UUID)
@@ -155,10 +155,10 @@ final class LocalFilesView: CardModalView {
         self.onAction = onAction
         model = Model(theme: theme)
         hosting = NSHostingView(rootView: LocalFileRows(model: model))
-        route = TextLabel(font: Fonts.filesRoute, color: tokens.secondary.ns)
-        excludedTitle = TextLabel("Excluídos da cópia", font: Fonts.formSection, color: tokens.text.ns)
-        excluded = (0..<2).map { _ in TextLabel(font: Fonts.secondaryText, color: tokens.secondary.ns) }
-        footer = TextLabel(font: Fonts.fieldLabel, color: tokens.blue.ns)
+        route = TextLabel(font: Fonts.worktreeRoute(.regular), color: tokens.secondary.ns)
+        excludedTitle = TextLabel("Excluídos da cópia", font: Metrics.Modal.regular.strongFont, color: tokens.text.ns)
+        excluded = (0..<2).map { _ in TextLabel(font: Metrics.Modal.regular.textFont, color: tokens.secondary.ns) }
+        footer = TextLabel(font: Fonts.worktreeLabel(.regular), color: tokens.blue.ns)
         super.init(title: "Alterações locais", back: "Cancelar", confirm: "Usar seleção", theme: theme) { onAction(.back) }
         for view in [route, hosting, line, excludedTitle, footer] { card.addSubview(view) }
         for label in excluded { card.addSubview(label) }
@@ -196,10 +196,17 @@ final class LocalFilesView: CardModalView {
         showColors()
     }
 
+    override func showLetters() {
+        route.font = Fonts.worktreeRoute(measures)
+        excludedTitle.font = measures.strongFont
+        for label in excluded { label.font = measures.textFont }
+        footer.font = Fonts.worktreeLabel(measures)
+    }
+
     private func showColors() {
         for label in excluded + [route] { label.color = tokens.secondary.ns }
         excludedTitle.color = tokens.text.ns
-        line.color = tokens.frameBorder.ns
+        line.color = tokens.dialogBorder.ns
         if case .warning? = state.footer { footer.color = tokens.warning.ns } else { footer.color = tokens.blue.ns }
     }
 
@@ -208,49 +215,50 @@ final class LocalFilesView: CardModalView {
     override func layout() {
         super.layout()
         typealias L = Metrics.LocalFiles
-        typealias D = Metrics.Dialog
-        let size = CGSize(width: L.size.width, height: min(L.size.height, max(0, bounds.height - L.margin * 2)))
-        placeCard(size, aboveMiddle: L.aboveMiddle, titleX: L.titleX)
-        // In a short window the empty spaces give way first, and then the list, which scrolls.
-        var missing = L.size.height - size.height
-        func give(_ most: CGFloat) -> CGFloat {
-            let given = min(most, missing)
-            missing -= given
-            return given
-        }
-        let aboveFooter = L.textToFooter - give(L.footerSlack)
-        let buttonsTop = size.height - (L.buttonsBottom - give(L.bottomSlack)) - D.buttonHeight
-        let footerMiddle = buttonsTop - (L.footerToButtons - give(L.buttonsSlack))
-        let belowLine = L.lineToTitle - give(L.titleSlack)
+        measureWindow()
+        let measures = measures, isCompact = measures == .compact
+        let width = min(measures.scaled(L.width), roomWidth), textWidth = width - L.x * 2
+        let listTop = measures.header + (isCompact ? L.compactListTop : L.listTop)
+        let toLine = isCompact ? L.compactListToLine : L.listToLine
+        let toTitle = isCompact ? L.compactLineToTitle : L.lineToTitle
+        let toText = isCompact ? L.compactTitleToText : L.titleToText
+        let pitch = isCompact ? L.compactTextPitch : L.textPitch
+        let toFooter = state.footer == nil ? 0 : isCompact ? L.compactToFooter : L.toFooter
+        let toButtons = isCompact ? L.compactFooterToButtons : L.footerToButtons
+        let texts = state.excluded.isEmpty ? 0 : toLine + toTitle + toText + CGFloat(state.excluded.count - 1) * pitch
+        let below = texts + toFooter + toButtons + measures.buttonHeight + measures.margin
+        let list = max(0, min(listHeight, roomHeight(forWidth: width) - listTop - below))
+        placeCard(CGSize(width: width, height: listTop + list + below))
 
-        // The place of the second text is there even when only the first one shows.
-        let firstText = footerMiddle - aboveFooter - L.textPitch, titleMiddle = firstText - L.titleToText
-        let listEnd = state.excluded.isEmpty ? footerMiddle - L.listToFooter : titleMiddle - belowLine
-        hosting.frame = CGRect(x: 0, y: L.listTop, width: size.width, height: max(0, listEnd - L.listTop))
-        line.frame = CGRect(x: L.x, y: titleMiddle - belowLine, width: L.width, height: Metrics.border)
-        route.text = fittedRoute
-        route.place(x: L.x, midY: L.routeMiddle, width: L.width)
-        excludedTitle.place(x: L.x, midY: titleMiddle, width: L.width)
+        route.text = fittedRoute(width: textWidth)
+        route.place(
+            x: L.x, midY: measures.header + (isCompact ? L.compactRouteMiddle : L.routeMiddle), width: textWidth
+        )
+        hosting.frame = CGRect(x: 0, y: listTop, width: width, height: list)
+        let lineTop = hosting.frame.maxY + toLine
+        line.frame = CGRect(x: L.x, y: lineTop, width: textWidth, height: Metrics.border)
+        excludedTitle.place(x: L.x, midY: lineTop + toTitle, width: textWidth)
         for (index, label) in excluded.enumerated() {
-            label.place(x: L.x, midY: firstText + CGFloat(index) * L.textPitch, width: L.width)
+            label.place(x: L.x, midY: lineTop + toTitle + toText + CGFloat(index) * pitch, width: textWidth)
         }
-        footer.place(x: L.x, midY: footerMiddle, width: L.width)
+        let footerMiddle = hosting.frame.maxY + texts + toFooter
+        footer.place(x: L.x, midY: footerMiddle, width: textWidth)
+        placeButtons([backButton, confirmButton], y: footerMiddle + toButtons)
+    }
 
-        confirmButton.frame = CGRect(
-            x: size.width - L.buttonsRight - L.confirmWidth, y: buttonsTop, width: L.confirmWidth, height: D.buttonHeight
-        )
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - L.buttonSpacing - L.backWidth, y: buttonsTop, width: L.backWidth,
-            height: D.buttonHeight
-        )
+    /// Of what there is to show, up to what fits in the card of the design.
+    private var listHeight: CGFloat {
+        typealias L = Metrics.LocalFiles
+        guard !state.files.isEmpty else { return state.canRetry ? L.retryHeight : L.messageHeight }
+        return min(CGFloat(state.files.count), L.maxRows) * L.row
     }
 
     /// However long the names are, there is something of both.
-    private var fittedRoute: String {
-        let arrow = "   →   ", font = Fonts.filesRoute
-        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
-        let room = Metrics.LocalFiles.width - width(arrow)
-        let first = min(width(state.source), max(room / 2, room - width(state.target)))
+    private func fittedRoute(width: CGFloat) -> String {
+        let arrow = "   →   ", font = route.font, whole = width
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+        let room = whole - measure(arrow)
+        let first = min(measure(state.source), max(room / 2, room - measure(state.target)))
         return fitMiddle(state.source, width: first, font: font) + arrow
             + fitMiddle(state.target, width: room - first, font: font)
     }
@@ -341,11 +349,13 @@ private struct LocalFileRows: View {
                     LazyVStack(spacing: 0) {
                         ForEach(model.state.files, id: \.id) { row($0).id($0.id) }
                     }
-                    .padding(.bottom, L.listBottom)
                 }
                 .scrollIndicators(.never)
-                .onChange(of: model.focused) { _, focused in
-                    if let focused { proxy.scrollTo(focused) }
+                .fadedEnd(tokens.dialogBackground, height: Metrics.WorktreeCard.fade)
+                .onChange(of: model.focused) { before, focused in
+                    guard let focused else { return }
+                    let files = model.state.files.map(\.id)
+                    proxy.scrollTo(model.isChosen ? ListMove.target(from: before, to: focused, in: files) : focused)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -379,14 +389,14 @@ private struct LocalFileRows: View {
                 )
                 .padding(.trailing, L.boxGap)
             Text(LocalFilesState.name(of: file))
-                .font(Fonts.rowTitle.swiftUI)
+                .font(Fonts.body.swiftUI)
                 .foregroundStyle((file.isAvailable ? tokens.text : tokens.secondary).swiftUI)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
             if !file.isAvailable {
                 Text(LocalFilesState.tooLarge)
-                    .font(Fonts.fieldLabel.swiftUI)
+                    .font(Fonts.worktreeLabel(.regular).swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
                     .fixedSize()
                     .padding(.leading, L.reasonGap)
@@ -409,12 +419,18 @@ private struct LocalFileRows: View {
 
     private func message(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: L.messageGap) {
-            Text(text)
-                .font((model.state.content == .loading ? Fonts.secondaryText : Fonts.emptyPanel).swiftUI)
-                .foregroundStyle((model.state.content == .loading ? tokens.secondary : tokens.text).swiftUI)
+            let isLoading = model.state.content == .loading
+            HStack(spacing: Metrics.WorktreeCard.workingGap) {
+                if isLoading { WorkingMark(size: Metrics.WorktreeCard.working, tokens: tokens) }
+                Text(text)
+                    .font((model.state.canRetry ? Fonts.control : Fonts.body).swiftUI)
+                    .foregroundStyle((isLoading ? tokens.secondary : tokens.text).swiftUI)
+            }
             if model.state.canRetry {
-                SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: L.retryWidth) { model.onRetry() }
-                    .focusOutline(model.showsRing, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
+                SmallWorktreeButton(title: "Tentar de novo", tokens: tokens) { model.onRetry() }
+                    .focusOutline(
+                        model.showsRing, radius: Metrics.Button.smallHeight / 2, gap: Metrics.Button.ringGap, tokens: tokens
+                    )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

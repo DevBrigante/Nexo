@@ -98,7 +98,7 @@ private let scales: [CGFloat] = [0.42, 1, 1.56]
 private let terminalPlace = CGRect(x: 100, y: 200, width: 180, height: 120)
 private let cardPlaces = [CGRect(x: 340, y: 240, width: 120, height: 70), CGRect(x: 100, y: 400, width: 120, height: 70)]
 /// Free at every scale.
-private let grid = CGPoint(x: 60, y: 720)
+private let emptyDesk = Scene.empty
 
 /// Puts the start of the terminal at (200, 130) of the canvas, under the selection bar.
 private func camera(_ scale: CGFloat) -> Camera {
@@ -153,7 +153,7 @@ private extension Scene {
     }
 
     func select(_ points: CGPoint...) {
-        click(at: grid)
+        click(at: emptyDesk)
         for point in points {
             mouse(.leftMouseDown, point.x, point.y, .shift)
             mouse(.leftMouseUp, point.x, point.y, .shift)
@@ -184,12 +184,12 @@ struct CanvasElementTests {
         let area = CGRect(x: 300, y: 260, width: 100, height: 70)
         let start = scene.shown(area.minX, area.minY), end = scene.shown(area.maxX, area.maxY)
         scene.canvas.toggleTool(CardView.element)
-        #expect(scene.canvas.isToolActive && !scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.isToolActive && scene.canvas.createButton.accessibilityValue() == nil)
         scene.press(start)
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let preview = try #require(scene.canvas.preview)
         // It starts in no folder, and there is none to tell.
-        #expect(preview.frame == area && preview.folder.isHidden && preview.branch.isHidden && !preview.showsIcon)
+        #expect(preview.frame == area && preview.folder.isHidden && preview.branch.isHidden && !preview.showsName)
         scene.release(end)
 
         let card = try #require(scene.cards.first)
@@ -237,10 +237,10 @@ struct CanvasElementTests {
     @Test func `one tool takes the place of the other, and Esc turns it off`() async throws {
         let (scene, _, _) = try await openCanvas()
         scene.canvas.toggleTool(CardView.element)
-        scene.pickTool()
-        #expect(scene.canvas.tool == .terminal && scene.canvas.toolbar.terminalButton.isActive)
+        scene.canvas.toggleTool(.terminal)
+        #expect(scene.canvas.tool == .terminal && scene.canvas.createButton.accessibilityValue() as? String == "Terminal")
         scene.canvas.toggleTool(CardView.element)
-        #expect(scene.canvas.tool == CardView.element && !scene.canvas.toolbar.terminalButton.isActive)
+        #expect(scene.canvas.tool == CardView.element && scene.canvas.createButton.accessibilityValue() == nil)
         scene.esc()
         #expect(!scene.canvas.isToolActive && scene.cards.count == 2 && scene.canvas.frameViews.count == 1)
     }
@@ -322,7 +322,7 @@ struct CanvasElementTests {
         let inside = scene.shown(320, 280)
         scene.drawArea(CGRect(x: inside.x, y: inside.y, width: 300, height: 200))
         scene.draw(CGRect(x: 100, y: 240, width: 120, height: 70))
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         link.isDown = false
         await start.value
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
@@ -430,7 +430,8 @@ struct CanvasElementTests {
     func `it gets as small as its own type allows, and a terminal as small as a terminal`(scale: CGFloat) async throws {
         let (scene, terminal, cards) = try await openCanvas(scale), frameView = try #require(terminal), card = cards[0]
         let minimums: [(ElementFrameView, CGSize)] = [
-            (card, CGSize(width: 60, height: 40)), (frameView, CGSize(width: 120, height: 110)),
+            (card, CGSize(width: 60, height: 40)), // One from before the smallest size grew stays as low as it is.
+            (frameView, CGSize(width: 140, height: 120)),
         ]
         for (view, minimum) in minimums {
             let place = view.frame, area = scene.canvas.convert(view.bounds, from: view)
@@ -489,7 +490,7 @@ struct CanvasElementTests {
         #expect(cards[0].isFocused && cards[0].isOutlined && !frameView.isFocused && scene.canvas.elementViews.last === cards[0])
         scene.key("a")
         #expect(cards[0].text.typed == "a" && scene.service.shells[0].typed.isEmpty)
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         #expect(!cards[0].isFocused && scene.window.firstResponder === scene.canvas)
     }
 
@@ -500,7 +501,7 @@ struct CanvasElementTests {
         #expect(scene.selected == [card.elementID] && scene.announcements.last == "Cartão")
         scene.key("\r", code: 36)
         #expect(scene.canvas.enlarged === card && card.isFocused && !card.isOutlined && frameView.isHidden)
-        #expect(scene.canvas.convert(card.bounds, from: card).width == scene.canvas.bounds.width - Metrics.Enlarged.side * 2)
+        #expect(scene.canvas.convert(card.bounds, from: card).width == scene.canvas.desk.width - Metrics.Enlarged.margin * 2)
         // While it wants the key, only the button leaves.
         card.keepsEsc = true
         scene.esc()
@@ -577,7 +578,7 @@ struct CanvasElementTests {
         scene.scroll(6, 50, at: scene.center(card.text))
         #expect(card.gestures == 1 && card.scrolled == CGSize(width: 6 / scale, height: 50 / scale))
         #expect(scene.canvas.camera == camera(scale))
-        scene.click(at: grid)
+        scene.click(at: emptyDesk)
         scene.scroll(6, 50, at: scene.center(card.text))
         #expect(card.gestures == 1 && scene.canvas.camera == camera(scale).panned(by: CGSize(width: 6, height: 50)))
     }

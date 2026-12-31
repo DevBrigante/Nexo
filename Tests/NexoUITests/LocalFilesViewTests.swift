@@ -267,7 +267,7 @@ struct LocalFilesViewTests {
 
     @Test(arguments: Theme.allCases)
     func `the ring stays apart from a box that is as blue as it is`(theme: Theme) async throws {
-        let scene = Scene(), (view, _) = show(state([file("a"), file("b")]), in: scene), blue = Tokens.of(theme).blue
+        let scene = Scene(), (view, _) = show(state([file("a"), file("b")]), in: scene), blue = Tokens.of(theme).accent
         view.apply(theme)
         scene.key(" ")
         for _ in 0..<3 { scene.key("\t", code: 48) }
@@ -321,6 +321,20 @@ struct LocalFilesViewTests {
             }
             // At least one whole file.
             #expect(view.hosting.frame.height >= Metrics.LocalFiles.row, "\(view.hosting.frame)")
+        }
+    }
+
+    @Test func `in a low window the cards are narrower`() {
+        let files = LocalFilesView(theme: .light) { _ in }, branches = BranchListView(theme: .light) { _ in }
+        let removal = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: [".env"], theme: .light) { _ in }
+        for (view, low, regular) in [
+            (files, 523, 575), (branches, 443, 487), (removal, 491, 540),
+        ] as [(WorktreeCardView, CGFloat, CGFloat)] {
+            for (size, width) in [(Metrics.minWindow, low), (Metrics.window, regular)] {
+                view.frame = CGRect(origin: .zero, size: size)
+                view.layoutSubtreeIfNeeded()
+                #expect(view.card.frame.width == width && view.bounds.contains(view.card.frame))
+            }
         }
     }
 

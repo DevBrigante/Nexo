@@ -212,7 +212,7 @@ struct WorktreeAreaTests {
     ) async throws -> Scene {
         let first = try await start()
         for index in terminals.indices {
-            first.drawArea(rect(20, 100, 300, 200))
+            first.drawArea(rect(100, 100, 300, 200))
             try #require(await waitUntil { first.canvas.frameViews.count == index + 1 })
         }
         var areas = empty.map { CanvasArea(folder: "/wt/" + $0, branch: "feat/" + $0, identity: $0 + "@1", frame: $1) }
@@ -265,12 +265,12 @@ struct WorktreeAreaTests {
         scene.project.choose(worktree("exportar", .volumeMissing))
         #expect(scene.controller.document.areas.isEmpty && !scene.canvas.emptyCanvasView.isHidden)
         scene.project.choose(detached)
-        #expect(scene.controller.document.areas.map(\.frame) == [rect(280, 254, 560, 334)])
+        #expect(scene.controller.document.areas.map(\.frame) == [rect(320, 251, 560, 334)])
         #expect(scene.canvas.emptyCanvasView.isHidden && scene.canvas.camera == Camera())
         // The disk is back.
         try await scene.read(.repository([main, detached, worktree("exportar")], .complete), git)
         scene.project.choose(worktree("exportar"))
-        #expect(scene.area("exportar")?.frame == rect(980, 254, 560, 334))
+        #expect(scene.area("exportar")?.frame == rect(1020, 251, 560, 334))
     }
 
     @Test func `choosing one puts its empty area in view, and choosing it again changes nothing`() async throws {
@@ -280,7 +280,7 @@ struct WorktreeAreaTests {
         scene.project.choose(worktree("exportar"))
         #expect(scene.area("exportar")?.frame == rect(840, 80, 560, 334))
         #expect(scene.activeFolder == "/wt/exportar" && scene.focused == nil)
-        #expect(scene.canvas.camera == Camera(origin: CGPoint(x: 300, y: -14)))
+        #expect(scene.canvas.camera == Camera(origin: CGPoint(x: 320, y: -48)))
         scene.key("a")
         let document = scene.controller.document
         scene.project.choose(worktree("exportar"))
@@ -295,7 +295,7 @@ struct WorktreeAreaTests {
         scene.project.choose(worktree("exportar", .volumeMissing))
         #expect(scene.activeFolder == "/wt/exportar" && scene.controller.document.areas == document.areas)
         scene.canvas.request(.fitAll)
-        #expect(scene.canvas.camera.shows(rect(840, 80, 560, 334), in: Metrics.window))
+        #expect(scene.canvas.camera.shows(rect(840, 80, 560, 334), in: CanvasMetrics.desk(in: Metrics.window)))
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
@@ -396,7 +396,7 @@ struct WorktreeAreaTests {
         scene.mouse(.leftMouseUp, 720, 520)
         if what == .esc {
             // The next one is the first the service hears of, and it goes to the project.
-            try await scene.open(at: 20, 100)
+            try await scene.open(at: 100, 100)
             #expect(scene.canvas.notice == nil && scene.service.shells.map(\.folder) == [home])
             #expect(scene.controller.document.areas == before.areas && scene.activeFolder == nil)
             return
@@ -506,22 +506,24 @@ struct WorktreeAreaTests {
         theme: Theme, name: String?
     ) async throws {
         let scene = try await scene([(rect(100, 100, 540, 342), name)], active: name)
-        let canvas = scene.canvas, point = CGPoint(x: 530, y: 33)
+        let canvas = scene.canvas
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         #expect(canvas.enlargedLabel == nil)
         let terminal = canvas.frameViews[0]
         scene.click(terminal.enlargeButton)
         try #require(canvas.enlarged === terminal)
         let label = try #require(canvas.enlargedLabel), title = label.titleLabel, blue = Tokens.of(theme).blue
-        #expect(label.frame.origin == CGPoint(x: 493, y: 24) && title.frame.minX == 25)
-        #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(14, weight: 600))
-        // A box of 17.5 points that starts at 24.
-        #expect(abs(label.frame.minY + title.baseline - 37.84) <= 0.5, "\(title.baseline)")
+        #expect(label.frame.minY == 22.5 && title.frame.minX == 36)
+        #expect(label.frame.minX + label.nameEnd == 1098)
+        #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(15, weight: 500))
+        // In line with the branch on the canvas.
+        #expect(abs(label.frame.minY + title.baseline - 39.4) <= 0.5, "\(title.baseline)")
         #expect(title.color == blue.ns)
-        let image = try scene.screenshot()
-        #expect(image.has(blue, in: CGRect(x: 493, y: 24, width: 18, height: 18)))
+        let image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(image.has(blue, in: CGRect(x: (label.frame.minX + 12) * 2, y: 25 * 2, width: 18 * 2, height: 18 * 2)))
 
         // It takes no clicks, and the keyboard stays in the terminal.
+        let point = CGPoint(x: label.frame.minX + title.frame.minX + 4, y: 33)
         #expect(terminal.isFocused && canvas.hitTest(canvas.convert(point, to: canvas.superview)) === canvas)
         scene.click(at: point)
         #expect(terminal.isFocused && canvas.enlarged === terminal)
@@ -539,10 +541,11 @@ struct WorktreeAreaTests {
         }
         let long = "feat/" + String(repeating: "exportar-", count: 20) + "fim"
         try await scene.read(exporting(long), git)
-        for (size, x, end) in [(Metrics.window, 493, 1078), (Metrics.minWindow, 276, 598)] as [(CGSize, CGFloat, CGFloat)] {
+        for (size, end) in [(Metrics.window, 1098), (Metrics.minWindow, 622)] as [(CGSize, CGFloat)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            #expect(label.frame.minX == x && label.frame.maxX == end && !label.frame.intersects(canvas.exitButton.frame))
+            #expect(abs(label.frame.minX + label.nameEnd - end) <= 1)
+            #expect(!label.frame.intersects(canvas.exitButton.frame))
             #expect(title.text.hasPrefix("feat/") && title.text.contains("…") && title.text.hasSuffix("fim"))
             #expect(title.naturalWidth <= title.frame.width && title.accessibleText == long)
         }

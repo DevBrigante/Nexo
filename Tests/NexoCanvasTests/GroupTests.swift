@@ -37,7 +37,7 @@ private func outside(_ last: Int) -> CanvasGroup.Member { CanvasGroup.Member(ter
         // Everything in view has the node in it.
         #expect(m.contentBounds()?.contains(group.frame) == true)
         let camera = try #require(m.cameraShowingAll(in: viewport))
-        #expect(camera.shows(group.frame, in: viewport))
+        #expect(camera.shows(group.frame, in: CanvasMetrics.desk(in: viewport)))
 
         let next = try #require(m.addGroup(name: "Testes", members: [inside(2), inside(3)], nodeSize: nodeSize))
         #expect(!next.frame.intersects(group.frame))

@@ -3,11 +3,12 @@ import Foundation
 
 /// Document geometry, in points.
 public enum CanvasMetrics {
-    /// Of the strip at the top of the canvas, in view points. No new terminal starts in it.
-    public static let topInset: CGFloat = 62
-    /// What stays free at each side when everything is shown, in view points. At the top and bottom it is `topInset`.
-    public static let fitMargin: CGFloat = 20
-    public static let footer: CGFloat = 26
+    /// Of the strip at the top of the window, in view points.
+    public static let header: CGFloat = 68
+    public static let narrowHeader: CGFloat = 60
+    /// What stays free on each side of the desk when everything is shown, in view points.
+    public static let fitMargin: CGFloat = 24
+    public static let footer: CGFloat = 34
     /// Up to this, in view points, a press that moves is still a click.
     public static let clickSlack: CGFloat = 4
     /// Up to this, in view points, the edges and the middles of the elements attract each other.
@@ -21,6 +22,29 @@ public enum CanvasMetrics {
     /// The farthest a frame may start from zero, and the longest side it may have.
     static let positionLimit: CGFloat = 1_000_000
     static let sizeLimit: CGFloat = 100_000
+
+    /// A window with less than this has no rail. The button that creates is over the desk.
+    public static let narrowWidth: CGFloat = 900
+
+    public static func isNarrow(_ width: CGFloat) -> Bool { width < narrowWidth }
+
+    /// The part of the canvas where the elements show, in view points. Around it there is only the window.
+    public static func desk(in viewport: CGSize) -> CGRect {
+        let isNarrow = isNarrow(viewport.width)
+        let left: CGFloat = isNarrow ? 12 : 96, top: CGFloat = isNarrow ? narrowHeader : 72, margin: CGFloat = isNarrow ? 12 : 16
+        return CGRect(
+            x: left, y: top, width: max(0, viewport.width - left - margin), height: max(0, viewport.height - top - margin)
+        )
+    }
+
+    /// The part of the desk that takes what has to be whole in view, clear of the button that creates.
+    static func fitArea(in viewport: CGSize) -> CGRect {
+        let desk = desk(in: viewport), left = isNarrow(viewport.width) ? 72 : fitMargin
+        return CGRect(
+            x: desk.minX + left, y: desk.minY + fitMargin, width: max(0, desk.width - left - fitMargin),
+            height: max(0, desk.height - fitMargin * 2)
+        )
+    }
 
     /// Whether the layout file takes this frame.
     static func accepts(_ frame: CGRect) -> Bool {
@@ -142,17 +166,16 @@ public final class CanvasModel {
     /// them all. Without a saved camera, that goes for every item.
     public func reopeningCamera(in viewport: CGSize) -> Camera {
         let expected = items.filter { frame in
-            document.camera.map { $0.camera.shows(frame, in: $0.viewport) } ?? true
+            document.camera.map { $0.camera.shows(frame, in: CanvasMetrics.desk(in: $0.viewport)) } ?? true
         }
-        if expected.allSatisfy({ camera.shows($0, in: viewport) }) { return camera }
+        let desk = CanvasMetrics.desk(in: viewport)
+        if expected.allSatisfy({ camera.shows($0, in: desk) }) { return camera }
         return cameraShowingAll(in: viewport) ?? camera
     }
 
     /// `nil` when there is nothing to show.
     public func cameraShowingAll(in viewport: CGSize) -> Camera? {
-        let area = CGRect(origin: .zero, size: viewport)
-            .insetBy(dx: CanvasMetrics.fitMargin, dy: CanvasMetrics.topInset)
-        return contentBounds().map { Camera.fitting($0, in: area) }
+        contentBounds().map { Camera.fitting($0, in: CanvasMetrics.fitArea(in: viewport)) }
     }
 
     // MARK: Elements
@@ -536,13 +559,12 @@ public final class CanvasModel {
     /// The same camera while `content` is whole in view. Otherwise it moves only as far as it takes, and gets farther
     /// only when `content` does not fit.
     public func cameraShowing(_ content: CGRect, in viewport: CGSize) -> Camera {
-        let top = CanvasMetrics.topInset
+        let desk = CanvasMetrics.desk(in: viewport)
         // Half a point is more than any rounding error, and too little for anyone to see.
-        let visible = CGRect(x: 0, y: top, width: viewport.width, height: viewport.height - top).insetBy(dx: -0.5, dy: -0.5)
-        if visible.contains(camera.toView(content)) { return camera }
-        let space = CGRect(origin: .zero, size: viewport).insetBy(dx: CanvasMetrics.fitMargin, dy: top)
+        if desk.insetBy(dx: -0.5, dy: -0.5).contains(camera.toView(content)) { return camera }
+        let space = CanvasMetrics.fitArea(in: viewport)
         let fits = min(space.width / content.width, space.height / content.height)
-        let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let middle = CGPoint(x: desk.midX, y: desk.midY)
         let near = fits < camera.scale ? camera.zoomed(to: fits, at: middle) : camera
         return near.revealing(content, in: space)
     }

@@ -2,7 +2,7 @@ import AppKit
 import NexoCanvas
 
 /// The Markdown files of a folder, for the person to open one.
-final class MarkdownListView: CardModalView {
+final class MarkdownListView: WorktreeCardView {
     struct Row: Equatable {
         enum Target: Equatable {
             /// Already on the canvas.
@@ -30,15 +30,16 @@ final class MarkdownListView: CardModalView {
     let emptyDetail: TextLabel
     /// What went wrong with the one the person chose.
     let problem: TextLabel
+    private var isError = false
 
     init(folder name: String, theme: Theme, onAnswer: @escaping (Answer?) -> Void) {
         let tokens = Tokens.of(theme)
-        folder = TextLabel(name, font: Fonts.fileName, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        folder = TextLabel(name, font: Fonts.body, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         list = MarkdownRows(theme: theme)
         emptyIcon = IconImage(.note, theme: theme)
-        empty = TextLabel(font: Fonts.noFiles, color: tokens.text.ns, centered: true)
-        emptyDetail = TextLabel(font: Fonts.fileDetail, color: tokens.secondary.ns, centered: true)
-        problem = TextLabel(font: Fonts.fieldLabel, color: tokens.error.ns)
+        empty = TextLabel(font: Fonts.pieceTitle, color: tokens.text.ns)
+        emptyDetail = TextLabel(font: Fonts.body, color: tokens.secondary.ns)
+        problem = TextLabel(font: Fonts.secondaryText, color: tokens.error.ns)
         super.init(
             title: "Abrir Markdown", back: "Cancelar", confirm: "Outra pasta…", style: .normal, theme: theme
         ) { onAnswer(nil) }
@@ -53,10 +54,12 @@ final class MarkdownListView: CardModalView {
     func show(_ rows: [Row], empty text: String = "Nenhuma nota nesta pasta", detail: String = "") {
         list.show(rows)
         list.isHidden = rows.isEmpty
-        emptyIcon.isHidden = !rows.isEmpty
+        // What went wrong is said in line with the rest, and without a drawing.
+        emptyIcon.isHidden = !rows.isEmpty || !detail.isEmpty
         empty.text = rows.isEmpty ? text : ""
         emptyDetail.text = rows.isEmpty ? detail : ""
         problem.text = rows.isEmpty ? "" : detail
+        isError = false
         problem.color = tokens.secondary.ns
         needsLayout = true
         // The person may have gone to one of the buttons meanwhile.
@@ -65,7 +68,9 @@ final class MarkdownListView: CardModalView {
 
     func fail(_ text: String) {
         problem.text = text
+        isError = true
         problem.color = tokens.error.ns
+        needsLayout = true
     }
 
     override func apply(_ theme: Theme) {
@@ -75,27 +80,41 @@ final class MarkdownListView: CardModalView {
         emptyIcon.apply(theme)
         empty.color = tokens.text.ns
         emptyDetail.color = tokens.secondary.ns
-        problem.color = tokens.secondary.ns
+        problem.color = (isError ? tokens.error : tokens.secondary).ns
     }
 
     override func layout() {
         super.layout()
         typealias L = Metrics.MarkdownList
-        placeCard(L.size, aboveMiddle: L.aboveMiddle, titleX: L.titleX)
-        let width = L.size.width - L.folderX * 2
-        folder.place(x: L.folderX, midY: L.folderMiddle, width: width)
-        list.frame = CGRect(
-            x: L.rowsX, y: L.rowsTop, width: L.size.width - L.rowsX * 2,
-            height: L.size.height - L.rowsTop - L.rowsBottom - (problem.text.isEmpty ? 0 : problem.lineHeight)
-        )
-        let icon = L.emptyIcon
-        emptyIcon.frame = CGRect(x: (L.size.width - icon) / 2, y: L.emptyIconTop, width: icon, height: icon)
-        empty.place(x: L.folderX, midY: L.emptyMiddle, width: width)
-        emptyDetail.place(x: L.folderX, midY: L.emptyDetailMiddle, width: width)
-        problem.place(x: L.folderX, midY: L.size.height - L.problemBottom, width: width)
-        let height = Metrics.Dialog.buttonHeight, top = L.size.height - L.buttonsBottom - height
-        confirmButton.frame = CGRect(x: L.buttonsX, y: top, width: L.otherWidth, height: height)
-        backButton.frame = CGRect(x: L.size.width - L.buttonsX - L.cancelWidth, y: top, width: L.cancelWidth, height: height)
+        measureWindow()
+        let measures = measures, cardWidth = min(L.size.width, roomWidth)
+        let size = CGSize(width: cardWidth, height: min(L.size.height, roomHeight(forWidth: cardWidth)))
+        placeCard(size)
+        let x = measures.margin, width = size.width - x * 2
+        folder.place(x: x, midY: measures.header + folder.lineHeight / 2, width: width)
+        let top = measures.header + folder.lineHeight + L.rowsGap
+        let buttonsTop = size.height - measures.margin - measures.buttonHeight
+        var bottom = buttonsTop - measures.bodyGap
+        if !problem.text.isEmpty {
+            problem.place(x: x, midY: bottom - problem.lineHeight / 2, width: width)
+            bottom -= problem.lineHeight + measures.textGap
+        }
+        let rowsX = x - L.rowsOutset
+        list.frame = CGRect(x: rowsX, y: top, width: size.width - rowsX * 2, height: max(0, bottom - top))
+        if emptyIcon.isHidden {
+            empty.place(x: x, midY: top + empty.lineHeight / 2, width: width)
+            emptyDetail.place(x: x, midY: top + empty.lineHeight + L.emptyDetailGap + emptyDetail.lineHeight / 2, width: width)
+        } else {
+            // In the middle of where the rows would be.
+            let icon = L.emptyIcon, textWidth = min(width, empty.naturalWidth)
+            let iconTop = top + max(0, (bottom - top - icon - L.emptyGap - empty.lineHeight) / 2).rounded()
+            emptyIcon.frame = CGRect(x: (size.width - icon) / 2, y: iconTop, width: icon, height: icon)
+            empty.place(
+                x: ((size.width - textWidth) / 2).rounded(), midY: iconTop + icon + L.emptyGap + empty.lineHeight / 2, width: textWidth
+            )
+        }
+        confirmButton.frame = CGRect(x: x, y: buttonsTop, width: self.width(of: confirmButton), height: measures.buttonHeight)
+        placeButtons([backButton], y: buttonsTop)
     }
 
     // MARK: Keyboard
@@ -191,8 +210,8 @@ final class MarkdownRowView: Clickable {
     init(_ row: MarkdownListView.Row, theme: Theme) {
         self.row = row
         tokens = .of(theme)
-        name = TextLabel(row.name, font: Fonts.fileName, color: tokens.text.ns, truncation: .byTruncatingMiddle)
-        detail = TextLabel(row.detail, font: Fonts.fileDetail, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        name = TextLabel(row.name, font: Fonts.body, color: tokens.text.ns, truncation: .byTruncatingMiddle)
+        detail = TextLabel(row.detail, font: Fonts.footer, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         super.init(label: "\(row.name), \(row.detail)")
         for label in [name, detail] {
             label.setAccessibilityElement(false)
@@ -223,13 +242,13 @@ final class MarkdownRowView: Clickable {
 
     override func draw(_ dirtyRect: NSRect) {
         typealias L = Metrics.MarkdownList
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
         if isSelected {
-            tokens.selectedRowBackground.ns.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: L.rowRadius, yRadius: L.rowRadius).fill()
+            Surface.of(.subtle, tokens.theme, options: .current).draw(in: bounds, radius: L.rowRadius, context: context)
         }
-        Icon.note.draw(
+        DeskIcon.note.draw(
             in: CGRect(x: L.iconX, y: (bounds.height - L.icon) / 2, width: L.icon, height: L.icon),
-            color: (isSelected ? tokens.blue : tokens.secondary).ns
+            color: (isSelected ? tokens.blue : tokens.secondary).ns, context: context
         )
         Icon.arrow.draw(
             in: CGRect(x: bounds.width - L.arrowInset, y: (bounds.height - L.arrow) / 2, width: L.arrow, height: L.arrow),
@@ -240,10 +259,10 @@ final class MarkdownRowView: Clickable {
 
 /// An icon that does nothing.
 final class IconImage: NSView {
-    private let icon: Icon
+    private let icon: DeskIcon
     private var tokens: Tokens
 
-    init(_ icon: Icon, theme: Theme) {
+    init(_ icon: DeskIcon, theme: Theme) {
         self.icon = icon
         tokens = .of(theme)
         super.init(frame: .zero)

@@ -98,8 +98,8 @@ struct IconsTests {
         return data
     }
 
-    /// Renders `image` composited over a solid sRGB `background` and returns RGB bytes (`3 * w * h`).
-    private func compositeRGB(_ image: CGImage, over background: ColorValue) throws -> [UInt8] {
+    /// Renders `image` over a background with one sRGB color in each row, from the top, and returns RGB bytes (`3 * w * h`).
+    private func compositeRGB(_ image: CGImage, over background: [ColorValue]) throws -> [UInt8] {
         let w = image.width, h = image.height
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let context = try #require(CGContext(
@@ -111,12 +111,11 @@ struct IconsTests {
             space: VectorDrawing.srgb,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        let bg = CGColor(
-            colorSpace: VectorDrawing.srgb,
-            components: [CGFloat(background.r) / 255, CGFloat(background.g) / 255, CGFloat(background.b) / 255, 1]
-        )!
-        context.setFillColor(bg)
-        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for (row, color) in background.enumerated() {
+            let components = [CGFloat(color.r) / 255, CGFloat(color.g) / 255, CGFloat(color.b) / 255, 1]
+            context.setFillColor(CGColor(colorSpace: VectorDrawing.srgb, components: components)!)
+            context.fill(CGRect(x: 0, y: h - 1 - row, width: w, height: 1))
+        }
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         var rgb: [UInt8] = []
         rgb.reserveCapacity(w * h * 3)
@@ -562,7 +561,8 @@ struct IconsTests {
         let darkShot = try scene.screenshot(frameView)
         let actualDark = Array(captureRect(iconRect, from: darkShot))
 
-        let darkHeader = Tokens.of(.dark).frameHeader
+        // The header is a little lighter at the top. Beside the icon there is only its background.
+        let darkHeader = (Int(iconRect.minY)..<Int(iconRect.maxY)).map { darkShot.color(Int(iconRect.minX) - 4, $0) }
         let expectedDarkImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .dark, pixelSize: iconSide))
         let wrongLightImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .light, pixelSize: iconSide))
         let expectedDark = try compositeRGB(expectedDarkImage, over: darkHeader)
@@ -590,7 +590,7 @@ struct IconsTests {
     func zoomedFrameIconSharpnessMatchesDirectDrawing() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 200, 200)
+        let frameView = try await scene.open(at: 300, 200)
         frameView.isFocused = false
         let shell = try #require(scene.service.shells.first)
         shell.inForeground = .program(name: "Claude Code", agent: .claudeCode)
@@ -721,23 +721,23 @@ struct IconsTests {
     // MARK: BrandMarkView
 
     @MainActor
-    @Test("BrandMarkView renders each channel's João-de-barro in 65x65 with 15 pt corner radius")
+    @Test("BrandMarkView renders each channel's João-de-barro in 92x92 with 21 pt corner radius")
     func brandMarkPerChannel() throws {
         let side = Metrics.Welcome.brandSize
-        #expect(side == 65 && Metrics.Welcome.brandRadius == 15)
+        #expect(side == 92 && Metrics.Welcome.brandRadius == 21)
         let size = CGSize(width: side, height: side)
         let tokens = Tokens.of(.light)
 
         var rendered: [AppChannel: Data] = [:]
         for channel in AppChannel.allCases {
             let rep = try renderHosting(BrandMarkView(tokens: tokens, channel: channel), size: size, pixelsPerPoint: 2)
-            #expect(rep.pixelsWide == 130 && rep.pixelsHigh == 130)
-            // Corner pixel at (0, 0) is clipped away by the 15 pt radius; sky pixel near top-center is painted.
+            #expect(rep.pixelsWide == 184 && rep.pixelsHigh == 184)
+            // Corner pixel at (0, 0) is clipped away by the 21 pt radius; sky pixel near top-center is painted.
             var corner = [Int](repeating: 0, count: 4)
             rep.getPixel(&corner, atX: 0, y: 0)
             #expect(corner[3] == 0)
             var sky = [Int](repeating: 0, count: 4)
-            rep.getPixel(&sky, atX: 65, y: 8)
+            rep.getPixel(&sky, atX: 92, y: 11)
             #expect(sky[3] > 240)
             rendered[channel] = captureRect(CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh), from: rep)
         }
@@ -748,9 +748,9 @@ struct IconsTests {
         let stagingRep = try renderHosting(BrandMarkView(tokens: tokens, channel: .staging), size: size)
         let debugRep = try renderHosting(BrandMarkView(tokens: tokens, channel: .debug), size: size)
         // Top sky strip distinguishes the three channels by hue.
-        let prodSky = prodRep.color(32, 4)
-        let stagingSky = stagingRep.color(32, 4)
-        let debugSky = debugRep.color(32, 4)
+        let prodSky = prodRep.color(45, 6)
+        let stagingSky = stagingRep.color(45, 6)
+        let debugSky = debugRep.color(45, 6)
         #expect(prodSky.b > prodSky.r + 60)
         #expect(stagingSky.g > stagingSky.r + 40 && stagingSky.g > stagingSky.b + 10)
         #expect(abs(Int(debugSky.r) - Int(debugSky.g)) < 20 && abs(Int(debugSky.g) - Int(debugSky.b)) < 20)

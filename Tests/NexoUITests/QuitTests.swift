@@ -408,7 +408,7 @@ struct QuitFlowTests {
                 let unlimited = TextLabel(label.text, font: label.font, color: label.color, lines: 100)
                 unlimited.linePitch = label.linePitch
                 unlimited.leadIn = label.leadIn
-                if dialog.programList != nil, let pitch = label.linePitch {
+                if let pitch = label.linePitch {
                     #expect(label.frame.height == CGFloat(unlimited.lineCount(forWidth: label.frame.width)) * pitch, "\(label.text)")
                 } else {
                     #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
@@ -437,7 +437,7 @@ struct QuitTests {
         let scene = Scene(connect: service.connect)
         await scene.controller.start()
         for (index, folder) in ["filtros", "api", "docs"].enumerated() {
-            scene.drawArea(CGRect(x: 20 + CGFloat(index) * 280, y: 100, width: 540, height: 342))
+            scene.drawArea(CGRect(x: 100 + CGFloat(index) * 230, y: 100, width: 540, height: 342))
             try #require(await waitUntil { scene.canvas.frameViews.count == index + 1 })
             service.current.shells[index].folder = "/tmp/\(folder)"
         }
@@ -572,9 +572,9 @@ struct QuitTests {
         shells.forEach { $0.inForeground = .shell }
         let ids = scene.canvas.frameViews.map(\.id), first = scene.canvas.frameViews[0]
         // By the header, and then by the left edge.
-        scene.drag(from: CGPoint(x: 100, y: 117), to: CGPoint(x: 100, y: 417))
-        scene.drag(from: CGPoint(x: 20, y: 600), to: CGPoint(x: 60, y: 600))
-        let place = CGRect(x: 60, y: 400, width: 500, height: 342)
+        scene.drag(from: CGPoint(x: 180, y: 117), to: CGPoint(x: 180, y: 417))
+        scene.drag(from: CGPoint(x: 100, y: 600), to: CGPoint(x: 140, y: 600))
+        let place = CGRect(x: 140, y: 400, width: 500, height: 342)
         #expect(first.frame == place)
         #expect(await scene.controller.quit())
         service.crash()
@@ -600,15 +600,15 @@ struct QuitTests {
         let frames = scene.canvas.frameViews, places = frames.map(\.frame)
         switch unfinished {
         case .move:
-            scene.mouse(.leftMouseDown, 100, 117)
-            scene.mouse(.leftMouseDragged, 150, 217)
+            scene.mouse(.leftMouseDown, 180, 117)
+            scene.mouse(.leftMouseDragged, 230, 217)
             #expect(frames[0].frame != places[0])
         case .resize:
-            scene.mouse(.leftMouseDown, 20, 300)
-            scene.mouse(.leftMouseDragged, 80, 300)
+            scene.mouse(.leftMouseDown, 100, 300)
+            scene.mouse(.leftMouseDragged, 160, 300)
             #expect(frames[0].frame != places[0])
         case .lasso:
-            scene.mouse(.leftMouseDown, 10, 700)
+            scene.mouse(.leftMouseDown, 110, 700)
             scene.mouse(.leftMouseDragged, 400, 300)
         case .selection:
             scene.canvas.arrange.onSelect?([frames[0].elementID, frames[1].elementID])
@@ -628,7 +628,7 @@ struct QuitTests {
         }
         #expect(shells.allSatisfy { $0.terminated })
         // The late release of the button changes nothing.
-        scene.mouse(.leftMouseUp, 150, 217)
+        scene.mouse(.leftMouseUp, 230, 217)
         #expect(frames.map(\.frame) == places)
         guard case .current(let saved) = scene.layoutFile.read() else { return try #require(Bool(false), "no layout") }
         #expect(Set(saved.nodes.map { TerminalID($0.id) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
@@ -1005,7 +1005,7 @@ struct QuitTests {
         let service = RestartingService()
         let scene = Scene(connect: service.connect)
         await scene.controller.start()
-        for x in [20, 560] as [CGFloat] {
+        for x in [100, 560] as [CGFloat] {
             scene.drawArea(CGRect(x: x, y: 100, width: 540, height: 342))
             try #require(await waitUntil { scene.canvas.frameViews.last?.frame.minX == x })
         }
@@ -1016,8 +1016,8 @@ struct QuitTests {
 
         let title: String, secondary: String
         if what == .layout {
-            scene.mouse(.leftMouseDown, 30, 110)
-            scene.mouse(.leftMouseUp, 30, 110)
+            scene.mouse(.leftMouseDown, 110, 110)
+            scene.mouse(.leftMouseUp, 110, 110)
             #expect(try await scene.notice("Não foi possível salvar o layout neste Mac.").button?.label.text == "Tentar de novo")
             (title, secondary) = ("Não foi possível salvar o layout", "Libere espaço e tente salvar as posições de novo.")
         } else {
@@ -1062,7 +1062,7 @@ struct QuitTests {
         let service = RestartingService()
         let scene = Scene(connect: service.connect)
         await scene.controller.start()
-        for x in [20, 560] as [CGFloat] {
+        for x in [100, 560] as [CGFloat] {
             scene.drawArea(CGRect(x: x, y: 100, width: 540, height: 342))
             try #require(await waitUntil { scene.canvas.frameViews.last?.frame.minX == x })
         }
@@ -1074,8 +1074,8 @@ struct QuitTests {
         shells[0].emit("to lose")
         try #require(await waitUntil { scene.canvas.frameView(ids[0])?.text.contains("to lose") == true })
         if what == .layout {
-            scene.mouse(.leftMouseDown, 30, 110)
-            scene.mouse(.leftMouseUp, 30, 110)
+            scene.mouse(.leftMouseDown, 110, 110)
+            scene.mouse(.leftMouseUp, 110, 110)
         }
         let quitting = scene.startQuitting()
         try #require(await waitUntil { scene.canvas.dialog != nil })

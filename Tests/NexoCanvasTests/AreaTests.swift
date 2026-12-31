@@ -79,20 +79,20 @@ private func model(
         let terminal = rect(100, 80, 600, 400)
         let (m, _) = model([(terminal, nil)], [area("/exportar", rect(840, 80))]), id = m.document.areas[0].id
         let shown = m.cameraShowing(id, in: window)
-        #expect(shown == Camera(origin: CGPoint(x: 300, y: -14)))
+        #expect(shown == Camera(origin: CGPoint(x: 320, y: -48)))
         m.setCamera(shown, viewport: window)
         #expect(m.cameraShowing(id, in: window) == shown)
 
         // In view without any margin is in view.
-        let near = Camera(origin: CGPoint(x: 840, y: -14))
+        let near = Camera(origin: CGPoint(x: 744, y: -24))
         m.setCamera(near, viewport: window)
         #expect(m.cameraShowing(id, in: window) == near)
 
         let small = CGSize(width: 640, height: 480)
         m.setCamera(Camera(scale: 1.56), viewport: small)
         let far = m.cameraShowing(id, in: small), view = far.toView(rect(840, 48, 560, 366))
-        #expect(abs(far.scale - 356.0 / 366) < 0.0001)
-        #expect(CGRect(x: 20, y: 62, width: 600, height: 356).insetBy(dx: -0.01, dy: -0.01).contains(view))
+        #expect(abs(far.scale - 520.0 / 560) < 0.0001)
+        #expect(CGRect(x: 84, y: 84, width: 520, height: 360).insetBy(dx: -0.01, dy: -0.01).contains(view))
         m.setCamera(far, viewport: small)
         #expect(m.cameraShowing(id, in: small) == far)
     }
@@ -105,8 +105,8 @@ private func model(
         #expect(m.document == before)
         // It counts for what comes next, and for the camera.
         #expect(m.placeForArea(visibleArea: screen) == rect(1540, 80))
-        #expect(m.cameraShowingAll(in: window)?.shows(place, in: window) == true)
-        #expect(m.cameraShowing(areaIn: place, in: window) == Camera(origin: CGPoint(x: 300, y: -14)))
+        #expect(m.cameraShowingAll(in: window)?.shows(place, in: CanvasMetrics.desk(in: window)) == true)
+        #expect(m.cameraShowing(areaIn: place, in: window) == Camera(origin: CGPoint(x: 320, y: -48)))
 
         m.reserved = nil
         let new = ListedWorktree(folder: "/exportar", title: "feat/exportar")
@@ -171,7 +171,7 @@ private func model(
         let export = area("/exportar", rect(3000, 100)), used = area("/used", rect(-9000, -9000))
         let (m, _) = model([(rect(100, 100, 300, 200), used.id)], [export, used])
         #expect(m.contentBounds() == rect(100, 100, 3460, 334))
-        #expect(m.cameraShowingAll(in: window)?.shows(rect(3000, 100), in: window) == true)
+        #expect(m.cameraShowingAll(in: window)?.shows(rect(3000, 100), in: CanvasMetrics.desk(in: window)) == true)
         #expect(model([], [export]).0.contentBounds() == rect(3000, 100))
     }
 

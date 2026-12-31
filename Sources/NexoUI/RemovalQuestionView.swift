@@ -3,7 +3,7 @@ import NexoCanvas
 
 /// The question before a worktree leaves, with its whole branch and folder. What Git ignores there is in no commit and goes to
 /// the Trash too: when there is any, all the names are in a list, however long, and the list scrolls.
-final class RemovalQuestionView: CardModalView {
+final class RemovalQuestionView: WorktreeCardView {
     static let heading = "Arquivos ignorados que vão junto para a Lixeira:"
 
     let branch: TextLabel
@@ -12,6 +12,8 @@ final class RemovalQuestionView: CardModalView {
     let headingLabel: TextLabel
     let list = NSScrollView(frame: .zero)
     let names = NSTextView(usingTextLayoutManager: false)
+    private let well: SurfaceView
+    private let fade: FadeView
     /// Before anything is cut to fit in a small window.
     private let whole: (branch: String, folder: String)
     private let files: String
@@ -20,24 +22,25 @@ final class RemovalQuestionView: CardModalView {
     /// `branch`, `folder` and `files` have nothing that cannot be seen.
     init(branch: String, folder: String, files: [String], theme: Theme, onAnswer: @escaping (Int) -> Void) {
         typealias R = Metrics.Removal
-        let tokens = Tokens.of(theme), question = "Remover esta worktree?"
+        let tokens = Tokens.of(theme), question = "Remover esta worktree?", letters = Metrics.Modal.regular
         whole = (branch, folder)
         self.files = files.joined(separator: "\n")
-        self.branch = TextLabel(branch, font: Fonts.formSection, color: tokens.text.ns, lines: R.nameLines)
-        self.folder = TextLabel(folder, font: Fonts.branchPath, color: tokens.secondary.ns, lines: R.nameLines)
+        self.branch = TextLabel(branch, font: letters.strongFont, color: tokens.text.ns, lines: R.nameLines)
+        self.folder = TextLabel(folder, font: letters.commandFont, color: tokens.secondary.ns, lines: R.nameLines)
         secondary = TextLabel(
             "A pasta está sem alterações pendentes e sem terminais ativos.\nSó a pasta será removida. A branch fica no Git.",
-            font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines
+            font: letters.textFont, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines
         )
-        secondary.linePitch = Metrics.Dialog.Shape.removal.secondaryPitch
-        headingLabel = TextLabel(Self.heading, font: Fonts.secondaryText, color: tokens.text.ns)
+        headingLabel = TextLabel(Self.heading, font: letters.textFont(weight: 500), color: tokens.text.ns)
+        well = SurfaceView(.field, radius: Metrics.RemovalList.listRadius, theme: theme)
+        fade = FadeView(over: list, color: tokens.fieldBackground.ns)
         super.init(title: question, back: "Voltar", confirm: "Remover worktree", style: .destructive, theme: theme) { onAnswer(0) }
         // The title does not tell which one.
         setAccessibilityLabel("\(question) \(branch)")
         confirmButton.onClick = { onAnswer(1) }
         for view in [self.branch, self.folder, secondary] { card.addSubview(view) }
         guard hasFiles else { return }
-        for view in [headingLabel, list] { card.addSubview(view) }
+        for view in [headingLabel, well, list, fade] { card.addSubview(view) }
         setUpList()
         showNames()
     }
@@ -61,9 +64,10 @@ final class RemovalQuestionView: CardModalView {
         list.autohidesScrollers = true
         list.scrollerStyle = .overlay
         list.drawsBackground = false
+        // What scrolls does not go over the corners of what is behind it.
         list.wantsLayer = true
         list.layer?.cornerRadius = L.listRadius
-        list.layer?.borderWidth = Metrics.border
+        list.layer?.masksToBounds = true
     }
 
     private func showNames() {
@@ -73,9 +77,8 @@ final class RemovalQuestionView: CardModalView {
         paragraph.headIndent = Metrics.RemovalList.hanging
         paragraph.paragraphSpacing = Metrics.RemovalList.nameSpacing
         names.textStorage?.setAttributedString(NSAttributedString(string: files, attributes: [
-            .font: Fonts.branchPath, .foregroundColor: tokens.text.ns, .paragraphStyle: paragraph,
+            .font: Fonts.worktreeFiles, .foregroundColor: tokens.text.ns, .paragraphStyle: paragraph,
         ]))
-        list.layer?.borderColor = tokens.frameBorder.ns.cgColor
     }
 
     override func apply(_ theme: Theme) {
@@ -84,54 +87,76 @@ final class RemovalQuestionView: CardModalView {
         folder.color = tokens.secondary.ns
         secondary.color = tokens.secondary.ns
         headingLabel.color = tokens.text.ns
+        well.theme = theme
+        fade.color = tokens.fieldBackground.ns
         if hasFiles { showNames() }
+    }
+
+    private var plain: Metrics.Removal.Plain? {
+        hasFiles ? nil : (measures == .compact ? .compact : .regular)
+    }
+
+    override func showLetters() {
+        branch.font = measures.strongFont
+        folder.font = measures.commandFont
+        secondary.font = measures.textFont
+        secondary.linePitch = plain?.textPitch ?? (measures == .compact ? Metrics.Removal.compactTextPitch : Metrics.Removal.textPitch)
+        headingLabel.font = measures.textFont(weight: 500)
     }
 
     override func layout() {
         super.layout()
         typealias R = Metrics.Removal
         typealias L = Metrics.RemovalList
-        typealias D = Metrics.Dialog
-        let shape = D.Shape.removal, width = shape.size.width - D.margin * 2
-        let secondaryHeight = secondary.height(forWidth: width)
-        let headingHeight = hasFiles ? L.headingTop + headingLabel.lineHeight + L.listTop : 0
-        let end = (hasFiles ? L.listBottom : D.textToButtons) + D.buttonHeight + shape.buttonsBottom
+        measureWindow()
+        let measures = measures, isLow = measures == .compact, plain = plain
+        let x = plain?.inset ?? measures.margin
+        let cardWidth = min(measures.scaled(R.width), roomWidth), width = cardWidth - x * 2
+        let folderGap = plain?.folderGap ?? R.folderTop
+        let textTop = plain?.textGap ?? (isLow ? R.compactTextTop : R.textTop)
+        let headingTop = isLow ? L.compactHeadingTop : L.headingTop, listTop = isLow ? L.compactListTop : L.listTop
+        let top = plain?.branchY ?? (measures.header + (isLow ? R.compactBranchTop : R.branchTop))
+        let secondaryHeight = max(secondary.height(forWidth: width), plain.map { R.Plain.line + $0.textPitch } ?? 0)
+        let headingHeight = hasFiles ? headingTop + headingLabel.lineHeight + listTop : 0
+        let toButtons = plain?.buttonGap ?? (isLow ? L.compactListBottom : L.listBottom)
+        let end = toButtons + measures.buttonHeight + (plain?.bottom ?? measures.margin)
         // What is left in the window for the branch, the folder and the list, which gives way first.
-        let around = shape.textY + R.folderTop + R.textTop + secondaryHeight + headingHeight + end
-        let room = bounds.height - D.margin * 2 - around, nameRoom = room - (hasFiles ? L.minListHeight : 0)
-        branch.fit(whole.branch, width: width, height: nameRoom - folder.lineHeight)
-        let branchHeight = branch.height(forWidth: width)
+        let left = roomHeight(forWidth: cardWidth) - (top + folderGap + textTop + secondaryHeight + headingHeight + end)
+        let nameRoom = left - (hasFiles ? L.minListHeight : 0)
+        let pathLine = hasFiles ? folder.lineHeight : max(folder.lineHeight, R.Plain.pathLine)
+        branch.fit(whole.branch, width: width, height: nameRoom - pathLine)
+        let branchHeight = max(branch.height(forWidth: width), hasFiles ? 0 : R.Plain.line)
         folder.fit(whole.folder, width: width, height: nameRoom - branchHeight)
-        let folderHeight = folder.height(forWidth: width)
+        let folderHeight = max(folder.height(forWidth: width), hasFiles ? 0 : pathLine)
 
-        branch.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: branchHeight)
-        folder.frame = CGRect(
-            x: D.margin, y: max(R.folderY, branch.frame.maxY + R.folderTop), width: width, height: folderHeight
-        )
-        secondary.frame = CGRect(
-            x: D.margin, y: max(shape.secondaryY, folder.frame.maxY + R.textTop), width: width, height: secondaryHeight
-        )
-        var height = max(shape.size.height, secondary.frame.maxY + end)
+        branch.frame = CGRect(x: x, y: top, width: width, height: branchHeight)
+        folder.frame = CGRect(x: x, y: branch.frame.maxY + folderGap, width: width, height: folderHeight)
+        secondary.frame = CGRect(x: x, y: folder.frame.maxY + textTop, width: width, height: secondaryHeight)
+        var bottom = secondary.frame.maxY
         if hasFiles {
-            headingLabel.frame = CGRect(
-                x: D.margin, y: secondary.frame.maxY + L.headingTop, width: width, height: headingLabel.lineHeight
-            )
+            headingLabel.frame = CGRect(x: x, y: bottom + headingTop, width: width, height: headingLabel.lineHeight)
             list.frame = CGRect(
-                x: D.margin, y: headingLabel.frame.maxY + L.listTop, width: width,
-                height: max(L.minListHeight, min(L.listHeight, room - branchHeight - folderHeight))
+                x: x, y: headingLabel.frame.maxY + listTop, width: width,
+                height: max(L.minListHeight, min(L.listHeight, left - branchHeight - folderHeight))
             )
+            well.frame = list.frame
             names.frame.size.width = list.contentSize.width
-            height = list.frame.maxY + end
+            fade.place(height: L.fade, inset: L.listRadius / 2)
+            bottom = list.frame.maxY
         }
-        placeCard(CGSize(width: shape.size.width, height: height), aboveMiddle: shape.aboveMiddle, titleX: shape.titleX)
-        let buttonsY = height - shape.buttonsBottom - D.buttonHeight
-        confirmButton.frame = CGRect(
-            x: shape.size.width - shape.buttonsRight - R.confirmWidth, y: buttonsY, width: R.confirmWidth, height: D.buttonHeight
-        )
-        backButton.frame = CGRect(
-            x: confirmButton.frame.minX - shape.buttonSpacing - R.backWidth, y: buttonsY, width: R.backWidth,
-            height: D.buttonHeight
-        )
+        placeCard(CGSize(width: cardWidth, height: bottom + end), titleX: plain?.inset)
+        let y = bottom + toButtons
+        if let plain {
+            let right = cardWidth - plain.trailing
+            confirmButton.frame = CGRect(
+                x: right - plain.confirmWidth, y: y, width: plain.confirmWidth, height: measures.buttonHeight
+            )
+            backButton.frame = CGRect(
+                x: confirmButton.frame.minX - plain.spacing - plain.backWidth, y: y, width: plain.backWidth, height: measures.buttonHeight
+            )
+        } else {
+            placeButtons([backButton, confirmButton], y: y)
+        }
     }
 
     // MARK: Keyboard

@@ -182,7 +182,7 @@ struct WireGestureTests {
         try #require(scene.controller.openMapPanel())
         scene.window.layoutIfNeeded()
         let covers: [(name: String, view: NSView)] = [
-            ("toolbar", scene.canvas.toolbar), ("projects", scene.canvas.workspaceBar), ("zoom", scene.canvas.zoomControls),
+            ("toolbar", scene.canvas.toolbar), ("projects", scene.canvas.workspaceStrip), ("zoom", scene.canvas.zoomControls),
             ("notice", try #require(scene.canvas.notice)), ("map", try #require(scene.canvas.mapPanel)),
         ]
         for cover in covers {

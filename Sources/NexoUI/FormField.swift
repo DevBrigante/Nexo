@@ -28,18 +28,19 @@ final class FormField: NSView, NSTextFieldDelegate {
     /// It took the keyboard, or lost it.
     var onFocusChange: (() -> Void)?
     var isWrong = false {
-        didSet { if isWrong != oldValue { face.needsDisplay = true } }
+        didSet { showWrong() }
     }
     private let placeholder: String
     private var tokens: Tokens
     private let focusOutline: FocusOutline
-    private lazy var face = FaceView { [unowned self] in drawField(bounds, isWrong: isWrong, tokens) }
+    private let face: SurfaceView
 
     init(label: String, placeholder: String = "", button: IconButton? = nil, theme: Theme) {
         self.placeholder = placeholder
         self.button = button
         tokens = .of(theme)
-        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.WorktreeForm.fieldRadius)
+        focusOutline = FocusOutline(color: tokens.accent.ns)
+        face = SurfaceView(.field, theme: theme)
         super.init(frame: .zero)
         field.isBordered = false
         field.isBezeled = false
@@ -74,11 +75,14 @@ final class FormField: NSView, NSTextFieldDelegate {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        focusOutline.color = tokens.blue.ns
+        focusOutline.color = tokens.accent.ns
         button?.apply(theme)
-        face.needsDisplay = true
+        face.theme = theme
+        showWrong()
         showColors()
     }
+
+    private func showWrong() { face.warningRing = isWrong ? tokens.error : nil }
 
     private func showColors() {
         field.textColor = tokens.text.ns
@@ -136,22 +140,24 @@ final class FormField: NSView, NSTextFieldDelegate {
 final class ChoiceField: Clickable {
     let value: TextLabel
     var isWrong = false {
-        didSet { if isWrong != oldValue { face.needsDisplay = true } }
+        didSet { showWrong() }
     }
     private var tokens: Tokens
     private let focusOutline: FocusOutline
-    private lazy var face = FaceView { [unowned self] in drawFace() }
+    private let face: SurfaceView
+    private lazy var arrow = FaceView { [unowned self] in drawArrow() }
 
     init(label: String, theme: Theme) {
         tokens = .of(theme)
         value = TextLabel(font: Fonts.fieldText, color: tokens.text.ns, truncation: .byTruncatingMiddle)
-        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.WorktreeForm.fieldRadius)
+        focusOutline = FocusOutline(color: tokens.accent.ns)
+        face = SurfaceView(.field, theme: theme)
         super.init(label: label)
         setAccessibilityRole(.popUpButton)
         // The field says it.
         value.setAccessibilityElement(false)
         focusOutline.isHidden = true
-        for view in [focusOutline, face, value] { addSubview(view) }
+        for view in [focusOutline, face, arrow, value] { addSubview(view) }
     }
 
     var text: String {
@@ -165,21 +171,28 @@ final class ChoiceField: Clickable {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         value.color = tokens.text.ns
-        focusOutline.color = tokens.blue.ns
-        face.needsDisplay = true
+        focusOutline.color = tokens.accent.ns
+        face.theme = theme
+        arrow.needsDisplay = true
+        showWrong()
     }
+
+    private func showWrong() { face.warningRing = isWrong ? tokens.error : nil }
+
+    override func hoverChanged() { face.state = look }
+    override func pressChanged() { face.state = look }
 
     override func layout() {
         super.layout()
         typealias F = Metrics.WorktreeForm
         focusOutline.surround(bounds)
         face.frame = bounds
+        arrow.frame = bounds
         value.place(x: F.fieldInset, midY: bounds.midY, width: max(0, bounds.width - F.iconInset - F.fieldInset * 2))
     }
 
-    private func drawFace() {
+    private func drawArrow() {
         typealias F = Metrics.WorktreeForm
-        drawField(bounds, isWrong: isWrong, tokens)
         Icon.down.draw(
             in: CGRect(x: bounds.width - F.iconInset, y: F.iconY, width: F.icon, height: F.icon), color: tokens.frameIcons.ns
         )
@@ -228,7 +241,7 @@ final class CheckBox: Clickable {
     init(label: String, theme: Theme) {
         tokens = .of(theme)
         // The gap keeps the ring apart from a box that is as blue as it is.
-        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.CheckBox.radius, gap: Metrics.border)
+        focusOutline = FocusOutline(color: tokens.accent.ns, radius: Metrics.CheckBox.radius, gap: Metrics.Button.ringGap)
         super.init(label: label)
         setAccessibilityRole(.checkBox)
         setAccessibilityValue(NSNumber(value: false))
@@ -238,11 +251,13 @@ final class CheckBox: Clickable {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        focusOutline.color = tokens.blue.ns
+        focusOutline.color = tokens.accent.ns
         face.needsDisplay = true
     }
 
-    override func enabledChanged() { face.needsDisplay = true }
+    override func hoverChanged() { face.needsDisplay = true }
+    override func pressChanged() { face.needsDisplay = true }
+    override func enabledChanged() { face.alphaValue = isEnabled ? 1 : Surface.disabledOpacity }
 
     override func layout() {
         super.layout()
@@ -252,10 +267,27 @@ final class CheckBox: Clickable {
     }
 
     private func drawFace() {
-        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
-        let border = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.checkBoxBorder : tokens.fieldBorder
-        drawCard(face.bounds, radius: Metrics.CheckBox.radius, background: background.ns, border: border.ns)
-        if isOn { Icon.check.draw(in: face.bounds, color: tokens.primaryButtonText.ns) }
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let box = face.bounds, width = Metrics.Choice.checkBoxBorder
+        // Its line stays whole inside the box.
+        let shape = Surface.path(
+            isOn ? box : box.insetBy(dx: width / 2, dy: width / 2), radius: Metrics.CheckBox.radius - (isOn ? 0 : width / 2)
+        )
+        if isOn {
+            context.setFillColor(tokens.accent.ns.cgColor)
+            context.addPath(shape)
+            context.fillPath()
+        }
+        if let highlight = Surface.pointer(look, tokens.theme) {
+            context.setFillColor(highlight.ns.cgColor)
+            context.addPath(shape)
+            context.fillPath()
+        }
+        guard !isOn else { return Icon.check.draw(in: box, color: tokens.primaryButtonText.ns) }
+        context.setStrokeColor(tokens.checkBoxBorder.ns.cgColor)
+        context.setLineWidth(width)
+        context.addPath(shape)
+        context.strokePath()
     }
 
     // MARK: Keyboard
@@ -365,14 +397,5 @@ extension NSEvent {
         else { return false }
         // A format one joins the parts of an emoji, and alone it writes nothing.
         return categories.isEmpty || categories.contains { $0 != .format }
-    }
-}
-
-private extension NSView {
-    func drawField(_ rect: CGRect, isWrong: Bool, _ tokens: Tokens) {
-        drawCard(
-            rect, radius: Metrics.WorktreeForm.fieldRadius, background: tokens.fieldBackground.ns,
-            border: (isWrong ? tokens.error : tokens.fieldBorder).ns
-        )
     }
 }

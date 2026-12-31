@@ -10,11 +10,11 @@ private let scales: [CGFloat] = [0.42, 1, 1.56]
 
 /// Three terminals apart from each other, all in view at every scale: B to the right of A, and C under A.
 private let trio = [
-    CGRect(x: 100, y: 200, width: 180, height: 120), CGRect(x: 340, y: 200, width: 180, height: 120),
-    CGRect(x: 100, y: 400, width: 180, height: 120),
+    CGRect(x: 100, y: 200, width: 180, height: 130), CGRect(x: 340, y: 200, width: 180, height: 130),
+    CGRect(x: 100, y: 400, width: 180, height: 130),
 ]
 
-/// Puts this point of the document at (200, 130) of the canvas, under the selection bar.
+/// Puts this point of the document at (200, 130) of the canvas.
 private func camera(_ scale: CGFloat, showing point: CGPoint = trio[0].origin) -> Camera {
     Camera(origin: CGPoint(x: point.x - 200 / scale, y: point.y - 130 / scale), scale: scale)
 }
@@ -51,7 +51,7 @@ private extension Scene {
     }
 
     /// Leaves only these selected, each one by its header, and the keyboard with the canvas. `grid` is a free point.
-    func select(_ frameViews: TerminalFrameView..., grid: CGPoint = CGPoint(x: 60, y: 720)) {
+    func select(_ frameViews: TerminalFrameView..., grid: CGPoint = Scene.empty) {
         click(at: grid)
         for frameView in frameViews { click(header(frameView), .shift) }
         #expect(selected == Set(frameViews.map(\.id)))
@@ -95,12 +95,12 @@ struct SelectionTests {
         end = scene.lasso(250, 360, to: 350, 310)
         #expect(scene.count == "2 terminais" && scene.box == nil && scene.actions == nil)
         let tag = scene.canvas.arrange.countTag.frame, lasso = try #require(scene.canvas.arrange.overlay.lasso)
-        #expect(tag.height == 28 && abs(tag.maxX - lasso.maxX) <= 1 && abs(tag.minY - lasso.maxY - 9) <= 1)
+        #expect(tag.height == 30 && abs(tag.maxX - lasso.maxX + 17) <= 1 && abs(tag.minY - lasso.maxY - 12) <= 1)
         scene.release(end)
         #expect(scene.selected == [a.id, b.id] && a.isOutlined && b.isOutlined && !c.isOutlined)
         #expect(scene.canvas.frameViews == [c, b, a] && scene.savedFrames == [trio[2], trio[1], trio[0]])
         #expect(scene.actions == ["Alinhar acima"] && scene.bar.count.text == "2 selecionados")
-        let around = CGRect(origin: scene.shown(100, 200), size: CGSize(width: 420 * scale, height: 120 * scale))
+        let around = CGRect(origin: scene.shown(100, 200), size: CGSize(width: 420 * scale, height: 130 * scale))
         let box = try #require(scene.box), expected = around.insetBy(dx: -9, dy: -9)
         #expect(abs(box.minX - expected.minX) <= 1 && abs(box.minY - expected.minY) <= 1)
         #expect(abs(box.width - expected.width) < 0.001 && abs(box.height - expected.height) < 0.001)
@@ -167,7 +167,7 @@ struct SelectionTests {
     }
 
     @Test func `⇧ over the text is still of the terminal, and the strip at the top, of the window`() async throws {
-        let (scene, frames) = try await openScene([trio[0], trio[1]], Camera(origin: CGPoint(x: 0, y: 100)))
+        let (scene, frames) = try await openScene([trio[0], trio[1]], Camera(origin: CGPoint(x: 0, y: 50)))
         let (a, b) = (frames[0], frames[1])
         scene.select(a, b)
         scene.click(scene.center(b.surface), .shift)
@@ -260,9 +260,9 @@ struct GroupTests {
         #expect(frames.map(\.frame) == [away] + pair && scene.notice == "Tamanho desfeito.")
 
         end = scene.drag(try scene.groupHandle(.right), by: -800, 0)
-        #expect(tag.text.text == "Mínimo · 330 × 400" && scene.canvas.bounds.contains(tag.frame))
+        #expect(tag.text.text == "Mínimo · 385 × 400" && scene.canvas.bounds.contains(tag.frame))
         scene.release(end)
-        #expect(a.frame == CGRect(x: 100, y: 200, width: 120, height: 300) && b.frame == CGRect(x: 280, y: 300, width: 150, height: 300))
+        #expect(a.frame == CGRect(x: 100, y: 200, width: 140, height: 300) && b.frame == CGRect(x: 310, y: 300, width: 175, height: 300))
         scene.shortcut("Desfazer")
         #expect(frames.map(\.frame) == [away] + pair)
 
@@ -274,7 +274,7 @@ struct GroupTests {
     }
 
     @Test func `each of the eight points takes 16 of the screen, and comes before the terminals`() async throws {
-        let (scene, frames) = try await openScene(pair, Camera(scale: 0.8)), cursors = ArrangeInteraction.cursors
+        let (scene, frames) = try await openScene(pair, Camera(origin: CGPoint(x: -50, y: 0), scale: 0.8)), cursors = ArrangeInteraction.cursors
         scene.select(frames[0], frames[1])
         func target(_ point: CGPoint) -> ArrangeInteraction.Target? { scene.canvas.arrange.target(at: point) }
         for handle in ResizeHandle.allCases {
@@ -347,7 +347,7 @@ struct GroupTests {
         scene.select(a, b)
         #expect(scene.actions == ["Alinhar acima"])
         let bar = scene.bar.frame
-        #expect(bar.minY == 59 && bar.height == 41 && abs(bar.midX - scene.canvas.bounds.midX) <= 1)
+        #expect(bar.maxY == scene.canvas.desk.maxY - 18 && bar.height == 52 && abs(bar.midX - scene.canvas.desk.midX) <= 1)
         scene.click(scene.header(c), .shift)
         scene.click(scene.bar.align)
         #expect(origins() == points([100, 600, 1200], [200, 200, 200]) && scene.notice == "Terminais alinhados.")
@@ -389,33 +389,57 @@ struct GroupTests {
         let image = try scene.screenshot(pixelsPerPoint: 2), box = try #require(scene.box)
         for handle in ResizeHandle.allCases {
             let point = try scene.groupHandle(handle), x = Int(point.x * 2), y = Int(point.y * 2)
-            #expect(image.color(x, y).isClose(tokens.toolbarBackground), "\(handle)")
+            #expect(image.color(x, y).isNear(Surface.solid(.raised, theme), 3), "\(handle)")
             // Nine points wide: the line goes from 2.5 to 4.5 points of the middle.
-            #expect(image.color(x + 7, y).isClose(tokens.blue) && !image.color(x + 11, y + 4).isClose(tokens.blue), "\(handle)")
+            #expect(image.color(x + 7, y).isNear(tokens.accent, 3), "\(handle)")
+            #expect(!image.color(x + 11, y + 4).isClose(tokens.accent), "\(handle)")
         }
-        // Dashes, along the left side.
-        let column = (0..<30).map { image.color(Int(box.minX * 2), Int(box.minY * 2) + 20 + $0) }
-        #expect(Set(column.map { $0.isClose(column[0]) }).count == 2)
-        let bar = CGRect(x: scene.bar.frame.minX * 2, y: 118, width: scene.bar.frame.width * 2, height: 82)
+        // Dashes, along the top, after the round corner.
+        let row = (0..<30).map { image.color(Int(box.minX * 2) + 80 + $0, Int(box.minY * 2)) }
+        #expect(Set(row.map { $0.isClose(row[0]) }).count == 2)
+        let bar = CGRect(x: scene.bar.frame.minX * 2, y: scene.bar.frame.minY * 2, width: scene.bar.frame.width * 2, height: 104)
         #expect(image.has(tokens.blue, in: bar) && image.has(tokens.buttonText, in: bar))
-        #expect(image.color(Int(bar.minX) + 12, Int(bar.midY)).isClose(tokens.toolbarBackground))
+        #expect(Surface.of(.menu, theme).paints(image.color(Int(bar.minX) + 20, Int(bar.midY))))
 
         scene.lasso(250, 360, to: 350, 310)
         let taking = try scene.screenshot(pixelsPerPoint: 2), tag = scene.canvas.arrange.countTag.frame
-        #expect(taking.color(Int(tag.minX * 2) + 8, Int(tag.midY * 2)).isClose(tokens.primaryButtonBackground))
+        #expect(Surface.of(.primary, theme).paints(taking.color(Int(tag.minX * 2) + 14, Int(tag.midY * 2))))
         let lasso = try #require(scene.canvas.arrange.overlay.lasso)
-        let grid = taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) - 8)
-        #expect(!grid.isClose(tokens.canvas) && !grid.isClose(tokens.gridLines))
+        let inside = taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) - 8)
+        #expect(!inside.isClose(taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) + 20)))
         scene.esc()
+    }
+
+    @Test func `the notice and the card of the map leave the bar free`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), canvas = scene.canvas
+        scene.controller.notices.notify(.shellFailedToOpen)
+        let usual = try #require(canvas.notice).frame
+        scene.select(frames[0], frames[1])
+        try #require(!scene.bar.isHidden && canvas.notice != nil)
+        #expect(canvas.notice!.frame.maxY < scene.bar.frame.minY)
+        // The same, whatever has to move.
+        for width in [Metrics.window.width, Metrics.minWindow.width] {
+            scene.window.setContentSize(CGSize(width: width, height: Metrics.window.height))
+            scene.openMap()
+            scene.window.layoutIfNeeded()
+            let map = try #require(canvas.mapPanel).frame
+            #expect(!map.intersects(scene.bar.frame) && canvas.desk.contains(scene.bar.frame), "\(width)")
+            canvas.show(mapPanel: nil)
+            #expect(abs(scene.bar.frame.midX - canvas.desk.midX) <= 1, "\(width)")
+        }
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        canvas.arrange.onSelect?([])
+        #expect(scene.bar.isHidden && canvas.notice?.frame == usual)
     }
 
     @Test func `the bar and the count fit the smallest window`() throws {
         let scene = Scene()
         scene.window.setContentSize(Metrics.minWindow)
         scene.bar.show(count: 100, canUndo: true)
-        scene.bar.place(in: scene.canvas.bounds)
+        scene.bar.place(in: scene.canvas.desk)
         scene.window.layoutIfNeeded()
-        #expect(scene.canvas.bounds.contains(scene.bar.frame))
+        #expect(scene.canvas.desk.contains(scene.bar.frame))
         for button in [scene.bar.align, scene.bar.distribute, scene.bar.undo] {
             #expect(scene.bar.bounds.contains(button.frame) && button.label.frame.width >= button.label.naturalWidth)
         }
@@ -433,17 +457,17 @@ struct KeyboardTests {
 
     @Test func `the arrows and Tab pick a terminal, and the camera goes only as far as it takes`() async throws {
         let (scene, frames) = try await openScene(places, Camera()), (a, b, c) = (frames[0], frames[1], frames[2])
-        scene.click(at: CGPoint(x: 50, y: 700))
+        scene.click(at: Scene.empty)
         scene.key("\t", code: 48)
         #expect(scene.selected == [c.id])
-        scene.scroll(280, 0)
+        scene.scroll(296, 0)
         try #require(scene.canvas.camera == Camera())
 
         scene.select(a)
         scene.arrow(.up)
         #expect(scene.selected == [a.id] && scene.canvas.camera == Camera())
         scene.arrow(.right)
-        #expect(scene.selected == [c.id] && c.isOutlined && !a.isOutlined && scene.canvas.camera.origin == CGPoint(x: 280, y: 0))
+        #expect(scene.selected == [c.id] && c.isOutlined && !a.isOutlined && scene.canvas.camera.origin == CGPoint(x: 296, y: 0))
         #expect(scene.canvas.frameViews == [b, a, c] && scene.announcements.last == "zsh, ~")
 
         // Back to A. Tab goes on while it is held.
@@ -454,7 +478,7 @@ struct KeyboardTests {
             #expect(scene.selected == [expected.id])
         }
         scene.key("\u{19}", .shift, code: 48)
-        #expect(scene.selected == [b.id] && scene.canvas.bounds.contains(scene.shownFrame(b)))
+        #expect(scene.selected == [b.id] && scene.canvas.desk.contains(scene.shownFrame(b)))
         // From the one in front of the two.
         scene.canvas.arrange.onSelect?([a.elementID, b.elementID])
         #expect(scene.canvas.frameViews.last === b)
@@ -468,7 +492,7 @@ struct KeyboardTests {
         let (scene, frames) = try await openScene(places, Camera()), (a, c) = (frames[0], frames[2]), shells = scene.service.shells
         scene.click(a.surface)
         scene.focusNeighbor("Terminal à direita")
-        #expect(c.isFocused && scene.selected.isEmpty && scene.canvas.camera.origin == CGPoint(x: 280, y: 0))
+        #expect(c.isFocused && scene.selected.isEmpty && scene.canvas.camera.origin == CGPoint(x: 296, y: 0))
         // ⌘ and ⌥ are up, and the arrow is still down.
         scene.arrow(.right, isRepeat: true)
         scene.key("c")
@@ -508,12 +532,14 @@ struct KeyboardTests {
         scene.key("z", isRepeat: true)
         try await scene.settle(scene.service.shells[1], b)
         #expect(scene.service.shells[1].typed == "·")
-        // The canvas around it.
-        scene.click(at: CGPoint(x: 20, y: 400))
+        // The desk between its left edge and the terminal.
+        let beside = CGPoint(x: 24, y: 400)
+        scene.click(at: beside)
+        #expect(scene.window.firstResponder === scene.canvas)
         tryAll()
         for key in ["\t", "\r"] { scene.key(key) }
         scene.arrow(.left)
-        scene.release(scene.drag(CGPoint(x: 20, y: 400), by: 200, 100))
+        scene.release(scene.drag(beside, by: 200, 100))
         #expect(scene.canvas.enlarged === b && scene.selected.isEmpty && scene.count == nil)
         scene.esc()
 
@@ -534,11 +560,11 @@ struct KeyboardTests {
         #expect(scene.service.shells.map(\.typed) == ["", "·"])
     }
 
-    @Test func `one larger than the window shows its corner, and without terminals nothing happens`() async throws {
+    @Test func `one larger than the desk shows its corner, and without terminals nothing happens`() async throws {
         let large = CGRect(x: 2000, y: 300, width: 3000, height: 2000)
         let (scene, frames) = try await openScene([large, places[0]], Camera())
         scene.focusNeighbor("Terminal à direita")
-        #expect(frames[0].isFocused && scene.canvas.camera == Camera(origin: CGPoint(x: 2000, y: 238)))
+        #expect(frames[0].isFocused && scene.canvas.camera == Camera(origin: CGPoint(x: 1904, y: 228)))
 
         let empty = Scene()
         await empty.controller.start()
@@ -618,7 +644,7 @@ struct KeyboardTests {
         let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
         let shells = scene.service.shells
         shells[0].inForeground = .program(name: "npm", agent: nil)
-        scene.click(at: CGPoint(x: 60, y: 720))
+        scene.click(at: Scene.empty)
         switch use {
         case .oneSelected: scene.select(a)
         case .group: scene.select(a, b)
@@ -626,7 +652,7 @@ struct KeyboardTests {
         case .nothingSelected: break
         case .enlarged:
             scene.click(a.enlargeButton)
-            scene.click(at: CGPoint(x: 20, y: 400))
+            scene.click(at: CGPoint(x: 24, y: 400))
         }
         let selected = scene.selected
         #expect(scene.window.firstResponder === scene.canvas)

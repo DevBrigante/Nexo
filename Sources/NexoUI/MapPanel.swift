@@ -123,16 +123,16 @@ final class MapPanelModel {
     }
 
     func layout(in size: CGSize) -> ProjectMapLayout {
-        typealias P = Metrics.MapPanel
+        typealias P = Metrics.Map
         return ProjectMapLayout.compute(
             areas: areas,
             terminals: terminals,
             in: size,
-            padding: P.mapPadding,
-            areaInset: P.mapAreaInset,
-            outerMargin: P.mapOuterMargin,
-            minTerminalSize: P.mapMinTerminal,
-            minAreaSize: P.mapMinArea
+            padding: P.miniPadding,
+            areaInset: P.areaInset,
+            outerMargin: P.outerMargin,
+            minTerminalSize: P.minTerminal,
+            minAreaSize: P.minArea
         )
     }
 
@@ -182,21 +182,18 @@ final class MapPanelModel {
     }
 
     var desiredHeight: CGFloat {
-        typealias P = Metrics.MapPanel
-        let mapBlock = P.mapTop + P.mapHeight
+        typealias P = Metrics.Map
         let listBlock: CGFloat = switch branchContent {
         case .loading, .noRepository:
             P.messageHeight
         case .unreadable:
             P.errorHeight
         case .list(let items, let truncated):
-            P.listTop + P.listBottom
-                + CGFloat(items.count) * P.rowHeight
-                + CGFloat(max(0, items.count - 1)) * P.rowSpacing
+            CGFloat(items.count) * P.row
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
-                + (readFailed ? Metrics.border + P.errorHeight : 0)
+                + (readFailed ? P.errorHeight : 0)
         }
-        return P.header + Metrics.border + mapBlock + listBlock
+        return P.padding * 2 + P.mini.height + P.zoomTop + P.zoomRow + listBlock
     }
 
     private func scroll(to id: String?) {
@@ -244,14 +241,14 @@ final class MapPanelHostView: NSView {
         model.theme = theme
     }
 
-    /// Above the zoom controls at the bottom right, growing with its branch list up to the top strip.
+    /// At the bottom right of the desk, growing with its branch list up to the header.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
-        typealias P = Metrics.MapPanel
-        typealias Z = Metrics.ZoomControls
-        let bottom = min(area.height - Z.margin - Z.size.height - P.barGap, end ?? area.height)
-        let width = min(P.width, max(0, area.width - P.margin * 2))
+        typealias P = Metrics.Map
+        let margin = CanvasMetrics.isNarrow(area.width) ? P.narrowMargin : P.margin
+        let bottom = min(area.height - margin, end ?? area.height)
+        let width = min(P.width, max(0, area.width - margin * 2))
         let height = min(model.desiredHeight, max(0, bottom - P.topMargin))
-        return CGRect(x: area.width - P.margin - width, y: bottom - height, width: width, height: height)
+        return CGRect(x: area.width - margin - width, y: bottom - height, width: width, height: height)
     }
 
     func place(in area: CGRect, endingBefore end: CGFloat) {
@@ -259,12 +256,21 @@ final class MapPanelHostView: NSView {
         hosting.frame = bounds
     }
 
+    /// The place `CanvasView` gives to the zoom, beside this view.
+    var zoomRow: CGRect {
+        typealias P = Metrics.Map
+        return CGRect(
+            x: frame.minX + P.padding, y: frame.minY + P.padding + P.mini.height + P.zoomTop,
+            width: max(0, frame.width - P.padding * 2), height: P.zoomRow
+        )
+    }
+
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 }
 
 private struct MapPanelView: View {
-    private typealias P = Metrics.MapPanel
+    private typealias P = Metrics.Map
     @Bindable var model: MapPanelModel
     @FocusState private var focusedControl: MapPanelModel.Focus?
 
@@ -272,13 +278,15 @@ private struct MapPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-            PanelDivider(color: tokens.frameBorder)
             minimapSection
+                .padding(.bottom, P.zoomTop + P.zoomRow)
             branchesSection
         }
+        .padding(P.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .surface(.menu, radius: P.radius, theme: model.theme)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mapa do projeto")
         .onChange(of: focusedControl) { _, target in
             if let target { model.focus = target }
         }
@@ -293,36 +301,23 @@ private struct MapPanelView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            Text("Mapa do projeto")
-                .font(Fonts.mapPanelTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: model.onClose) {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
-                    .frame(width: P.closeHit, height: P.closeHit)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.clickable)
-            .focused($focusedControl, equals: .close)
-            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel("Fechar")
+    private var closeButton: some View {
+        Button(action: model.onClose) {
+            SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
+                .frame(width: P.closeHit, height: P.closeHit)
         }
-        .padding(.leading, P.headerLeading)
-        .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
+        .buttonStyle(SurfaceButtonStyle(kind: nil, theme: model.theme))
+        .focused($focusedControl, equals: .close)
+        .focusOutline(model.showsFocusRing && model.focus == .close, radius: P.closeHit / 2, tokens: tokens)
+        .accessibilityLabel("Fechar")
     }
 
     private var minimapSection: some View {
         GeometryReader { proxy in
             let layout = model.layout(in: proxy.size)
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: P.mapRadius)
-                    .fill(tokens.mapSurface.swiftUI)
+                RoundedRectangle(cornerRadius: P.miniRadius)
+                    .fill(tokens.fieldBackground.swiftUI)
                 if layout.isEmpty {
                     Text("Canvas vazio")
                         .font(Fonts.rowSubtitle.swiftUI)
@@ -331,28 +326,24 @@ private struct MapPanelView: View {
                 } else {
                     ForEach(Array(layout.areas.enumerated()), id: \.offset) { _, area in
                         if area.isEmpty, !area.isActive {
-                            RoundedRectangle(cornerRadius: P.mapTerminalRadius)
+                            RoundedRectangle(cornerRadius: P.terminalRadius)
                                 .stroke(
                                     tokens.emptyAreaBorder.swiftUI,
-                                    style: StrokeStyle(lineWidth: Metrics.border, dash: P.mapEmptyDash)
+                                    style: StrokeStyle(lineWidth: Metrics.border, dash: P.emptyDash)
                                 )
                                 .frame(width: area.frame.width, height: area.frame.height)
                                 .offset(x: area.frame.minX, y: area.frame.minY)
                         }
                     }
                     ForEach(layout.terminals, id: \.id) { terminal in
-                        RoundedRectangle(cornerRadius: P.mapTerminalRadius)
+                        RoundedRectangle(cornerRadius: P.terminalRadius)
                             .fill((terminal.isInActiveArea ? tokens.mapTerminal : tokens.mapInactiveTerminal).swiftUI)
                             .frame(width: terminal.frame.width, height: terminal.frame.height)
                             .offset(x: terminal.frame.minX, y: terminal.frame.minY)
                     }
                     if let active = layout.areas.first(where: \.isActive) {
-                        RoundedRectangle(cornerRadius: P.mapActiveRadius)
-                            .fill(tokens.mapActiveFill.swiftUI)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: P.mapActiveRadius)
-                                    .strokeBorder(tokens.blue.swiftUI, lineWidth: Metrics.border)
-                            )
+                        RoundedRectangle(cornerRadius: P.viewRadius)
+                            .strokeBorder(tokens.accent.swiftUI, lineWidth: P.viewBorder)
                             .frame(width: active.frame.width, height: active.frame.height)
                             .offset(x: active.frame.minX, y: active.frame.minY)
                     }
@@ -373,11 +364,10 @@ private struct MapPanelView: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: P.mapRadius))
+            .clipShape(RoundedRectangle(cornerRadius: P.miniRadius))
         }
-        .frame(height: P.mapHeight)
-        .padding(.horizontal, P.mapHorizontal)
-        .padding(.top, P.mapTop)
+        .frame(height: P.mini.height)
+        .overlay(alignment: .topTrailing) { closeButton }
     }
 
     @ViewBuilder
@@ -401,7 +391,7 @@ private struct MapPanelView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: P.rowSpacing) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(items) { branch in
                                 branchRow(branch)
                                     .onRowMoved { model.rowMoved(branch.id, isInView: $0) }
@@ -412,13 +402,10 @@ private struct MapPanelView: View {
                                     .font(Fonts.rowSubtitle.swiftUI)
                                     .foregroundStyle(tokens.secondary.swiftUI)
                                     .lineLimit(1)
-                                    .padding(.leading, P.rowLeading)
+                                    .padding(.leading, P.rowPadding)
                                     .padding(.top, P.truncatedTop)
                             }
                         }
-                        .padding(.horizontal, P.listHorizontal)
-                        .padding(.top, P.listTop)
-                        .padding(.bottom, P.listBottom)
                     }
                     .scrollIndicators(.never)
                     .onAppear {
@@ -430,7 +417,6 @@ private struct MapPanelView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if model.readFailed {
-                    PanelDivider(color: tokens.frameBorder)
                     readFailureBox
                         .frame(height: P.errorHeight)
                 }
@@ -456,28 +442,22 @@ private struct MapPanelView: View {
     @ViewBuilder
     private func branchRow(_ branch: MapBranchItem) -> some View {
         let isSelected = model.selectedID == branch.id
-        let iconColor: ColorValue = (branch.isActive || isSelected) && branch.isEnabled ? tokens.blue : tokens.secondary
-        let titleColor: ColorValue = {
-            guard branch.isEnabled else { return tokens.secondary }
-            if isSelected { return tokens.text }
-            return branch.isActive ? tokens.blue : tokens.secondary
-        }()
+        let stands = (branch.isActive || isSelected) && branch.isEnabled
         let content = HStack(spacing: P.rowIconGap) {
-            SwiftUIIcon(icon: .branch, size: P.rowIcon, color: iconColor)
+            SwiftUIIcon(icon: .branch, size: P.rowIcon, color: stands ? tokens.blue : tokens.secondary)
             Text(branch.title)
                 .font(Fonts.mapBranch.swiftUI)
-                .foregroundStyle(titleColor.swiftUI)
+                .foregroundStyle((stands ? tokens.text : tokens.secondary).swiftUI)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
         }
-        .padding(.leading, P.rowLeading)
-        .padding(.trailing, P.rowTrailing)
-        .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: P.rowRadius)
-                .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
-        )
+        .padding(.horizontal, P.rowPadding)
+        .frame(maxWidth: .infinity, minHeight: P.row, maxHeight: P.row, alignment: .leading)
+        .overlay {
+            // Inside the row: the list would cut a ring around it.
+            if isSelected { Capsule().strokeBorder(tokens.accent.swiftUI, lineWidth: Metrics.focus) }
+        }
         .contentShape(Rectangle())
 
         let isAccessibleSelected = model.selectedID != nil ? isSelected : branch.isActive
@@ -485,7 +465,7 @@ private struct MapPanelView: View {
             Button(action: { model.select(branch) }) {
                 content
             }
-            .buttonStyle(.clickable)
+            .buttonStyle(SurfaceButtonStyle(kind: branch.isActive ? .subtle : nil, theme: model.theme))
             .accessibilityLabel(branch.spokenName)
             .accessibilityAddTraits(isAccessibleSelected ? .isSelected : [])
         } else {
@@ -501,9 +481,8 @@ private struct MapPanelView: View {
             content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, P.messageHorizontal)
+        .padding(.horizontal, P.rowPadding)
         .padding(.top, P.messageTop)
-        .padding(.bottom, P.messageBottom)
     }
 }
 

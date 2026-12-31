@@ -36,32 +36,36 @@ struct WireViewTests {
         let view = try scene.showWire(from: frames[0], to: frames[1])
         #expect(!view.isHidden && view.path?.start == CGPoint(x: 534, y: 225) && view.path?.end == CGPoint(x: 637, y: 269))
         #expect(view.path?.control == CGPoint(x: 579, y: 315))
-        for (theme, border) in [(NSAppearance.Name.aqua, 0xFFFFFF), (.darkAqua, 0x141518)] as [(NSAppearance.Name, UInt32)] {
+        // With the camera at the origin the desk clips the line without moving the sign.
+        let sign = try #require(view.path?.middle)
+        #expect(scene.canvas.convert(sign, from: view.superview) == CGPoint(x: 582.25, y: 281))
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
             scene.window.appearance = NSAppearance(named: theme)
             try scene.showWire(from: frames[0], to: frames[1])
             let active = try scene.screenshot(pixelsPerPoint: 2), tokens = Tokens.of(scene.canvas.theme)
-            #expect(tokens.wireSignBorder == ColorValue(border))
             // Inside the sign, beside the arrow.
-            #expect(active.color(2 * 571, 2 * 281).isClose(ColorValue(0x076DD7)))
-            #expect(active.has(tokens.blue, in: CGRect(x: 2 * 544, y: 2 * 235, width: 2 * 12, height: 2 * 20)))
+            #expect(active.color(2 * 571, 2 * 281).isClose(tokens.wire))
+            #expect(active.has(tokens.wire, in: CGRect(x: 2 * 544, y: 2 * 235, width: 2 * 12, height: 2 * 20)))
+            // Sample only the curve segments between the end circles and the middle sign, so the solid ends do not skew the dashes.
             func painted(_ image: NSBitmapImageRep, _ color: ColorValue) -> Int {
-                (2 * 536..<2 * 566).reduce(0) { count, x in
-                    count + (2 * 226..<2 * 285).count { image.color(x, $0).isClose(color) }
+                let boxes = [(2 * 546..<2 * 562, 2 * 242..<2 * 275), (2 * 603..<2 * 623, 2 * 274..<2 * 290)]
+                return boxes.reduce(0) { total, box in
+                    total + box.0.reduce(0) { count, x in
+                        count + box.1.count { image.color(x, $0).isClose(color) }
+                    }
                 }
             }
-            // The shadow of the terminal is over the start of the line, and changes the blue more than the gray. So the dashes are measured
-            // by the whole line of the same color, which comes before them.
-            var whole = painted(active, tokens.blue)
-            // Dashes of 6 with 6 in between, and round ends that take 3 of those.
-            for (look, color, sign, isDashed) in [
-                (.draft, tokens.blue, 0x076DD7, true), (.paused, tokens.secondary, 0x65696F, false),
-                (.idle, tokens.secondary, 0x65696F, true),
-            ] as [(WireDisplay.Look, ColorValue, UInt32, Bool)] {
+            // The dashes are measured by the whole line of the same color, which comes before them.
+            var whole = painted(active, tokens.wire)
+            // Dashes of 2 with 7 in between and round ends (~41% painted on the pure curve).
+            for (look, color, isDashed) in [
+                (.draft, tokens.wire, true), (.paused, tokens.wirePaused, false), (.idle, tokens.wirePaused, true),
+            ] as [(WireDisplay.Look, ColorValue, Bool)] {
                 try scene.showWire(from: frames[0], to: frames[1], look: look)
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
                 let middle = image.color(2 * 571, 2 * 281), measured = "\(look) \(theme.rawValue): \(count) of \(whole), sign \(middle)"
-                #expect(middle.isClose(ColorValue(sign)), "\(measured)")
-                #expect(isDashed ? count < whole * 4 / 5 && count > whole * 11 / 20 : count > whole * 9 / 10, "\(measured)")
+                #expect(middle.isClose(color), "\(measured)")
+                #expect(isDashed ? count < whole * 65 / 100 && count > whole * 2 / 10 : count > whole * 9 / 10, "\(measured)")
                 if !isDashed { whole = count }
             }
         }

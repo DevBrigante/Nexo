@@ -51,7 +51,7 @@ struct CameraMovementTests {
         #expect(scene.canvas.camera.scale == 1)
 
         #expect(frameView.frame == terminal(400, 300))
-        #expect(frameView.surface.screen.terminalDimensions.cols == 63 && frameView.surface.screen.terminalDimensions.rows == 13)
+        #expect(frameView.surface.screen.terminalDimensions.cols == 62 && frameView.surface.screen.terminalDimensions.rows == 13)
         scene.key("a")
         #expect(await waitUntil { scene.service.shells[0].typed == "a" })
         #expect(scene.service.shells[0].resizes == 0)
@@ -70,7 +70,7 @@ struct CameraMovementTests {
         scene.key("echo \"<$(stty size) $TESTE $$>\"")
         scene.key("\r", code: 36)
         // Apart from the macro, which would write what the shell printed in the log.
-        let answered = await waitUntil { frameView.text.contains("<13 63 azul \(pid)>") }
+        let answered = await waitUntil { frameView.text.contains("<13 62 azul \(pid)>") }
         #expect(answered)
     }
 
@@ -97,7 +97,8 @@ struct CameraMovementTests {
         #expect(NSCursor.current == .arrow)
         scene.scroll(-800, 0)
         #expect(NSCursor.current == .iBeam)
-        // Each bar has the hand over what takes a click.
+        // The controls have the hand over what takes a click.
+        scene.openMap()
         let zoom = scene.canvas.zoomControls
         for button in [zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll] {
             scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(button)))
@@ -120,7 +121,7 @@ struct CameraMovementTests {
     @Test func `twelve terminals follow 120 cameras in a row`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        for i in 0..<12 { try await scene.open(at: CGFloat(20 + i * 40), CGFloat(80 + i * 20)) }
+        for i in 0..<12 { try await scene.open(at: CGFloat(100 + i * 40), CGFloat(80 + i * 20)) }
         for shell in scene.service.shells {
             shell.emit((0..<12).map { "\r\n\u{1B}[3\($0 % 8)mline \($0) of text long enough to fill the row" }.joined() + "done")
         }
@@ -150,8 +151,8 @@ struct ScaledContentTests {
         Camera(origin: CGPoint(x: document.x - view.x / scale, y: document.y - view.y / scale), scale: scale)
     }
 
-    /// `top` is where the frame starts on the screen: in the open, and under the title bar.
-    @Test(arguments: scales, [150, 10] as [CGFloat])
+    /// `top` is where the frame starts on the screen: in the open, and right below the header of the window.
+    @Test(arguments: scales, [150, 80] as [CGFloat])
     func `click, selection and X reach their target at any scale`(scale: CGFloat, top: CGFloat) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -159,14 +160,13 @@ struct ScaledContentTests {
         scene.service.shells[0].emit("\u{1B}[H\u{1B}[2JIl1 O0 abc")
         try #require(await waitUntil { frameView.text.contains("abc") })
         scene.canvas.show(camera(scale, CGPoint(x: 100, y: 100), at: CGPoint(x: 300, y: top)))
-        scene.mouse(.leftMouseDown, 50, 700)
-        scene.mouse(.leftMouseUp, 50, 700)
+        scene.click(at: Scene.empty)
         #expect(!frameView.isFocused)
 
-        // A cell is 8 × 19, and the text starts at (15, 49) of the frame. "abc" goes from column 7 to 9, and the cell where
+        // A cell is 8 × 19, and the text starts at (20, 58) of the frame. "abc" goes from column 7 to 9, and the cell where
         // a drag ends stays out of the selection.
         func shown(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: 300 + x * scale, y: top + y * scale) }
-        let start = shown(15 + 7 * 8 + 1, 58), end = shown(15 + 10 * 8 + 1, 58)
+        let start = shown(20 + 7 * 8 + 1, 67), end = shown(20 + 10 * 8 + 1, 67)
         scene.mouse(.leftMouseDown, start.x, start.y)
         scene.mouse(.leftMouseDragged, end.x, end.y)
         scene.mouse(.leftMouseUp, end.x, end.y)
@@ -176,37 +176,40 @@ struct ScaledContentTests {
 
         scene.window.sendEvent(scene.pointer(.mouseMoved, start))
         #expect(NSCursor.current == .iBeam)
-        let header = shown(200, 17)
+        let header = shown(200, 28)
         scene.window.sendEvent(scene.pointer(.mouseMoved, header))
         #expect(NSCursor.current == .arrow)
 
-        // The X is at (519, 17) of the frame. Here the frame moves so that it shows also at 300%.
-        scene.canvas.show(camera(scale, CGPoint(x: 100 + 519, y: 100), at: CGPoint(x: 800, y: top)))
+        // The X is at (513, 28) of the frame. Here the frame moves so that it shows also at 300%.
+        scene.canvas.show(camera(scale, CGPoint(x: 100 + 513, y: 100), at: CGPoint(x: 800, y: top)))
         #expect(scene.window.actions.isEmpty)
-        let close = CGPoint(x: 800, y: top + 17 * scale)
+        let close = CGPoint(x: 800, y: top + 28 * scale)
         scene.mouse(.leftMouseDown, close.x, close.y)
         scene.mouse(.leftMouseUp, close.x, close.y)
         #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
         #expect(scene.service.shells[0].terminated)
     }
 
-    @Test func `with a terminal under the title bar, the free part still moves the window, and the macOS buttons come first`() async throws {
+    @Test func `a terminal that goes beyond the desk leaves the header to the window, and the macOS buttons come first`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open(at: 10, 100)
-        scene.scroll(0, -90)
-        #expect(scene.shownFrame(frameView).minY == 10)
-        #expect(scene.window.zone(at: scene.canvas.convert(CGPoint(x: 26, y: 31), to: nil)) == .macButton)
-        // The header takes the double click that would zoom the window.
-        for clicks in 1...2 {
-            scene.mouse(.leftMouseDown, 300, 20, clicks: clicks)
-            scene.mouse(.leftMouseUp, 300, 20, clicks: clicks)
+        let frameView = try await scene.open(at: 200, 100)
+        scene.click(at: Scene.empty)
+        scene.scroll(-190, -90)
+        #expect(scene.shownFrame(frameView).origin == CGPoint(x: 10, y: 10))
+        #expect(scene.window.zone(at: scene.canvas.convert(CGPoint(x: 28, y: 34), to: nil)) == .macButton)
+        // Where the header of the frame would be, and beside its text.
+        for start in [CGPoint(x: 400, y: 34), CGPoint(x: 90, y: 300)] {
+            scene.window.actions = []
+            scene.mouse(.leftMouseDown, start.x, start.y)
+            scene.mouse(.leftMouseDragged, start.x + 50, start.y)
+            scene.mouse(.leftMouseUp, start.x + 50, start.y)
+            #expect(scene.window.actions == [.move], "\(start)")
         }
-        #expect(scene.window.actions.isEmpty)
-        scene.mouse(.leftMouseDown, 800, 20)
-        scene.mouse(.leftMouseDragged, 850, 20)
-        scene.mouse(.leftMouseUp, 850, 20)
-        #expect(scene.window.actions == [.move])
+        #expect(!frameView.isFocused && scene.shownFrame(frameView).origin == CGPoint(x: 10, y: 10))
+        // What is on the desk still takes the click.
+        scene.click(at: CGPoint(x: 300, y: 200))
+        #expect(frameView.isFocused)
     }
 
     @Test(arguments: [0.42, 3] as [CGFloat])
@@ -227,17 +230,20 @@ struct ScaledContentTests {
         await scene.controller.start()
         let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
         if !hasShadow { frameView.layer?.shadowOpacity = 0 }
-        scene.canvas.show(Camera(scale: 0.42))
+        // 126 whole points to the right and down.
+        scene.canvas.show(Camera(origin: CGPoint(x: -300, y: -300), scale: 0.42))
         /// The pixels of the first cell, on a screen of 2 per point.
         func firstCell(_ letter: String) async throws -> [Int] {
             shell.emit("\u{1B}[H\u{1B}[2J\(letter)\r\n\(String(repeating: "█", count: 20))\r\n")
             try #require(await waitUntil { frameView.text.hasPrefix(letter) })
             let image = try scene.screenshot(pixelsPerPoint: 2)
-            // The text starts at (115, 149) of the document, and a cell is 8 × 19.
-            let pixel: CGFloat = 0.42 * 2, text = TerminalPalette.of(.light).text, background = TerminalPalette.of(.light).background
-            let cell = CGRect(x: 115 * pixel, y: 149 * pixel, width: 8 * pixel, height: 19 * pixel).integral
+            // The text starts at (120, 158) of the document, and a cell is 8 × 19.
+            let pixel: CGFloat = 0.42 * 2, moved: CGFloat = 126 * 2, text = TerminalPalette.of(.light).text, background = TerminalPalette.of(.light).background
+            let cell = CGRect(
+                x: moved + 120 * pixel, y: moved + 158 * pixel, width: 8 * pixel, height: 19 * pixel
+            ).integral
             // The middle of the row of blocks, half a cell away from each end.
-            let row = Int(177.5 * pixel), first = Int(119 * pixel), last = Int(271 * pixel)
+            let row = Int(moved + 186.5 * pixel), first = Int(moved + 124 * pixel), last = Int(moved + 276 * pixel)
             for x in first...last { #expect(image.color(x, row).isClose(text), "\(letter), \(x)") }
             var pixels: [Int] = []
             for y in Int(cell.minY)..<Int(cell.maxY) {
@@ -253,26 +259,20 @@ struct ScaledContentTests {
         }
     }
 
-    @Test func `the grid goes with the camera, and its step doubles before it gets too tight`() async throws {
-        for (scale, step) in [(1, 20), (0.7, 14), (0.42, 16.8), (0.1, 16), (3, 60)] as [(CGFloat, CGFloat)] {
-            let lines = CanvasView.gridLines(from: 0, scale: scale, length: 1120)
-            #expect(lines.first == 0 && lines.count == Int(1120 / step) + 1)
-            #expect(zip(lines, lines.dropFirst()).allSatisfy { isClose($1 - $0, step) }, "\(scale)")
-        }
-        #expect(CanvasView.gridLines(from: 30, scale: 0.5, length: 100) == [5, 25, 45, 65, 85])
-
+    @Test func `the desk has no grid, and stays as it is while the camera moves`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let grid = Tokens.of(.light).gridLines
-        func column(_ x: Int) throws -> [Bool] {
+        func desk() throws -> [ColorValue] {
             let image = try scene.screenshot()
-            return (x..<x + 20).map { !image.color($0, 410).isClose(Tokens.of(.light).canvas) }
+            return (200..<300).map { image.color($0, 410) }
         }
-        #expect(grid != Tokens.of(.light).canvas)
-        let before = try column(100)
-        scene.scroll(7, 0)
-        #expect(try column(107) == before)
-        #expect(try column(100) != before)
+        let before = try desk()
+        // The desk well has a vertical gradient that Core Graphics dithers by at most one step per channel across a row.
+        #expect(before.allSatisfy { $0.isClose(before[0]) })
+        #expect(Surface.of(.well, scene.canvas.theme).paints(before[0]))
+        scene.scroll(7, 3)
+        scene.pinch(to: 1.56, at: CGPoint(x: 600, y: 400))
+        #expect(try desk() == before)
     }
 }
 
@@ -281,16 +281,17 @@ struct ScaledContentTests {
 struct ZoomControlsTests {
     private func press(_ scene: Scene, _ button: NSView) { scene.click(button) }
 
-    @Test(arguments: [(Metrics.window, CGPoint(x: 904, y: 726)), (Metrics.minWindow, CGPoint(x: 424, y: 426))])
-    func `each control works, whole, around the middle of the canvas`(window: CGSize, corner: CGPoint) async throws {
+    @Test(arguments: [(Metrics.window, CGPoint(x: 800, y: 648)), (Metrics.minWindow, CGPoint(x: 330, y: 358))])
+    func `each control works, whole, around the middle of the desk`(window: CGSize, corner: CGPoint) async throws {
         let scene = Scene()
         await scene.controller.start()
         try await scene.open(at: 100, 100)
         scene.window.setContentSize(window)
         scene.window.layoutIfNeeded()
-        let zoom = scene.canvas.zoomControls, middle = CGPoint(x: window.width / 2, y: window.height / 2)
-        #expect(zoom.frame == CGRect(origin: corner, size: CGSize(width: 200, height: 38)))
-        #expect(scene.canvas.bounds.contains(zoom.frame))
+        scene.openMap()
+        let zoom = scene.canvas.zoomControls, middle = CGPoint(x: scene.canvas.desk.midX, y: scene.canvas.desk.midY)
+        #expect(zoom.frame == CGRect(origin: corner, size: CGSize(width: 272, height: 44)))
+        #expect(scene.canvas.mapPanel?.frame.contains(zoom.frame) == true && scene.canvas.desk.contains(zoom.frame))
         #expect(zoom.percentage.text == "100%")
         for (button, text) in [
             (zoom.zoomOut, "80%"), (zoom.zoomOut, "64%"), (zoom.percentage, "100%"), (zoom.zoomIn, "125%"), (zoom.percentage, "100%"),
@@ -309,15 +310,19 @@ struct ZoomControlsTests {
         }
         press(scene, zoom.fitAll)
         #expect(zoom.percentage.text == "\(Int((scene.canvas.camera.scale * 100).rounded()))%")
-        #expect(scene.canvas.bounds.contains(scene.shownFrame(scene.canvas.frameViews[0])))
-        #expect(scene.canvas.frameViews[0].isFocused)
+        #expect(scene.canvas.desk.contains(scene.shownFrame(scene.canvas.frameViews[0])))
+        // The map gives the keyboard back.
+        scene.pressMap()
+        #expect(scene.canvas.mapPanel == nil && scene.canvas.frameViews[0].isFocused)
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
-    @Test func `VoiceOver finds the five controls, and the scale`() {
+    @Test func `VoiceOver finds the five controls, and the scale`() async {
         let scene = Scene()
+        await scene.controller.start()
+        scene.openMap()
         let zoom = scene.canvas.zoomControls
-        let buttons = [zoom.mapButton, zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
+        let buttons = [scene.canvas.toolbar.mapButton, zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
         #expect(buttons.allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
         #expect(buttons.map { $0.accessibilityLabel() } == ["Mapa do projeto", "Afastar", "Tamanho real", "Aproximar", "Enquadrar tudo"])
         #expect(zoom.percentage.accessibilityValue() as? String == "100%")
@@ -326,9 +331,11 @@ struct ZoomControlsTests {
     }
 
     @Test(arguments: Theme.allCases)
-    func `the bar has the colors of the theme`(theme: Theme) throws {
+    func `the controls have the colors of the theme`(theme: Theme) async throws {
         let scene = Scene()
-        // Changes while the bar is on the screen.
+        await scene.controller.start()
+        scene.openMap()
+        // Changes while they are on the screen.
         scene.window.appearance = NSAppearance(named: theme == .light ? .darkAqua : .aqua)
         _ = try scene.screenshot()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
@@ -337,8 +344,9 @@ struct ZoomControlsTests {
             let frame = scene.canvas.convert(button.bounds, from: button)
             return image.has(color, in: CGRect(x: frame.minX * 2, y: frame.minY * 2, width: frame.width * 2, height: frame.height * 2))
         }
-        #expect(image.color(1808 + 20, 1452 + 10).isClose(tokens.toolbarBackground))
-        for button in [zoom.mapButton, zoom.zoomOut, zoom.zoomIn, zoom.fitAll] { #expect(has(tokens.secondary, button)) }
+        for button in [zoom.zoomOut, zoom.zoomIn, zoom.fitAll] { #expect(has(tokens.secondary, button)) }
+        // Of what is open.
+        #expect(has(tokens.blue, scene.canvas.toolbar.mapButton))
         #expect(has(tokens.text, zoom.percentage))
     }
 
@@ -392,10 +400,8 @@ struct ZoomControlsTests {
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         everyCommand(scene)
-        let button = scene.center(scene.canvas.zoomControls.zoomOut)
-        scene.mouse(.leftMouseDown, button.x, button.y)
-        scene.mouse(.leftMouseUp, button.x, button.y)
-        #expect(scene.canvas.camera == camera)
+        scene.click(scene.canvas.toolbar.mapButton)
+        #expect(scene.canvas.camera == camera && scene.canvas.mapPanel == nil)
         scene.esc()
         scene.scroll(1, 0)
         #expect(scene.canvas.camera != camera)
@@ -408,6 +414,7 @@ struct ZoomControlsTests {
         scene.pickTool()
         scene.pinch(to: 0.5, at: CGPoint(x: 600, y: 400))
         #expect(scene.canvas.camera.scale == 0.5)
+        scene.openMap()
         press(scene, scene.canvas.zoomControls.percentage)
         #expect(scene.canvas.camera.scale == 1)
         #expect(scene.canvas.isToolActive && scene.canvas.preview == nil)
@@ -441,9 +448,8 @@ struct ShowAllTests {
         try #require(await waitUntil { scene.canvas.showItems != nil })
         let button = try #require(scene.canvas.showItems)
         #expect(button.label.text == "Mostrar os 4 itens do canvas")
-        // As in the design, up to the width of the letters.
-        #expect(isClose(button.frame.midX, 560, 1) && isClose(button.frame.width, 246, 3))
-        #expect(button.frame.minY == 361 && button.frame.height == 32)
+        #expect(isClose(button.frame.midX, 600, 1) && button.frame.width == button.label.naturalWidth + 38)
+        #expect(button.frame.minY == 390 && button.frame.height == 42)
         #expect(!button.acceptsFirstResponder)
 
         // It leaves on its own with a frame in view, and comes back.
@@ -455,9 +461,9 @@ struct ShowAllTests {
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.showItems == nil)
         let shown = union(scene)
-        #expect(isClose(shown.midX, 560, 1) && isClose(shown.midY, 390, 1))
-        #expect(CGRect(x: 19, y: 61, width: 1082, height: 658).contains(shown))
-        #expect(scene.canvas.zoomControls.percentage.text == "40%")
+        #expect(isClose(shown.midX, 600, 1) && isClose(shown.midY, 418, 1))
+        #expect(CGRect(x: 119, y: 95, width: 962, height: 646).contains(shown))
+        #expect(scene.canvas.zoomControls.percentage.text == "38%")
     }
 
     @Test func `with one terminal the button says so, and it shows at its real size`() async throws {
@@ -467,7 +473,7 @@ struct ShowAllTests {
         #expect(scene.canvas.showItems?.label.text == "Mostrar o item do canvas")
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.camera.scale == 1)
-        #expect(isClose(union(scene).midX, 560, 1) && isClose(union(scene).midY, 390, 1))
+        #expect(isClose(union(scene).midX, 600, 1) && isClose(union(scene).midY, 418, 1))
         // Without terminals there is nothing to bring back.
         scene.scroll(-3000, 0)
         try #require(await waitUntil { scene.canvas.showItems != nil })
@@ -478,6 +484,7 @@ struct ShowAllTests {
 
     @Test func `very far apart, the scale stops at 10%`() async throws {
         let scene = try await scene([terminal(0, 100), terminal(20_000, 100)])
+        scene.openMap()
         scene.click(scene.canvas.zoomControls.fitAll)
         #expect(scene.canvas.camera.scale == 0.1)
     }
@@ -489,6 +496,7 @@ struct ShowAllTests {
         scene.scroll(3000, 3000)
         let camera = scene.canvas.camera
         #expect(camera.scale == 0.5 && camera.origin.x < -5000)
+        scene.openMap()
         scene.click(scene.canvas.zoomControls.fitAll)
         #expect(scene.canvas.camera == camera)
         try await Task.sleep(for: .milliseconds(500))
@@ -502,7 +510,7 @@ struct ScaledDrawingTests {
     @Test(arguments: [
         (CGPoint(x: 496, y: 434), CGRect(x: 714, y: 714, width: 467, height: 319)),
         (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 238, height: 143)),
-        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 120, height: 110)),
+        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 140, height: 130)),
     ])
     func `at 42% the terminal is born under the drawing`(end: CGPoint, area: CGRect) async throws {
         let scene = Scene()
@@ -583,8 +591,8 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseUp, 520, 420)
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
-        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 120, height: 110)))
-        #expect(frameView.state.grid == Grid(columns: 11, rows: 1))
+        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 140, height: 130)))
+        #expect(frameView.state.grid == Grid(columns: 12, rows: 2))
     }
 
     @Test func `in the smallest window at 300%, the smallest one fits by moving back`() async throws {
@@ -592,7 +600,7 @@ struct ScaledDrawingTests {
         await scene.controller.start()
         scene.window.setContentSize(Metrics.minWindow)
         scene.pinch(to: 3, at: .zero)
-        scene.click(scene.canvas.toolbar.terminalButton)
+        scene.pickTool()
         #expect(scene.canvas.isToolActive)
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 303, 300)
@@ -601,7 +609,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 93, y: 50, width: 120, height: 110)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 69, y: 26, width: 140, height: 130)] })
     }
 }
 
@@ -689,7 +697,7 @@ struct SavedCameraTests {
         let (first, document) = try await layout()
         let scene = try await first.reopen(with: document, screen: CGRect(x: 0, y: 0, width: 800, height: 600))
         #expect(scene.canvas.bounds.size == CGSize(width: 800, height: 600))
-        #expect(scene.canvas.zoomControls.percentage.text == "29%")
+        #expect(scene.canvas.zoomControls.percentage.text == "26%")
         #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
         scene.controller.shutDown()
         #expect(try savedDocument(scene).nodes == document.nodes)

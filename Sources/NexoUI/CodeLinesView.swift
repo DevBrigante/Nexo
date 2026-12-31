@@ -9,14 +9,14 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let font: NSFont
         let lineHeight: CGFloat
         let textInset: CGFloat
-        /// From the middle of the line to the middle of the text.
-        let textOffset: CGFloat
+        /// Of the place of the sign, before the text.
+        let sign: CGFloat
     }
 
     /// Of what changed in a file, whichever card shows it.
     static var changesLook: Look {
         typealias D = Metrics.Diff
-        return Look(font: Fonts.diffCode, lineHeight: D.codeLineHeight, textInset: D.codeTextInset, textOffset: D.codeTextOffset)
+        return Look(font: Fonts.comparedLine, lineHeight: D.codeLineHeight, textInset: D.codeTextInset, sign: D.codeSign)
     }
 
     let table = CodeTable(frame: .zero)
@@ -67,7 +67,7 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         self.look = look
         self.firstRow = firstRow
         // As wide as the label says it needs, also when its measure goes a little over a whole point.
-        textWidth = (Self.width(of: rows.map(\.text), look.font) + Metrics.Text.slack).rounded(.up) + look.textInset * 2
+        textWidth = (Self.width(of: rows.map(\.text), look.font) + Metrics.Text.slack).rounded(.up) + look.textInset * 2 + look.sign
         table.rowHeight = look.lineHeight
         table.reloadData()
         superview?.needsLayout = true
@@ -111,7 +111,7 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func showColors() {
-        table.backgroundColor = tokens.dialogBackground.ns
+        table.backgroundColor = tokens.diffContextBackground.ns
     }
 
     /// With the final size. Every line is at least as wide as what is in view.
@@ -177,13 +177,17 @@ final class CodeTable: NSTableView {
 }
 
 final class CodeLine: NSView {
-    let label = TextLabel(font: Fonts.diffCode, color: Tokens.of(.light).text.ns)
+    let label = TextLabel(font: Fonts.comparedLine, color: Tokens.of(.light).text.ns)
+    let sign = TextLabel(font: Fonts.comparedLine, color: Tokens.of(.light).text.ns)
     private var background: NSColor?
     private var look: CodeLinesView.Look?
+    private var isAfterSign = false
 
     init() {
         super.init(frame: .zero)
-        addSubview(label)
+        // The name of the branch above it, or the list of the files, already says what it is.
+        sign.setAccessibilityElement(false)
+        for label in [sign, label] { addSubview(label) }
     }
 
     @available(*, unavailable)
@@ -192,8 +196,14 @@ final class CodeLine: NSView {
     func show(_ row: CodeRow, look: CodeLinesView.Look, tokens: Tokens) {
         self.look = look
         label.text = row.text
-        label.font = look.font
+        label.font = row.isHeading ? Fonts.strongControl : look.font
         label.color = row.foreground(tokens).ns
+        label.leadIn = row.ownSign.map { (prefix: $0, font: look.font, color: row.signColor(tokens).ns) }
+        sign.isHidden = row.sign == nil
+        sign.text = row.sign ?? ""
+        sign.font = look.font
+        sign.color = row.signColor(tokens).ns
+        isAfterSign = row.isAfterSign
         background = row.background(tokens).ns
         needsLayout = true
         needsDisplay = true
@@ -210,9 +220,9 @@ final class CodeLine: NSView {
     override func layout() {
         super.layout()
         guard let look else { return }
-        label.place(
-            x: look.textInset, midY: bounds.midY + look.textOffset, width: max(0, bounds.width - look.textInset * 2), isExact: true
-        )
+        let start = look.textInset + (isAfterSign ? look.sign : 0)
+        label.place(x: start, midY: bounds.midY, width: max(0, bounds.width - start - look.textInset), isExact: true)
+        sign.place(x: look.textInset, midY: bounds.midY, width: look.sign, isExact: true)
     }
 
     override func draw(_ dirtyRect: NSRect) {

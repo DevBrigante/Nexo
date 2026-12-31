@@ -444,6 +444,7 @@ final class Scene {
         updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
+        DisplayOptions.override = DisplayOptions()
         self.service = service
         self.elementTypes = elementTypes
         self.home = home
@@ -559,7 +560,7 @@ final class Scene {
     /// Each step of `scroll` and each `pinch` is a gesture of its own.
     private var time: TimeInterval = 0
 
-    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = CGPoint(x: 50, y: 700)) {
+    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = Scene.empty) {
         time += 1
         canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point, time: time))
     }
@@ -656,11 +657,32 @@ final class Scene {
 
     func esc() { key("\u{1B}", code: 53) }
 
-    /// The one of the terminal while it is alone in the toolbar.
-    static let icon = CGPoint(x: 560, y: 31)
+    /// The button that creates.
+    static let icon = CGPoint(x: 48, y: 108)
+    /// Of the desk, below where the terminals of the tests are.
+    nonisolated static let empty = CGPoint(x: 110, y: 750)
 
-    /// Clicks the icon of the terminal, which turns the tool on or off. With other tools beside it, it is not in the middle.
-    func pickTool() { click(canvas.toolbar.terminalButton) }
+    /// Turns the tool on, in the menu of the button that creates, or off, with the button alone.
+    func pickTool(_ element: CanvasElement = .terminal) { pick(.element(element)) }
+
+    func pick(_ choice: CreateMenuView.Choice) {
+        click(at: Self.icon)
+        if let item = canvas.createMenu?.item(choice) { click(item) }
+    }
+
+    /// On the rail, or in the menu of a window without it.
+    func pressMap() {
+        if canvas.isNarrow { pick(.map) } else { click(canvas.toolbar.mapButton) }
+    }
+
+    func pressSearch() {
+        if canvas.isNarrow { pick(.search) } else { click(canvas.searchButton) }
+    }
+
+    /// The card of the map, which has the zoom.
+    func openMap() {
+        if canvas.mapPanel == nil { pressMap() }
+    }
 
     /// Draws from the top left corner to the opposite one.
     func drawArea(_ area: CGRect = CGRect(x: 290, y: 283, width: 540, height: 342), pickingTool: Bool = true) {
@@ -669,6 +691,9 @@ final class Scene {
         mouse(.leftMouseDragged, area.maxX, area.maxY)
         mouse(.leftMouseUp, area.maxX, area.maxY)
     }
+
+    /// Of a terminal that `open` made, and of any one that takes the whole window of the tests.
+    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 127, rows: 30)
 
     /// Opens a terminal with its top left corner here.
     @discardableResult
@@ -728,6 +753,46 @@ extension ColorValue {
     func isClose(_ other: ColorValue) -> Bool {
         func isClose(_ a: UInt8, _ b: UInt8) -> Bool { abs(Int(a) - Int(b)) <= 1 }
         return isClose(r, other.r) && isClose(g, other.g) && isClose(b, other.b)
+    }
+
+    /// Core Graphics rounds a gradient in its own way, and the middle of a pixel is not where the color was asked for.
+    func isNear(_ other: ColorValue, _ slack: Int = 4) -> Bool {
+        [\ColorValue.r, \.g, \.b].allSatisfy { abs(Int(self[keyPath: $0]) - Int(other[keyPath: $0])) <= slack }
+    }
+}
+
+extension Surface {
+    /// All the colors of the background, over an opaque one.
+    func colors(over background: ColorValue) -> [ColorValue] {
+        let all: [AlphaColor] = switch fill {
+        case .solid(let color): [color]
+        case .linear(let gradient): Self.steps(gradient.stops)
+        case .radial(_, let stops): Self.steps(stops)
+        }
+        return all.map { color in
+            let painted = color.over(background)
+            return overlay?.over(painted) ?? painted
+        }
+    }
+
+    private static func steps(_ stops: [SurfaceGradient.Stop]) -> [AlphaColor] {
+        zip(stops, stops.dropFirst()).flatMap { a, b in
+            (0...64).map { a.color.mixed(with: b.color, CGFloat($0) / 64) }
+        }
+    }
+
+    /// Whether the background has this color somewhere.
+    func paints(_ color: ColorValue, over background: ColorValue = ColorValue(0xFFFFFF)) -> Bool {
+        colors(over: background).contains { $0.isNear(color) }
+    }
+
+    /// Whether the background, tinted by `glow` at `distance` points outside its piece, has this color somewhere.
+    func paints(
+        _ color: ColorValue, with glow: Surface.Shade?, at distance: CGFloat, over background: ColorValue = ColorValue(0xFFFFFF)
+    ) -> Bool {
+        guard let glow else { return paints(color, over: background) }
+        let tint = AlphaColor(color: glow.color.color, alpha: glow.color.alpha * shadeShare(at: distance, blur: glow.blur))
+        return colors(over: background).contains { tint.over($0).isNear(color) }
     }
 }
 

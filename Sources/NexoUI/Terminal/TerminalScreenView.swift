@@ -99,6 +99,9 @@ final class TerminalScreenView: TerminalView {
         subviews.first { $0 is NSScroller }?.removeFromSuperview()
         terminalDelegate = self
         lineSpacing = Fonts.terminalLineSpacing
+        // The size of the cell and the line of the letters stay the ones of the first font. The library puts each symbol in
+        // its cell, whatever font it comes from.
+        fallbackFonts = [Fonts.terminalReserve]
         // Option belongs to the accents. In the keys without text, such as Return and the arrows, it stays Meta.
         optionAsMetaKey = false
         optionAsMetaKeyForFunctionalKeys = true

@@ -89,49 +89,73 @@ struct AgentConnectionScreensTests {
         let panel = try #require(scene.canvas.agentConnectionPanel)
         scene.window.layoutIfNeeded()
 
-        // 1120 × 780 (`cliPanel.dc.html`): (670, 70, 430, 636)
-        #expect(panel.frame == CGRect(x: 670, y: 70, width: 430, height: 636))
-
-        // 640 × 480 (`cliPanel-estreita.dc.html`): (190, 62, 430, 352)
-        scene.window.setContentSize(Metrics.minWindow)
-        scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 190, y: 62, width: 430, height: 352))
+        // Below the title of the window and beside its edge, as tall as what it shows.
+        for (window, look, top) in [(Metrics.window, .regular, 70), (Metrics.minWindow, .compact, 62)] as [(CGSize, Metrics.AgentList, CGFloat)] {
+            scene.window.setContentSize(window)
+            scene.window.layoutIfNeeded()
+            #expect(panel.model.look == look)
+            #expect(panel.frame.minX == window.width - 20 - look.width && panel.frame.width == look.width && panel.frame.minY == top)
+            let height = look.height(of: panel.model.presentations, isDiscovering: panel.model.isDiscovering)
+            #expect(panel.frame.height == min(height, window == Metrics.window ? 636 : 352))
+        }
 
         // Esc closes the panel.
         scene.esc()
         #expect(scene.canvas.agentConnectionPanel == nil)
     }
 
-    @Test func `panel typography, first divider, divider-to-name, and note advances match board measurements`() {
-        typealias P = Metrics.AgentPanel
-        let bodyFont = Fonts.agentPanelBody
-        let naturalHeight = Fonts.naturalLineHeight(of: bodyFont)
-        let introSpacing = Fonts.lineSpacing(for: bodyFont, pitch: P.introLineHeight)
-        let noteSpacing = Fonts.lineSpacing(for: bodyFont, pitch: P.noteLineHeight)
+    @Test func `the panel is as tall as what it shows, and scrolls when it does not fit`() async throws {
+        let scene = Scene()
+        let model = AgentConnectionPanelModel(theme: .light, paths: samplePaths(), entries: [], onAction: { _ in }, onClose: {})
+        let host = AgentConnectionPanelHostView(model: model)
+        scene.canvas.show(sidePanel: host)
+        func height() -> CGFloat {
+            scene.window.layoutIfNeeded()
+            return host.frame.height
+        }
+        func canScroll() async -> Bool {
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+            scene.window.layoutIfNeeded()
+            guard let list = firstList(in: host), let content = list.documentView else { return false }
+            return content.frame.height > list.contentView.bounds.height + 2
+        }
 
-        // Entrelinha = 18 using Inter's actual line height (~1.21, not 1.25).
-        #expect(abs((naturalHeight + introSpacing) - 18) < 0.01)
-        #expect(abs((naturalHeight + noteSpacing) - 18) < 0.01)
+        // Without any agent: the title, two lines of 22 and one of them below, each from the regular measures.
+        let empty = height()
+        #expect(empty > 160 && empty < 210)
+        model.isDiscovering = true
+        let discovering = height()
+        #expect(discovering > 160 && discovering < 230)
 
-        // First divider at y = 144 from panel top:
-        // header (56) + header divider (1) + contentTop (19) + 3-line intro (3*natural + 2*spacing) + bottom padding (introToDivider + spacing)
-        let introBlockHeight = 3 * naturalHeight + 2 * introSpacing + (P.introToDivider + introSpacing)
-        let firstDividerY = P.header + Metrics.border + P.contentTop + introBlockHeight
-        #expect(abs(firstDividerY - 144) < 0.01)
+        let ready = AgentEntryState(agent: .claudeCode, executablePath: "/fake/claude", status: .notInstalled())
+        model.isDiscovering = false
+        model.entries = [ready]
+        let one = height()
+        model.entries = [ready, AgentEntryState(agent: .antigravity, executablePath: "/fake/agy", status: .notInstalled())]
+        // Divider, 19 above the name, 30 to the first of three rows of 25, and 12 to the next divider.
+        let extraHeight: CGFloat = 1 + 19 + 30 + 75 + 12
+        #expect(height() - one == extraHeight)
+        #expect(await !canScroll())
 
-        // Divider top to CLI name top = 18 (1 pt divider + 17 pt gap).
-        #expect(Metrics.border + P.dividerToRow == 18)
-
-        // Note of 1 line until next item = 22; note of 3 lines until next item = 58.
-        let oneLineNoteAdvance = naturalHeight + (P.noteBottom + noteSpacing)
-        let threeLineNoteAdvance = 3 * naturalHeight + 2 * noteSpacing + (P.noteBottom + noteSpacing)
-        #expect(abs(oneLineNoteAdvance - 22) < 0.01)
-        #expect(abs(threeLineNoteAdvance - 58) < 0.01)
+        // What does not fit scrolls, in the smallest window.
+        scene.window.setContentSize(Metrics.minWindow)
+        model.entries.append(AgentEntryState(agent: .codex, executablePath: "/fake/codex", status: .codexDefaultReady))
+        #expect(height() == 352)
+        #expect(await canScroll())
+        #expect(scene.canvas.bounds.contains(host.frame))
     }
 
-    // MARK: Confirmation Dialogs Geometry, Copy, Height 460, No Trailing Slash (03, 09, 17, Reinstall)
+    private func firstList(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = firstList(in: child) { return found }
+        }
+        return nil
+    }
 
-    @Test func `confirmation dialogs match board widths, height 460 for 03, no trailing slash, and exact copy`() async throws {
+    // MARK: Confirmation Dialogs Geometry, Copy, Height, No Trailing Slash (03, 09, 17, Reinstall)
+
+    @Test func `confirmation dialogs match board widths, height of 03, no trailing slash, and exact copy`() async throws {
         let scene = Scene()
         let paths = samplePaths()
         let claudePlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
@@ -141,14 +165,14 @@ struct AgentConnectionScreensTests {
         let agyPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
             .buildInstallPlan(for: .antigravity, executable: "/fake/agy", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
 
-        // 03 (`cliAsk`) height = 460 and command path has no trailing slash.
+        // 03 (`cliAsk`): as tall as its text, and command path has no trailing slash.
         let ask03Content = DialogContent.cliAskClaude(plan: claudePlan)
         #expect(!claudePlan.displayCommands.joined(separator: "\n").contains("/plugins/claude/"))
         let dialog03 = DialogView(ask03Content, theme: .light) { _ in }
         scene.canvas.show(dialog: dialog03)
         scene.window.layoutIfNeeded()
-        #expect(dialog03.card.frame.width == 490)
-        #expect(dialog03.card.frame.height == 460)
+        #expect(dialog03.card.frame.width == 539)
+        #expect(dialog03.card.frame.height == 479)
         scene.canvas.show(dialog: nil)
 
         // Reinstall confirmation matches Design copy.
@@ -187,7 +211,7 @@ struct AgentConnectionScreensTests {
             scene.canvas.show(dialog: dialog)
             scene.window.layoutIfNeeded()
 
-            #expect(dialog.card.frame.width == 490)
+            #expect(dialog.card.frame.width == 539)
             #expect(dialog.buttons.count == 2)
             #expect(dialog.buttons[0].label.text == firstButton)
             #expect(dialog.buttons[1].label.text == secondButton)
@@ -195,8 +219,9 @@ struct AgentConnectionScreensTests {
 
             scene.window.setContentSize(Metrics.minWindow)
             scene.window.layoutIfNeeded()
-            #expect(dialog.card.frame.minY >= Metrics.AgentDialog.minMargin)
-            #expect(dialog.card.frame.maxY <= Metrics.minWindow.height - Metrics.AgentDialog.minMargin + 1)
+            // All of it, with nothing to scroll.
+            #expect(dialog.card.frame.width == 490 && dialog.scrollArea?.canScroll == false)
+            #expect(dialog.card.frame.minY >= 12 && dialog.card.frame.maxY <= Metrics.minWindow.height - 12)
 
             dialog.apply(.dark)
             scene.esc()
@@ -554,8 +579,8 @@ struct AgentConnectionScreensTests {
             (.dark, .darkAqua, ColorValue(0xFFA838), ColorValue(0x22A668), ColorValue(0xFF6AB2)),
         ]
 
-        // Left icon column (`contentLeading = 26`, `iconSize = 18`) at 2× scale -> x in 46..<94.
-        let iconColumns = 46..<94
+        // The column of the icons, at 2 pixels per point.
+        let start = Int(Metrics.AgentList.regular.modal.margin), iconColumns = start * 2..<(start + Int(Metrics.AgentList.icon)) * 2
         for (theme, appearance, claudeHue, codexHue, agyHue) in themeCases {
             scene.window.appearance = NSAppearance(named: appearance)
             scene.canvas.viewDidChangeEffectiveAppearance()

@@ -109,7 +109,7 @@ private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 200, _ height: 
     @Test(arguments: [0.42, 1, 1.56] as [CGFloat]) func `the camera goes to it`(scale: CGFloat) {
         let m = model()
         m.setCamera(Camera(origin: CGPoint(x: -5000, y: 3000), scale: scale), viewport: window)
-        #expect(m.cameraShowing(terminal: note, in: window).shows(rect(500, 260), in: window))
+        #expect(m.cameraShowing(terminal: note, in: window).shows(rect(500, 260), in: CanvasMetrics.desk(in: window)))
         #expect(m.cameraShowing(terminal: stranger, in: window) == m.camera)
     }
 
@@ -164,15 +164,15 @@ private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 200, _ height: 
         let small = resize([id: rect(0, 0)], [id: card.minimumSize], by: -500)
         #expect(small?.frames[id]?.width == 60 && small?.isAtMinimum == true)
         let terminal = resize([id: rect(0, 0)], [id: CanvasElement.terminal.minimumSize], by: -500)
-        #expect(terminal?.frames[id]?.width == 120 && terminal?.isAtMinimum == true)
+        #expect(terminal?.frames[id]?.width == 140 && terminal?.isAtMinimum == true)
     }
 
     @Test func `in a mixed group, the first one that cannot get smaller stops all of them`() {
         let terminal = UUID(), note = UUID()
         let minimums = [terminal: CanvasElement.terminal.minimumSize, note: card.minimumSize]
-        // The terminal may go to 120 of 240, which is half, and the card still has room at half of its 200.
-        let byTerminal = resize([terminal: rect(0, 0, 240), note: rect(240, 0, 200)], minimums, by: -1000)
-        #expect(byTerminal?.frames == [terminal: rect(0, 0, 120), note: rect(120, 0, 100)] && byTerminal?.isAtMinimum == true)
+        // The terminal may go to 140 of 280, which is half, and the card still has room at half of its 200.
+        let byTerminal = resize([terminal: rect(0, 0, 280), note: rect(280, 0, 200)], minimums, by: -1000)
+        #expect(byTerminal?.frames == [terminal: rect(0, 0, 140), note: rect(140, 0, 100)] && byTerminal?.isAtMinimum == true)
         // Now the card is the one that stops them: 60 of 80, and the terminal has 300 of 400.
         let byCard = resize([terminal: rect(0, 0, 400), note: rect(400, 0, 80)], minimums, by: -1000)
         #expect(byCard?.frames == [terminal: rect(0, 0, 300), note: rect(300, 0, 60)] && byCard?.isAtMinimum == true)

@@ -8,6 +8,8 @@ final class GroupPanelModel: SidePanelModel {
     var theme: Theme
     var page: GroupPage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
+    /// Of the window it is in: the width, the letters and the buttons follow it together.
+    var look = Metrics.WirePanel.regular
     /// The content goes on below what shows.
     var showsBottomFade = false
     private(set) var focus = GroupAction.close
@@ -37,41 +39,39 @@ final class GroupPanelModel: SidePanelModel {
 
     /// At the bottom, from left to right.
     var buttons: [GroupButton] {
-        typealias W = Metrics.WirePanel
-        typealias G = Metrics.GroupPanel
-        let dissolve = GroupButton(title: "Desfazer grupo", action: .dissolve, width: W.disconnectWidth)
-        func primary(_ title: String, _ action: GroupAction, _ width: CGFloat = W.primaryWidth) -> GroupButton {
-            GroupButton(title: title, action: action, width: width, isPrimary: true)
+        let dissolve = GroupButton(title: "Desfazer grupo", action: .dissolve, size: .alone)
+        func primary(_ title: String, _ action: GroupAction, _ size: GroupButton.Size = .primary) -> GroupButton {
+            GroupButton(title: title, action: action, size: size, isPrimary: true)
         }
-        func cancel(_ width: CGFloat = W.cancelWidth) -> GroupButton {
-            GroupButton(title: "Cancelar", action: .close, width: width)
+        func cancel(_ size: GroupButton.Size = .cancel) -> GroupButton {
+            GroupButton(title: "Cancelar", action: .close, size: size)
         }
         switch page {
         case .new(let draft): return [cancel()] + (draft.obstacle == nil ? [primary("Agrupar", .create)] : [])
         case .join(let join) where join.way == .onlyAsks:
-            return [cancel(), primary("Ligar", .join(isOutside: true), G.joinWidth)]
+            return [cancel(), primary("Ligar", .join(isOutside: true), .join)]
         case .join(let join) where join.obstacle != nil:
-            return [cancel(), primary("Só ligar", .join(isOutside: true), G.joinWidth)]
+            return [cancel(), primary("Só ligar", .join(isOutside: true), .join)]
         case .join:
             return [
-                cancel(G.narrowWidth), GroupButton(title: "Só ligar", action: .join(isOutside: true), width: G.narrowWidth),
-                primary("Entrar no grupo", .join(isOutside: false), G.joinWidth),
+                cancel(.narrow), GroupButton(title: "Só ligar", action: .join(isOutside: true), size: .narrow),
+                primary("Entrar no grupo", .join(isOutside: false), .join),
             ]
         case .members(let members):
             switch members.access {
             case .active: return [dissolve, primary("Ver conversa", .showConversation)]
             case .paused:
                 return [
-                    GroupButton(title: "Desfazer grupo", action: .dissolve, width: G.pausedWidth),
-                    GroupButton(title: "Ver conversa", action: .showConversation, width: G.besideWidth),
-                    primary("Continuar", .goOn, G.besideWidth),
+                    GroupButton(title: "Desfazer grupo", action: .dissolve, size: .paused),
+                    GroupButton(title: "Ver conversa", action: .showConversation, size: .beside),
+                    primary("Continuar", .goOn, .beside),
                 ]
             case .inactive(true): return [dissolve, primary("Confirmar", .confirmAll)]
             case .inactive(false): return [dissolve]
             }
         case .conversation(let conversation):
             func alone(_ title: String, _ action: GroupAction) -> GroupButton {
-                GroupButton(title: title, action: action, width: W.disconnectWidth)
+                GroupButton(title: title, action: action, size: .alone)
             }
             switch conversation.kind {
             case .active(false): return [alone("Ver terminais", .showTerminals)]

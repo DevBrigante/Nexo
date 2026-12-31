@@ -31,14 +31,13 @@ final class TerminalFrameView: ElementFrameView {
         surface = TerminalSurface(grid: state.grid, theme: theme, clipboard: clipboard)
         name = TextLabel(Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
         footer = FrameFooter(folder: state.folder, branch: state.branch, home: home, theme: theme)
-        enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.close, label: "Ampliar terminal", theme: theme)
+        enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.enlarge, label: "Ampliar terminal", theme: theme)
         closeButton = IconButton(.frameClose, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
         super.init(
             .terminal, id: state.id.value, content: surface, headerHeight: Metrics.TerminalFrame.header,
             radius: Metrics.TerminalFrame.radius, theme: theme
         )
         for view in [face, surface, name, footer, enlargeButton, closeButton] { addSubview(view) }
-        applyShadow(tokens, Metrics.TerminalFrame.shadow)
         updateAccessibility()
         surface.onClick = { [weak self] in self?.onClick?() }
         surface.onFocusChange = { [weak self] focus in self?.isFocused = focus }
@@ -49,18 +48,30 @@ final class TerminalFrameView: ElementFrameView {
 
     /// The one that fills a frame of this size.
     static func grid(for size: CGSize) -> Grid {
-        typealias M = Metrics.TerminalFrame
-        return TerminalSurface.grid(for: CGSize(width: size.width, height: size.height - M.header - M.footer))
+        TerminalSurface.grid(for: content(of: size).size)
+    }
+
+    /// The place of the terminal in a frame of this size: from side to side, inside the edge.
+    private static func content(of size: CGSize) -> CGRect {
+        let top = Metrics.TerminalFrame.header, bottom = footer(of: size) == 0 ? Metrics.border : footer(of: size)
+        return CGRect(
+            x: Metrics.border, y: top, width: max(0, size.width - Metrics.border * 2), height: max(0, size.height - top - bottom)
+        )
+    }
+
+    /// What the footer takes of a frame of this size.
+    private static func footer(of size: CGSize) -> CGFloat {
+        size.height < Metrics.TerminalFrame.heightWithFooter ? 0 : Metrics.TerminalFrame.footer
     }
 
     /// Smallest frame in which this grid fits whole, never smaller than the terminal minimum.
     static func size(for grid: Grid) -> CGSize {
         typealias M = Metrics.TerminalFrame
-        let margins = Metrics.Terminal.margin * 2
+        let margins = (Metrics.Terminal.margin + Metrics.border) * 2
         let cell = TerminalScreenView.cell
         let minimum = CanvasElement.terminal.minimumSize
         let width = (CGFloat(grid.columns) * cell.width).rounded(.up) + margins
-        let height = (CGFloat(grid.rows) * cell.height).rounded(.up) + margins + M.header + M.footer
+        let height = (CGFloat(grid.rows) * cell.height).rounded(.up) + Metrics.Terminal.topMargin + M.header + M.footer
         return CGSize(width: max(width, minimum.width), height: max(height, minimum.height))
     }
 
@@ -88,11 +99,16 @@ final class TerminalFrameView: ElementFrameView {
         state = updated
         // Only here: the program already has this grid, and what it writes next is for it.
         surface.resize(to: updated.grid)
-        name.text = Self.title(for: updated)
+        if name.text != Self.title(for: updated) { name.text = Self.title(for: updated) }
         footer.update(folder: updated.folder, branch: updated.branch)
         updateAccessibility()
-        if iconChanged { face.needsDisplay = true }
+        if iconChanged {
+            face.needsDisplay = true
+            needsLayout = true
+        }
     }
+
+    override func lookChanged() { face.needsDisplay = true }
 
     override func apply(_ theme: Theme) {
         super.apply(theme)
@@ -103,8 +119,6 @@ final class TerminalFrameView: ElementFrameView {
         footer.apply(theme)
         enlargeButton.apply(theme)
         closeButton.apply(theme)
-        applyShadow(tokens, Metrics.TerminalFrame.shadow)
-        face.needsDisplay = true
     }
 
     /// With `~` in place of the home folder.
@@ -144,48 +158,40 @@ final class TerminalFrameView: ElementFrameView {
         super.layout()
         typealias M = Metrics.TerminalFrame
         face.frame = bounds
-        surface.frame = CGRect(x: 0, y: M.header, width: bounds.width, height: bounds.height - M.header - M.footer)
+        surface.frame = Self.content(of: bounds.size)
+        footer.isHidden = Self.footer(of: bounds.size) == 0
+        // Without the footer the text goes down to the round corners.
+        surface.cornerRadius = footer.isHidden ? M.radius - Metrics.border : 0
         footer.frame = CGRect(x: 0, y: bounds.height - M.footer, width: bounds.width, height: M.footer)
 
+        let side = Metrics.Button.frame
         for (button, inset) in [(enlargeButton, M.enlargeInset), (closeButton, M.closeInset)] {
-            let center = CGPoint(x: bounds.width - inset + M.close / 2, y: M.header / 2)
-            button.frame = CGRect(
-                x: center.x - M.highlight.width / 2, y: center.y - M.highlight.height / 2,
-                width: M.highlight.width, height: M.highlight.height
-            )
+            button.frame = CGRect(x: bounds.width - inset - side / 2, y: (M.header - side) / 2, width: side, height: side)
         }
+        let nameX = iconRect.maxX + M.iconGap
         // The double click still enlarges a frame too narrow for the icon.
-        enlargeButton.isHidden = enlargeButton.frame.minX - M.nameX < M.minName
+        enlargeButton.isHidden = enlargeButton.frame.minX - nameX < M.minName
         let nameEnd = (enlargeButton.isHidden ? closeButton : enlargeButton).frame.minX
-        name.place(x: M.nameX, midY: M.header / 2, width: max(0, nameEnd - M.nameX))
+        name.place(x: nameX, midY: M.header / 2, width: max(0, nameEnd - nameX))
+    }
+
+    /// Of the agent, or of the shell.
+    var iconRect: CGRect {
+        typealias M = Metrics.TerminalFrame
+        let side = state.agent == nil ? M.shellIcon : M.icon
+        return CGRect(x: M.iconX, y: (M.header - side) / 2, width: side, height: side)
     }
 
     private func drawFace() {
-        typealias M = Metrics.TerminalFrame
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: M.radius, yRadius: M.radius)
-        NSGraphicsContext.saveGraphicsState()
-        shape.addClip()
-        tokens.frameHeader.ns.setFill()
-        CGRect(x: 0, y: 0, width: bounds.width, height: M.header).fill()
-        tokens.frameFooter.ns.setFill()
-        CGRect(x: 0, y: bounds.height - M.footer, width: bounds.width, height: M.footer).fill()
-        NSGraphicsContext.restoreGraphicsState()
-
-        tokens.frameBorder.ns.setStroke()
-        // The line is centered on the path, so half of it goes inside.
-        let inset = Metrics.border / 2
-        NSBezierPath(
-            roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: M.radius - inset, yRadius: M.radius - inset
-        ).stroke()
-
-        let iconRect = CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        look.draw(in: bounds, radius: Metrics.TerminalFrame.radius, context: context)
         if let agent = state.agent {
             AgentArtwork.draw(
                 agent, theme: theme, in: iconRect, fallbackColor: tokens.frameIcons.ns,
                 store: iconStore, map: agentSlugMap
             )
         } else {
-            Icon.terminal.draw(in: iconRect, color: tokens.blue.ns)
+            DeskIcon.terminal.draw(in: iconRect, color: tokens.blue.ns, context: context)
         }
     }
 }

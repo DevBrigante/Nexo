@@ -89,8 +89,28 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         let m = model([terminal(100, 100), terminal(2200, 200)], saved)
         #expect(m.reopeningCamera(in: window) == saved.camera)
         let small = m.reopeningCamera(in: CGSize(width: 800, height: 600))
-        #expect((small.scale * 100).rounded() == 29)
+        #expect((small.scale * 100).rounded() == 26)
         #expect(m.camera == saved.camera)
+    }
+
+    @Test func whatIsUnderTheRailOrTheHeaderIsNotInView() {
+        #expect(CanvasMetrics.desk(in: window) == CGRect(x: 96, y: 72, width: window.width - 112, height: window.height - 88))
+        // A narrow one has no rail, and the desk takes its place.
+        #expect(CanvasMetrics.desk(in: CGSize(width: 900, height: 480)).minX == 96)
+        #expect(CanvasMetrics.desk(in: CGSize(width: 899, height: 480)) == CGRect(x: 12, y: 60, width: 875, height: 408))
+        #expect(CanvasMetrics.desk(in: .zero).size == .zero)
+        let saved = SavedCamera(camera: Camera(), viewport: window), hidden = CGRect(x: -500, y: 100, width: 590, height: 342)
+        let m = model([hidden, terminal(100, 100)], saved)
+        #expect(m.reopeningCamera(in: window) == saved.camera)
+        #expect(m.neighbor(of: nil, to: .right, viewport: window) == m.document.nodes.last?.id)
+        let all = m.cameraShowingAll(in: window)?.toView(hidden.union(terminal(100, 100))) ?? .zero
+        #expect(abs(all.minX - 120) < 0.01 && abs(all.maxX - window.width + 40) < 0.01 && all.minY > 96)
+    }
+
+    @Test func whatFitsANarrowWindowIsClearOfTheButtonThatCreates() {
+        let narrow = CGSize(width: 640, height: 480), wide = terminal(100, 100)
+        let shown = model([wide]).cameraShowingAll(in: narrow)?.toView(wide) ?? .zero
+        #expect(abs(shown.minX - 84) < 0.01 && abs(shown.maxX - 604) < 0.01 && shown.minY > 84 && shown.maxY < 444)
     }
 
     @Test func aTerminalThatWasOutOfViewDoesNotCount() {
@@ -102,7 +122,8 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
     @Test func withoutACameraEveryTerminalCounts() {
         #expect(model([terminal(100, 100), terminal(700, 100)]).reopeningCamera(in: window) == Camera())
         let far = model([terminal(100, 100), terminal(5000, 5000)]).reopeningCamera(in: window)
-        #expect(far.shows(terminal(100, 100), in: window) && far.shows(terminal(5000, 5000), in: window))
+        let desk = CanvasMetrics.desk(in: window)
+        #expect(far.shows(terminal(100, 100), in: desk) && far.shows(terminal(5000, 5000), in: desk))
         #expect(model([]).reopeningCamera(in: window) == Camera())
         #expect(model([]).cameraShowingAll(in: window) == nil)
     }
@@ -132,7 +153,7 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
             == CGRect(x: 714, y: 714, width: 238, height: 143))
         // The minimum is of the document, not of the screen.
         #expect(area(camera, from: start, to: CGPoint(x: 340, y: 340), visible: visible)
-            == CGRect(x: 714, y: 714, width: 120, height: 110))
+            == CGRect(x: 714, y: 714, width: 140, height: 130))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 
@@ -141,7 +162,7 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         let camera = Camera(scale: 3), visible = CGRect(x: 0, y: 62, width: 330, height: 318)
         let start = CGPoint(x: 300, y: 300)
         #expect(area(camera, from: start, to: CGPoint(x: 320, y: 320), visible: visible)
-            == CGRect(x: 0, y: 21, width: 120, height: 110))
+            == CGRect(x: 0, y: 21, width: 140, height: 130))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 }
