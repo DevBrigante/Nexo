@@ -188,7 +188,9 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
             }
             if let place, case .subagent(let old) = turns[index].entries[place].item {
                 guard old.parentID == child.parentID, old.nativeID == child.nativeID, old.origin == child.origin else { return false }
-                let sameRun = old.nativeRunID == child.nativeRunID && !(child.state == .running && (old.state.isTerminal || old.state == .idle))
+                let bindsFirstCodexRun = child.provider == .codex && old.nativeRunID == nil
+                let startsAgain = child.state == .running && (old.state.isTerminal || old.state == .idle)
+                let sameRun = (old.nativeRunID == child.nativeRunID || bindsFirstCodexRun) && !startsAgain
                 if sameRun {
                     child.startedAt = child.startedAt ?? old.startedAt
                     child.endedAt = child.endedAt ?? old.endedAt
@@ -235,8 +237,9 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
                 guard old.parentActivityID == parent, old != message else { return false }
                 guard message.text.utf8.count - old.text.utf8.count <= turns[index].remainingBytes(forChild: true)
                 else { throw .limitExceeded }
-                turns[index].entries[place].changedAt = try advance()
-                turns[index].entries[place].item = .message(message)
+                let sequence = try advance()
+                turns[index].entries.remove(at: place)
+                turns[index].entries.append(Entry(sequence: sequence, changedAt: sequence, item: .message(message)))
             } else {
                 guard message.text.utf8.count <= turns[index].remainingBytes(forChild: true) else { throw .limitExceeded }
                 try append(.message(message), to: index)

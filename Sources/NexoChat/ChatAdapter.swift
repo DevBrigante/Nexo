@@ -40,6 +40,7 @@ public struct ChatAdapter: Sendable {
     var claudeUnattributed: [(call: String, line: Data)] = []
     var claudeUnattributedBytes = 0
     var claudeDroppedCalls: Set<String> = []
+    var earlyClaudeEnds: [ClaudeTaskRun: ClaudeTaskEnd] = [:]
     var lastClaudeTurnID: UUID?
     let observeACPSubagents: Bool
     var usedTurns: Set<UUID> = []
@@ -266,6 +267,7 @@ public struct ChatAdapter: Sendable {
         claudeUnattributed.removeAll()
         claudeUnattributedBytes = 0
         claudeDroppedCalls.removeAll()
+        earlyClaudeEnds.removeAll()
     }
 
     mutating func complete(

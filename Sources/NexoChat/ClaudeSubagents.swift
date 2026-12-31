@@ -1,5 +1,15 @@
 import Foundation
 
+struct ClaudeTaskRun: Hashable, Sendable {
+    let task: String
+    let run: String?
+}
+
+struct ClaudeTaskEnd: Sendable {
+    let state: ChatSubagent.State
+    let date: Date?
+}
+
 extension ChatAdapter {
     mutating func observeClaudeChild(_ frame: WireObject, line: Data, into exchange: inout ChatExchange) throws -> Bool {
         guard let session = nativeSessionID, frame["session_id"] as? String == session else { return false }
@@ -24,7 +34,15 @@ extension ChatAdapter {
         }
         guard let call = try? Wire.id(frame["parent_tool_use_id"]),
               let type = frame["type"] as? String, ["assistant", "user", "stream_event"].contains(type) else { return false }
-        if children.retiredClaudeCalls.contains(call) { return true }
+        if type == "stream_event" { return true }
+        let claimed = frame["agent_id"]
+        if let owner = children.claudeCalls[call],
+           (claimed != nil && claimed as? String != owner) || (claimed == nil && children.retiredClaudeCalls.contains(call)) {
+            if let turnID = active?.turn.id ?? children.byID[owner]?.model.turnID ?? lastClaudeTurnID {
+                exchange.events.append(.unattributedSubagentActivity(turnID: turnID))
+            }
+            return true
+        }
         guard let id = children.claudeCalls[call], var child = children.edit(id) else {
             if let turn = active?.turn, turn.state != .submitted {
                 if claudeUnattributed.count < 128, line.count <= (512 << 10) - claudeUnattributedBytes {
@@ -40,9 +58,7 @@ extension ChatAdapter {
             return true
         }
         guard let message = frame["message"] as? WireObject else { return true }
-        if let claimed = frame["agent_id"], claimed as? String != id { return true }
         let role: ChatMessage.Role = frame["type"] as? String == "assistant" ? .assistant : .delegator
-        guard type != "stream_event" else { return true }
         if role == .assistant {
             child.model.model = ChatSubagent.preview(message["model"], limit: 256) ?? child.model.model
         }
@@ -62,11 +78,18 @@ extension ChatAdapter {
                     case "Glob", "Grep", "WebFetch", "WebSearch": kind = .search
                     default: kind = .tool
                     }
+                    if child.activeClaudeTools.count < ActiveTurn.maximumItems, child.tools[key]?.state != .completed,
+                       child.tools[key]?.state != .failed {
+                        child.activeClaudeTools.insert(key)
+                    }
                     child.tool(key, kind: kind, label: name, state: .running, into: &exchange)
                 } else if role == .delegator, block["type"] as? String == "tool_result",
-                          let key = try? Wire.id(block["tool_use_id"]), child.tools[key] != nil {
-                    child.tool(key, kind: nil, label: nil, state: Wire.flag(block["is_error"]) == true ? .failed : .completed,
-                               into: &exchange)
+                          let key = try? Wire.id(block["tool_use_id"]) {
+                    child.activeClaudeTools.remove(key)
+                    if child.tools[key] != nil {
+                        child.tool(key, kind: nil, label: nil, state: Wire.flag(block["is_error"]) == true ? .failed : .completed,
+                                   into: &exchange)
+                    }
                 }
             }
         }
@@ -102,7 +125,7 @@ extension ChatAdapter {
             }
             if existing == nil {
                 if let parent {
-                    guard parent.tools[call]?.state == .running else { return }
+                    guard parent.activeClaudeTools.contains(call) else { return }
                 } else {
                     guard let active, active.turn.state != .submitted,
                           let tool = active.activities[call], tool.state == .running, tool.parentID == nil else { return }
@@ -124,11 +147,27 @@ extension ChatAdapter {
             child.model.startedAt = SubagentObserver.isoDate(frame["written_at"])
             child.model.endedAt = nil
             child.model.state = .running
+            let early = earlyClaudeEnds.removeValue(forKey: ClaudeTaskRun(task: id, run: run))
+                ?? (existing == nil ? earlyClaudeEnds.removeValue(forKey: ClaudeTaskRun(task: id, run: nil)) : nil)
+            if let early {
+                child.model.state = early.state
+                child.model.endedAt = early.date
+            }
             children.save(child, into: &exchange)
             return
         }
 
-        guard var child = children.edit(id), run == nil || child.run == run else { return }
+        guard var child = children.edit(id), run == nil || child.run == run else {
+            if subtype == "task_updated", active != nil, earlyClaudeEnds.count < 128,
+               run.map({ children.byID[id]?.seenRuns.contains($0) != true }) != false,
+               let patch = frame["patch"] as? WireObject, let state = Self.claudeTerminalState(patch["status"]) {
+                let key = ClaudeTaskRun(task: id, run: run)
+                if earlyClaudeEnds[key] == nil {
+                    earlyClaudeEnds[key] = ClaudeTaskEnd(state: state, date: Self.claudeEndDate(patch["end_time"]))
+                }
+            }
+            return
+        }
         if subtype == "task_notification", frame["reason"] as? String == "unfinished_at_resume" {
             guard !child.model.state.isTerminal else { return }
             // This notification explicitly says the provider did not observe the outcome.
@@ -150,13 +189,25 @@ extension ChatAdapter {
         default: break
         }
         if let background = Wire.flag(patch?["is_backgrounded"]) { child.model.isBackground = background }
-        if let time = WireID(patch?["end_time"]), case .number(let ms) = time, ms > 0, child.model.state.isTerminal {
-            child.model.endedAt = Date(timeIntervalSince1970: Double(ms) / 1000)
-        }
+        if child.model.state.isTerminal, let end = Self.claudeEndDate(patch?["end_time"]) { child.model.endedAt = end }
         if subtype == "task_notification", child.model.state.isTerminal {
             child.model.result = ChatSubagent.preview(frame["summary"]) ?? child.model.result
             child.model.endedAt = child.model.endedAt ?? SubagentObserver.isoDate(frame["written_at"])
         }
         children.save(child, into: &exchange)
+    }
+
+    private static func claudeEndDate(_ field: Any?) -> Date? {
+        guard case .number(let milliseconds) = WireID(field), milliseconds > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+    }
+
+    private static func claudeTerminalState(_ field: Any?) -> ChatSubagent.State? {
+        switch field as? String {
+        case "completed": .completed
+        case "failed": .failed
+        case "stopped", "killed": .stopped
+        default: nil
+        }
     }
 }

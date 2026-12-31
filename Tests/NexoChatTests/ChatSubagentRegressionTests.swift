@@ -53,7 +53,9 @@ import Testing
         _ = try sendClaude(rootTool("call"), to: &adapter)
         _ = try sendClaude(start("owner", call: "call"), to: &adapter)
         let wrong = message("wrong", call: "call", agent: "other", text: "Unrelated")
-        #expect(try sendClaude(wrong, to: &adapter).events.isEmpty)
+        let result = try sendClaude(wrong, to: &adapter)
+        #expect(result.messages.isEmpty)
+        #expect(result.events.contains { if case .unattributedSubagentActivity = $0 { true } else { false } })
     }
 
     @Test func capsChildTranscriptAndKeepsLatestCleanMessage() throws {
@@ -69,7 +71,7 @@ import Testing
         #expect(event.messages.isEmpty)
         #expect(event.events.contains { if case .subagentTail(let tail) = $0 { tail.text.hasSuffix("Final") && !tail.text.contains("\u{1b}") } else { false } })
         let final = try sendClaude(message("last", call: "call", agent: "owner", text: "\u{1b}Done"), to: &adapter)
-        #expect(final.events.contains { if case .subagentTail(let tail) = $0 { tail.text == "Done" } else { false } })
+        #expect(final.messages.first?.text == "Done")
     }
 
     @Test func capsNumberOfChildrenPerTurn() throws {
@@ -217,6 +219,8 @@ import Testing
         let resumed = try sendClaude(start("a", call: "resume-a", run: "run-10"), to: &adapter)
         #expect(children(resumed).first?.id == first.id)
         #expect(children(resumed).first?.nativeRunID == "run-10")
+        let oldCall = try sendClaude(message("retained-call", call: "call-a", agent: "a", text: "After resume"), to: &adapter)
+        #expect(oldCall.messages.first?.parentActivityID == first.id)
         #expect(try sendClaude(start("a", call: "call-a"), to: &adapter).events.isEmpty)
         #expect(try sendClaude(message("unclaimed", call: "missing-call", agent: "missing", text: "Unassigned"), to: &adapter).events.isEmpty)
         let end = try sendClaude(["type": "result", "uuid": "end", "subtype": "success", "is_error": false], to: &adapter)
@@ -282,4 +286,172 @@ import Testing
         } == true)
         #expect(chat.turns[0].isValid(in: chat.id))
     }
+    @Test func terminalCodexStateSurvivesUnknownExecutionItemsAndPermissions() throws {
+        var adapter = try codexAdapter()
+        _ = try codex("item/completed", ["threadId": "root", "turnId": "root-run", "item": [
+            "type": "collabAgentToolCall", "tool": "spawnAgent", "id": "spawn", "status": "completed",
+            "senderThreadId": "root", "receiverThreadIds": ["child"], "agentsStates": ["child": ["status": "running"]]
+        ]], to: &adapter)
+        let waited = try codex("item/completed", ["threadId": "root", "turnId": "root-run", "item": [
+            "type": "collabAgentToolCall", "tool": "wait", "id": "wait", "status": "completed",
+            "senderThreadId": "root", "receiverThreadIds": ["child"], "agentsStates": ["child": ["status": "completed", "message": "Done"]]
+        ]], to: &adapter)
+        #expect(children(waited).first?.result == "Done")
+        let request = try codex("item/commandExecution/requestApproval", ["threadId": "child", "turnId": "later", "itemId": "tool"],
+                                id: 99, to: &adapter)
+        #expect(request.permissions.isEmpty && request.writes.count == 1)
+        let late = try codex("item/completed", ["threadId": "child", "turnId": "first",
+                              "item": ["id": "text", "text": "Late text", "type": "agentMessage"]], to: &adapter)
+        #expect(late.messages.first?.text == "Late text")
+        #expect(children(late).first?.state == .completed)
+        #expect(children(late).first?.result == "Done")
+    }
+
+    @Test func firstCodexExecutionKeepsStartLearnedBeforeItsID() throws {
+        let draft = ChatDraft(id: sampleMessage, chatID: sampleChat, text: "Read", updatedAt: date)
+        var chat = ChatConversation(record: ChatRecord(id: sampleChat, workspaceID: UUID(), worktreePath: sampleFolder,
+                                                       provider: .codex, title: "Sample", createdAt: date))
+        let turn = try chat.send(draft, at: date) { _ in nil }
+        var child = ChatSubagent(turnID: turn.id, parentID: nil, provider: .codex, nativeID: "child")
+        child.state = .running
+        try chat.apply(.subagentUpdated(child), at: date)
+        child.nativeRunID = "first"
+        child.state = .completed
+        try chat.apply(.subagentUpdated(child), at: date.addingTimeInterval(60))
+        #expect(chat.subagentConversations.first?.subagent.startedAt == date)
+    }
+
+    @Test func oversizedMessageDoesNotConsumeTheRemainderOfTheConversation() throws {
+        let observer = SubagentObserver()
+        var child = try #require(observer.announce("child", parent: nil, turn: sampleTurn(), provider: .codex))
+        var exchange = ChatExchange()
+        child.snapshot("large", text: String(repeating: "x", count: Wire.textLimit + 1), role: .assistant, into: &exchange)
+        for index in 0..<20 {
+            child.snapshot("next-\(index)", text: "Short", role: .assistant, into: &exchange)
+        }
+        #expect(child.model.transcriptIncomplete)
+        #expect(exchange.messages.count == 21)
+        #expect(exchange.messages.first?.text.utf8.count == Wire.textLimit)
+    }
+
+    @Test func clippedStreamCompletesItsOriginalDraftBeforeTheNextTool() throws {
+        var adapter = try codexAdapter()
+        _ = try codex("thread/started", ["thread": ["id": "child", "parentThreadId": "root"]], to: &adapter)
+        let partial = try codex("item/agentMessage/delta", ["threadId": "child", "turnId": "first", "itemId": "message",
+                                "delta": String(repeating: "x", count: Wire.textLimit + 1)], to: &adapter)
+        let event = try #require(partial.events.first)
+        guard case .messageDelta(_, let draftID, _, _) = event else { Issue.record("Expected partial message"); return }
+        let tool = try codex("item/started", ["threadId": "child", "turnId": "first",
+                             "item": ["id": "tool", "status": "inProgress", "type": "commandExecution"]], to: &adapter)
+        #expect(tool.events.first == .messageCompleted(try #require(tool.messages.first)))
+        #expect(tool.messages.first?.id == draftID)
+        #expect(tool.activities.count == 1)
+    }
+
+    @Test func capsChildEntriesWithoutLosingIdentityOfNestedCall() throws {
+        var adapter = try claudeAdapter()
+        _ = try sendClaude(rootTool("root-call"), to: &adapter)
+        let parent = try #require(children(sendClaude(start("parent", call: "root-call"), to: &adapter)).first)
+        for index in 0..<ActiveTurn.maximumItems {
+            let result = try sendClaude(message("short-\(index)", call: "root-call", agent: "parent", text: "x"), to: &adapter)
+            #expect(result.messages.count == 1)
+        }
+        let overflow = try sendClaude(message("overflow", call: "root-call", agent: "parent", text: "x"), to: &adapter)
+        #expect(overflow.messages.isEmpty)
+        #expect(children(overflow).first?.transcriptIncomplete == true)
+        var fork = rootTool("nested-call")
+        fork["parent_tool_use_id"] = "root-call"
+        fork["agent_id"] = "parent"
+        #expect(try sendClaude(fork, to: &adapter).activities.isEmpty)
+        let nested = try sendClaude(start("nested", call: "nested-call", parent: "parent"), to: &adapter)
+        #expect(children(nested).first?.parentID == parent.id)
+    }
+
+    @Test func claudeWaitQueueIsBoundedOrderedAndMarksLoss() throws {
+        var adapter = try claudeAdapter()
+        _ = try sendClaude(rootTool("call"), to: &adapter)
+        _ = try sendClaude(["type": "stream_event", "parent_tool_use_id": "call", "event": ["type": "message_start"]], to: &adapter)
+        #expect(adapter.claudeUnattributed.isEmpty)
+        for index in (0..<128).reversed() {
+            let response = try sendClaude(message("msg-\(index)", call: "call", agent: "agent", text: "\(index)"), to: &adapter)
+            #expect(response.events.isEmpty)
+        }
+        let lost = try sendClaude(message("lost", call: "call", agent: "agent", text: "overflow"), to: &adapter)
+        #expect(adapter.claudeUnattributed.count == 128)
+        #expect(lost.events.contains { if case .unattributedSubagentActivity = $0 { true } else { false } })
+        let drained = try sendClaude(start("agent", call: "call"), to: &adapter)
+        #expect(drained.messages.map(\.text) == (0..<128).reversed().map(String.init))
+        #expect(children(drained).first?.transcriptIncomplete == true)
+        let nextCall = "large-call"
+        _ = try sendClaude(rootTool(nextCall), to: &adapter)
+        let large = String(repeating: "x", count: 120_000)
+        for index in 0..<5 {
+            _ = try sendClaude(message("large-\(index)", call: nextCall, agent: "large-agent", text: large), to: &adapter)
+        }
+        #expect(adapter.claudeUnattributed.count == 4)
+        #expect(adapter.claudeUnattributedBytes <= 512 << 10)
+    }
+
+    @Test func earlyClaudeFinishNeverShowsChildRunning() throws {
+        var adapter = try claudeAdapter()
+        _ = try sendClaude(rootTool("call"), to: &adapter)
+        let update: WireObject = ["type": "system", "subtype": "task_updated", "task_id": "agent", "run_id": "run-9",
+                                  "patch": ["status": "completed", "end_time": 10_000]]
+        #expect(try sendClaude(update, to: &adapter).events.isEmpty)
+        let announced = try sendClaude(start("agent", call: "call"), to: &adapter)
+        #expect(children(announced).map(\.state) == [.completed])
+        #expect(children(announced).first?.endedAt == date)
+    }
+
+    @Test func invalidClaudePermissionOwnersAreIncompleteAndDeniedAtEnd() throws {
+        var adapter = try claudeAdapter()
+        for (index, owner) in ["unknown" as Any, NSNull(), 5].enumerated() {
+            let request: WireObject = ["subtype": "can_use_tool", "tool_use_id": "command", "tool_name": "Bash",
+                                       "input": ["command": "example", "cwd": "/workspace"], "agent_id": owner]
+            let result = try sendClaude(["type": "control_request", "request_id": "approval-\(index)", "request": request], to: &adapter)
+            #expect(result.permissions.first?.details.isIncomplete == true)
+            #expect(result.permissions.first?.subagentID == nil)
+        }
+        let end = try sendClaude(["type": "result", "uuid": "end", "subtype": "success", "is_error": false], to: &adapter)
+        #expect(end.writes.count == 3)
+    }
+
+    @Test func separateStorageReserveAllowsParentAtItsFullBudget() throws {
+        var chat = newConversation()
+        let auth = ChatDraft(id: sampleMessage, chatID: sampleChat, text: "R", updatedAt: date)
+        let turn = try chat.send(auth, at: date) { _ in nil }
+        let child = ChatSubagent(turnID: turn.id, parentID: nil, provider: .claudeCode, nativeID: "child")
+        try chat.apply(.subagentUpdated(child), at: date)
+        try chat.apply(.messageCompleted(ChatMessage(turnID: turn.id, role: .assistant, text: "Child", parentActivityID: child.id)), at: date)
+        let full = String(repeating: "x", count: Wire.textLimit)
+        for index in 0..<(ChatLimits.turnBytes / Wire.textLimit) {
+            let text = index == 0 ? String(full.dropLast()) : full
+            try chat.apply(.messageCompleted(ChatMessage(turnID: turn.id, role: .assistant, text: text)), at: date)
+        }
+        #expect(chat.turns[0].isValid(in: chat.id))
+    }
+
+    @Test func abandonedTurnConvertsIdleChildToUnknown() throws {
+        var chat = newConversation()
+        let draft = ChatDraft(id: sampleMessage, chatID: sampleChat, text: "Read", updatedAt: date)
+        let turn = try chat.send(draft, at: date) { _ in nil }
+        var child = ChatSubagent(turnID: turn.id, parentID: nil, provider: .claudeCode, nativeID: "child")
+        child.state = .idle
+        try chat.apply(.subagentUpdated(child), at: date)
+        try chat.endAbandonedTurns(at: date)
+        #expect(chat.subagentConversations.first?.subagent.state == .unknown)
+        #expect(chat.subagentConversations.first?.subagent.observationLoss == .connectionEnded)
+    }
+
+    @Test func unknownCodexPermissionIsIncompleteAndDeniedWhenParentEnds() throws {
+        var adapter = try codexAdapter()
+        let pending = try codex("item/commandExecution/requestApproval", [
+            "threadId": "unknown-child", "turnId": "child-run", "itemId": "tool", "command": "example", "cwd": "/workspace"
+        ], id: 71, to: &adapter)
+        #expect(pending.permissions.first?.details.isIncomplete == true)
+        #expect(pending.permissions.first?.subagentID == nil)
+        let finished = try codex("turn/completed", ["threadId": "root", "turn": ["id": "root-run", "status": "completed"]], to: &adapter)
+        #expect(finished.writes.count == 1)
+    }
+
 }

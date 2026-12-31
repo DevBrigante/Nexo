@@ -5,6 +5,8 @@ struct SubagentObserver: Sendable {
     struct Child: Sendable {
         struct Draft: Sendable {
             let id = UUID()
+            let key: String
+            let usesReserve: Bool
             var text = ""
         }
 
@@ -13,16 +15,17 @@ struct SubagentObserver: Sendable {
         var claudeCall: String?
         var seen: Set<String> = []
         var tools: [String: ChatActivity] = [:]
-        var drafts: [String: Draft] = [:]
+        var draft: Draft?
+        var activeClaudeTools: Set<String> = []
         var acpMessage: String?
         var nextAnonymousMessage = 0
         var bytes = 0
         var items = 0
         var byteLimit = Wire.textLimit * 2
         var itemLimit = ActiveTurn.maximumItems
+        // One replaceable record keeps the latest message visible after the ordinary history budget fills.
         let tailID = UUID()
-        var recentTailKeys: [String] = []
-        var tailDraft: (key: String, text: String)?
+        var lastReservedKey: String?
         var seenRuns: Set<String> = []
 
         mutating func startRun(_ run: String) -> Bool {
@@ -43,80 +46,78 @@ struct SubagentObserver: Sendable {
         }
 
         mutating func snapshot(_ key: String, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
-            guard !text.isEmpty, !seen.contains(key), !recentTailKeys.contains(key) else { return }
-            if tailDraft?.key == key { tailDraft = nil }
-            let draft = drafts.removeValue(forKey: key)
-            if text.utf8.count > Wire.textLimit {
-                bytes -= draft?.text.utf8.count ?? 0
-                writeTail(key, text: text, role: role, into: &exchange)
-                return
-            }
-            if draft == nil, !recentTailKeys.isEmpty {
-                writeTail(key, text: text, role: role, into: &exchange)
-                return
-            }
-            if let draft {
-                bytes -= draft.text.utf8.count
-                if text.utf8.count <= byteLimit - bytes {
-                    bytes += text.utf8.count
-                } else {
-                    writeTail(key, text: text, role: role, into: &exchange)
+            guard !text.isEmpty, !seen.contains(key), lastReservedKey != key else { return }
+            if draft?.key != key { finishDrafts(into: &exchange) }
+            let previous = draft
+            draft = nil
+            let message: String
+            if let previous, !previous.usesReserve {
+                bytes -= previous.text.utf8.count
+                let clipped = ChatLimits.cut(text, toBytes: min(Wire.textLimit, byteLimit - bytes))
+                if clipped.isEmpty, previous.text.isEmpty {
+                    writeReserved(key, text: text, role: role, into: &exchange)
                     return
                 }
-            } else if !retain(bytes: key.utf8.count + text.utf8.count) {
-                writeTail(key, text: text, role: role, into: &exchange)
+                message = clipped.isEmpty ? previous.text : clipped
+                bytes += message.utf8.count
+            } else if previous == nil, retain(bytes: key.utf8.count + min(text.utf8.count, Wire.textLimit)) {
+                message = ChatLimits.cut(text, toBytes: Wire.textLimit)
+                bytes -= min(text.utf8.count, Wire.textLimit) - message.utf8.count
+            } else {
+                writeReserved(key, text: text, role: role, into: &exchange)
                 return
             }
+            if message != text { model.transcriptIncomplete = true }
             seen.insert(key)
             exchange.events.append(.messageCompleted(ChatMessage(
-                id: draft?.id ?? UUID(), turnID: model.turnID, role: role,
-                text: text, parentActivityID: model.id
+                id: previous?.id ?? UUID(), turnID: model.turnID, role: role,
+                text: message, parentActivityID: model.id
             )))
         }
 
         mutating func delta(_ key: String, text: String, into exchange: inout ChatExchange) {
-            let count = text.utf8.count
-            guard !text.isEmpty, !seen.contains(key) else { return }
-            let previous = drafts[key]
-            guard recentTailKeys.isEmpty, tailDraft?.key != key, count <= Wire.textLimit - (previous?.text.utf8.count ?? 0),
-                  count <= byteLimit - bytes,
-                  previous != nil || retain(bytes: key.utf8.count + count) else {
-                model.transcriptIncomplete = true
-                let previousTail = tailDraft?.key == key ? tailDraft?.text : previous?.text
-                tailDraft = (key, Self.tailText((previousTail ?? "") + text))
-                return
+            guard !text.isEmpty, !seen.contains(key), lastReservedKey != key else { return }
+            if draft?.key != key { finishDrafts(into: &exchange) }
+            let reserve = draft == nil && !retain(bytes: key.utf8.count)
+            var current = draft ?? Draft(key: key, usesReserve: reserve)
+            if current.usesReserve {
+                current.text = Self.tailText(current.text + text)
+            } else {
+                let accepted = ChatLimits.cut(text, toBytes: min(Wire.textLimit - current.text.utf8.count, byteLimit - bytes))
+                if accepted != text { model.transcriptIncomplete = true }
+                if !accepted.isEmpty {
+                    current.text += accepted
+                    bytes += accepted.utf8.count
+                    exchange.events.append(.messageDelta(
+                        turnID: model.turnID, messageID: current.id, parentActivityID: model.id, text: accepted
+                    ))
+                }
             }
-            if previous != nil { bytes += count }
-            var draft = previous ?? Draft()
-            draft.text += text
-            drafts[key] = draft
-            exchange.events.append(.messageDelta(turnID: model.turnID, messageID: draft.id, parentActivityID: model.id, text: text))
+            draft = current
         }
 
         mutating func finishDrafts(into exchange: inout ChatExchange) {
-            for key in drafts.keys.sorted() { finishDraft(key, into: &exchange) }
-            if let tail = tailDraft { finishDraft(tail.key, into: &exchange) }
+            guard let current = draft else { return }
+            draft = nil
+            if current.usesReserve {
+                writeReserved(current.key, text: current.text, role: .assistant, into: &exchange)
+            } else {
+                seen.insert(current.key)
+                exchange.events.append(.messageCompleted(ChatMessage(
+                    id: current.id, turnID: model.turnID, role: .assistant, text: current.text, parentActivityID: model.id
+                )))
+            }
         }
 
         mutating func finishDraft(_ key: String, into exchange: inout ChatExchange) {
-            if let tail = tailDraft, tail.key == key {
-                tailDraft = nil
-                writeTail(key, text: tail.text, role: .assistant, into: &exchange)
-            }
-            guard let draft = drafts.removeValue(forKey: key) else { return }
-            seen.insert(key)
-            exchange.events.append(.messageCompleted(ChatMessage(
-                id: draft.id, turnID: model.turnID, role: .assistant, text: draft.text, parentActivityID: model.id
-            )))
+            if draft?.key == key { finishDrafts(into: &exchange) }
         }
 
-        private mutating func writeTail(_ key: String, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
+        private mutating func writeReserved(_ key: String, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
             model.transcriptIncomplete = true
-            if recentTailKeys.count == 64 { recentTailKeys.removeFirst() }
-            recentTailKeys.append(key)
-            let preview = Self.tailText(text)
+            lastReservedKey = key
             exchange.events.append(.subagentTail(ChatMessage(
-                id: tailID, turnID: model.turnID, role: role, text: preview, parentActivityID: model.id
+                id: tailID, turnID: model.turnID, role: role, text: Self.tailText(text), parentActivityID: model.id
             )))
         }
 
@@ -170,7 +171,7 @@ struct SubagentObserver: Sendable {
                 retiredIDs.insert(child.model.nativeID)
                 retiredOrder.append(child.model.nativeID)
                 byID.removeValue(forKey: child.model.nativeID)
-                if let call = child.claudeCall { claudeCalls.removeValue(forKey: call) }
+                claudeCalls = claudeCalls.filter { $0.value != child.model.nativeID }
             }
         }
         let overflow = retiredOrder.count - ChatAdapter.maximumConnectionIDs
@@ -198,8 +199,8 @@ struct SubagentObserver: Sendable {
         if child.model.state != .unknown { child.model.observationLoss = nil }
         let id = child.model.nativeID
         if let oldCall = byID[id]?.claudeCall, oldCall != child.claudeCall {
-            claudeCalls.removeValue(forKey: oldCall)
             if retiredClaudeCalls.count < ChatAdapter.maximumConnectionIDs { retiredClaudeCalls.insert(oldCall) }
+            else { claudeCalls.removeValue(forKey: oldCall) }
         }
         if let call = child.claudeCall { claudeCalls[call] = id }
         if byID[id]?.model != child.model { exchange.events.append(.subagentUpdated(child.model)) }

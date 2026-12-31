@@ -69,6 +69,7 @@ extension ChatAdapter {
         case "turn/completed":
             guard let turnID, let status = turn?["status"] as? String, ["completed", "failed", "interrupted"].contains(status),
                   adoptCodexRun(turnID, child: &child), !child.model.state.isTerminal else { break }
+            child.finishDrafts(into: &exchange)
             switch turn?["status"] as? String {
             case "completed": child.model.state = .completed
             case "failed": child.model.state = .failed
@@ -85,6 +86,7 @@ extension ChatAdapter {
                   ["agentMessage", "collabAgentToolCall", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"].contains(type),
                   adoptCodexRun(turnID, child: &child) else { break }
             let completed = method == "item/completed"
+            if !completed, type != "agentMessage" { child.finishDrafts(into: &exchange) }
             switch item["type"] as? String {
             case "agentMessage" where completed:
                 child.snapshot("item:" + turnID + ":" + key, text: SubagentObserver.displayText(item["text"]), role: .assistant, into: &exchange)
@@ -107,11 +109,14 @@ extension ChatAdapter {
 
     func adoptCodexRun(_ id: String, child: inout SubagentObserver.Child, startsNew: Bool = false) -> Bool {
         if child.run == id { return true }
-        guard child.run == nil || startsNew, child.startRun(id) else { return false }
-        child.model.state = .running
-        child.model.result = nil
-        child.model.startedAt = nil
-        child.model.endedAt = nil
+        let previousRun = child.run
+        guard previousRun == nil || startsNew, child.startRun(id) else { return false }
+        if startsNew || !child.model.state.isTerminal {
+            child.model.state = .running
+            child.model.result = nil
+            if previousRun != nil || child.model.endedAt != nil { child.model.startedAt = nil }
+            child.model.endedAt = nil
+        }
         return true
     }
 

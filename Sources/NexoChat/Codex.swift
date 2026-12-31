@@ -246,7 +246,7 @@ extension ChatAdapter {
             options: options, isIncomplete: !complete || (session != nativeSessionID && child == nil)
         )
         if var child {
-            guard adoptCodexRun(turnID, child: &child), !child.model.state.isTerminal else {
+            guard !child.model.state.isTerminal, adoptCodexRun(turnID, child: &child) else {
                 try refuse(id, using: refusal, into: &exchange)
                 return
             }
