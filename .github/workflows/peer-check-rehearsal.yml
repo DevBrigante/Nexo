@@ -1,0 +1,35 @@
+name: Peer check rehearsal
+
+# A laboratory: repeats one test that failed once, by chance. It publishes nothing and uses no secret.
+on:
+  push:
+    branches: [lab/peer-check]
+
+concurrency:
+  group: peer-check-rehearsal
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # Only reads the cache of the CI.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
+      - name: Build
+        run: swift build --disable-sandbox --build-tests
+      - name: Repeat
+        run: bash scripts/lab/repeat-peer-check.sh 600 1200
