@@ -247,6 +247,26 @@ extension WorkspaceAccent {
         }
     }
 
+    /// The same, over the blue light of the project on the screen, which takes the contrast of the other.
+    func markOnLight(_ theme: Theme) -> ColorValue {
+        switch (self, theme) {
+        case (.sky, .light): ColorValue(0x285DB5)
+        case (.sky, .dark): ColorValue(0x9FC3FE)
+        case (.lagoon, .light): ColorValue(0x146B60)
+        case (.lagoon, .dark): ColorValue(0x6FD1C5)
+        case (.grass, .light): ColorValue(0x316A39)
+        case (.grass, .dark): ColorValue(0x84D38F)
+        case (.sun, .light): ColorValue(0x7B5B1A)
+        case (.sun, .dark): ColorValue(0xF3B73F)
+        case (.clay, .light): ColorValue(0x974D2F)
+        case (.clay, .dark): ColorValue(0xF6B297)
+        case (.rose, .light): ColorValue(0xA33D6E)
+        case (.rose, .dark): ColorValue(0xF3AECF)
+        case (.violet, .light): ColorValue(0x6B4BB3)
+        case (.violet, .dark): ColorValue(0xCAB6F9)
+        }
+    }
+
     /// Behind an emoji, which has colors of its own.
     func disc(_ theme: Theme) -> AlphaColor { AlphaColor(color: swatch, alpha: theme == .light ? 0.24 : 0.32) }
 }
@@ -270,6 +290,8 @@ struct WorkspaceMark: Equatable, Sendable {
 
     /// The parts behind are half as faint as in the other icons: the color of a project may be close to the background.
     static let faintness: CGFloat = 0.5
+    /// Over the light of the project on the screen.
+    static let faintnessOnLight: CGFloat = 0.3
     /// The letters of an emoji are smaller than its drawing.
     private static let emojiShare: CGFloat = 0.86
     /// How much of the side the disc goes past it.
@@ -280,12 +302,14 @@ struct WorkspaceMark: Equatable, Sendable {
 
     static func disc(around rect: CGRect) -> CGRect { rect.insetBy(dx: -rect.width * discReach, dy: -rect.height * discReach) }
 
-    /// In a view whose y points down. `color` is the one of an icon without its own.
+    /// In a view whose y points down. `color` is the one of an icon without its own, and `onLight` is for the project on the
+    /// screen, at the top of the window.
     @MainActor
-    func draw(in rect: CGRect, color: ColorValue, theme: Theme) {
+    func draw(in rect: CGRect, color: ColorValue, onLight: Bool = false, theme: Theme) {
         switch symbol {
         case .icon(let icon):
-            icon.drawing.draw(in: rect, color: (accent?.mark(theme) ?? color).ns, faintness: Self.faintness)
+            let own = onLight ? accent?.markOnLight(theme) : accent?.mark(theme)
+            icon.drawing.draw(in: rect, color: (own ?? color).ns, faintness: onLight ? Self.faintnessOnLight : Self.faintness)
         case .emoji(let text):
             if let accent {
                 accent.disc(theme).ns.setFill()

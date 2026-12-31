@@ -513,6 +513,9 @@ class WorkspaceListHostView: NSView {
         firstInside(WorkspaceMenuButton.self, where: { $0.workspace.id == id })?.findPointer()
     }
 
+    /// What can be done may have changed while the menu is open.
+    func updateMenu() { openedMenu?.update() }
+
     /// The menu has nothing to act on without the list.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

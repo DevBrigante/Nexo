@@ -1097,6 +1097,8 @@ final class WorkspaceController {
             welcome.model.mode = .recentOnly(list.workspaces)
         }
         syncWorktreeUI()
+        let lists: [WorkspaceListHostView?] = [canvasView.workspacePanel, canvasView.sidebar]
+        lists.forEach { $0?.updateMenu() }
         if syncPanels || needsPanelSync {
             needsPanelSync = false
             syncSearchPanel()

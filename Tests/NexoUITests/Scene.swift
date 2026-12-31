@@ -776,6 +776,21 @@ extension Surface {
         }
     }
 
+    /// The background at a point of a piece without a round gradient, with the light at its start and away from its edges.
+    func color(at point: CGPoint, in rect: CGRect) -> ColorValue? {
+        var color: ColorValue
+        switch fill {
+        case .solid(let plain): color = plain.color
+        case .linear(let gradient): color = gradient.color(at: point, in: rect).color
+        case .radial: return nil
+        }
+        if let spot {
+            let x = (point.x - rect.minX - spot.x) / spot.radius.width, y = (point.y - rect.midY) / spot.radius.height
+            color = AlphaColor(color: spot.color.color, alpha: spot.color.alpha * max(0, 1 - hypot(x, y))).over(color)
+        }
+        return overlay?.over(color) ?? color
+    }
+
     private static func steps(_ stops: [SurfaceGradient.Stop]) -> [AlphaColor] {
         zip(stops, stops.dropFirst()).flatMap { a, b in
             (0...64).map { a.color.mixed(with: b.color, CGFloat($0) / 64) }

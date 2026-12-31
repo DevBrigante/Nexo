@@ -216,7 +216,8 @@ final class WorkspaceTab: Clickable {
     private func drawSymbol() {
         typealias M = Metrics.StripSymbol
         let tokens = Tokens.of(theme), place = CGRect(x: M.leading, y: bounds.midY - M.size / 2, width: M.size, height: M.size)
-        mark?.draw(in: place, color: isOpen ? tokens.blue : look != .normal ? tokens.text : tokens.secondary, theme: theme)
+        let color = isOpen ? Surface.activeItemIcon(theme) : look != .normal ? tokens.text : tokens.secondary
+        mark?.draw(in: place, color: color, onLight: isOpen, theme: theme)
     }
 
     private func drawBright() {

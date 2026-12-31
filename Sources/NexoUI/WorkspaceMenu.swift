@@ -9,6 +9,7 @@ import SwiftUI
 final class WorkspaceMenu: NSObject {
     let menu = NSMenu()
     private let id: UUID
+    private let removeItem: NSMenuItem
     private weak var model: WorkspacePanelModel?
     /// Whether the list is still there.
     private let isShown: () -> Bool
@@ -17,21 +18,23 @@ final class WorkspaceMenu: NSObject {
         id = workspace.id
         self.model = model
         self.isShown = isShown
+        let editItem = NSMenuItem(title: "Editar espaço…", action: #selector(edit), keyEquivalent: "")
+        let revealItem = NSMenuItem(title: "Mostrar no Finder", action: #selector(reveal), keyEquivalent: "")
+        removeItem = NSMenuItem(title: "Remover da lista", action: #selector(remove), keyEquivalent: "")
         super.init()
         menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            menu.addItem(item)
-            return item
-        }
-        _ = add("Editar espaço…", #selector(edit))
-        _ = add("Mostrar no Finder", #selector(reveal))
-        menu.addItem(.separator())
-        let removal = add("Remover da lista", #selector(remove)), reason = model.actions.whyStays(id)
-        removal.isEnabled = reason == nil
-        removal.toolTip = reason
-        if let reason { removal.setAccessibilityHelp(reason) }
+        for item in [editItem, revealItem, removeItem] { item.target = self }
+        for item in [editItem, revealItem, .separator(), removeItem] { menu.addItem(item) }
+        update()
+    }
+
+    /// Also while it is open: the service may stop, or something may open in the project.
+    func update() {
+        guard let model else { return }
+        let reason = model.actions.whyStays(id)
+        removeItem.isEnabled = reason == nil
+        removeItem.toolTip = reason
+        removeItem.setAccessibilityHelp(reason)
     }
 
     @objc private func edit() { choose { $0.edit } }

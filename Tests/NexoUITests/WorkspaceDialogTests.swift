@@ -73,16 +73,43 @@ struct WorkspaceDialogTests {
             0x3781FC, 0x22B8A6, 0x5BC46A, 0xF2B233, 0xF07A4B, 0xE5569B, 0x9166F2,
         ].map { ColorValue($0) })
         // As they are painted: the parts behind let the background through.
-        let opacities = Set(WorkspaceIcon.allCases.flatMap { $0.drawing.parts.map { $0.opacity(WorkspaceMark.faintness) } })
-        #expect(opacities.count > 1 && opacities.contains(1))
-        func isSeen(_ color: ColorValue, on grounds: [ColorValue]) -> Bool {
-            opacities.allSatisfy { opacity in
+        let parts = WorkspaceIcon.allCases.flatMap(\.drawing.parts)
+        func isSeen(_ color: ColorValue, on grounds: [ColorValue], faintness: CGFloat = WorkspaceMark.faintness) -> Bool {
+            let opacities = Set(parts.map { $0.opacity(faintness) })
+            // There are still two tones.
+            guard opacities.count > 1, opacities.contains(1), !grounds.isEmpty else { return false }
+            return opacities.allSatisfy { opacity in
                 grounds.allSatisfy { Contrast.ratio(AlphaColor(color: color, alpha: opacity).over($0), $0) >= 3 }
             }
         }
         let tokens = Tokens.of(theme), all = grounds([.menu, .raised, .activeItem, .well], theme) + [tokens.selectedRowBackground]
         for accent in WorkspaceAccent.allCases { #expect(isSeen(accent.mark(theme), on: all), "\(accent)") }
         #expect(isSeen(tokens.blue, on: all) && isSeen(tokens.secondary, on: grounds([.menu, .well], theme)))
+
+        // The project on the screen has a blue light right behind its icon, also under the pointer.
+        let lit = litGrounds(theme), faintness = WorkspaceMark.faintnessOnLight
+        for accent in WorkspaceAccent.allCases {
+            #expect(isSeen(accent.markOnLight(theme), on: lit, faintness: faintness), "\(accent)")
+        }
+        #expect(isSeen(Surface.activeItemIcon(theme), on: lit, faintness: faintness))
+    }
+
+    /// What is behind each point of the icon of the open project, at the top of the window.
+    private func litGrounds(_ theme: Theme) -> [ColorValue] {
+        typealias M = Metrics.StripSymbol
+        let face = CGRect(x: 0, y: 0, width: 120, height: Metrics.WorkspaceStrip.item)
+        var found: [ColorValue] = []
+        for state in [Surface.State.normal, .hovered] {
+            for options in [DisplayOptions(), DisplayOptions(reducesTransparency: true)] {
+                let surface = Surface.of(.activeItem, theme, state: state, options: options)
+                for x in stride(from: M.leading, through: M.leading + M.size, by: 1) {
+                    for y in stride(from: face.midY - M.size / 2, through: face.midY + M.size / 2, by: 1) {
+                        if let color = surface.color(at: CGPoint(x: x, y: y), in: face) { found.append(color) }
+                    }
+                }
+            }
+        }
+        return found
     }
 
     /// All the colors of these, also under the pointer.

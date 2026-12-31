@@ -306,18 +306,26 @@ struct WorkspaceSidebarTests {
         try #require(scene.canvas.dialog === question)
         scene.click(question.confirmButton)
         #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
-        // Nor does the menu that was already open.
-        try choose("Remover da lista", in: before)
+        // Nor does the menu that was already open, which says so as soon as the service is gone.
+        let away = "Espere o serviço do Nexo voltar para remover este espaço."
+        let old = try #require(before.item(withTitle: "Remover da lista"))
+        #expect(!old.isEnabled && old.toolTip == away)
+        #expect(before.item(withTitle: "Editar espaço…")?.isEnabled == true)
+        sidebar.model.actions.remove(empty.id)
         #expect(scene.canvas.dialog == nil)
         for id in [app.id, empty.id] {
             let item = try await removal(id)
-            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este espaço.")
+            #expect(!item.isEnabled && item.toolTip == away)
             sidebar.model.actions.remove(id)
             #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
         }
 
+        // Another one that is open when it comes back.
+        let open = try await removal(empty.id)
+        try #require(!open.isEnabled)
         service.isDown = false
         try #require(await waitUntil { controller.connection.terminals.contains { $0.project == app.id } })
+        #expect(open.isEnabled && open.toolTip == nil)
         let still = try await removal(app.id)
         #expect(!still.isEnabled && still.toolTip == withTerminals)
         let free = try await removal(empty.id)
@@ -367,7 +375,59 @@ struct WorkspaceSidebarTests {
         #expect(scene.canvas.workspaceStrip.openTab?.mark == WorkspaceMark(symbol: .emoji("🛒"), accent: .sun))
     }
 
+    /// As one that stays on the screen while the service stops and comes back.
+    @Test func `a menu that is open follows the service, in the sidebar and in the panel`() async throws {
+        for inSidebar in [true, false] {
+            let app = try project("app"), blog = try project("blog"), service = RestartingService()
+            let scene = Scene(projects: [app, blog], connect: service.connect), connection = scene.controller.connection
+            await scene.controller.start()
+            let list: WorkspaceListHostView
+            if inSidebar {
+                list = try await openSidebar(scene)
+            } else {
+                scene.window.switchProject(nil)
+                list = try #require(scene.canvas.workspacePanel)
+            }
+            let opened = try await menu(of: blog.id, in: list, scene)
+            let item = try #require(opened.item(withTitle: "Remover da lista"))
+            try #require(item.isEnabled && item.toolTip == nil)
+            service.isDown = true
+            service.crash()
+            try #require(await waitUntil { connection.client == nil })
+            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este espaço.")
+            service.isDown = false
+            try #require(await waitUntil { connection.client != nil })
+            #expect(item.isEnabled && item.toolTip == nil)
+        }
+    }
+
     // MARK: The names at the top
+
+    /// The contrast of these colors is in `WorkspaceDialogTests`.
+    @Test(arguments: Theme.allCases)
+    func `the icon of the open one is painted for the light behind it, also under the pointer`(theme: Theme) async throws {
+        typealias M = Metrics.StripSymbol
+        let scene = await start([try project("app", .init(symbol: .icon(.box)))])
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        await settle(scene)
+        let tab = try #require(scene.canvas.workspaceStrip.openTab)
+        tab.mouseEntered(with: scene.pointer(.mouseEntered, scene.center(tab)))
+        try #require(tab.look == .hovered)
+        let face = tab.bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding)
+        let surface = Surface.of(.activeItem, theme, state: .hovered)
+        // In the middle of the top of the box, which lets the background through.
+        let part = try #require(WorkspaceIcon.box.drawing.parts.first), middle = part.path.boundingBoxOfPath
+        let scale = M.size / DeskIcon.side
+        let point = CGPoint(x: M.leading + middle.midX * scale, y: tab.bounds.midY - M.size / 2 + middle.midY * scale)
+        let ground = try #require(surface.color(at: point, in: face)), place = scene.canvas.convert(point, from: tab)
+        for accent in WorkspaceAccent.allCases.map(Optional.some) + [nil] {
+            tab.show("app", mark: WorkspaceMark(symbol: .icon(.box), accent: accent), isOpen: true)
+            let color = accent?.markOnLight(theme) ?? Surface.activeItemIcon(theme)
+            let painted = try scene.screenshot(pixelsPerPoint: 2).color(Int(place.x * 2), Int(place.y * 2))
+            let expected = AlphaColor(color: color, alpha: part.opacity(WorkspaceMark.faintnessOnLight)).over(ground)
+            #expect(tab.look == .hovered && painted.isNear(expected), "\(String(describing: accent)): \(painted), \(expected)")
+        }
+    }
 
     @Test func `a name at the top has its symbol before it, and one without a symbol stays as it was`() {
         Fonts.register()
