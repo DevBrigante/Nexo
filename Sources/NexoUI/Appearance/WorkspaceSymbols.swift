@@ -331,7 +331,7 @@ struct WorkspaceMarkView: View {
         Group {
             switch mark.symbol {
             case .icon(let icon):
-                DeskIconView(
+                DeskIconFace(
                     icon: icon.drawing, size: size, color: mark.accent?.mark(theme) ?? color, faintness: WorkspaceMark.faintness
                 )
             case .emoji(let text): Text(text).font(WorkspaceMark.emojiFont(in: size).swiftUI).fixedSize()
@@ -349,7 +349,7 @@ struct WorkspaceMarkView: View {
 }
 
 /// `DeskIcon` inside SwiftUI.
-struct DeskIconView: View {
+struct DeskIconFace: View {
     let icon: DeskIcon
     let size: CGFloat
     let color: ColorValue

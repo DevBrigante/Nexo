@@ -816,7 +816,7 @@ struct FooterRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Metrics.Menu.iconGap) {
-                DeskIconView(icon: icon, size: Metrics.Menu.icon, color: tokens.secondary)
+                DeskIconFace(icon: icon, size: Metrics.Menu.icon, color: tokens.secondary)
                 Text(title)
                     .font(Fonts.control.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
