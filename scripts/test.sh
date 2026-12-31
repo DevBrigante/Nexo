@@ -11,12 +11,14 @@ cd "$(dirname "$0")/.."
 
 output=$(mktemp)
 stacks=$(mktemp)
+events=$(mktemp)
 watcher=
-trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" "$stacks"' EXIT
+trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" "$stacks" "$events"' EXIT
 
 # A test that never gives the main thread back also stops the time limits. `swift test` holds the last lines, so a run
 # cancelled from outside does not even tell which test it was. Tells where it stopped, and ends it so the lines come out.
-# The lines come in blocks: a run that goes well was seen without any for almost four minutes.
+# The lines come in blocks: a run that goes well was seen without any for eight minutes. So the tests also write each event to
+# a file, as soon as it happens, and only a run with neither is stuck.
 hang_limit=${NEXO_TEST_HANG_LIMIT:-480}
 # below <pid>: every process that comes from it, one a line: pid, parent, how long it is there, state and name. Never the
 # arguments: the log of CI is public.
@@ -48,8 +50,8 @@ watch_for_hang() {
         tests=$(below $$ | awk -v found="$(echo $tests)" '
             BEGIN { n = split(found, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
             $1 in wanted { print $1 }' || true)
-        size=$(wc -c < "$output")
-        if [ -z "$tests" ] || [ "$size" -ne "$last" ]; then
+        size=$(cat "$output" "$events" | wc -c)
+        if [ -z "$tests" ] || [ "$size" != "$last" ]; then
             last=$size
             still=0
             continue
@@ -57,7 +59,9 @@ watch_for_hang() {
         still=$((still + 10))
         [ "$still" -ge "$hang_limit" ] || continue
         for pid in $tests; do
-            echo "test.sh: no output for $still s, so process $pid is ended" >&2
+            echo "test.sh: no test began or ended for $still s, so process $pid is ended" >&2
+            echo "test.sh: the last events:" >&2
+            tail -n 4 "$events" | LC_ALL=C grep -oE '"(kind|testID)" ?: ?"([^"\\]|\\.)*"' >&2 || true
             started=$(below "$pid" || true)
             # Looking may hang too, and the end of the tests does not wait for that.
             where_it_was "$pid" "$started" >&2 &
@@ -82,7 +86,7 @@ watch_for_hang &
 watcher=$!
 
 status=0
-swift test --disable-sandbox "$@" 2>&1 | tee "$output" || status=$?
+swift test --disable-sandbox --event-stream-output-path "$events" "$@" 2>&1 | tee "$output" || status=$?
 kill "$watcher" 2>/dev/null || true
 # Without it, bash tells that the watcher was ended as if it were a failure.
 wait "$watcher" 2>/dev/null || true
