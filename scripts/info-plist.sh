@@ -74,8 +74,8 @@ rendered=$(sed \
     Info.plist)
 
 if [ -n "$extra" ]; then
-    awk -v block="$extra" '
-        /<\/dict>/ && !done { print block; done = 1 }
+    block="$extra" awk '
+        /<\/dict>/ && !done { print ENVIRON["block"]; done = 1 }
         { print }
     ' <<<"$rendered"
 else

@@ -155,6 +155,51 @@ if any(k.startswith("SU") for k in info):
 PY
 fi
 
+# 1b. Enumerate EVERY Mach-O binary inside the bundle: enforce hardened runtime everywhere and refuse
+# any entitlement on any Mach-O other than the dedicated production NexoUpdater helper.
+/usr/bin/python3 - "$app" >"$work/machos.nul" <<'PY' || fail "failed to enumerate Mach-O binaries"
+import os, sys
+root = sys.argv[1]
+MAGICS = {
+    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+}
+def on_error(_):
+    sys.exit(2)
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_error):
+    dirnames.sort()
+    for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        try:
+            with open(full, "rb") as fp:
+                head = fp.read(4)
+        except OSError:
+            sys.exit(2)
+        if head in MAGICS:
+            sys.stdout.buffer.write(full.encode("utf-8") + b"\0")
+PY
+while IFS= read -r -d '' macho; do
+    rel=${macho#"$app/"}
+    if [ "$channel" = production ] && [ "$macho" = "$updater" ]; then
+        codesign --verify --strict "$macho" 2>/dev/null || fail "$rel: invalid signature"
+        codesign -d --verbose=2 "$macho" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
+            fail "$rel: signed without the hardened runtime"
+        ent=$(codesign -d --entitlements - --xml "$macho" 2>/dev/null) || fail "$rel: unreadable entitlements"
+        /usr/bin/python3 -c '
+import plistlib, sys
+data = sys.stdin.buffer.read()
+if not data or plistlib.loads(data) != {"com.apple.security.cs.disable-library-validation": True}:
+    sys.exit(1)
+' <<<"$ent" || fail "$rel: unexpected entitlements"
+    else
+        verify_runtime_no_entitlements "$macho" "$rel"
+    fi
+done <"$work/machos.nul"
+
 # 2. A real library. The same service without the protection loads it, or the test would prove nothing.
 xcrun clang -dynamiclib -o "$work/injected.dylib" "$probes/injected.c"
 cp "$service" "$work/unprotected"

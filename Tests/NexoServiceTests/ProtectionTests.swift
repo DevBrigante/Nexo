@@ -381,7 +381,17 @@ import Testing
         #expect(result.code != 0 && result.output.contains("Sparkle.framework: contains XPCServices"), "\(result.output)")
         try FileManager.default.removeItem(at: xpcDir)
 
-        // 5. Core binary linking Sparkle is rejected.
+        // 5. Any extra Mach-O inside the bundle carrying an entitlement is rejected dynamically.
+        let hiddenBin = dist.appending(path: "Contents/Resources/extra-macho")
+        try FileManager.default.copyItem(at: dist.appending(path: "Contents/MacOS/nexo-cli"), to: hiddenBin)
+        try await sign("Contents/Resources/extra-macho", runtime + ["--entitlements", updaterEntitlements.path])
+        try await sign("", runtime)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Contents/Resources/extra-macho: has entitlements"), "\(result.output)")
+        try FileManager.default.removeItem(at: hiddenBin)
+        try await sign("", runtime)
+
+        // 6. Core binary linking Sparkle is rejected.
         let linkedWindow = folder.appending(path: "nexo-links-sparkle.c")
         try """
         extern int sparkle_stub_symbol(void);

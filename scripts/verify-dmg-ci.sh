@@ -68,7 +68,7 @@ p12_pass=$(/usr/bin/openssl rand -hex 24)
 # Erase temporary certificate export files right after importing into the isolated keychain.
 rm -f "$work/cert-key.tmp" "$work/cert.tmp" "$work/cert.p12.tmp"
 
-cert_sha1=$(/usr/bin/security find-identity -v -p codesigning "$keychain" | awk '/Nexo CI Disposable/ { print $2; exit }')
+cert_sha1=$(/usr/bin/security find-identity -p codesigning "$keychain" | awk '/Nexo CI Disposable/ { print $2; exit }')
 [ -n "$cert_sha1" ] || fail "failed to locate disposable certificate identity in temporary keychain"
 
 # 3. Generate a disposable Ed25519 key pair using CryptoKit (public + private seed in base64).

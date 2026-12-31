@@ -4,10 +4,11 @@
 Inspects a DMG (mounted read-only on macOS and always detached) or an unpacked
 staging directory and fails if it finds:
   - personal-path       (local user home directory paths)
-  - email               (e-mail addresses, excluding @2x/@3x image assets and exact Sparkle LICENSE)
+  - email               (e-mail addresses, excluding retina scale suffixes and exact Sparkle LICENSE)
   - private-key         (PEM / OpenSSH / PGP key headers)
   - credential          (GitHub, OpenAI/Anthropic, AWS, Slack, Bearer or key=value credentials)
-  - unexpected-file     (anything outside the allowlist, including .DS_Store, empty dirs, XPCServices)
+  - unexpected-file     (anything outside the closed allowlist, including extra Sparkle files, .DS_Store, empty dirs, XPCServices)
+  - unreadable-path     (any directory or file that cannot be walked or read)
   - unexpected-xattr    (extended attributes other than com.apple.provenance on macOS)
   - xattr-read-error    (inability to read extended attributes on the host platform)
   - zip-limit-exceeded  (nested archive depth, entry count, or uncompressed size limit exceeded)
@@ -105,6 +106,108 @@ ICON_FILES = {
 
 SPARKLE_FRAMEWORK_PREFIX = "Nexo.app/Contents/Helpers/NexoUpdater.app/Contents/Frameworks/Sparkle.framework/"
 
+# Exact closed manifest for Sparkle 2.11.2 (without XPCServices).
+SPARKLE_LOCALES = {
+    "Base", "ar", "ca", "cs", "da", "de", "el", "es", "fa", "fi", "fr", "he",
+    "hr", "hu", "is", "it", "ja", "ko", "nb", "nl", "nn", "pl", "pt-BR",
+    "pt-PT", "ro", "ru", "sk", "sl", "sv", "th", "tr", "uk", "vi",
+    "zh_CN", "zh_HK", "zh_TW",
+}
+
+SPARKLE_HEADERS = {
+    "SPUAppcastSigningValidationStatus.h",
+    "SPUDownloadData.h",
+    "SPUStandardUpdaterController.h",
+    "SPUStandardUserDriver.h",
+    "SPUStandardUserDriverDelegate.h",
+    "SPUUpdateCheck.h",
+    "SPUUpdatePermissionRequest.h",
+    "SPUUpdater.h",
+    "SPUUpdaterDelegate.h",
+    "SPUUpdaterSettings.h",
+    "SPUUserDriver.h",
+    "SPUUserUpdateState.h",
+    "SUAppcast.h",
+    "SUAppcastItem.h",
+    "SUErrors.h",
+    "SUExport.h",
+    "SUStandardVersionComparator.h",
+    "SUUpdatePermissionResponse.h",
+    "SUUpdater.h",
+    "SUUpdaterDelegate.h",
+    "SUVersionComparisonProtocol.h",
+    "SUVersionDisplayProtocol.h",
+    "Sparkle.h",
+}
+
+SPARKLE_PRIVATE_HEADERS = {
+    "SPUAppcastItemStateResolver.h",
+    "SPUGentleUserDriverReminders.h",
+    "SPUInstallationType.h",
+    "SPUStandardUserDriver+Private.h",
+    "SPUUserAgent+Private.h",
+    "SUAppcastItem+Private.h",
+    "SUInstallerLauncher+Private.h",
+}
+
+SPARKLE_EXACT_SYMLINKS = {
+    SPARKLE_FRAMEWORK_PREFIX + "Headers": "Versions/Current/Headers",
+    SPARKLE_FRAMEWORK_PREFIX + "Modules": "Versions/Current/Modules",
+    SPARKLE_FRAMEWORK_PREFIX + "PrivateHeaders": "Versions/Current/PrivateHeaders",
+    SPARKLE_FRAMEWORK_PREFIX + "Resources": "Versions/Current/Resources",
+    SPARKLE_FRAMEWORK_PREFIX + "Updater.app": "Versions/Current/Updater.app",
+    SPARKLE_FRAMEWORK_PREFIX + "Autoupdate": "Versions/Current/Autoupdate",
+    SPARKLE_FRAMEWORK_PREFIX + "Sparkle": "Versions/Current/Sparkle",
+    SPARKLE_FRAMEWORK_PREFIX + "Versions/Current": "B",
+}
+
+
+def expected_sparkle_dirs():
+    p = SPARKLE_FRAMEWORK_PREFIX
+    dirs = {
+        p.rstrip("/"),
+        p + "Versions",
+        p + "Versions/B",
+        p + "Versions/B/Headers",
+        p + "Versions/B/Modules",
+        p + "Versions/B/PrivateHeaders",
+        p + "Versions/B/Resources",
+        p + "Versions/B/Updater.app",
+        p + "Versions/B/Updater.app/Contents",
+        p + "Versions/B/Updater.app/Contents/MacOS",
+        p + "Versions/B/Updater.app/Contents/_CodeSignature",
+        p + "Versions/B/_CodeSignature",
+    }
+    for locale in SPARKLE_LOCALES:
+        dirs.add(p + f"Versions/B/Resources/{locale}.lproj")
+    return dirs
+
+
+def expected_sparkle_files():
+    p = SPARKLE_FRAMEWORK_PREFIX
+    files = {
+        p + "Versions/B/Autoupdate",
+        p + "Versions/B/Sparkle",
+        p + "Versions/B/Updater.app/Contents/Info.plist",
+        p + "Versions/B/Updater.app/Contents/PkgInfo",
+        p + "Versions/B/Updater.app/Contents/_CodeSignature/CodeResources",
+        p + "Versions/B/Updater.app/Contents/MacOS/Updater",
+        p + "Versions/B/_CodeSignature/CodeResources",
+        p + "Versions/B/Modules/module.modulemap",
+        p + "Versions/B/Modules/module.private.modulemap",
+        p + "Versions/B/Resources/Info.plist",
+        p + "Versions/B/Resources/ReleaseNotesColorStyle.css",
+        p + "Versions/B/Resources/SUUpdateAlert.nib",
+        p + "Versions/B/Resources/SUUpdatePermissionPrompt.nib",
+    }
+    for h in SPARKLE_HEADERS:
+        files.add(p + f"Versions/B/Headers/{h}")
+    for h in SPARKLE_PRIVATE_HEADERS:
+        files.add(p + f"Versions/B/PrivateHeaders/{h}")
+    for locale in SPARKLE_LOCALES:
+        files.add(p + f"Versions/B/Resources/{locale}.lproj/Sparkle.strings")
+    return files
+
 
 def expected_bundle_files():
     base = "Nexo.app/Contents/"
@@ -128,13 +231,14 @@ def expected_bundle_files():
         files.add(base + "Resources/Fonts/" + name)
     for name in ICON_FILES:
         files.add(base + "Resources/Icons/" + name)
+    files.update(expected_sparkle_files())
     return files
 
 
 def expected_bundle_dirs():
     base = "Nexo.app/Contents"
     helper = base + "/Helpers/NexoUpdater.app"
-    return {
+    dirs = {
         "Nexo.app",
         base,
         base + "/MacOS",
@@ -149,19 +253,9 @@ def expected_bundle_dirs():
         helper + "/Contents/Resources",
         helper + "/Contents/Frameworks",
         helper + "/Contents/_CodeSignature",
-        SPARKLE_FRAMEWORK_PREFIX.rstrip("/"),
     }
-
-
-def is_allowed_sparkle_path(rel_posix):
-    if not rel_posix.startswith(SPARKLE_FRAMEWORK_PREFIX):
-        return False
-    parts = rel_posix.split("/")
-    if "XPCServices" in parts or ".DS_Store" in parts or ".." in parts:
-        return False
-    if rel_posix.lower().endswith(".zip"):
-        return False
-    return True
+    dirs.update(expected_sparkle_dirs())
+    return dirs
 
 
 def is_ignored_mounted_metadata(rel_posix, mounted_dmg):
@@ -325,19 +419,8 @@ class ScanContext:
             self.add_finding(container_label, "unexpected-file")
 
 
-def is_safe_sparkle_symlink(root, full_path, rel_posix):
-    if not is_allowed_sparkle_path(rel_posix):
-        return False
-    target = os.readlink(full_path)
-    if target.startswith("/"):
-        return False
-    fw_root = (root / SPARKLE_FRAMEWORK_PREFIX.rstrip("/")).resolve()
-    resolved = (full_path.parent / target).resolve()
-    try:
-        resolved.relative_to(fw_root)
-        return True
-    except ValueError:
-        return False
+def is_expected_sparkle_symlink(rel_posix, target):
+    return SPARKLE_EXACT_SYMLINKS.get(rel_posix) == target
 
 
 def scan_directory(root_dir, mounted_dmg=False, xattr_reader=None):
@@ -360,7 +443,15 @@ def scan_directory(root_dir, mounted_dmg=False, xattr_reader=None):
     }
     saw_applications_link = False
 
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    def on_walk_error(err):
+        raw_path = getattr(err, "filename", None) or str(root)
+        try:
+            label = Path(raw_path).relative_to(root).as_posix()
+        except ValueError:
+            label = "<unreadable>"
+        ctx.add_finding(label, "unreadable-path")
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_walk_error):
         current = Path(dirpath)
         kept_dirs = []
         for dirname in sorted(dirnames):
@@ -371,7 +462,7 @@ def scan_directory(root_dir, mounted_dmg=False, xattr_reader=None):
                 ctx.scan_xattrs(full, rel_posix)
                 if rel_posix == "Aplicativos" and target == "/Applications":
                     saw_applications_link = True
-                elif is_safe_sparkle_symlink(root, full, rel_posix):
+                elif is_expected_sparkle_symlink(rel_posix, target):
                     pass
                 else:
                     ctx.add_finding(rel_posix, "unexpected-file")
@@ -379,7 +470,7 @@ def scan_directory(root_dir, mounted_dmg=False, xattr_reader=None):
             if is_ignored_mounted_metadata(rel_posix + "/", mounted_dmg):
                 continue
             ctx.safe_label(rel_posix)
-            if rel_posix not in allowed_dirs and not is_allowed_sparkle_path(rel_posix + "/"):
+            if rel_posix not in allowed_dirs:
                 ctx.add_finding(rel_posix, "unexpected-file")
             ctx.scan_xattrs(full, rel_posix)
             kept_dirs.append(dirname)
@@ -396,32 +487,35 @@ def scan_directory(root_dir, mounted_dmg=False, xattr_reader=None):
                 target = os.readlink(full)
                 if rel_posix == "Aplicativos" and target == "/Applications":
                     saw_applications_link = True
-                elif is_safe_sparkle_symlink(root, full, rel_posix):
+                elif is_expected_sparkle_symlink(rel_posix, target):
                     ctx.scan_bytes(target.encode("utf-8", errors="ignore"), rel_posix)
                     ctx.checked += 1
                 else:
                     ctx.add_finding(rel_posix, "unexpected-file")
                 continue
 
-            if rel_posix not in allowed_files and not is_allowed_sparkle_path(rel_posix):
+            if rel_posix not in allowed_files:
                 ctx.add_finding(rel_posix, "unexpected-file")
 
             if rel_posix in required_files:
                 required_seen.add(rel_posix)
 
-            if rel_posix.lower().endswith(".zip"):
-                with full.open("rb") as fp:
-                    ctx.scan_zip_stream(fp, rel_posix, depth=1)
-            else:
-                data = full.read_bytes()
-                allow_license = rel_posix in {
-                    "Nexo.app/Contents/Resources/Sparkle-LICENSE.txt",
-                    "Nexo.app/Contents/Helpers/NexoUpdater.app/Contents/Resources/Sparkle-LICENSE.txt",
-                }
-                if allow_license and hashlib.sha256(data).hexdigest() != SPARKLE_LICENSE_SHA256:
-                    ctx.add_finding(rel_posix, "unexpected-file")
-                ctx.scan_bytes(data, rel_posix, allow_sparkle_license=allow_license)
-                ctx.checked += 1
+            try:
+                if rel_posix.lower().endswith(".zip"):
+                    with full.open("rb") as fp:
+                        ctx.scan_zip_stream(fp, rel_posix, depth=1)
+                else:
+                    data = full.read_bytes()
+                    allow_license = rel_posix in {
+                        "Nexo.app/Contents/Resources/Sparkle-LICENSE.txt",
+                        "Nexo.app/Contents/Helpers/NexoUpdater.app/Contents/Resources/Sparkle-LICENSE.txt",
+                    }
+                    if allow_license and hashlib.sha256(data).hexdigest() != SPARKLE_LICENSE_SHA256:
+                        ctx.add_finding(rel_posix, "unexpected-file")
+                    ctx.scan_bytes(data, rel_posix, allow_sparkle_license=allow_license)
+                    ctx.checked += 1
+            except OSError:
+                ctx.add_finding(rel_posix, "unreadable-path")
 
     for missing in sorted(required_files - required_seen):
         ctx.add_finding(missing, "unexpected-file")
@@ -479,18 +573,17 @@ def run_self_test():
     """Exercises good and bad package vectors in an isolated temp folder without printing secrets."""
     with tempfile.TemporaryDirectory(prefix="nexo-scan-selftest-") as tmp:
         root = Path(tmp) / "good"
-        # Minimal clean bundle layout.
         for d in expected_bundle_dirs():
             (root / d).mkdir(parents=True, exist_ok=True)
         for f in expected_bundle_files():
             target = root / f
             target.parent.mkdir(parents=True, exist_ok=True)
             if f.endswith("Sparkle-LICENSE.txt"):
-                # Self-test uses synthetic license check bypassed only by injecting exact test file below;
-                # we verify license hash enforcement separately.
                 target.write_bytes(b"placeholder")
             else:
                 target.write_bytes(b"disk-image-helper-session-name icon" + b"@2x.png")
+        for rel_link, link_target in SPARKLE_EXACT_SYMLINKS.items():
+            (root / rel_link).symlink_to(link_target)
         (root / "Aplicativos").symlink_to("/Applications")
 
         # 1. Placeholder license must fail checksum check.
@@ -509,14 +602,23 @@ def run_self_test():
         assert ("extra-empty", "unexpected-file") in findings, findings
         (root / "extra-empty").rmdir()
 
-        # 4. XPCServices inside Sparkle.framework must be rejected.
+        # 4. Extra file inside Sparkle.framework (closed allowlist check) must be rejected.
+        evil_dir = root / SPARKLE_FRAMEWORK_PREFIX / "Versions/B/evil"
+        evil_dir.mkdir(parents=True)
+        (evil_dir / "run.sh").write_bytes(b"#!/bin/sh\n")
+        findings, _ = scan_directory(root, xattr_reader=lambda _: {})
+        assert any(path.endswith("Versions/B/evil/run.sh") and cat == "unexpected-file" for path, cat in findings), findings
+        (evil_dir / "run.sh").unlink()
+        evil_dir.rmdir()
+
+        # 5. XPCServices inside Sparkle.framework must be rejected.
         xpc = root / SPARKLE_FRAMEWORK_PREFIX / "Versions/B/XPCServices"
         xpc.mkdir(parents=True)
         findings, _ = scan_directory(root, xattr_reader=lambda _: {})
         assert any("XPCServices" in path and cat == "unexpected-file" for path, cat in findings), findings
         xpc.rmdir()
 
-        # 5. Personal path in UTF-16LE must be rejected without leaking.
+        # 6. Personal path in UTF-16LE must be rejected without leaking.
         bait_path = "/" + "Users" + "/alice/project"
         (root / "Nexo.app/Contents/Info.plist").write_bytes(bait_path.encode("utf-16-le"))
         findings, _ = scan_directory(root, xattr_reader=lambda _: {})
@@ -524,7 +626,7 @@ def run_self_test():
         assert all("alice" not in path for path, _ in findings), findings
         (root / "Nexo.app/Contents/Info.plist").write_bytes(b"clean")
 
-        # 6. Sensitive filename must be redacted in findings.
+        # 7. Sensitive filename must be redacted in findings.
         bait_cred = "ghp_" + ("A" * 24)
         bad_file = root / bait_cred
         bad_file.write_bytes(b"x")
@@ -533,7 +635,7 @@ def run_self_test():
         assert all(bait_cred not in path for path, _ in findings), findings
         bad_file.unlink()
 
-        # 7. Unexpected xattr and xattr read error must fail.
+        # 8. Unexpected xattr and xattr read error must fail.
         findings, _ = scan_directory(root, xattr_reader=lambda _: {"com.example.note": b"hello"})
         assert any(cat == "unexpected-xattr" for _, cat in findings), findings
 
@@ -542,6 +644,16 @@ def run_self_test():
 
         findings, _ = scan_directory(root, xattr_reader=fail_reader)
         assert any(cat == "xattr-read-error" for _, cat in findings), findings
+
+        # 9. Unreadable directory must fail via os.walk onerror (when not root).
+        if os.geteuid() != 0:
+            locked = root / "Nexo.app/Contents/Resources/Icons"
+            os.chmod(locked, 0o000)
+            try:
+                findings, _ = scan_directory(root, xattr_reader=lambda _: {})
+                assert any(cat == "unreadable-path" for _, cat in findings), findings
+            finally:
+                os.chmod(locked, 0o700)
 
     print("scan-dmg self-test: ok")
     return 0
