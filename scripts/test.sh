@@ -18,18 +18,30 @@ trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" 
 # cancelled from outside does not even tell which test it was. Tells where it stopped, and ends it so the lines come out.
 # The lines come in blocks: a run that goes well was seen without any for almost four minutes.
 hang_limit=${NEXO_TEST_HANG_LIMIT:-480}
-# below <pid>: every process that comes from it, one a line: pid, parent, how long it is there, state and command.
+# below <pid>: every process that comes from it, one a line: pid, parent, how long it is there, state and name. Never the
+# arguments: the log of CI is public.
 below() {
-    ps -axo pid=,ppid=,etime=,stat=,command= | awk -v root="$1" '
+    ps -axo pid=,ppid=,etime=,stat=,ucomm= | awk -v root="$1" '
         { line[$1] = $0; children[$2] = children[$2] " " $1 }
         function tell(pid,  list, n, i) {
             n = split(children[pid], list, " ")
-            for (i = 1; i <= n; i++) { print substr(line[list[i]], 1, 300); tell(list[i]) }
+            for (i = 1; i <= n; i++) { print line[list[i]]; tell(list[i]) }
         }
         END { tell(root) }'
 }
+# where_it_was <pid> <processes it had started>: what each one is, and then where. A test may only be waiting for one.
+where_it_was() {
+    local child
+    echo "test.sh: it had started:"
+    printf '%s\n' "$2"
+    for child in "$1" $(printf '%s\n' "$2" | awk 'NR <= 8 { print $1 }'); do
+        sample "$child" 1 -mayDie -file "$stacks" > /dev/null 2>&1 || continue
+        echo "test.sh: process $child was in:"
+        head -n 160 "$stacks" || true
+    done
+}
 watch_for_hang() {
-    local last=-1 still=0 size tests pid
+    local last=-1 still=0 size tests pid looking second started
     while sleep 10 > /dev/null 2>&1; do
         tests=$(pgrep -f "$PWD/.build/.*NexoPackageTests" || true)
         size=$(wc -c < "$output")
@@ -41,18 +53,20 @@ watch_for_hang() {
         still=$((still + 10))
         [ "$still" -ge "$hang_limit" ] || continue
         for pid in $tests; do
-            sample "$pid" 2 -mayDie -file "$stacks" > /dev/null 2>&1 || true
-            echo "test.sh: no output for $still s, so process $pid is ended. It was in:" >&2
-            head -n 160 "$stacks" >&2
-            # A test may only be waiting for one of these.
-            echo "test.sh: what it had started:" >&2
-            below "$pid" >&2 || true
-            below "$pid" | awk '{ print $1 }' | head -n 8 | while read -r child; do
-                sample "$child" 1 -mayDie -file "$stacks" > /dev/null 2>&1 || continue
-                echo "test.sh: process $child was in:" >&2
-                grep -A 40 '^Call graph' "$stacks" >&2 || true
-            done || true
-            kill -KILL "$pid" 2>/dev/null || true
+            echo "test.sh: no output for $still s, so process $pid is ended" >&2
+            started=$(below "$pid" || true)
+            # Looking may hang too, and the end of the tests does not wait for that.
+            where_it_was "$pid" "$started" >&2 &
+            looking=$!
+            for ((second = 0; second < ${NEXO_TEST_LOOK_LIMIT:-60}; second++)); do
+                kill -0 "$looking" 2>/dev/null || break
+                sleep 1
+            done
+            kill -KILL "$looking" 2>/dev/null || true
+            wait "$looking" 2>/dev/null || true
+            # What it had started may hold the output open, and then `swift test` would never seem over.
+            # shellcheck disable=SC2046
+            kill -KILL "$pid" $(printf '%s\n' "$started" | awk '{ print $1 }') 2>/dev/null || true
         done
         last=-1
         still=0
