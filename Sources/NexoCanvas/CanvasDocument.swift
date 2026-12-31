@@ -5,7 +5,7 @@ import NexoStorage
 /// The place of something on the canvas.
 public struct CanvasNode: Codable, Equatable, Sendable {
     /// Only a terminal ends with its shell. What is of another kind stays until the person takes it away.
-    public enum Kind: Equatable, Sendable {
+    public enum Kind: Hashable, Sendable {
         case terminal
         /// By its name in the file. Without a `CanvasElement` for it, this build shows nothing there and keeps its place.
         case other(String)

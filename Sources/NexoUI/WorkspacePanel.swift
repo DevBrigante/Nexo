@@ -4,6 +4,38 @@ import NexoProtocol
 import Observation
 import SwiftUI
 
+/// The places this build can show besides the terminals. An incomplete layout cannot tell how many there are.
+enum ProjectContents: Equatable, Sendable {
+    case unknown
+    case known([CanvasNode.Kind: Int])
+
+    init(nodes: [CanvasNode], showing kinds: Set<CanvasNode.Kind>) {
+        var counts: [CanvasNode.Kind: Int] = [:]
+        for node in nodes where !node.isTerminal && kinds.contains(node.kind) {
+            counts[node.kind, default: 0] += 1
+        }
+        self = .known(counts)
+    }
+
+    init(_ layout: LayoutReadResult, showing kinds: Set<CanvasNode.Kind>) {
+        switch layout {
+        case .missing: self = .known([:])
+        case .current(let document): self.init(nodes: document.nodes, showing: kinds)
+        case .partial, .damaged, .unreadable, .newerVersion: self = .unknown
+        }
+    }
+
+    @MainActor var text: String? {
+        guard case .known(let counts) = self else { return nil }
+        let total = counts.values.reduce(0, +)
+        guard total > 0 else { return "Vazio" }
+        // For the person, one in Markdown is a note like the other.
+        let notes: Set = [NoteFrameView.element.kind, MarkdownFrameView.element.kind]
+        if notes.isSuperset(of: counts.keys) { return total == 1 ? "1 nota" : "\(total) notas" }
+        return ElementCount.text(total, areTerminals: false)
+    }
+}
+
 /// Short folder status shown in place of the branch in the workspace panel.
 enum FolderBadge: Equatable, Sendable {
     case moved
@@ -82,6 +114,9 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     /// Without the service nobody knows how many there are, and none in the list does not mean that a project is empty.
     var knowsTerminals = true
+    /// The service could not read the last session. Its terminals may still come back, and until then a project without any is not empty.
+    var mayMissTerminals = false
+    var projectContents: [UUID: ProjectContents] = [:]
     var runningProjects: Set<UUID> = []
     /// What the project on the screen says in place of its branch, when the area in use is of another worktree.
     var activeAreaLabel: String?
@@ -232,10 +267,10 @@ final class WorkspacePanelModel {
         return workspace.branch.map(CleanName.clean) ?? detachedHead
     }
 
-    /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.
+    /// The second line of a row: what is wrong with the folder, the path or the branch, and how much is on the canvas.
     /// The first may have any length, and gives way to the second, which is `nil` while nobody knows.
     func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
-        let countText = knowsTerminals ? terminalsText(of: workspace.id) : nil
+        let countText = contentsText(of: workspace.id)
         if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
         if style == .sidebar || isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
@@ -247,9 +282,11 @@ final class WorkspacePanelModel {
         return (label ?? (countText == nil ? path(of: workspace) : nil), countText)
     }
 
-    private func terminalsText(of id: UUID) -> String {
+    private func contentsText(of id: UUID) -> String? {
+        guard knowsTerminals else { return nil }
         let count = terminalCount(of: id)
-        return count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
+        if count > 0 { return ElementCount.text(count, areTerminals: true) }
+        return mayMissTerminals ? nil : projectContents[id]?.text
     }
 
     private func path(of workspace: Workspace) -> String {

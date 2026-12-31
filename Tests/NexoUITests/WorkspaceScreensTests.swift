@@ -739,7 +739,7 @@ struct WorkspaceScreensTests {
                 disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
             })
             try await scene.wait(for: answers)
-            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso  ·  Vazio")
+            #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  Vazio" })
             #expect(scene.canvas.dialog == nil)
             scene.esc()
         }
@@ -917,7 +917,9 @@ struct WorkspaceScreensTests {
             return try #require(scene.canvas.workspacePanel).model
         }
         var model = try await openPanel()
-        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal")
+        #expect(await waitUntil {
+            model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal"
+        })
 
         // While held, a row that waits for a complete reading stays without its label.
         for project in [outer, inner] { disk.hold(project.folder, onlyComplete: true) }
@@ -1197,6 +1199,9 @@ struct WorkspaceScreensTests {
         })
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(app.id)!) == "main  ·  1 terminal")
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(sao.id)!) == "Sem Git  ·  2 terminais")
+        #expect(await waitUntil {
+            reopenedPanel.model.subtitleParts(of: apiX).count == "Vazio" && reopenedPanel.model.subtitleParts(of: apiY).count == "Vazio"
+        })
         let apiXSub = reopenedPanel.model.subtitle(of: scene.controller.list.workspace(apiX.id)!)
         let apiYSub = reopenedPanel.model.subtitle(of: scene.controller.list.workspace(apiY.id)!)
         #expect(apiXSub.contains("x/api") && apiXSub.hasSuffix("Vazio"))
@@ -1479,10 +1484,12 @@ struct WorkspaceScreensTests {
                 && panel.model.folderBadges[volume.id] == .volumeMissing
                 && panel.model.folderBadges[closed.id] == .denied
         })
-        #expect(panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio")
-        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio")
-        #expect(panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio")
-        #expect(panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio")
+        #expect(await waitUntil {
+            panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio"
+                && panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio"
+                && panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio"
+                && panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio"
+        })
         scene.esc()
 
         // Menu items disable while a dialog is open.

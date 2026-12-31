@@ -32,6 +32,7 @@ final class CanvasController {
     var onGroup: (([UUID]) -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
+    var onProjectContentsChange: (() -> Void)?
     /// The person asked for the panel of the worktrees.
     var onShowWorktrees: (() -> Void)?
     /// One that is not a terminal came to the screen, with nothing in it yet.
@@ -117,7 +118,8 @@ final class CanvasController {
     private var pendingChoice: Worktree?
     /// Drawn before that, in this order. They wait here even while the person is in another project.
     private var pendingElements: [PendingElement] = []
-    private var isLayoutRead = false
+    private(set) var isLayoutRead = false
+    private var hasCompleteLayout = false
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
     private var isLayoutNewer = false
@@ -302,6 +304,10 @@ final class CanvasController {
     }
 
     var document: CanvasDocument { model.document }
+    var projectContents: ProjectContents {
+        guard hasCompleteLayout else { return .unknown }
+        return ProjectContents(nodes: document.nodes, showing: Set(elementTypes.map(\.element.kind)))
+    }
     /// Also while the folder of the project is still opening, which comes first.
     var isReadingWorktrees: Bool { worktrees.isReading || (!isSettled && connection.client != nil) }
     // For the panels, which have the folders of now. Another worktree may be in the one of an area.
@@ -387,8 +393,10 @@ final class CanvasController {
     func readLayout(growingWindow: Bool = false, keepingDamaged: Bool = false) async -> Bool {
         guard !isLayoutRead else { return true }
         switch layoutFile.read() {
-        case .missing: break
-        case .current(let document): load(document, growingWindow)
+        case .missing: hasCompleteLayout = true
+        case .current(let document):
+            load(document, growingWindow)
+            hasCompleteLayout = true
         case .partial(let document, let lost):
             load(document, growingWindow)
             layoutNotice = .placesLost(lost)
@@ -416,6 +424,7 @@ final class CanvasController {
             isLayoutNewer = true
         }
         isLayoutRead = true
+        onProjectContentsChange?()
         return true
     }
 
@@ -2780,14 +2789,17 @@ final class CanvasController {
     }
 
     private func save() {
+        defer { onProjectContentsChange?() }
         guard !keepsLayoutFile, !connection.keepsLayoutFiles else { return }
         do {
             try layoutFile.write(model.savedDocument)
+            hasCompleteLayout = true
             savedCamera = model.document.camera
             saved()
         } catch LayoutError.newerVersion {
             keepsLayoutFile = true
             isLayoutNewer = true
+            hasCompleteLayout = false
             saved()
             if isActive { notices.notify(.newerLayout) }
         } catch {
