@@ -273,7 +273,7 @@ unlock_release_keychain() {
             stop "o macOS não conseguiu abrir o chaveiro do Nexo (código $status). Não é a senha." "o arquivo $keychain pode estar estragado. Não apague nada e avise o líder do Nexo."
         say "Senha errada: ela não abre o chaveiro."
     done
-    stop "a senha do chaveiro estava errada 3 vezes." "procure no gerenciador de senhas a senha do chaveiro do Nexo e rode de novo."
+    stop "a senha do chaveiro estava errada 3 vezes." "confira no papel a senha do chaveiro do Nexo e rode de novo."
 }
 
 # identity_in <keychain>: the SHA-1 of the certificate, or nothing unless there is exactly one with its private key.
@@ -296,10 +296,7 @@ public_key_of() { printf '%s\n' "$1" | "$work/helper" public 2>/dev/null; }
 # Are $public_key and $certificate the ones that setup-keys.sh wrote down when both copies were restored?
 are_approved() {
     [ -n "$public_key" ] && [ -n "$certificate" ] || return 1
-    case "$(cat "$state/done" 2>/dev/null)" in
-        "$public_key $certificate" | "$public_key $certificate image") return 0 ;;
-        *) return 1 ;;
-    esac
+    same "$(cat "$state/done" 2>/dev/null)" "$public_key $certificate"
 }
 
 # sign <seed> <file>: prints the signature of a file, or writes it inside a feed.
