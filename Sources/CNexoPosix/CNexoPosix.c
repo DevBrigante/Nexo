@@ -195,7 +195,7 @@ int nexo_chat_exit(pid_t pid, int32_t *status) {
     do result = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
     while (result < 0 && errno == EINTR);
     if (result < 0 || info.si_pid == 0) return result;
-    *status = info.si_code == CLD_EXITED ? info.si_status : -info.si_status;
+    *status = info.si_code == CLD_EXITED ? (info.si_status & 0xff) : -info.si_status;
     return 1;
 }
 
@@ -277,6 +277,14 @@ static int process_record(pid_t pid, struct kinfo_proc *info) {
 int nexo_is_traced(pid_t pid) {
     struct kinfo_proc info;
     return process_record(pid, &info) != 0 || (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+int nexo_chat_child_start(pid_t pid, int64_t *seconds, int32_t *microseconds) {
+    struct kinfo_proc info;
+    if (process_record(pid, &info) != 0 || info.kp_eproc.e_ppid != getpid()) return -1;
+    *seconds = info.kp_proc.p_starttime.tv_sec;
+    *microseconds = info.kp_proc.p_starttime.tv_usec;
+    return 0;
 }
 
 int nexo_read_process(pid_t pid, struct nexo_process *found) {
@@ -447,6 +455,18 @@ static int add_process(pid_t *list, int count, int capacity, pid_t pid) {
     }
     list[count] = pid;
     return count + 1;
+}
+
+int nexo_chat_session_members(pid_t session, pid_t *members, int capacity) {
+    int total, found = 0;
+    pid_t *all = all_processes(&total);
+    if (!all) return -1;
+    if (total <= 0) found = -1;
+    for (int i = 0; i < total && found >= 0; i++) {
+        if (all[i] > 1 && getsid(all[i]) == session) found = add_process(members, found, capacity, all[i]);
+    }
+    free(all);
+    return found;
 }
 
 int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity) {

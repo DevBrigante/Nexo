@@ -41,6 +41,7 @@ int nexo_chat_exit(pid_t pid, int32_t *status);
 
 /// 1 if the group has a live member, or if membership cannot be determined.
 int nexo_chat_group_live(pid_t group);
+int nexo_chat_session_members(pid_t session, pid_t *members, int capacity);
 
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
@@ -60,6 +61,9 @@ struct nexo_process {
     /// Of its controlling terminal, and -1 without one.
     int32_t terminal;
 };
+/// Reads the start time of a direct, unreaped chat child, even after it exits.
+int nexo_chat_child_start(pid_t pid, int64_t *seconds, int32_t *microseconds);
+
 /// Works for the processes of any user. With ESRCH the process has exited, even if nobody has noticed it yet.
 int nexo_read_process(pid_t pid, struct nexo_process *found);
 

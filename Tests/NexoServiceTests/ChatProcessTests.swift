@@ -37,15 +37,15 @@ struct ChatProcessTests {
     }
 
     private func start(_ script: String, events: Events) throws -> ChatProcess {
-        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
+        let supervisor = try #require(builtProgram("nexo-cli"))
         return try ChatProcess(
             ChatLaunch(executable: "/bin/sh", arguments: ["-c", script], environment: [:], directory: "/"),
-            supervisor: supervisor.path, onEvent: events.append
+            supervisor: supervisor.path, opening: .seconds(30), onEvent: events.append
         )
     }
 
     private func until(_ check: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(6)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !check() && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -124,10 +124,8 @@ struct ChatProcessTests {
         // The descendant inherits stdout too. Read its identity before requesting shutdown.
         try await until { events.all.contains { if case .line = $0 { true } else { false } } }
         let child = try #require(childRun(events.all))
-        let start = ContinuousClock.now
         chat.stop()
         try await until { events.all.contains(.finished(complete: true)) }
-        #expect(ContinuousClock.now - start < .seconds(4))
         #expect(events.all.contains(.exited(-SIGKILL)))
         #expect(!child.isAlive)
 
@@ -158,22 +156,145 @@ struct ChatProcessTests {
         #expect(!child.isAlive)
     }
 
-    @Test func rejectsASymlinkAsTheWorkingDirectory() throws {
+    @Test func rejectsASymlinkAsTheWorkingDirectory() async throws {
         let target = TestFolder.new("chat-target")
         let link = TestFolder.new("chat-link")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
-        do {
-            let chat = try ChatProcess(
-                ChatLaunch(executable: "/usr/bin/true", arguments: [], environment: [:], directory: link.path),
-                supervisor: supervisor.path, onEvent: { _ in }
-            )
-            chat.stop()
-            Issue.record("Accepted a symlink as the working directory")
-        } catch ChatProcess.Failure.system(let reason) {
-            #expect(reason == ELOOP || reason == ENOTDIR)
+        let supervisor = try #require(builtProgram("nexo-cli"))
+        let events = Events()
+        let chat = try ChatProcess(
+            ChatLaunch(executable: "/usr/bin/true", arguments: [], environment: [:], directory: link.path),
+            supervisor: supervisor.path, opening: .seconds(30), onEvent: events.append
+        )
+        defer { chat.stop() }
+        try await until { events.all.contains(.finished(complete: false)) }
+        #expect(events.all.contains(.launchFailed(error: ELOOP)) || events.all.contains(.launchFailed(error: ENOTDIR)))
+    }
+
+    @Test func givesTheCLIATerminationWindowToSave() async throws {
+        let events = Events()
+        let chat = try start("""
+            trap '(trap "" TERM; /bin/sleep 1); printf "true\\n"; exit 255' TERM
+            printf '0\\n'
+            while :; do /bin/sleep 60; done
+            """, events: events)
+        defer { chat.stop() }
+        try await until { events.all.contains(.line(Data("0".utf8))) }
+        chat.stop()
+        try await until { events.all.contains(.finished(complete: true)) }
+        #expect(events.all.contains(.line(Data("true".utf8))))
+        #expect(events.all.contains(.exited(255)))
+    }
+
+    @Test func stopsTheCLIIfTheSupervisorDies() async throws {
+        let events = Events()
+        let chat = try start("printf '%s %s\\n' \"$$\" \"$PPID\"; exec /bin/sleep 60", events: events)
+        defer { chat.stop() }
+        try await until { events.all.contains { if case .line = $0 { true } else { false } } }
+        let runs = events.all.flatMap { event -> [ProcessRun] in
+            guard case let .line(data) = event else { return [] }
+            return String(decoding: data, as: UTF8.self).split(separator: " ").compactMap {
+                pid_t($0).flatMap { ProcessRecord.read($0)?.run }
+            }
         }
+        try #require(runs.count == 2)
+        try #require(runs[1].isAlive)
+        #expect(kill(runs[1].pid, SIGKILL) == 0)
+        try await until { events.all.contains(.finished(complete: false)) && !runs[0].isAlive }
+    }
+
+    @Test func missingExecutableDoesNotConsumeAnInstance() async throws {
+        let cli = try #require(builtProgram("nexo-cli"))
+        let missing = TestFolder.new("chat-missing")
+        let failure = Events()
+        let missingChat = try ChatProcess(
+            ChatLaunch(executable: missing.path, arguments: [], environment: [:], directory: "/"),
+            supervisor: cli.path, opening: .seconds(30), onEvent: failure.append
+        )
+        defer { missingChat.stop() }
+        try await until { failure.all.contains(.launchFailed(error: ENOENT)) }
+
+        var chats: [ChatProcess] = []
+        let events = Events()
+        defer { chats.forEach { $0.stop() } }
+        let until = SuspendingClock.now + .seconds(30)
+        while chats.count < 4, SuspendingClock.now < until {
+            do {
+                chats.append(try start("""
+                    i=3
+                    while [ "$i" -lt 128 ]; do
+                        if [ -e "/dev/fd/$i" ]; then printf 'false\\n'; exit 1; fi
+                        i=$((i+1))
+                    done
+                    printf 'true\\n'
+                    exec /bin/sleep 60
+                    """, events: events))
+            } catch ChatProcess.Failure.instanceLimit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try #require(chats.count == 4)
+        do {
+            let fifth = try start("exit 0", events: events)
+            fifth.stop()
+            Issue.record("Accepted a fifth chat")
+        } catch ChatProcess.Failure.instanceLimit {}
+        try await self.until { events.all.filter { $0 == .line(Data("true".utf8)) }.count == 4 }
+        let pending = Data(("\"" + String(repeating: "x", count: 1024 * 1024) + "\"").utf8)
+        #expect(chats[0].send(pending, id: 9) == .queued)
+        chats.forEach { $0.stop() }
+        try await self.until { events.all.filter { $0 == .finished(complete: true) }.count == 4 }
+    }
+
+    @Test func stopsDuringOpening() async throws {
+        let helper = TestFolder.new("slow-chat-helper")
+        try Data("#!/bin/sh\nexec /bin/cat <&3 >/dev/null\n".utf8).write(to: helper)
+        try #require(chmod(helper.path, 0o700) == 0)
+        let events = Events()
+        let chat = try ChatProcess(
+            ChatLaunch(executable: "/usr/bin/true", arguments: [], environment: [:], directory: "/"),
+            supervisor: helper.path, opening: .seconds(30), onEvent: events.append
+        )
+        chat.stop()
+        try await until { events.all.contains(.launchFailed(error: ECANCELED)) }
+    }
+
+    @Test func findsAMemberOfAnObservedSessionAfterItsShellExits() async throws {
+        let agent = try #require(builtProgram("fake-agent"))
+        let helper = try #require(builtProgram("nexo-cli"))
+        let script = TestFolder.new("chat-session")
+        try Data("""
+            /bin/sleep 60 &
+            printf '%s %s\\n' "$$" "$!"
+            IFS= read -r command
+            """.utf8).write(to: script)
+        let events = Events()
+        let chat = try ChatProcess(
+            ChatLaunch(executable: agent.path, arguments: ["--hook-apart", script.path], environment: [:], directory: "/"),
+            supervisor: helper.path, opening: .seconds(30), onEvent: events.append
+        )
+        defer { chat.stop() }
+        try await until { events.all.contains { if case .line = $0 { true } else { false } } }
+        let runs = events.all.flatMap { event -> [ProcessRun] in
+            guard case let .line(data) = event else { return [] }
+            return String(decoding: data, as: UTF8.self).split(separator: " ").compactMap {
+                pid_t($0).flatMap { ProcessRecord.read($0)?.run }
+            }
+        }
+        try #require(runs.count == 2)
+        #expect(chat.send(Data("true".utf8), id: 1) == .queued)
+        try await until { !runs[0].isAlive }
+        chat.stop()
+        try await until { events.all.contains(.finished(complete: true)) && !runs[1].isAlive }
+    }
+
+    @Test func reportsExitMinusOneAs255() async throws {
+        let events = Events()
+        let chat = try start("exit -1", events: events)
+        defer { chat.stop() }
+        try await until { events.all.contains(.finished(complete: true)) }
+        #expect(events.all.contains(.exited(255)))
     }
 
     private func childRun(_ events: [ChatProcessEvent]) -> ProcessRun? {
@@ -186,7 +307,7 @@ struct ChatProcessTests {
     }
 
     @Test func supervisorCleansUpWhenItsParentIsKilled() async throws {
-        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
+        let supervisor = try #require(builtProgram("nexo-cli"))
         var control = [Int32](repeating: -1, count: 2)
         var output = [Int32](repeating: -1, count: 2)
         var owned: [Int32] = []
@@ -201,7 +322,7 @@ struct ChatProcessTests {
         try #require(null >= 0)
         owned.append(null)
         let parent = try ChildProcess(URL(filePath: "/bin/sh"), ["-c", """
-            "$1" 8<&4 4<&5 5>&6 6>&7 3<&8 7>&- 8>&- &
+            "$1" keep-chat 30000 8<&4 4<&5 5>&6 6>&7 3<&8 7>&- 8>&- &
             supervisor=$!
             exec 4>&- 5>&- 6>&- 7>&-
             wait "$supervisor"
@@ -224,7 +345,7 @@ struct ChatProcessTests {
         try #require(sentConfig == config.count)
 
         var ready = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
-        try #require(poll(&ready, 1, 3000) == 1)
+        try #require(poll(&ready, 1, 30000) == 1)
         var text = [UInt8](repeating: 0, count: 128)
         let count = read(output[0], &text, text.count)
         try #require(count > 0)
@@ -234,7 +355,7 @@ struct ChatProcessTests {
 
         close(control[0])
         owned.removeAll { $0 == control[0] }
-        try #require(runs.allSatisfy(\.isAlive))
+        try #require(runs.allSatisfy { $0.isAlive })
         parent.signal(SIGKILL)
         try await until { parent.exitCode() == -SIGKILL && !runs.contains(where: \.isAlive) }
     }

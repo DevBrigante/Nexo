@@ -46,7 +46,6 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
-        .executableTarget(name: "nexo-chat-supervisor", dependencies: ["NexoProcess"]),
         .executableTarget(name: "nexo-mcp", dependencies: ["NexoMCP"]),
         .executableTarget(name: "nexo-cli", dependencies: ["NexoCodex"]),
         .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
@@ -67,7 +66,7 @@ let package = Package(
             name: "NexoServiceTests",
             dependencies: [
                 "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
-                "nexo-mcp", "nexo-cli", "nexo-chat-supervisor", "fake-agent", "fake-codex", "fake-peer",
+                "nexo-mcp", "nexo-cli", "fake-agent", "fake-codex", "fake-peer",
             ],
             resources: [.copy("V1")]
         ),

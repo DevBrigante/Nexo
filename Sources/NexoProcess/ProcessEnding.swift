@@ -35,17 +35,18 @@ public struct ProcessEnding: Sendable {
     }
 
     /// The group leader is our unreaped child, so its group number cannot be reused during cleanup.
-    static func endChatGroup(_ leader: pid_t, tracking others: Set<ProcessRun>) -> Bool {
-        var others = others
+    static func endChatGroup(_ leader: pid_t, tracking tracked: ChatDescendants) -> Bool {
+        var tracked = tracked
         let ending = ProcessEnding()
-        for (signal, limit) in [(SIGTERM, ending.second), (SIGKILL, ending.last)] {
-            if let run = ProcessRecord.read(leader)?.run { others.formUnion(descendants(of: run)) }
-            for child in Array(others) { others.formUnion(descendants(of: child)) }
+        for (signal, limit) in [(SIGTERM, ending.second), (SIGTERM, ending.kill), (SIGKILL, ending.last)] {
+            tracked.refresh()
+            tracked.findSessionMembers()
             _ = Darwin.kill(-leader, signal)
-            for child in others where getpgid(child.pid) != leader { _ = Self.signal(child, signal) }
+            for child in tracked.runs where getpgid(child.pid) != leader { _ = Self.signal(child, signal) }
             if wait(limit, until: {
-                nexo_chat_group_live(leader) == 0 && !others.contains(where: \.isAlive)
-            }) { return true }
+                tracked.findSessionMembers()
+                return nexo_chat_group_live(leader) == 0 && !tracked.runs.contains(where: \.isAlive)
+            }), !tracked.uncertain { return true }
         }
         return false
     }
@@ -74,5 +75,56 @@ public struct ProcessEnding: Sendable {
             }
         }
         return found
+    }
+}
+
+/// Tracks only inspected identities. An escaped session ID can be reused after its last member exits.
+struct ChatDescendants {
+    private struct Membership: Hashable {
+        let session: pid_t
+        let group: pid_t
+    }
+
+    let leader: ProcessRun
+    private(set) var runs: Set<ProcessRun> = []
+    private(set) var uncertain = false
+    private var membership: [Membership: Date] = [:]
+
+    init(leader: ProcessRun) { self.leader = leader }
+
+    mutating func refresh() {
+        runs = runs.filter(\.isAlive)
+        runs.formUnion(ProcessEnding.descendants(of: leader))
+        for child in Array(runs) { runs.formUnion(ProcessEnding.descendants(of: child)) }
+        for child in runs {
+            let observed = Date()
+            guard child.isAlive else { continue }
+            let session = getsid(child.pid), group = getpgid(child.pid)
+            guard session > 1, group > 1, child.isAlive else { continue }
+            membership[Membership(session: session, group: group)] = observed
+        }
+    }
+
+    mutating func findSessionMembers() {
+        var members = [pid_t](repeating: 0, count: 1024)
+        for session in Set(membership.keys.map(\.session)).union([leader.pid]) {
+            let count = nexo_chat_session_members(session, &members, Int32(members.count))
+            guard count >= 0 else {
+                uncertain = true
+                continue
+            }
+            for pid in members.prefix(Int(count)) where pid != leader.pid {
+                guard let run = ProcessRecord.read(pid)?.run, getsid(pid) == session else { continue }
+                let group = getpgid(pid)
+                guard run.isAlive else { continue }
+                if session == leader.pid || runs.contains(run) {
+                    runs.insert(run)
+                } else if let seen = membership[Membership(session: session, group: group)], run.start <= seen {
+                    runs.insert(run)
+                } else {
+                    uncertain = true
+                }
+            }
+        }
     }
 }
