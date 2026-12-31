@@ -1077,7 +1077,9 @@ public final class Buffer {
         marginLeft = 0
         marginRight = newCols - 1
         let newMaxLength = getCorrectBufferLength(newRows)
-        if newMaxLength > lines.maxLength {
+        // Nexo: a buffer without lines, as the alternate one is while it is not shown, also gets shorter here. The rest only
+        // shortens one that has lines, and the alternate screen then had room for a history.
+        if newMaxLength > lines.maxLength || lines.count == 0 {
             lines.maxLength = newMaxLength
         }
         if lines.count > 0 {
@@ -1088,14 +1090,11 @@ public final class Buffer {
             // Deal with columns increasing (reducing needs to happen after reflow)
             
             if cols < newCols {
-                // Iterate only the lines that exist: touching every capacity slot
-                // materializes a BufferLine per empty slot (the CircularList subscript
-                // calls makeEmpty), making resize O(scrollback capacity). Empty slots
-                // are created on demand at the buffer's current cols, so they never
-                // need resizing here.
-                for i in 0..<lines.count {
-                    lines[i].resize(cols: newCols,
-                                    fill: defaultBlank)
+                // Nexo: widen every line the ring holds, not only the counted ones. A row below `lines.count` keeps the width it was
+                // created with, and may be on the screen later: a full row printed there went past its cells and ended the process.
+                // Empty slots stay empty, and get the width of the buffer when they are first used.
+                lines.forEachHeldLine { line in
+                    line.resize(cols: newCols, fill: defaultBlank)
                 }
 
             }
@@ -1187,6 +1186,16 @@ public final class Buffer {
             }
         }
         
+        // Nexo: a row created while this method ran, because reflow reads rows through the subscript, has the old width. `cols`
+        // only changes below.
+        if cols < newCols {
+            lines.forEachHeldLine { line in
+                if line.count < newCols {
+                    line.resize(cols: newCols, fill: defaultBlank)
+                }
+            }
+        }
+
         // Nexo: the lines cut above, or cut when the alternate screen grew by less than it had shrunk.
         for i in 0..<lines.count {
             lines[i].clearSplitCharacter()
