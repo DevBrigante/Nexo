@@ -403,29 +403,46 @@ struct WorkspaceSidebarTests {
 
     // MARK: The names at the top
 
-    /// The contrast of these colors is in `WorkspaceDialogTests`.
-    @Test(arguments: Theme.allCases)
-    func `the icon of the open one is painted for the light behind it, also under the pointer`(theme: Theme) async throws {
+    /// The contrast is the one of the pixels, of each part of the icon and of what is behind it.
+    @Test(arguments: Theme.allCases, [false, true])
+    func `the icon of the open one can be seen over the light behind it, also without transparency`(
+        theme: Theme, isOpaque: Bool
+    ) async throws {
         typealias M = Metrics.StripSymbol
         let scene = await start([try project("app", .init(symbol: .icon(.box)))])
+        let before = DisplayOptions.override
+        defer { DisplayOptions.override = before }
+        let options = DisplayOptions(reducesTransparency: isOpaque)
+        DisplayOptions.override = options
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         await settle(scene)
         let tab = try #require(scene.canvas.workspaceStrip.openTab)
+        // It also makes the tab paint itself again, with the options of now.
         tab.mouseEntered(with: scene.pointer(.mouseEntered, scene.center(tab)))
         try #require(tab.look == .hovered)
-        let face = tab.bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding)
-        let surface = Surface.of(.activeItem, theme, state: .hovered)
-        // In the middle of the top of the box, which lets the background through.
-        let part = try #require(WorkspaceIcon.box.drawing.parts.first), middle = part.path.boundingBoxOfPath
-        let scale = M.size / DeskIcon.side
-        let point = CGPoint(x: M.leading + middle.midX * scale, y: tab.bounds.midY - M.size / 2 + middle.midY * scale)
-        let ground = try #require(surface.color(at: point, in: face)), place = scene.canvas.convert(point, from: tab)
+        let face = tab.bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding), scale = M.size / DeskIcon.side
+        let surface = Surface.of(.activeItem, theme, state: .hovered, options: options)
+        let light = try #require(Surface.of(.activeItem, theme).spot).x
         for accent in WorkspaceAccent.allCases.map(Optional.some) + [nil] {
             tab.show("app", mark: WorkspaceMark(symbol: .icon(.box), accent: accent), isOpen: true)
-            let color = accent?.markOnLight(theme) ?? Surface.activeItemIcon(theme)
-            let painted = try scene.screenshot(pixelsPerPoint: 2).color(Int(place.x * 2), Int(place.y * 2))
-            let expected = AlphaColor(color: color, alpha: part.opacity(WorkspaceMark.faintnessOnLight)).over(ground)
-            #expect(tab.look == .hovered && painted.isNear(expected), "\(String(describing: accent)): \(painted), \(expected)")
+            let image = try scene.screenshot(pixelsPerPoint: 2), color = accent?.markOnLight(theme) ?? Surface.activeItemIcon(theme)
+            func pixel(_ point: CGPoint) -> ColorValue {
+                let place = scene.canvas.convert(point, from: tab)
+                return image.color(Int(place.x * 2), Int(place.y * 2))
+            }
+            // The first two let the background through.
+            for (index, part) in WorkspaceIcon.box.drawing.parts.enumerated() {
+                let middle = part.path.boundingBoxOfPath
+                let point = CGPoint(x: M.leading + middle.midX * scale, y: tab.bounds.midY - M.size / 2 + middle.midY * scale)
+                // As far from the middle of the light, to the other side, where the icon does not get.
+                let painted = pixel(point), behind = pixel(CGPoint(x: light * 2 - point.x, y: point.y))
+                let ground = try #require(surface.color(at: point, in: face))
+                let expected = AlphaColor(color: color, alpha: part.opacity(WorkspaceMark.faintnessOnLight)).over(ground)
+                let what = "\(String(describing: accent)), part \(index): \(painted) on \(behind)"
+                #expect(painted.isNear(expected) && behind.isNear(ground), "\(what), not \(expected) on \(ground)")
+                #expect(Contrast.ratio(painted, behind) >= 3, "\(what)")
+            }
+            #expect(tab.look == .hovered)
         }
     }
 
