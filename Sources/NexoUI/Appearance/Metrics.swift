@@ -861,7 +861,7 @@ enum Metrics {
         static let lineSlack: CGFloat = 25
         static let filesSlack: CGFloat = 40
         /// Keeps room for the files warning and the field in use in the compact viewport.
-        static let compactFilesSlack: CGFloat = 64
+        static let compactFilesSlack: CGFloat = 56
         /// Of each edge that fades, and the room to keep around whatever has the keyboard.
         static let fade: CGFloat = 24
     }

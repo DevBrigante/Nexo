@@ -897,6 +897,22 @@ struct WorktreeFormTests {
         #expect(form.isInSight(form.base) && form.isInSight(form.filesNote[1]))
     }
 
+    @Test func `in the smallest window the files keep their distance from what is below the folder`() async throws {
+        let scene = try await start()
+        scene.window.setContentSize(CGSize(width: 640, height: 480))
+        let form = try await scene.openForm()
+        scene.window.layoutIfNeeded()
+        #expect(!form.help.isHidden && form.filesTitle.frame.minY - form.help.frame.maxY >= 8)
+
+        var state = form.state
+        state.problem = FieldProblem(.folderOccupied)
+        try #require(state.problem?.field == .folder)
+        form.show(state)
+        scene.window.layoutIfNeeded()
+        #expect(!form.problem.isHidden && form.filesTitle.frame.minY - form.problem.frame.maxY >= 8)
+        #expect(form.filesTitle.frame.minY - form.help.frame.maxY >= 8)
+    }
+
     // MARK: A branch that exists
 
     @Test func `a branch that nobody has gets a worktree, and the one of another goes to its area`() async throws {
@@ -1418,7 +1434,7 @@ struct WorktreeFormTests {
     @Test(arguments: ["Tab", "click", "button"])
     func `whoever types keeps the field in sight, and the warning waits for them to leave`(way: String) async throws {
         let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
-        form.frame = CGRect(x: 0, y: 0, width: Metrics.minWindow.width, height: 390)
+        form.frame = CGRect(x: 0, y: 0, width: Metrics.minWindow.width, height: 400)
         form.needsLayout = true
         form.layoutSubtreeIfNeeded()
         form.scrollView.contentView.scroll(to: .zero)
