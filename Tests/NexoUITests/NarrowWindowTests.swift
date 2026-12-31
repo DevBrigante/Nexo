@@ -26,7 +26,7 @@ struct NarrowWindowTests {
         for (width, isNarrow) in [(640, true), (899, true), (900, false), (1120, false), (640, true)] as [(CGFloat, Bool)] {
             resize(scene, CGSize(width: width, height: 600))
             #expect(canvas.isNarrow == isNarrow && canvas.toolbar.isHidden == isNarrow)
-            #expect(canvas.searchButton.isHidden == isNarrow)
+            #expect(canvas.searchButton.isHidden == isNarrow && canvas.spacesButton.isHidden == isNarrow)
             #expect(!canvas.createButton.isHidden && !canvas.workspaceStrip.isHidden && !canvas.worktreeBar.isHidden)
             #expect(canvas.createButton.frame.origin == (isNarrow ? CGPoint(x: 18, y: 68) : CGPoint(x: 20, y: 80)), "\(width)")
             #expect(canvas.desk.contains(canvas.createButton.frame) == isNarrow)
@@ -96,7 +96,7 @@ struct NarrowWindowTests {
         try #require(canvas.enlarged === frameView)
         resize(scene, Metrics.minWindow)
         #expect(scene.shownFrame(frameView) == CGRect(x: 12, y: 60, width: 616, height: 408))
-        #expect(canvas.exitButton.frame == CGRect(x: 88, y: 13, width: 150, height: 34))
+        #expect(canvas.exitButton.frame == CGRect(x: 88, y: 13, width: 53 + canvas.exitButton.label.naturalWidth, height: 34))
         #expect(canvas.workspaceStrip.isHidden && canvas.createButton.isHidden && canvas.toolbar.isHidden)
         if let label = canvas.enlargedLabel {
             // The name ends where the branch does on the canvas.

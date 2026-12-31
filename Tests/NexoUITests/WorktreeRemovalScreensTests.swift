@@ -681,11 +681,53 @@ struct WorktreeRemovalScreensTests {
         #expect(view.folder.text.contains("…") && view.folder.text.hasSuffix("/fim") && view.folder.text.hasPrefix("/pasta/"))
         #expect(view.folder.accessibilityValue() as? String == folder)
         #expect(view.bounds.contains(view.card.frame) && view.card.bounds.contains(view.confirmButton.frame))
-        let list = Metrics.RemovalList.minListHeight..<Metrics.RemovalList.listHeight
-        #expect(list.contains(view.list.frame.height))
+        let short = view.list.frame.height
+        #expect(short > 0 && short < Metrics.RemovalList.minListHeight)
         view.frame = CGRect(x: 0, y: 0, width: 1120, height: 1400)
         view.layoutSubtreeIfNeeded()
-        #expect(view.folder.text == folder && view.list.frame.height == Metrics.RemovalList.listHeight)
+        #expect(view.folder.text == folder && view.list.frame.height == short)
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `the list is as tall as its names, and scrolls only when they do not fit`(size: CGSize) {
+        func question(_ files: [String]) -> RemovalQuestionView {
+            let view = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: .light) { _ in }
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            return view
+        }
+        let one = question([".env"]), two = question([".env", "build/"]), many = question((1...40).map { "saida/\($0).o" })
+        #expect(one.list.frame.height < two.list.frame.height && two.list.frame.height < many.list.frame.height)
+        #expect(many.list.frame.height <= Metrics.RemovalList.listHeight)
+        // The card gives back what the list does not take.
+        #expect(two.card.frame.height - one.card.frame.height == two.list.frame.height - one.list.frame.height)
+        // Around where a path takes one more line, too.
+        let paths = (30...75).map { question([String(repeating: "a", count: $0)]) }
+        for view in [one, two] + paths {
+            #expect(view.names.frame.height <= view.list.contentSize.height && view.list.verticalScrollElasticity == .none)
+            #expect(view.names.frame.width == view.list.contentSize.width)
+        }
+        #expect(paths.last?.list.frame.height ?? 0 > one.list.frame.height)
+        #expect(many.names.frame.height > many.list.contentSize.height && many.list.verticalScrollElasticity == .automatic)
+    }
+
+    @Test func `the list stays at its top when the window changes its size`() throws {
+        let files = (1...38).map { "saida/\($0)" + String(repeating: "-longo", count: $0 % 14) + ".o" }
+        let view = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: .dark) { _ in }
+        for size in [Metrics.window, Metrics.minWindow, Metrics.window, Metrics.minWindow, Metrics.window] {
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.list.contentView.bounds.minY == 0, "\(size)")
+        }
+
+        // What says that there is more has the round corners of the list.
+        let fade = try #require(view.card.subviews.compactMap { $0 as? FadeView }.first)
+        #expect(!fade.isHidden && fade.frame.width == view.list.frame.width && fade.frame.maxY == view.list.frame.maxY)
+        let image = try #require(fade.bitmapImageRepForCachingDisplay(in: fade.bounds))
+        fade.cacheDisplay(in: fade.bounds, to: image)
+        let last = image.pixelsHigh - 1
+        func alpha(_ x: Int) -> CGFloat { image.colorAt(x: x, y: last)?.alphaComponent ?? 0 }
+        #expect(alpha(1) < 0.1 && alpha(image.pixelsWide - 2) < 0.1 && alpha(image.pixelsWide / 2) > 0.8)
     }
 
     @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {
@@ -695,6 +737,7 @@ struct WorktreeRemovalScreensTests {
         try await scene.ask()
         let view = try #require(scene.listed), clip = view.list.contentView
         #expect(scene.window.firstResponder === view.backButton && !view.names.acceptsFirstResponder)
+        #expect(clip.bounds.minY == 0)
         // Held since the panel, or pressed again.
         for isRepeat in [true, false] { scene.pressReturn(isRepeat: isRepeat) }
         #expect(scene.canvas.modal === view && removals.tickets.isEmpty)

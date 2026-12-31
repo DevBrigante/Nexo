@@ -496,8 +496,10 @@ final class ActionButton: Clickable {
     private var tokens: Tokens
     private let focusOutline: FocusOutline
     private let face: SurfaceView?
+    /// Before the text. VoiceOver does not tell it.
+    private let icon: DeskIconView?
 
-    init(_ text: String, style: Style, theme: Theme) {
+    init(_ text: String, icon: DeskIcon? = nil, style: Style, theme: Theme) {
         self.style = style
         takesKeyboard = [.normal, .primary, .secondary, .destructive].contains(style)
         tokens = .of(theme)
@@ -506,10 +508,15 @@ final class ActionButton: Clickable {
         )
         focusOutline = FocusOutline(color: tokens.accent.ns, gap: Metrics.Button.ringGap)
         face = style.surface.map { SurfaceView($0, theme: theme) }
+        self.icon = icon.map { DeskIconView($0, color: Self.textColor(style, .of(theme))) }
         super.init(label: text)
         focusOutline.isHidden = true
-        for case let view? in [face, label, focusOutline] as [NSView?] { addSubview(view) }
+        for case let view? in [face, self.icon, label, focusOutline] as [NSView?] { addSubview(view) }
     }
+
+    /// Of a small one with all of its content.
+    var smallWidth: CGFloat { Metrics.Button.smallPadding * 2 + iconRoom + label.naturalWidth }
+    private var iconRoom: CGFloat { icon == nil ? 0 : Metrics.Button.smallIcon + Metrics.Button.iconGap }
 
     private static func font(_ style: Style) -> NSFont {
         switch style {
@@ -546,6 +553,8 @@ final class ActionButton: Clickable {
         // Without a surface there is nothing to fade but the text.
         label.color = isEnabled || face != nil ? Self.textColor(style, tokens) : tokens.secondary.ns
         label.alphaValue = isEnabled || face == nil ? 1 : Surface.disabledOpacity
+        icon?.color = label.color
+        icon?.alphaValue = label.alphaValue
     }
 
     override func layout() {
@@ -556,7 +565,13 @@ final class ActionButton: Clickable {
         )
         focusOutline.surround(shown)
         face?.frame = shown
-        label.place(x: shown.minX, midY: shown.midY, width: shown.width, isExact: !style.isInLine)
+        guard let icon else {
+            return label.place(x: shown.minX, midY: shown.midY, width: shown.width, isExact: !style.isInLine)
+        }
+        let side = Metrics.Button.smallIcon, width = min(label.naturalWidth, max(0, shown.width - iconRoom))
+        let start = shown.midX - (iconRoom + width) / 2
+        icon.frame = CGRect(x: start, y: shown.midY - side / 2, width: side, height: side)
+        label.place(x: start + iconRoom, midY: shown.midY, width: width, isExact: !style.isInLine)
     }
 
     // MARK: Keyboard
@@ -581,6 +596,26 @@ final class ActionButton: Clickable {
         // Held down, it may be of what was here before.
         if !event.isARepeat, isEnabled { onClick?() }
     }
+}
+
+/// A drawing of the window inside something that has the name and takes the clicks.
+final class DeskIconView: NSView {
+    var color: NSColor { didSet { needsDisplay = true } }
+    private let icon: DeskIcon
+
+    init(_ icon: DeskIcon, color: NSColor) {
+        self.icon = icon
+        self.color = color
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { icon.draw(in: bounds, color: color) }
 }
 
 private extension NSEvent {

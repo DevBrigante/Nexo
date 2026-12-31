@@ -102,6 +102,16 @@ struct DialogContent {
 }
 
 extension DialogContent {
+    static func workspaceRemoval(_ project: String) -> DialogContent {
+        DialogContent(
+            title: "Remover “\(truncateMiddle(project, to: Metrics.Dialog.nameLetters))” da lista?",
+            spokenTitle: "Remover “\(project)” da lista?",
+            text: "A pasta e os arquivos continuam no Mac.",
+            secondary: "Para voltar ao mesmo canvas, abra a pasta de novo.",
+            buttons: [Button(title: "Cancelar"), Button(title: "Remover da lista", style: .destructive)]
+        )
+    }
+
     static func repeatedCrash(_ count: Int, project: String, running: Bool) -> DialogContent {
         let message = "Aconteceu \(count) vezes seguidas em \(CleanName.withoutControls(project))."
         return DialogContent(

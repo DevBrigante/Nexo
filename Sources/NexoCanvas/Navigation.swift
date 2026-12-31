@@ -12,9 +12,11 @@ extension CanvasModel {
     }
 
     /// The nearest one that way, from middle to middle: being off to the side counts twice. `nil` when there is none.
-    /// From none, the first one to pick. `viewport` is the size of the canvas.
-    public func neighbor(of element: UUID?, to direction: Direction, viewport: CGSize) -> UUID? {
-        guard let from = stop(element)?.frame else { return first(in: viewport) }
+    /// From none, the first one to pick. `viewport` is the size of the canvas, and `start` the one of `CanvasMetrics.desk`.
+    public func neighbor(
+        of element: UUID?, to direction: Direction, viewport: CGSize, from start: CGFloat? = nil
+    ) -> UUID? {
+        guard let from = stop(element)?.frame else { return first(in: viewport, from: start) }
         func distance(_ frame: CGRect) -> CGFloat? {
             let dx = frame.midX - from.midX, dy = frame.midY - from.midY
             let (ahead, aside) = switch direction {
@@ -29,8 +31,8 @@ extension CanvasModel {
     }
 
     /// By reading order: from the top, then from the left, and around. It reaches every element.
-    public func next(after element: UUID?, forward: Bool, viewport: CGSize) -> UUID? {
-        guard let current = stop(element) else { return first(in: viewport) }
+    public func next(after element: UUID?, forward: Bool, viewport: CGSize, from start: CGFloat? = nil) -> UUID? {
+        guard let current = stop(element) else { return first(in: viewport, from: start) }
         let ordered = stops.sorted {
             // Two in the same place change order when one comes to the front, and one of them would never be reached.
             ($0.frame.minY, $0.frame.minX, $0.id.uuidString) < ($1.frame.minY, $1.frame.minX, $1.id.uuidString)
@@ -42,8 +44,8 @@ extension CanvasModel {
     private func stop(_ id: UUID?) -> (id: UUID, frame: CGRect)? { stops.first { $0.id == id } }
 
     /// The one in front among those in view. With none in view, among all.
-    private func first(in viewport: CGSize) -> UUID? {
-        let shown = shownNodes
-        return (shown.last { camera.shows($0.frame, in: CanvasMetrics.desk(in: viewport)) } ?? shown.last)?.id
+    private func first(in viewport: CGSize, from start: CGFloat?) -> UUID? {
+        let shown = shownNodes, desk = CanvasMetrics.desk(in: viewport, from: start)
+        return (shown.last { camera.shows($0.frame, in: desk) } ?? shown.last)?.id
     }
 }

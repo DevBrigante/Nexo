@@ -233,7 +233,9 @@ private struct WelcomeContentView: View {
         let isSelected = model.selectedID == workspace.id
         let name = CleanName.clean(workspace.name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: model.home))
-        return FolderRow(title: name, isSelected: isSelected, look: look.row, tokens: tokens) {
+        return FolderRow(
+            title: name, isSelected: isSelected, mark: WorkspaceMark(of: workspace.look), look: look.row, tokens: tokens
+        ) {
             model.onSelectProject(workspace.id)
         } detail: {
             Text(truncateMiddle(abbreviated, to: Metrics.Welcome.pathLetters)).truncationMode(.middle)

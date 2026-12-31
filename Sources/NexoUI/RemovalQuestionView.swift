@@ -2,7 +2,8 @@ import AppKit
 import NexoCanvas
 
 /// The question before a worktree leaves, with its whole branch and folder. What Git ignores there is in no commit and goes to
-/// the Trash too: when there is any, all the names are in a list, however long, and the list scrolls.
+/// the Trash too: when there is any, all the names are in a list, however long, and the list scrolls when
+/// it is taller than its room.
 final class RemovalQuestionView: WorktreeCardView {
     static let heading = "Arquivos ignorados que vão junto para a Lixeira:"
 
@@ -17,6 +18,8 @@ final class RemovalQuestionView: WorktreeCardView {
     /// Before anything is cut to fit in a small window.
     private let whole: (branch: String, folder: String)
     private let files: String
+    /// Of all the names, which only change of color.
+    private var measured: (width: CGFloat, height: CGFloat)?
     private var hasFiles: Bool { !files.isEmpty }
 
     /// `branch`, `folder` and `files` have nothing that cannot be seen.
@@ -122,7 +125,8 @@ final class RemovalQuestionView: WorktreeCardView {
         let end = toButtons + measures.buttonHeight + (plain?.bottom ?? measures.margin)
         // What is left in the window for the branch, the folder and the list, which gives way first.
         let left = roomHeight(forWidth: cardWidth) - (top + folderGap + textTop + secondaryHeight + headingHeight + end)
-        let nameRoom = left - (hasFiles ? L.minListHeight : 0)
+        let namesHeight = hasFiles ? namesHeight(forWidth: width) : 0, minListHeight = min(L.minListHeight, namesHeight)
+        let nameRoom = left - minListHeight
         let pathLine = hasFiles ? folder.lineHeight : max(folder.lineHeight, R.Plain.pathLine)
         branch.fit(whole.branch, width: width, height: nameRoom - pathLine)
         let branchHeight = max(branch.height(forWidth: width), hasFiles ? 0 : R.Plain.line)
@@ -135,13 +139,18 @@ final class RemovalQuestionView: WorktreeCardView {
         var bottom = secondary.frame.maxY
         if hasFiles {
             headingLabel.frame = CGRect(x: x, y: bottom + headingTop, width: width, height: headingLabel.lineHeight)
+            let scrolled = list.contentView.bounds.minY
             list.frame = CGRect(
                 x: x, y: headingLabel.frame.maxY + listTop, width: width,
-                height: max(L.minListHeight, min(L.listHeight, left - branchHeight - folderHeight))
+                height: max(minListHeight, min(namesHeight, L.listHeight, left - branchHeight - folderHeight))
             )
+            // With all of the names in view, a gesture does not move them.
+            list.verticalScrollElasticity = namesHeight > list.frame.height ? .automatic : .none
             well.frame = list.frame
             names.frame.size.width = list.contentSize.width
-            fade.place(height: L.fade, inset: L.listRadius / 2)
+            // With another width, a text view scrolls to keep the same letters in view, and leaves the top.
+            scroll(to: scrolled)
+            fade.place(height: L.fade, radius: L.listRadius)
             bottom = list.frame.maxY
         }
         placeCard(CGSize(width: cardWidth, height: bottom + end), titleX: plain?.inset)
@@ -157,6 +166,24 @@ final class RemovalQuestionView: WorktreeCardView {
         } else {
             placeButtons([backButton, confirmButton], y: y)
         }
+    }
+
+    /// Measured apart: to resize the names before their list has a size leaves it scrolled.
+    private func namesHeight(forWidth width: CGFloat) -> CGFloat {
+        if let measured, measured.width == width { return measured.height }
+        let inset = names.textContainerInset
+        let storage = NSTextStorage(attributedString: names.attributedString()), layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width - inset.width * 2, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        // The layout does not keep its text alive.
+        let height = withExtendedLifetime(storage) {
+            layout.ensureLayout(for: container)
+            return (layout.usedRect(for: container).height + inset.height * 2).rounded(.up)
+        }
+        measured = (width, height)
+        return height
     }
 
     // MARK: Keyboard

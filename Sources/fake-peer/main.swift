@@ -36,6 +36,20 @@ func leave(with confirm: () async throws -> PeerCheck.Result) async -> Never {
     }
 }
 
+/// Waits in `poll`, and never in `read`. On macOS, a `read` that blocks lets go of the socket between looking for the end and
+/// going to sleep, and does not look again: a `shutdown` of the other side in between is lost, and it never returns. False when
+/// the socket fails before its end.
+func sawEnd(of socket: Int32) -> Bool {
+    while true {
+        var status = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
+        guard poll(&status, 1, -1) >= 0 || errno == EINTR else { return false }
+        var byte: UInt8 = 0
+        let count = recv(socket, &byte, 1, MSG_DONTWAIT)
+        if count == 0 { return true }
+        guard count > 0 || errno == EAGAIN || errno == EINTR else { return false }
+    }
+}
+
 /// Takes, for good, every thread the system lets the queues of a program share. There are many more here than it gives, so
 /// whatever comes after them in line never runs.
 func confirmWithoutSharedThreads(_ check: PeerCheck, _ socket: Int32) async throws -> PeerCheck.Result {
@@ -70,8 +84,7 @@ case "service":
     await leave {
         let result = try await check.confirmAsService(socket)
         // As the real one, it is still there when the window looks at it for the last time.
-        var byte: UInt8 = 0
-        if result == .sameBuild { while read(socket, &byte, 1) > 0 {} }
+        if result == .sameBuild, !sawEnd(of: socket) { exit(2) }
         return result
     }
 case "traced":

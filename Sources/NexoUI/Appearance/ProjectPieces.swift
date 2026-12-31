@@ -181,6 +181,8 @@ struct CapsuleButton: View {
 struct FolderRow<Detail: View, Ending: View>: View {
     let title: String
     let isSelected: Bool
+    /// In the place of the folder.
+    var mark: WorkspaceMark? = nil
     let look: Metrics.ListRow
     let tokens: Tokens
     let action: () -> Void
@@ -193,11 +195,20 @@ struct FolderRow<Detail: View, Ending: View>: View {
         return isHovered ? Surface.pointer(.hovered, tokens.theme)?.swiftUI ?? .clear : .clear
     }
 
+    @ViewBuilder
+    private var icon: some View {
+        let color = isSelected ? tokens.blue : tokens.secondary
+        if let mark {
+            WorkspaceMarkView(mark: mark, size: look.icon, color: color, theme: tokens.theme)
+        } else {
+            FolderIcon(size: look.icon, color: color)
+        }
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                FolderIcon(size: look.icon, color: isSelected ? tokens.blue : tokens.secondary)
-                    .padding(.trailing, look.iconGap)
+                icon.padding(.trailing, look.iconGap)
                 VStack(alignment: .leading, spacing: Metrics.ListRow.lineGap) {
                     Text(title)
                         .font(Fonts.inter(look.title, weight: 500).swiftUI)

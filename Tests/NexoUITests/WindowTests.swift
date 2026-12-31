@@ -909,7 +909,8 @@ struct DrawingTests {
         #expect(scene.canvas.desk == CGRect(x: 96, y: 72, width: 1008, height: 692))
         #expect(scene.canvas.toolbar.frame == CGRect(x: 12, y: 72, width: 72, height: 692))
         #expect(scene.canvas.createButton.frame == CGRect(x: 20, y: 80, width: 56, height: 56))
-        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
+        #expect(scene.canvas.spacesButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
+        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 224, width: 52, height: 52))
         let map = scene.canvas.toolbar.mapButton
         #expect(scene.canvas.convert(map.bounds, from: map) == CGRect(x: 22, y: 702, width: 52, height: 52))
         let screenshot = try scene.screenshot()
