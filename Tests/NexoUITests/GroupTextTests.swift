@@ -28,6 +28,8 @@ private let home = "/tmp/sample-user"
         #expect(plain.spokenName == "Claude Code, de feat/filtros")
         let shell = try row(source(a, nil, isAllowed: false))
         #expect(shell.name == "zsh" && shell.note == "Sem agente. Quando um abrir, confirme aqui." && !shell.needsConfirmation)
+        let peacock = try row(source(a, .openCode, role: .noAgent, isAllowed: false))
+        #expect(peacock.name == "OpenCode" && peacock.note == "O OpenCode ainda não participa de grupos." && !peacock.needsConfirmation)
         let new = try row(source(a, .codex, isAllowed: false))
         #expect(new.note == "Ainda não participa do grupo." && new.needsConfirmation)
         let apart = try row(source(a, .codex, role: .notLinked, isAllowed: false))

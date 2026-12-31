@@ -373,7 +373,7 @@ extension WireRefusal {
             source.flatMap { source in target.map { .wireExists(wire, source, $0) } }
         case .doesNotAnswer: target.map(CanvasNotice.wireDoesNotAnswer)
         case .notLinked: .wireNotLinked
-        case .plainShell: .wireWithoutAgent
+        case .plainShell: [source, target].compactMap(\.self).first { !$0.connects }.map(CanvasNotice.wireNotForAgent) ?? .wireWithoutAgent
         case .otherProject: nil
         }
     }

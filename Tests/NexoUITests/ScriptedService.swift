@@ -60,7 +60,7 @@ final class ScriptedService: Sendable {
                 while self.script.withLock({ $0.holdsList }) { try? await Task.sleep(for: .milliseconds(10)) }
                 list(script, call.n, channel)
             }
-        case .open(let id, let project, let folder, _, _, let grid):
+        case .open(let id, let project, let folder, _, _, let grid, _):
             script.withLock { $0.isOpening = true }
             Task {
                 while script.withLock({ $0.holdsOpening }) { try? await Task.sleep(for: .milliseconds(10)) }

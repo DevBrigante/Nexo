@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 30 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 31 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -49,6 +49,9 @@ import Testing
             .open(
                 id: id, project: UUID(), folder: "/wt/a", expectedBranch: "a",
                 worktree: WorktreeClaim(project: "/tmp/naïve folder", identity: "a@1.2"), grid: Grid(columns: 2, rows: 1)
+            ),
+            .open(
+                id: id, project: UUID(), folder: "/tmp", expectedBranch: nil, grid: Grid(columns: 2, rows: 1), palette: Self.palette
             ),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,

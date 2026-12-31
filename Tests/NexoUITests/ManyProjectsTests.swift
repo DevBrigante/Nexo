@@ -491,7 +491,7 @@ struct ManyProjectsTests {
 
         try await scene.openAny(CGRect(x: 100, y: 470, width: 540, height: 242))
         guard let request = asked().first(where: { if case .open = $0 { true } else { false } }),
-              case .open(_, let project, let folder, _, _, _) = request else {
+              case .open(_, let project, let folder, _, _, _, _) = request else {
             Issue.record("no request to open the new terminal")
             return
         }

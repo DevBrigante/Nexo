@@ -100,6 +100,8 @@ ICON_FILES = {
     "claude-code-light.svg",
     "codex-dark.svg",
     "codex-light.svg",
+    "opencode-dark.svg",
+    "opencode-light.svg",
     "unknown-dark.svg",
     "unknown-light.svg",
 }

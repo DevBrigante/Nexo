@@ -134,7 +134,11 @@ final class TextLabel: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard lines == 1 else {
             let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-            return attributedText.draw(with: bounds, options: options, context: nil)
+            // The system may put the lines a little further apart than asked, and leaves out the last one when it does not fit
+            // whole. Half a line more is enough for it, and too little for one that should not be here.
+            var box = bounds
+            box.size.height += lineHeight / 2
+            return attributedText.draw(with: box, options: options, context: nil)
         }
         guard let context = NSGraphicsContext.current?.cgContext, let line = fittedLine else { return }
         let x = centered ? (bounds.width - Self.width(of: line)) / 2 : 0
@@ -593,7 +597,7 @@ private extension NSEvent {
 final class FocusOutline: NSView {
     var color: NSColor { didSet { needsDisplay = true } }
     /// Of the corners of what is inside. `nil` for a capsule.
-    private let radius: CGFloat?
+    var radius: CGFloat? { didSet { if radius != oldValue { needsDisplay = true } } }
     private let gap: CGFloat
 
     init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {

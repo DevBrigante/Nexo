@@ -21,7 +21,7 @@ final class FakeAgents {
         for name in ["bin", "versions", "package", "package-without-child"] {
             try files.createDirectory(atPath: "\(folder)/\(name)", withIntermediateDirectories: true)
         }
-        for path in ["versions/2.1.356", "package/codex", "bin/node", "bin/agy", "bin/npm", "bin/vim", "bin/claude-x"] {
+        for path in ["versions/2.1.356", "package/codex", "bin/node", "bin/agy", "bin/opencode", "bin/npm", "bin/vim", "bin/claude-x"] {
             try files.copyItem(atPath: executable, toPath: "\(folder)/\(path)")
         }
         for package in ["package", "package-without-child"] {
@@ -82,10 +82,10 @@ private final class Group {
     }
 
     @Test(arguments: [
-        ("claude", .claudeCode), ("codex", .codex), ("agy", .antigravity),
+        ("claude", .claudeCode), ("codex", .codex), ("agy", .antigravity), ("opencode", .openCode), ("OpenCode", nil),
         ("claude-x", nil), ("Claude", nil), ("claude ", nil), ("", nil), ("node", nil), ("2.1.356", nil),
     ] as [(String, Agent?)])
-    func `only the three exact names are agents, in either name`(name: String, agent: Agent?) {
+    func `only the exact names are agents, in either name`(name: String, agent: Agent?) {
         #expect(recognize([SeenProcess(pid: 10, parent: 1, systemName: name)]) == agent)
         #expect(recognize([SeenProcess(pid: 10, parent: 1, systemName: "2.1.356")], invoked: [10: name]) == agent)
         #expect(recognize([SeenProcess(pid: 10, parent: 1, systemName: nil)], invoked: [10: name]) == agent)
@@ -98,6 +98,8 @@ private final class Group {
         for group in [[claude, shell, codex], [codex, shell, claude]] { #expect(recognize(group) == .claudeCode) }
         let agy = SeenProcess(pid: 30, parent: 1, systemName: "agy")
         for group in [[claude, agy], [agy, claude]] { #expect(recognize(group) == .antigravity) }
+        let openCode = SeenProcess(pid: 60, parent: 1, systemName: "opencode"), called = SeenProcess(pid: 45, parent: 60, systemName: "claude")
+        for group in [[openCode, called], [called, openCode]] { #expect(recognize(group) == .openCode) }
     }
 
     @Test func `a circle of parents ends`() {
@@ -143,6 +145,8 @@ private final class Group {
             (agents.bin + "/claude", ["claude", argument], .program(name: "Claude Code", agent: .claudeCode)),
             (agents.bin + "/codex", ["codex", argument], .program(name: "Codex", agent: .codex)),
             (agents.bin + "/agy", ["agy", argument], .program(name: "Antigravity", agent: .antigravity)),
+            (agents.bin + "/opencode", ["opencode", argument], .program(name: "OpenCode", agent: .openCode)),
+            (agents.bin + "/opencode", ["opencode", "--child", agents.nativeCodex], .program(name: "OpenCode", agent: .openCode)),
             (agents.bin + "/claude", ["claude", "--child", agents.nativeCodex], .program(name: "Claude Code", agent: .claudeCode)),
             (agents.folder + "/alone/codex", ["codex", argument], .program(name: "codex", agent: nil)),
             (agents.bin + "/npm", ["npm", argument], .program(name: "npm", agent: nil)),
@@ -155,6 +159,9 @@ private final class Group {
             let hasChild = arguments.contains("--child") || expected == .program(name: "Codex", agent: .codex)
             #expect(await waitUntil { SeenProcess.members(of: group.id).count == (hasChild ? 2 : 1) }, "\(path)")
             #expect(await waitUntil { group.foreground() == expected }, "\(arguments[0])")
+            // Who asks and who is asked is never one that Nexo only recognizes, nor what it calls.
+            let seen = SeenAgent(among: SeenProcess.members(of: group.id))?.agent
+            if case .program(_, let agent) = expected { #expect(seen == (agent == .openCode ? nil : agent), "\(arguments[0])") }
             // The same with `exec`, which leaves the program in the process of the shell.
             #expect(ProgramName.occupant(of: group.id, openedAs: "zsh") == expected, "exec \(arguments[0])")
             #expect(!"\(SeenProcess.members(of: group.id)) \(group.foreground())".contains("made-up-argument"))

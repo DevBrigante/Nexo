@@ -9,6 +9,11 @@ extension Terminal {
     /// The line at the top of the screen, whatever part of the history is in view, for `getScrollInvariantLine`.
     public var screenTop: Int { buffer.totalLinesTrimmed + (bufferField("_yBase") ?? buffer.yDisp) }
 
+    /// Something was written, even if the cursor is back in the first cell. For a terminal that has just opened.
+    public var hasOutput: Bool {
+        getCursorLocation() != (0, 0) || screenTop > 0 || firstBlankRow(after: screenTop) > 0
+    }
+
     private func bufferField<Value>(_ name: String) -> Value? {
         Mirror(reflecting: buffer).descendant(name) as? Value
     }

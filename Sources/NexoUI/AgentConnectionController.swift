@@ -12,11 +12,13 @@ extension AppChannel {
 }
 
 extension AgentCLIKind {
-    init(_ agent: Agent) {
-        self = switch agent {
-        case .claudeCode: .claudeCode
-        case .codex: .codex
-        case .antigravity: .antigravity
+    /// `nil` for one that Nexo does not connect.
+    init?(_ agent: Agent) {
+        switch agent {
+        case .claudeCode: self = .claudeCode
+        case .codex: self = .codex
+        case .antigravity: self = .antigravity
+        case .openCode: return nil
         }
     }
 }
@@ -118,7 +120,8 @@ final class AgentConnectionController {
 
     /// The last one of each CLI shows below its name in the panel.
     func record(_ refusal: HandoffRefusal, at date: Date = .now) {
-        let agent = AgentCLIKind(refusal.to), record = AgentRefusalRecord(refusal, at: date)
+        guard let agent = AgentCLIKind(refusal.to) else { return }
+        let record = AgentRefusalRecord(refusal, at: date)
         lastRefusals[agent] = record
         recentlyInstalled.remove(agent)
         if let index = entries.firstIndex(where: { $0.agent == agent }) {
