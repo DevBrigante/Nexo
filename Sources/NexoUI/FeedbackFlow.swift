@@ -15,6 +15,10 @@ final class FeedbackFlow {
     /// Counts the attempts and the pictures. The answer to one that was given up is for nobody.
     private var attempt = 0, reading = 0
     private var sending: Task<Void, Never>?
+    /// Ends the wait for a picture that takes too long.
+    private var readingLimit: Task<Void, Never>?
+    /// Then VoiceOver goes back to it. From the menu bar, whatever had the keyboard has it back, and nothing else happens.
+    private(set) var cameFromButton = false
     private var isChoosing = false
     private var isAskingToLeave = false
 
@@ -29,8 +33,9 @@ final class FeedbackFlow {
 
     var hasDraft: Bool { !state.draft.isEmpty }
 
-    func open() {
+    func open(fromButton: Bool) {
         guard canvasView.canOpenFeedback, questions.canAsk else { return }
+        cameFromButton = fromButton
         present()
     }
 
@@ -48,7 +53,7 @@ final class FeedbackFlow {
             canvasView.isFeedbackOpen = false
             if state.phase == .sent { forget() }
             // Closed by the person, and not by whatever came next.
-            if answer != nil { canvasView.returnToFeedbackButton() }
+            if answer != nil, cameFromButton { canvasView.returnToFeedbackButton() }
         }
     }
 
@@ -91,6 +96,8 @@ final class FeedbackFlow {
         reading += 1
         sending?.cancel()
         sending = nil
+        readingLimit?.cancel()
+        readingLimit = nil
         state = FeedbackState(origin: state.origin)
         ids.finish()
     }
@@ -117,7 +124,7 @@ final class FeedbackFlow {
         case nil: break
         default:
             forget()
-            canvasView.returnToFeedbackButton()
+            if cameFromButton { canvasView.returnToFeedbackButton() }
         }
     }
 
@@ -213,13 +220,15 @@ final class FeedbackFlow {
             self?.took(result, number)
         }
         let limit = environment().printLimit
-        Task { [weak self] in
-            try? await Task.sleep(for: limit)
-            let problem: PrintProblem = switch incoming {
-            case .window: .notCaptured
-            case .file(let url): .unknownFormat(name: CleanName.withoutControls(url.lastPathComponent))
-            case .data: .unknownFormat(name: PrintPreparation.pastedName)
-            }
+        // Made here, so that the wait does not keep the picture in memory.
+        let problem: PrintProblem = switch incoming {
+        case .window: .notCaptured
+        case .file(let url): .unknownFormat(name: CleanName.withoutControls(url.lastPathComponent))
+        case .data: .unknownFormat(name: PrintPreparation.pastedName)
+        }
+        readingLimit?.cancel()
+        readingLimit = Task { [weak self] in
+            do { try await Task.sleep(for: limit) } catch { return }
             self?.took(.failure(problem), number)
         }
     }
@@ -227,6 +236,8 @@ final class FeedbackFlow {
     private func took(_ result: Result<PreparedPrint, PrintProblem>, _ number: Int) {
         guard number == reading, state.isReadingPrint else { return }
         reading += 1
+        readingLimit?.cancel()
+        readingLimit = nil
         state.isReadingPrint = false
         switch result {
         case .success(let print):

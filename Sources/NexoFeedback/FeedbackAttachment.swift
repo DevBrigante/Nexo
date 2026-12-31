@@ -5,14 +5,16 @@ public struct FeedbackAttachment: Equatable, Sendable {
     public enum Format: CaseIterable, Sendable {
         case png, jpeg, webp
 
-        /// By the first bytes. The name of a file says nothing of what is in it.
-        public init?(of data: Data) {
+        /// By the first bytes. The name of a file says nothing of what is in it. `wholeSize` is for when `data` is only its start.
+        public init?(of data: Data, wholeSize: Int? = nil) {
             let start = [UInt8](data.prefix(12))
             if start.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
                 self = .png
             } else if start.starts(with: [0xFF, 0xD8, 0xFF]) {
                 self = .jpeg
-            } else if start.count == 12, start.starts(with: Array("RIFF".utf8)), Array(start[8...]) == Array("WEBP".utf8) {
+            } else if start.count == 12, start.starts(with: Array("RIFF".utf8)), Array(start[8...]) == Array("WEBP".utf8),
+                      // It says how much comes after these 8 bytes, and one that was cut has less.
+                      start[4..<8].reversed().reduce(0, { $0 << 8 | Int($1) }) + 8 <= wholeSize ?? data.count {
                 self = .webp
             } else {
                 return nil

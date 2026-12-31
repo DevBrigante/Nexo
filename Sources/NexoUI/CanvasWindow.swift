@@ -291,7 +291,7 @@ class CanvasWindow: NSWindow {
 
     @objc func sendFeedback(_ sender: Any?) {
         canvasView.shortcutUsed()
-        canvasView.openFeedback()
+        canvasView.openFeedback(fromButton: false)
     }
 
     @objc func performNoticeAction(_ sender: Any?) {

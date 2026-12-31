@@ -85,8 +85,8 @@ final class CanvasView: NSView {
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
-    /// They want to tell something about Nexo.
-    var onOpenFeedback: (() -> Void)?
+    /// They want to tell something about Nexo. True when a button of the canvas asked for it, and not the menu bar.
+    var onOpenFeedback: ((_ fromButton: Bool) -> Void)?
 
     let toolbar: ToolbarView
     let workspaceStrip: WorkspaceStrip
@@ -229,7 +229,7 @@ final class CanvasView: NSView {
         zoomControls.show(scale: camera.scale)
         createButton.onClick = { [weak self] in self?.toggleCreateMenu() }
         toolbar.mapButton.onClick = { [weak self] in self?.onToggleMap?() }
-        toolbar.feedbackButton.onClick = { [weak self] in self?.openFeedback() }
+        toolbar.feedbackButton.onClick = { [weak self] in self?.openFeedback(fromButton: true) }
         toolbar.feedbackButton.onHover = { [weak self] in self?.showFeedbackTip($0) }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
@@ -567,8 +567,8 @@ final class CanvasView: NSView {
         !isOpeningData && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
 
-    func openFeedback() {
-        if canOpenFeedback { onOpenFeedback?() }
+    func openFeedback(fromButton: Bool) {
+        if canOpenFeedback { onOpenFeedback?(fromButton) }
     }
 
     /// The window as the person sees it, without its three buttons. It is drawn again by Nexo itself, and asks macOS for no
@@ -1089,7 +1089,7 @@ final class CanvasView: NSView {
         case .wire, .worktree: onCreate?(choice)
         case .search: onToggleSearch?()
         case .map: onToggleMap?()
-        case .feedback: openFeedback()
+        case .feedback: openFeedback(fromButton: true)
         }
     }
 

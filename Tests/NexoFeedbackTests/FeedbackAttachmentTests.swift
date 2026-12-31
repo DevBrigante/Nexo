@@ -34,6 +34,20 @@ struct FeedbackAttachmentTests {
         #expect(throws: FeedbackAttachment.Problem.unknownFormat) { try FeedbackAttachment(data, localName: "print.png") }
     }
 
+    @Test func `a WebP that was cut is no picture`() {
+        let webp = Pictures.webp
+        #expect(FeedbackAttachment.Format(of: webp + Data([0])) == .webp && FeedbackAttachment.Format(of: webp.dropLast()) == .webp)
+        for size in [[9, 0, 0, 0], [0, 1, 0, 0], [0xFF, 0xFF, 0xFF, 0xFF]] as [[UInt8]] {
+            let cut = webp.prefix(4) + Data(size) + webp.dropFirst(8)
+            #expect(FeedbackAttachment.Format(of: cut) == nil)
+            #expect(throws: FeedbackAttachment.Problem.unknownFormat) { try FeedbackAttachment(cut) }
+        }
+        // Only its start was read.
+        #expect(FeedbackAttachment.Format(of: webp.prefix(12)) == .webp)
+        let long = webp.prefix(4) + Data([0, 1, 0, 0]) + webp.dropFirst(8)
+        #expect(FeedbackAttachment.Format(of: long, wholeSize: 264) == .webp && FeedbackAttachment.Format(of: long, wholeSize: 263) == nil)
+    }
+
     /// `Data` keeps the positions of what it was cut from.
     @Test func `a piece of something larger is read from its own start`() {
         let cut = (Data(count: 40) + Pictures.webp).dropFirst(40)

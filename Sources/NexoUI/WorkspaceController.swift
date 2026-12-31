@@ -142,7 +142,7 @@ final class WorkspaceController {
         canvasView.onToggleSearch = { [weak self] in self?.toggleSearchPanel() }
         canvasView.onDismissSearch = { [weak self] in self?.closeSearchPanel() }
         canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
-        canvasView.onOpenFeedback = { [weak self] in self?.feedback.open() }
+        canvasView.onOpenFeedback = { [weak self] in self?.feedback.open(fromButton: $0) }
         canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
         canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
         canvasView.onDismissSidePanel = { [weak self] in

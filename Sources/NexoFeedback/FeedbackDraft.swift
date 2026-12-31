@@ -15,18 +15,20 @@ public struct FeedbackDraft: Equatable, Sendable {
         self.attachment = attachment
     }
 
-    /// What goes out: without the empty space around it.
-    var sentTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var sentDescription: String { description.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// What goes out: what the server would keep of it. Something else here could be refused there.
+    var sentTitle: String {
+        FeedbackText.clean(title).split(whereSeparator: FeedbackText.isSpace).map { String($0) }.joined(separator: " ")
+    }
+    var sentDescription: String { FeedbackText.trimmed(FeedbackText.clean(description)) }
 
     public var hasText: Bool { !sentTitle.isEmpty || !sentDescription.isEmpty }
     /// Whether closing would lose something.
     public var isEmpty: Bool { !hasText && attachment == nil }
 
-    /// How many more characters fit, below zero when there are too many. Counted as the server does, where some emoji are two
-    /// or more.
-    public var titleRoom: Int { Self.maxTitle - sentTitle.utf16.count }
-    public var descriptionRoom: Int { Self.maxDescription - sentDescription.utf16.count }
+    /// How many more characters fit, below zero when there are too many. Counted as the server does, by Unicode
+    /// scalars: some emoji are more than one.
+    public var titleRoom: Int { Self.maxTitle - sentTitle.unicodeScalars.count }
+    public var descriptionRoom: Int { Self.maxDescription - sentDescription.unicodeScalars.count }
 
     public var canBeSent: Bool { !sentDescription.isEmpty && titleRoom >= 0 && descriptionRoom >= 0 }
 }

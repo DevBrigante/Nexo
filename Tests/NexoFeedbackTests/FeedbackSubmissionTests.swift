@@ -20,7 +20,22 @@ struct FeedbackDraftTests {
         #expect(!FeedbackDraft(description: String(repeating: "a", count: 4001)).canBeSent)
         #expect(FeedbackDraft(title: String(repeating: "a", count: 120), description: "b").canBeSent)
         #expect(FeedbackDraft(title: String(repeating: "a", count: 121)).titleRoom == -1)
-        #expect(FeedbackDraft(title: "🙂").titleRoom == 118)
+        #expect(FeedbackDraft(title: "🙂").titleRoom == 119)
+        #expect(FeedbackDraft(description: String(repeating: "🙂", count: 4000)).canBeSent)
+        // An accent on its own, and a family: what looks like one is more.
+        #expect(FeedbackDraft(title: "e\u{301}").titleRoom == 118 && FeedbackDraft(title: "👩‍👧").titleRoom == 117)
+    }
+
+    @Test(arguments: ["\u{0}\u{1B}", "\u{202E}\u{2066} \u{2069}", "\u{FEFF}", "\u{85}\u{2028}\r\n", "\u{A0}\u{3000}"])
+    func `what the server would throw away is not a description`(text: String) {
+        #expect(!FeedbackDraft(description: text).canBeSent && FeedbackDraft(title: text, description: text).isEmpty)
+    }
+
+    @Test func `the text goes as the server would keep it`() {
+        let draft = FeedbackDraft(title: " Um\t \u{202E}título\r\nlongo ", description: "\u{202A} a\u{7}\r\nb\rc\u{2028}\td\u{2069} \n")
+        #expect(draft.sentTitle == "Um título longo" && draft.sentDescription == "a\nb\nc\n\td")
+        // What joins an emoji stays.
+        #expect(FeedbackDraft(description: "👩‍👧").sentDescription == "👩‍👧")
     }
 
     @Test func `empty space is not something to lose, and a picture is`() throws {
@@ -59,7 +74,18 @@ struct FeedbackSubmissionTests {
         let info = ["CFBundleShortVersionString": "0.2.0", "CFBundleVersion": "51"]
         #expect(FeedbackOrigin.of(info: info, system: .init(majorVersion: 26, minorVersion: 2, patchVersion: 0)) == origin)
         let other = FeedbackOrigin.of(info: nil, system: .init(majorVersion: 26, minorVersion: 2, patchVersion: 1))
-        #expect(other == FeedbackOrigin(appVersion: "", appBuild: "", macOSVersion: "26.2.1"))
+        #expect(other.appVersion == "dev" && other.appBuild == "0" && other.macOSVersion == "26.2.1")
+    }
+
+    @Test(arguments: [
+        "", "  ", "é\n", "1.2.0-beta (3)+a_b", "1.2\u{0}<script>/é", String(repeating: "1", count: 40), String(repeating: " ", count: 40) + "1",
+    ])
+    func `the versions are always what the server takes`(text: String) throws {
+        let origin = FeedbackOrigin(appVersion: text, appBuild: text, macOSVersion: text)
+        for version in [origin.appVersion, origin.appBuild, origin.macOSVersion] {
+            #expect(version.range(of: "^[A-Za-z0-9 ._()+-]{1,32}$", options: .regularExpression) != nil)
+        }
+        if text.hasPrefix("1.2.0") { #expect(origin.appVersion == text) }
     }
 }
 

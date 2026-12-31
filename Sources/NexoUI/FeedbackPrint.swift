@@ -90,12 +90,10 @@ enum PrintPreparation {
               let file = try? FileHandle(forReadingFrom: url) else { return .failure(.unknownFormat(name: name)) }
         defer { try? file.close() }
         let limit = FeedbackAttachment.maxBytes
-        guard let data = try? file.read(upToCount: limit + 1), let format = FeedbackAttachment.Format(of: data) else {
-            return .failure(.unknownFormat(name: name))
-        }
-        guard data.count <= limit else {
-            return .failure(.tooLarge(name: name, bytes: max(data.count, Int((try? file.seekToEnd()) ?? 0))))
-        }
+        guard let data = try? file.read(upToCount: limit + 1) else { return .failure(.unknownFormat(name: name)) }
+        let size = data.count <= limit ? data.count : max(data.count, Int((try? file.seekToEnd()) ?? 0))
+        guard let format = FeedbackAttachment.Format(of: data, wholeSize: size) else { return .failure(.unknownFormat(name: name)) }
+        guard size <= limit else { return .failure(.tooLarge(name: name, bytes: size)) }
         return .success((data, format))
     }
 

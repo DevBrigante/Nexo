@@ -154,7 +154,7 @@ struct FeedbackTests {
         #expect(tip.text.text == "Enviar feedback" && tip.frame.minX == place.maxX + 10 && tip.frame.midY == place.midY)
 
         let form = try scene.openForm()
-        #expect(scene.canvas.feedbackTip == nil && button.isOpen)
+        #expect(scene.canvas.feedbackTip == nil && button.isOpen && scene.flow.cameFromButton)
         #expect(scene.window.firstResponder === form.descriptionField.textView)
         #expect(!form.confirmButton.isEnabled && form.confirmButton.label.text == "Enviar feedback")
         #expect(form.info.text == "Vai no envio: o texto acima, versão do Nexo (1.2.3 · 45) e macOS 26.2. "
@@ -174,16 +174,18 @@ struct FeedbackTests {
         await first.controller.start()
         #expect(first.canvas.welcomeView != nil && first.window.validateMenuItem(item))
         first.window.sendFeedback(nil)
-        #expect(first.form != nil && !first.window.validateMenuItem(item))
+        #expect(!first.flow.cameFromButton && first.form != nil && !first.window.validateMenuItem(item))
         first.esc()
         #expect(first.canvas.modal == nil && first.canvas.welcomeView != nil)
 
         let scene = await Scene.forFeedback(), frameView = try await scene.open()
         scene.click(frameView.enlargeButton)
         try #require(scene.canvas.enlarged === frameView)
+        let owner = scene.window.firstResponder
         scene.window.sendFeedback(nil)
-        #expect(scene.form != nil)
+        #expect(scene.form != nil && !scene.flow.cameFromButton)
         scene.esc()
+        #expect(scene.window.firstResponder === owner)
         #expect(scene.canvas.modal == nil && scene.canvas.enlarged === frameView)
     }
 
@@ -369,6 +371,13 @@ struct FeedbackTests {
         #expect(scene.flow.state.printProblem == .tooLarge(name: "grande.png", bytes: large.count))
         #expect(form.printArea.refusal.text.hasSuffix("O limite é 5 MB.") && scene.flow.state.print?.attachment == kept)
 
+        // Only the start of it is read, and it is still a WebP that is too large, and not one that was cut.
+        let size = FeedbackAttachment.maxBytes + 100, rest = withUnsafeBytes(of: UInt32(size - 8).littleEndian) { Data($0) }
+        let webp = Data("RIFF".utf8) + rest + Data("WEBPVP8 ".utf8), whole = webp + Data(count: size - webp.count)
+        try await scene.take(.file(try Pictures.file("grande.webp", whole)), in: form)
+        #expect(scene.flow.state.printProblem == .tooLarge(name: "grande.webp", bytes: size))
+
+        scene.window.layoutIfNeeded()
         scene.click(form.printArea.dismissButton)
         #expect(scene.flow.state.printProblem == nil && scene.flow.state.print?.attachment == kept)
         scene.click(form.confirmButton)

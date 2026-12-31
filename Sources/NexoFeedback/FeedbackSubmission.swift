@@ -7,9 +7,22 @@ public struct FeedbackOrigin: Equatable, Sendable {
     public let macOSVersion: String
 
     public init(appVersion: String, appBuild: String, macOSVersion: String) {
-        self.appVersion = appVersion
-        self.appBuild = appBuild
-        self.macOSVersion = macOSVersion
+        self.appVersion = Self.accepted(appVersion) ?? "dev"
+        self.appBuild = Self.accepted(appBuild) ?? "0"
+        self.macOSVersion = Self.accepted(macOSVersion) ?? "0"
+    }
+
+    /// The server refuses a feedback with anything else in one of these, or with one that is empty or longer. `nil` when nothing
+    /// is left, as in an app that runs without its bundle.
+    private static func accepted(_ text: String) -> String? {
+        let kept = text.unicodeScalars.filter { scalar in
+            switch scalar {
+            case "A"..."Z", "a"..."z", "0"..."9", " ", ".", "_", "(", ")", "+", "-": true
+            default: false
+            }
+        }
+        let result = FeedbackText.trimmed(String.UnicodeScalarView(kept.prefix(32)))
+        return result.isEmpty ? nil : result
     }
 
     /// From the `Info.plist` of the app. The third number of the system only comes when it is not zero, as macOS itself says it.
