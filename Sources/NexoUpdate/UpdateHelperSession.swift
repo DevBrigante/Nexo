@@ -253,23 +253,64 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
     private let readQueue = DispatchQueue(label: "nexo.updater-session.read")
     private var descriptor: Int32
     private let pid: pid_t
+    private var exitSource: (any DispatchSourceProcess)?
     private var buffer = Data()
     private var closed = false
     private var handedOff = false
+    private var childExited = false
 
     init(descriptor: Int32, pid: pid_t) {
         self.descriptor = descriptor
         self.pid = pid
-        LiveUpdateHelperLauncher.reap(pid)
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        source.setEventHandler { [weak self] in
+            if let self {
+                self.reapUnderLock()
+            } else {
+                var status: Int32 = 0
+                _ = waitpid(pid, &status, WNOHANG)
+            }
+            source.cancel()
+        }
+        exitSource = source
+        source.activate()
     }
 
     deinit {
-        terminate()
+        let fd: Int32 = lock.withLock {
+            let current = descriptor
+            descriptor = -1
+            closed = true
+            if !handedOff && !childExited {
+                var status: Int32 = 0
+                if waitpid(pid, &status, WNOHANG) == pid {
+                    childExited = true
+                } else {
+                    _ = kill(pid, SIGTERM)
+                }
+            }
+            return current
+        }
+        if fd >= 0 {
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
+    }
+
+    private func reapUnderLock() {
+        lock.withLock {
+            if !childExited {
+                var status: Int32 = 0
+                _ = waitpid(pid, &status, WNOHANG)
+                childExited = true
+            }
+            exitSource = nil
+        }
     }
 
     package var isAlive: Bool {
-        let isClosed = lock.withLock { closed || descriptor < 0 }
-        guard !isClosed else { return false }
+        let canBeAlive = lock.withLock { !closed && !childExited && descriptor >= 0 }
+        guard canBeAlive else { return false }
         return kill(pid, 0) == 0
     }
 
@@ -366,12 +407,23 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
         }
     }
 
+    /// Closes the socket descriptor strictly on `readQueue` after any active `poll`/`recv` loop has exited.
+    private func closeDescriptorOnReadQueue() {
+        let fd: Int32 = lock.withLock {
+            let current = descriptor
+            descriptor = -1
+            return current
+        }
+        if fd >= 0 {
+            close(fd)
+        }
+    }
+
     package func terminate() {
         let (fd, shouldKill): (Int32, Bool) = lock.withLock {
             let current = descriptor
-            let killChild = !handedOff && !closed
+            let killChild = !handedOff && !closed && !childExited
             closed = true
-            descriptor = -1
             return (current, killChild)
         }
         if fd >= 0 {
@@ -381,29 +433,36 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
                 }
             }
             _ = Darwin.shutdown(fd, SHUT_RDWR)
-            close(fd)
+            readQueue.async { self.closeDescriptorOnReadQueue() }
         }
         if shouldKill {
-            _ = kill(pid, SIGTERM)
-            let child = pid
-            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(1)) {
-                if kill(child, 0) == 0 {
-                    _ = kill(child, SIGKILL)
-                }
+            sendSignalIfStillRunning(SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
+                self?.sendSignalIfStillRunning(SIGKILL)
             }
         }
     }
 
+    private func sendSignalIfStillRunning(_ signalNumber: Int32) {
+        lock.withLock {
+            guard !handedOff, !childExited else { return }
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid {
+                childExited = true
+                return
+            }
+            _ = kill(pid, signalNumber)
+        }
+    }
+
     package func detachAfterHandoff() {
-        let fd: Int32 = lock.withLock {
+        let hasFD: Bool = lock.withLock {
             handedOff = true
             closed = true
-            let current = descriptor
-            descriptor = -1
-            return current
+            return descriptor >= 0
         }
-        if fd >= 0 {
-            close(fd)
+        if hasFD {
+            readQueue.async { self.closeDescriptorOnReadQueue() }
         }
     }
 }

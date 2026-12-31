@@ -58,7 +58,7 @@ public final class SparkleUpdateEngine: UpdateEngine {
         searchTimeout: Duration = .seconds(30),
         downloadStepTimeout: Duration = .seconds(60),
         verifyTimeout: Duration = .seconds(15),
-        installHandoffTimeout: Duration = .seconds(4)
+        installHandoffTimeout: Duration = .seconds(25)
     ) {
         self.bundleURL = bundleURL
         self.configuration = configuration
@@ -109,7 +109,7 @@ public final class SparkleUpdateEngine: UpdateEngine {
         switch event {
         case .found(let release):
             return release.isNewer(than: currentVersion) ? release : nil
-        case .none:
+        case .noUpdate:
             return nil
         case .error(let failure):
             throw failure
@@ -147,8 +147,10 @@ public final class SparkleUpdateEngine: UpdateEngine {
                 case .progress(let received, let total):
                     progressCount += 1
                     guard progressCount <= 10_000 else { throw .badPackage }
-                    expectedBytes = max(expectedBytes, total)
-                    progress(received, total)
+                    if total > 0 {
+                        expectedBytes = max(expectedBytes, total)
+                        progress(received, total)
+                    }
                 case .downloaded(let version):
                     guard version == release.version else { throw .badPackage }
                     guard !Task.isCancelled else { throw .interrupted }
@@ -162,7 +164,7 @@ public final class SparkleUpdateEngine: UpdateEngine {
                     return
                 case .error(let failure):
                     throw failure
-                case .found, .none, .verified, .handoff:
+                case .found, .noUpdate, .verified, .handoff:
                     throw .badPackage
                 }
             }

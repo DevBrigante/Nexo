@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import NexoProtocol
+import NexoTestSupport
 @testable import NexoUpdate
 import Synchronization
 import Testing
@@ -92,15 +94,19 @@ private func validProductionInfo(
     @Test func `valid events decode and commands encode cleanly`() throws {
         let foundLine = Data(#"{"event":"found","version":"0.3.0","notes":"Correções gerais"}"#.utf8)
         let release = try #require(UpdateRelease(version: "0.3.0", notes: "Correções gerais"))
-        #expect(UpdateHelperProtocol.decodeEvent(foundLine) == .found(release))
-        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"none"}"#.utf8)) == .none)
+        #expect(UpdateHelperProtocol.decodeEvent(foundLine) == .some(.found(release)))
+        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"noUpdate"}"#.utf8)) == .some(.noUpdate))
         #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"progress","received":100,"total":200}"#.utf8))
-            == .progress(received: 100, total: 200))
+            == .some(.progress(received: 100, total: 200)))
+        // Progress without Content-Length (total == 0) is accepted to keep long downloads alive.
+        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"progress","received":262144,"total":0}"#.utf8))
+            == .some(.progress(received: 262_144, total: 0)))
         #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"downloaded","version":"0.3.0"}"#.utf8))
-            == .downloaded(version: "0.3.0"))
-        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"verified"}"#.utf8)) == .verified)
-        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"handoff"}"#.utf8)) == .handoff)
-        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"error","code":"badPackage"}"#.utf8)) == .error(.badPackage))
+            == .some(.downloaded(version: "0.3.0")))
+        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"verified"}"#.utf8)) == .some(.verified))
+        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"handoff"}"#.utf8)) == .some(.handoff))
+        #expect(UpdateHelperProtocol.decodeEvent(Data(#"{"event":"error","code":"badPackage"}"#.utf8))
+            == .some(.error(.badPackage)))
 
         let encoded = try #require(UpdateHelperCommand.download(version: "0.3.0").encodeLine())
         #expect(encoded.last == 0x0A)
@@ -114,12 +120,13 @@ private func validProductionInfo(
             oversized,
             Data("not json".utf8),
             Data(#"{"event":"unknown"}"#.utf8),
-            Data(#"{"event":"none","extra":1}"#.utf8),
+            Data(#"{"event":"none"}"#.utf8),
+            Data(#"{"event":"noUpdate","extra":1}"#.utf8),
             Data(#"{"event":"found","version":"../bad"}"#.utf8),
             Data(#"{"event":"found","version":"0.3.0","notes":123}"#.utf8),
             Data(#"{"event":"progress","received":-1,"total":10}"#.utf8),
             Data(#"{"event":"progress","received":11,"total":10}"#.utf8),
-            Data(#"{"event":"progress","received":0,"total":0}"#.utf8),
+            Data(#"{"event":"progress","received":1,"total":-5}"#.utf8),
             Data(#"{"event":"progress","received":true,"total":10}"#.utf8),
             Data(#"{"event":"downloaded","version":"bad version"}"#.utf8),
             Data(#"{"event":"verified","extra":true}"#.utf8),
@@ -128,6 +135,68 @@ private func validProductionInfo(
         for line in hostile {
             #expect(UpdateHelperProtocol.decodeEvent(line) == nil)
         }
+    }
+}
+
+@Suite struct UpdateSignatureVerifierTests {
+    @Test func `validates real Ed25519 signature and rejects 1-byte tamper, wrong key, wrong length, and symlink`() throws {
+        let folder = TestFolder.new("ed25519-verify")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let otherKey = Curve25519.Signing.PrivateKey()
+        let dmgData = Data("synthetic-nexo-dmg-payload-0.3.0".utf8)
+        let signature = try signingKey.signature(for: dmgData)
+
+        let dmgURL = folder.appending(path: "Nexo.dmg")
+        try dmgData.write(to: dmgURL)
+
+        // Valid DMG passes.
+        #expect(UpdateSignatureVerifier.verify(
+            file: dmgURL,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+
+        // Wrong key is rejected.
+        #expect(!UpdateSignatureVerifier.verify(
+            file: dmgURL,
+            publicKey: otherKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+
+        // Mismatched expected length is rejected.
+        #expect(!UpdateSignatureVerifier.verify(
+            file: dmgURL,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count + 1)
+        ))
+
+        // Symlink is rejected via O_NOFOLLOW.
+        let linkURL = folder.appending(path: "link.dmg")
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: dmgURL)
+        #expect(!UpdateSignatureVerifier.verify(
+            file: linkURL,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+
+        // Flipping 1 byte in the DMG is rejected.
+        var tampered = dmgData
+        tampered[0] ^= 0x01
+        let tamperedURL = folder.appending(path: "Nexo-tampered.dmg")
+        try tampered.write(to: tamperedURL)
+        #expect(!UpdateSignatureVerifier.verify(
+            file: tamperedURL,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(tampered.count)
+        ))
     }
 }
 
@@ -228,7 +297,7 @@ struct SparkleUpdateEngineTests {
     )
     private let appURL = URL(filePath: "/Applications/Nexo.app")
 
-    @Test func `search returns only strictly newer releases and terminates its helper session`() async throws {
+    @Test func `search returns only strictly newer releases, handles noUpdate cleanly, and terminates helper`() async throws {
         let newer = try #require(UpdateRelease(version: "0.3.0", notes: "Novidades"))
         let same = try #require(UpdateRelease(version: "0.2.0"))
         let older = try #require(UpdateRelease(version: "0.1.9"))
@@ -236,9 +305,10 @@ struct SparkleUpdateEngineTests {
         let s1 = FakeHelperSession(replies: [.success(.found(newer))])
         let s2 = FakeHelperSession(replies: [.success(.found(same))])
         let s3 = FakeHelperSession(replies: [.success(.found(older))])
+        let s4 = FakeHelperSession(replies: [.success(.noUpdate)])
         let engine = SparkleUpdateEngine(
             bundleURL: appURL, configuration: config, currentVersion: "0.2.0",
-            launcher: FakeLauncher([s1, s2, s3]), preflightChecker: FakePreflight()
+            launcher: FakeLauncher([s1, s2, s3, s4]), preflightChecker: FakePreflight()
         )
 
         #expect(try await engine.search() == newer)
@@ -247,11 +317,14 @@ struct SparkleUpdateEngineTests {
         #expect(s2.terminated)
         #expect(try await engine.search() == nil)
         #expect(s3.terminated)
+        #expect(try await engine.search() == nil)
+        #expect(s4.sent == [.search] && s4.terminated && !s4.detached)
     }
 
-    @Test func `download and verify stay inert and discard terminates without ever sending install`() async throws {
+    @Test func `download handles unknown Content-Length progress and discard keeps package inert`() async throws {
         let release = try #require(UpdateRelease(version: "0.3.0"))
         let session = FakeHelperSession(replies: [
+            .success(.progress(received: 131_072, total: 0)),
             .success(.progress(received: 5_000_000, total: 10_000_000)),
             .success(.progress(received: 10_000_000, total: 10_000_000)),
             .success(.downloaded(version: "0.3.0")),
@@ -276,9 +349,27 @@ struct SparkleUpdateEngineTests {
         #expect(session.sent == [.download(version: "0.3.0"), .verify])
         #expect(!session.sent.contains(.install))
 
-        // Ordinary quit / discard leaves the package inert and is idempotent.
         engine.discard(id)
         engine.discard(id)
+        #expect(session.terminated && !session.detached)
+        #expect(!session.sent.contains(.install))
+    }
+
+    @Test func `verify failure from tampered DMG terminates helper and blocks install`() async throws {
+        let release = try #require(UpdateRelease(version: "0.3.0"))
+        let session = FakeHelperSession(replies: [
+            .success(.downloaded(version: "0.3.0")),
+            .success(.error(.badPackage)),
+        ])
+        let engine = SparkleUpdateEngine(
+            bundleURL: appURL, configuration: config, currentVersion: "0.2.0",
+            launcher: FakeLauncher([session]), preflightChecker: FakePreflight()
+        )
+        let id = UUID()
+        try await engine.download(release, as: id) { _, _ in }
+        await #expect(throws: UpdateFailure.badPackage) {
+            try await engine.verify(id)
+        }
         #expect(session.terminated && !session.detached)
         #expect(!session.sent.contains(.install))
     }

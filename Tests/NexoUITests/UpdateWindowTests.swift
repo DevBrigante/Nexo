@@ -779,4 +779,24 @@ struct UpdateWindowTests {
         menu.performActionForItem(at: 3)
         #expect(engine.history.automatic == false && automatic.state == .off)
     }
+
+    @Test func `a tampered package rejected during verify keeps the service and running terminals alive`() async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        _ = try await scene.open()
+        scene.service.shells[0].inForeground = .program(name: "vim", agent: nil)
+        engine.failure = (.verify, .badPackage)
+
+        try await begin(engine, in: scene)
+        let notice = try await scene.notice("Não foi possível preparar o Nexo 1.2.")
+        #expect(engine.discarded == engine.packages)
+        #expect(engine.installed.isEmpty)
+        #expect(scene.quitRequests == 0)
+        #expect(!scene.service.shells[0].terminated)
+
+        scene.click(try #require(notice.button))
+        let details = try await scene.dialog("O pacote não passou na conferência")
+        #expect(details.text.text == "Nada foi instalado. O Nexo continua na versão 1.1.")
+        #expect(!scene.service.shells[0].terminated)
+    }
 }

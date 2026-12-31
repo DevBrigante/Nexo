@@ -32,7 +32,7 @@ package enum UpdateHelperCommand: Equatable, Sendable {
 
 package enum UpdateHelperEvent: Equatable, Sendable {
     case found(UpdateRelease)
-    case none
+    case noUpdate
     case progress(received: Int64, total: Int64)
     case downloaded(version: String)
     case verified
@@ -64,15 +64,16 @@ package enum UpdateHelperProtocol {
             guard let release = UpdateRelease(version: version, notes: notes) else { return nil }
             return .found(release)
 
-        case "none":
+        case "noUpdate":
             guard object.count == 1 else { return nil }
-            return .none
+            return .noUpdate
 
         case "progress":
             guard object.count == 3,
                   let received = exactInt64(object["received"]),
                   let total = exactInt64(object["total"]),
-                  received >= 0, total > 0, received <= total
+                  received >= 0,
+                  total == 0 || (total > 0 && received <= total)
             else { return nil }
             return .progress(received: received, total: total)
 
