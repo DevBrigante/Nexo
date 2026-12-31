@@ -416,7 +416,7 @@ take_outgoing_back() {
 # `note` empty, when it is too long, does not begin as every copy ("Salted__") or has what base64 does not.
 read_note() {
     note=$(LC_ALL=en_US.UTF-8 pbpaste 2>/dev/null | head -c 20000 | tr -d '[:space:]\200-\377') || note=
-    [[ $note =~ ^U2FsdGVkX1[A-Za-z0-9+/]*=?=?$ ]] || { note=; return 1; }
+    [[ $note =~ ^U2FsdGVkX1[89+/][A-Za-z0-9+/]*=?=?$ ]] || { note=; return 1; }
 }
 
 # is_whole: may `note` be a copy that is not in this Mac? With the size of one, and in blocks of 16 bytes.

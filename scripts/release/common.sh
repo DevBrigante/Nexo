@@ -24,7 +24,7 @@ state="$HOME/Library/Application Support/Nexo Release Setup"
 # The search list and the default keychain of macOS belong to the person. What a script is about to change in them is written here
 # first: the entry that comes in, the default keychain and the list as they were.
 pending="$state/pending"
-# The temporary folder of the run that has the lock, written down before anything is put in it.
+# The name of the temporary folder of the run that has the lock, written down before anything is put in it.
 folder_in_use="$state/folder"
 # macOS locks the keychain by itself after so many seconds without use, also when a script was cut by force. Assembling and signing
 # the app takes less than half of it, and compiling is done before with the keychain locked.
@@ -61,6 +61,7 @@ codesign() { in_time codesign codesign "$@"; }
 unanswered() {
     local command
     command=$(cat "$no_answer")
+    printf 'macOS não respondeu em %s segundos quando pedi para ' "$seconds_to_answer"
     case "$command" in
         codesign) printf 'assinar ou conferir uma assinatura' ;;
         create-keychain) printf 'criar um chaveiro' ;;
@@ -82,7 +83,8 @@ stop() {
     printf '\nPAREI: %s\n' "$1" >&2
     if [ -e "$no_answer" ]; then
         # Whatever was missing is only because of this, so the other advice does not apply.
-        printf 'O macOS não respondeu em %s segundos quando pedi para %s.\n' "$seconds_to_answer" "$(unanswered)" >&2
+        printf 'O %s.\n' "$(unanswered)" >&2
+        rm -f "$no_answer"
         set -- "" "se apareceu uma janela pedindo uma senha, clique em Cancelar, sem digitar nada. Depois rode de novo. Se repetir, reinicie o Mac, rode mais uma vez e, se ainda parar, avise o líder do Nexo."
     fi
     printf 'O que fazer: %s\n' "$2" >&2
@@ -107,6 +109,7 @@ digest() {
 }
 
 terminal_settings=
+temporary=
 temporary_keychains=()
 problems=()
 
@@ -137,6 +140,7 @@ clean_up() {
     else
         rm -f "$folder_in_use"
     fi
+    [ ! -e "$no_answer" ] || problems+=("durante a execução ou a limpeza, o $(unanswered).")
     rm -f "$no_answer"
     stty "$terminal_settings" 2>/dev/null
     if [ "$status" -gt 128 ]; then
@@ -170,6 +174,9 @@ start() {
     perl -e 'use Fcntl ":flock"; open(my $lock, ">>&=", 9) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)' ||
         stop "outro script de chaves ou de versão do Nexo ainda está rodando." \
             "termine ou feche a outra janela, espere um minuto e rode de novo. Esta janela não mexeu em nada."
+    # Always the folder that macOS gives to each person, and not TMPDIR, so that a name is enough to find it again.
+    temporary=$(getconf DARWIN_USER_TEMP_DIR) && temporary=$(cd "$temporary" && pwd -P) && [ -O "$temporary" ] &&
+        [ "$(stat -f %Lp "$temporary")" = 700 ] || stop "a pasta temporária do macOS não é só sua." "avise o líder do Nexo."
     no_answer="$state/no-answer"
     rm -f "$no_answer"
     lock_left_behind
@@ -181,10 +188,9 @@ start() {
     fi
     erase_left_behind
     terminal_settings=$(stty -g)
-    work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-$1.XXXXXX")
+    work=$(mktemp -d "$temporary/nexo-$1.XXXXXX")
     trap clean_up EXIT
-    work=$(cd "$work" && pwd -P)
-    printf '%s\n' "$work" >"$folder_in_use"
+    printf '%s\n' "${work##*/}" >"$folder_in_use"
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -196,34 +202,40 @@ start() {
     cd "$work"
 }
 
-# The folder that a run cut by force left, in `left`: only the one that it wrote down, if it is still ours and one of these. The
+# The folder that a run cut by force left, in `left`: only a name that these scripts give, in the only place where they make one. The
 # lock is taken, so nothing uses it any more.
 find_left_behind() {
     left=$(cat "$folder_in_use" 2>/dev/null) || return 1
-    case "$left" in /*/nexo-*.??????) ;; *) return 1 ;; esac
+    [[ $left =~ ^nexo-(release-keys|appcast|build-release)\.[A-Za-z0-9]{6}$ ]] || return 1
+    left="$temporary/$left"
     [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ]
 }
 
-lock_left_behind() {
-    local left one
-    find_left_behind || return 0
-    # One that was cut while it was created may not even lock. All of them are erased next.
+# for_each_keychain_left <command of security>. One that was cut while it was created may not even lock. All of them are erased.
+for_each_keychain_left() {
+    local one
     for one in "$left"/*.keychain-db; do
-        [ ! -f "$one" ] || security lock-keychain "$one" >/dev/null 2>&1 || true
+        [ ! -f "$one" ] || [ -L "$one" ] || [ ! -O "$one" ] || security "$1" "$one" >/dev/null 2>&1 || true
     done
 }
 
+lock_left_behind() {
+    local left
+    ! find_left_behind || for_each_keychain_left lock-keychain
+}
+
 erase_left_behind() {
-    local left one
+    local left one is_free=yes
     if find_left_behind; then
-        for one in "$left"/*.keychain-db; do
-            [ ! -f "$one" ] || security delete-keychain "$one" >/dev/null 2>&1 || true
-        done
         # Disk images that it had open.
         for one in "$left/image" "$left"/nexo-dmg-scan-*; do
-            [ ! -d "$one" ] || hdiutil detach -force "$one" >/dev/null 2>&1 || true
+            [ -d "$one" ] && [ ! -L "$one" ] && [ "$(stat -f %d "$one")" != "$(stat -f %d "$left")" ] || continue
+            hdiutil detach -force "$one" >/dev/null 2>&1 || is_free=no
         done
-        rm -rf "${left:?}" 2>/dev/null || true
+        if [ "$is_free" = yes ]; then
+            for_each_keychain_left delete-keychain
+            rm -rf "${left:?}" 2>/dev/null || true
+        fi
         ! exists "$left" ||
             stop "a última execução foi cortada e não consegui apagar a pasta temporária dela, $left." "reinicie o Mac e rode de novo. Se repetir, avise o líder do Nexo."
         say "A última execução foi cortada. Apaguei os arquivos temporários dela."
@@ -244,13 +256,16 @@ set_search_list() {
     security list-keychains -d user -s ${paths[@]+"${paths[@]}"} >/dev/null 2>&1
 }
 
-# default_keychain: prints it as macOS does, or nothing when there is none, which is what 37 (errSecNoDefaultKeychain) says. Fails when
-# macOS does not answer, which is not the same.
+# default_keychain: what macOS answers, in one line: the entry, or with 1 the message that there is none, in the language of the
+# person. Fails when it does not answer.
 default_keychain() {
-    local status=0
-    security default-keychain -d user 2>/dev/null || status=$?
-    [ "$status" -eq 0 ] || [ "$status" -eq 37 ]
+    local answer status=0
+    answer=$(security default-keychain -d user 2>&1) || status=$?
+    [ "$status" -le 1 ] || return 1
+    printf '%s\n' "${answer%%$'\n'*}"
 }
+
+is_entry() { case "$1" in '    "'*'"') ;; *) return 1 ;; esac; }
 
 # note_change <keychain>: before any command that may put it in the search list or make it the default one, as creating it does.
 note_change() {
@@ -264,15 +279,19 @@ note_change() {
 #
 # macOS has no way to change one entry: the whole list is read and written. It is read right before, but another app that changes it
 # in the milliseconds between the two would lose its change. This is known and accepted.
+#
+# There is no command to have no default keychain either. If there was none and ours took the place, it goes to the login one, which is
+# what macOS itself answers when nobody chose. The same when the default one was ours and is already erased.
 give_search_list_back() {
     local ours default now entry kept=
     [ -f "$pending" ] || return 0
     { IFS= read -r ours && IFS= read -r default; } <"$pending" || return 1
     now=$(default_keychain) || return 1
-    if [ "$now" = "$ours" ] && [ -n "$default" ]; then
+    if [ "$now" = "$ours" ] || { [ "$now" != "$default" ] && ! is_entry "$now"; }; then
+        is_entry "$default" || default=$(list_entry "$HOME/Library/Keychains/login.keychain-db")
         default=${default#*\"}
         security default-keychain -d user -s "${default%\"*}" >/dev/null 2>&1 && now=$(default_keychain) &&
-            [ "$now" != "$ours" ] || return 1
+            is_entry "$now" && [ "$now" != "$ours" ] || return 1
     fi
     now=$(security list-keychains -d user 2>/dev/null) || return 1
     while IFS= read -r entry; do
