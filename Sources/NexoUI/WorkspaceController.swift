@@ -72,6 +72,9 @@ final class WorkspaceController {
     private var changesBeforeReading: [(inout WorkspaceList) -> Void]?
     /// Of the projects already visited by this window.
     private var canvases: [UUID: CanvasController] = [:]
+    /// The results of checking layouts for the list, including the ones that could not give a count.
+    private var projectContentsOnDisk: [UUID: ProjectContents] = [:]
+    private var isReadingProjectContents = false
     /// The project on the screen. Until `start` reads the list, the one in the home folder.
     private lazy var active = canvas(of: Workspace(id: firstProject, folder: environment.home))
     /// False while `firstLaunch` or `recentOnly` is on the screen instead of a project canvas.
@@ -669,6 +672,8 @@ final class WorkspaceController {
         )
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
+        model.projectContents = projectContentsOnDisk
+        for (id, canvas) in canvases where canvas.isLayoutRead { model.projectContents[id] = canvas.projectContents }
     }
 
     private func look(atFoldersFor reading: PanelReading) {
@@ -1138,6 +1143,41 @@ final class WorkspaceController {
     private func syncPanelState() {
         for reading in readings { sync(reading.model) }
         if panelReading != nil { canvasView.placePanelAndNotice() }
+        readProjectContents()
+    }
+
+    /// At most one layout at a time, outside the main actor. Reopening the list reuses the results.
+    private func readProjectContents() {
+        guard !readings.isEmpty, !isReadingProjectContents else { return }
+        let ids = list.workspaces.map(\.id).filter { projectContentsOnDisk[$0] == nil && canvases[$0]?.isLayoutRead != true }
+        guard !ids.isEmpty else { return }
+        let files = ids.map { ($0, layoutFile(of: $0)) }
+        let kinds = Set(environment.elementTypes.map(\.element.kind))
+        isReadingProjectContents = true
+        Task(priority: .utility) { [weak self] in
+            for (id, file) in files {
+                guard let self else { return }
+                guard canvases[id]?.isLayoutRead != true else { continue }
+                let contents = await Task.detached(priority: .utility) { ProjectContents(file.read(), showing: kinds) }.value
+                projectContentsOnDisk[id] = contents
+                syncProjectContents(of: id)
+            }
+            self?.isReadingProjectContents = false
+            self?.readProjectContents()
+        }
+    }
+
+    private func syncProjectContents(of id: UUID) {
+        guard !readings.isEmpty else { return }
+        // The project may have been opened while the list was reading its layout.
+        let contents: ProjectContents? = if let canvas = canvases[id], canvas.isLayoutRead {
+            canvas.projectContents
+        } else {
+            projectContentsOnDisk[id]
+        }
+        for reading in readings where reading.model.projectContents[id] != contents {
+            reading.model.projectContents[id] = contents
+        }
     }
 
     private func sync(_ panelModel: WorkspacePanelModel) {
@@ -1151,6 +1191,7 @@ final class WorkspaceController {
         }
         panelModel.terminalCounts = counts
         panelModel.knowsTerminals = connection.client != nil
+        panelModel.mayMissTerminals = connection.keepsPlaces || connection.keepsLayoutFiles
         panelModel.runningProjects = running
         if isShowingProject, case .repository(let items, let extent)? = active.worktrees.report {
             panelModel.worktrees = WorktreePresentation.beyondMain(items)
@@ -1743,6 +1784,7 @@ final class WorkspaceController {
             guard let self, active === canvas else { return }
             syncWorktreeUI()
         }
+        canvas.onProjectContentsChange = { [weak self] in self?.syncProjectContents(of: workspace.id) }
         canvas.onMapChange = { [weak self, weak canvas] in
             guard let self, active === canvas else { return }
             if isSyncingWorkspace {
