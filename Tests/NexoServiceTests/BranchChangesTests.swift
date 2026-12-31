@@ -666,8 +666,8 @@ struct BranchSite {
         try site.run("-c", keeping, "branch", name)
         try site.run("-c", keeping, "config", "branch.\(name).remote", "origin")
         try site.run("-c", keeping, "config", "branch.\(name).merge", "refs/heads/upstream")
-        // Listed as written, also by a disk that gives the names of files in another form.
-        try site.run("pack-refs", "--all")
+        // Listed as written, also by a disk that gives the names of files in another form. Git for the Mac would compose them.
+        try site.run("-c", keeping, "pack-refs", "--all")
         try site.run("config", "core.precomposeUnicode", isComposed ? "false" : "true")
         let target = BranchHead(branch: name, commit: try site.head("main").commit)
         #expect(try site.checkout(.switchTo(target), writing: true) == .changed(target))
