@@ -76,6 +76,13 @@ unanswered() {
     esac
 }
 
+# go_on_unanswered: after a command that the script can do without. It is said now, and is not the reason of a stop that comes later.
+go_on_unanswered() {
+    [ -e "$no_answer" ] || return 0
+    say "ATENÇÃO: o $(unanswered). Continuei mesmo assim."
+    rm -f "$no_answer"
+}
+
 work=
 # stop <what happened> <what to do>
 has_explained=no
@@ -139,14 +146,14 @@ clean_up() {
         fi
     fi
     give_search_list_back ||
-        problems+=("não confirmei que a lista de chaveiros do macOS voltou a ser como era. Guardei a anotação de como ela era. Rode este script de novo, que ele conserta.")
+        problems+=("não confirmei que a lista de chaveiros do macOS voltou a ser como era. Guardei a anotação de como ela era. A próxima execução deste script conserta.")
     for one in ${temporary_keychains[@]+"${temporary_keychains[@]}"}; do
         [ ! -e "$one" ] || security delete-keychain "$one" >/dev/null 2>&1
     done
     rm -rf "$work"
     [ -z "$drafts" ] || rm -rf "$drafts"
     if exists "$work" || exists "$drafts"; then
-        problems+=("não consegui apagar a pasta temporária $work${drafts:+ ou $drafts}. Rode este script de novo, que ele apaga.")
+        problems+=("não consegui apagar a pasta temporária $work${drafts:+ ou $drafts}. A próxima execução deste script apaga.")
     else
         rm -f "$folder_in_use"
     fi
@@ -161,7 +168,10 @@ clean_up() {
     if [ "$status" -ne 0 ]; then
         printf '\n' >&2
         [ "$is_locked" = no ] || printf 'O chaveiro do Nexo está trancado. ' >&2
-        [ "${#problems[@]}" -ne 0 ] || printf 'Os arquivos temporários foram apagados. Pode rodar o mesmo comando de novo.\n' >&2
+        [ "${#problems[@]}" -ne 0 ] || printf 'Os arquivos temporários foram apagados.' >&2
+        # Whoever stopped already said what to do, which may be not to run it again.
+        [ "${#problems[@]}" -ne 0 ] || [ "$has_explained" = yes ] || printf ' Pode rodar o mesmo comando de novo.' >&2
+        printf '\n' >&2
     fi
     for one in ${problems[@]+"${problems[@]}"}; do printf '\nATENÇÃO: %s\n' "$one" >&2; done
     [ "${#problems[@]}" -eq 0 ] || [ "$status" -ne 0 ] || status=1
@@ -189,10 +199,10 @@ start() {
         [ "$(stat -f %Lp "$temporary")" = 700 ] || stop "a pasta temporária do macOS não é só sua." "avise o líder do Nexo."
     keychains=$(cd "${keychain%/*}" && pwd -P)
     no_answer="$state/no-answer"
-    rm -f "$no_answer" "$state"/*.new
+    rm -f "$no_answer" "$state"/{pending,copy-made,copy-1,copy-2,done,nexo-release-keys.enc}.new
     for_each_left_behind lock_left_behind
     if [ -f "$pending" ]; then
-        security lock-keychain "$keychain" >/dev/null 2>&1 || true
+        security lock-keychain "$keychain" >/dev/null 2>&1 || go_on_unanswered
         give_search_list_back ||
             stop "a última execução foi cortada e não consegui arrumar a lista de chaveiros do macOS." "avise o líder do Nexo."
         say "A última execução foi cortada. Arrumei a lista de chaveiros do macOS."
@@ -201,7 +211,7 @@ start() {
     rm -f "$folder_in_use"
     terminal_settings=$(stty -g)
     # Its name is written down first, so that a cut between the two leaves nothing that nobody knows about.
-    work="nexo-$1.$(openssl rand -hex 3)"
+    work=$(free_name "nexo-$1" "$temporary") || stop "não consegui escolher o nome da pasta temporária." "rode de novo."
     printf '%s\n' "$work" >"$folder_in_use"
     if ! mkdir -m 700 "$temporary/$work" 2>/dev/null; then
         rm -f "$folder_in_use"
@@ -218,6 +228,15 @@ start() {
     stty -echo
     # sign_update reads the key from a file named "-" when the current folder has one.
     cd "$work"
+}
+
+# free_name <beginning> <folder>: a name that nothing has there. The next run erases what is written down, so it is never of another.
+free_name() {
+    local name
+    while name="$1.$(openssl rand -hex 3)" || return 1; do
+        exists "$2/$name" || break
+    done
+    printf '%s\n' "$name"
 }
 
 # find_left_behind <name>: the folder that a run cut by force left, in `left`. Only a name that these scripts give, in the only place
@@ -247,7 +266,7 @@ for_each_left_behind() {
 for_each_keychain_left() {
     local one
     for one in "$left"/*.keychain-db; do
-        [ ! -f "$one" ] || [ -L "$one" ] || [ ! -O "$one" ] || security "$1" "$one" >/dev/null 2>&1 || true
+        [ ! -f "$one" ] || [ -L "$one" ] || [ ! -O "$one" ] || security "$1" "$one" >/dev/null 2>&1 || go_on_unanswered
     done
 }
 
@@ -273,7 +292,7 @@ erase_left_behind() {
 # gives it its name without ever replacing another, does not go from one disk to another.
 make_draft_folder() {
     local name
-    name="nexo-draft.$(openssl rand -hex 3)" && printf '%s\n' "$name" >>"$folder_in_use" || return 1
+    name=$(free_name nexo-draft "$keychains") && printf '%s\n' "$name" >>"$folder_in_use" || return 1
     if ! mkdir -m 700 "$keychains/$name" 2>/dev/null; then
         printf '%s\n' "${work##*/}" >"$folder_in_use"
         return 1
@@ -483,12 +502,16 @@ signer_of() {
 
 # prepare_tools <root of the repository>
 prepare_tools() {
+    local said
     # Without the developer tools, xcrun would open a window to install them.
     xcode-select -p >/dev/null 2>&1 ||
         stop "faltam as ferramentas de desenvolvedor da Apple." "abra o Xcode uma vez, ou rode: xcode-select --install"
     mkdir "$work/sparkle"
-    bash "$1/scripts/fetch-sparkle.sh" --with-tools "$work/sparkle" ||
-        stop "não consegui baixar e conferir o Sparkle." "confira a internet e rode de novo."
+    said=$(bash "$1/scripts/fetch-sparkle.sh" --with-tools "$work/sparkle" 2>&1) || case "$said" in
+        *"failed to download"*) stop "não consegui baixar o Sparkle." "confira a internet e rode de novo." ;;
+        *mismatch*) stop "o Sparkle que chegou não é o arquivo esperado. Apaguei sem usar." "não rode de novo. Avise o líder do Nexo: alguém pode ter trocado o arquivo, ou a sua rede responde no lugar do GitHub." ;;
+        *) stop "não consegui preparar o Sparkle: $said" "avise o líder do Nexo." ;;
+    esac
     xcrun swiftc -swift-version 6 -suppress-warnings -module-cache-path "$work/modules" "$1/scripts/release/helper.swift" \
         -o "$work/helper" ||
         stop "não consegui preparar o conferidor de assinaturas." "abra o Xcode, aceite a licença se ele pedir, e rode de novo."
