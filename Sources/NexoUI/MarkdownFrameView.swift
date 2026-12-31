@@ -11,6 +11,8 @@ final class MarkdownFrameView: PaperFrameView {
     enum Action: Equatable {
         case write(String, [Note.Edit] = [])
         case showOptions(fromKeyboard: Bool)
+        /// The person removed the Markdown frame from the canvas with Delete, keeping the file.
+        case takeOff
         case open(URL)
         /// What they wanted to write is more than fits.
         case full

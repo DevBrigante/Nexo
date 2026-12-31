@@ -494,6 +494,11 @@ public final class CanvasModel {
         waiting.contains { $0.isSetAside && $0.node.area == area }
     }
 
+    /// Whether this area exists and has no kept terminal places preventing removal.
+    public func canRemoveArea(_ id: UUID) -> Bool {
+        !hasKeptPlaces(in: id) && document.areas.contains { $0.id == id }
+    }
+
     /// The worktree of this area is gone, with its folder. A terminal that ended has already left, and any that is still here,
     /// or that waits for the service, stays where it is and is of the project. `false` when there is no such area.
     @discardableResult
@@ -548,9 +553,50 @@ public final class CanvasModel {
     }
 
     /// The same camera while the whole area is in view, with its name. Otherwise it moves only as far as it takes, and gets
-    /// farther only when the area does not fit.
+    /// farther only when the area does not fit. An empty project opens free space when a worktree is in view.
     public func cameraShowing(_ area: UUID?, in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
-        bounds(of: area).map { cameraShowing(areaIn: $0, in: viewport, from: start) } ?? camera
+        if let frame = bounds(of: area) { return cameraShowing(areaIn: frame, in: viewport, from: start) }
+        guard area == nil, !waiting.contains(where: { $0.node.area == nil }) else { return camera }
+        return cameraShowingEmptyProject(in: viewport, from: start)
+    }
+
+    private func cameraShowingEmptyProject(in viewport: CGSize, from start: CGFloat?) -> Camera {
+        let desk = CanvasMetrics.desk(in: viewport, from: start)
+        guard !desk.isEmpty else { return camera }
+        let occupied = boundsByArea().values.map(Self.labelled) + document.groups.map(\.frame) + [reserved].compactMap(\.self)
+        let visible = camera.toDocument(desk)
+        guard occupied.contains(where: visible.intersects) else { return camera }
+
+        // Each interval describes the camera origins that would place an occupied area inside the desk.
+        let relativeDesk = Camera(scale: camera.scale).toDocument(desk)
+        let margin = CanvasMetrics.fitMargin / camera.scale
+        let columns = occupied.filter { $0.minY < visible.maxY && $0.maxY > visible.minY }.map {
+            ($0.minX - relativeDesk.maxX - margin)...($0.maxX - relativeDesk.minX + margin)
+        }
+        let rows = occupied.filter { $0.minX < visible.maxX && $0.maxX > visible.minX }.map {
+            ($0.minY - relativeDesk.maxY - margin)...($0.maxY - relativeDesk.minY + margin)
+        }
+        let origin = camera.origin
+        let candidates = [
+            Self.nearestFreeOrigin(origin.x, avoiding: columns).map { CGPoint(x: $0, y: origin.y) },
+            Self.nearestFreeOrigin(origin.y, avoiding: rows).map { CGPoint(x: origin.x, y: $0) },
+        ].compactMap(\.self)
+        guard let next = candidates.min(by: {
+            abs($0.x - origin.x) + abs($0.y - origin.y) < abs($1.x - origin.x) + abs($1.y - origin.y)
+        }) else { return camera }
+        return Camera(origin: next, scale: camera.scale)
+    }
+
+    private static func nearestFreeOrigin(_ current: CGFloat, avoiding intervals: [ClosedRange<CGFloat>]) -> CGFloat? {
+        let sorted = intervals.sorted { $0.lowerBound < $1.lowerBound }
+        var before = current, after = current
+        for range in sorted.reversed() where range.lowerBound < before && before < range.upperBound {
+            before = range.lowerBound
+        }
+        for range in sorted where range.lowerBound < after && after < range.upperBound {
+            after = range.upperBound
+        }
+        return [before, after].filter(Camera.originLimits.contains).min { abs($0 - current) < abs($1 - current) }
     }
 
     /// For an area with this place, even if it is still to come.

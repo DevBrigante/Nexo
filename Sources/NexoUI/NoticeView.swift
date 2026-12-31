@@ -310,7 +310,7 @@ enum CanvasNotice: Equatable, Sendable {
     /// The person has only this one to bring back what they took off the canvas.
     var isOffer: Bool {
         switch self {
-        case .notes(.removed): true
+        case .notes(.removed), .notes(.removedMany): true
         case .markdown(let notice): notice.isOffer
         default: false
         }
