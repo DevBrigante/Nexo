@@ -20,10 +20,11 @@ struct DeskTests {
 
     /// What is around the text of the terminals, the desk behind them, and what is beside it.
     private func bars(_ scene: Scene) -> [NSView] {
-        [scene.canvas] + corners(scene) + [scene.canvas.toolbar, scene.canvas.createButton, scene.canvas.searchButton].flatMap(all)
-            + scene.canvas.frameViews.flatMap { frameView in
-                frameView.subviews.filter { $0 !== frameView.surface }.flatMap(all)
-            }
+        let canvas = scene.canvas
+        let beside: [NSView] = [canvas.toolbar, canvas.createButton, canvas.spacesButton, canvas.searchButton]
+        return [canvas] + corners(scene) + beside.flatMap(all) + canvas.frameViews.flatMap { frameView in
+            frameView.subviews.filter { $0 !== frameView.surface }.flatMap(all)
+        }
     }
 
     /// Without repeating any.

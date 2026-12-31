@@ -158,6 +158,7 @@ public enum NexoApp {
         )
         switchProject.keyEquivalentModifierMask = [.command, .shift]
         let project = submenu("Projeto", [
+            NSMenuItem(title: "Novo espaço…", action: #selector(CanvasWindow.newWorkspace), keyEquivalent: ""),
             NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
             switchProject,
             NSMenuItem(title: "Worktrees…", action: #selector(CanvasWindow.toggleWorktreePanel), keyEquivalent: ""),
@@ -252,6 +253,7 @@ public enum NexoApp {
             window.onOpenFolder = { [weak controller] in
                 Task { await controller?.chooseFolder() }
             }
+            window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
             window.onOpenMarkdown = { [weak controller] in controller?.files.askFile() }
             window.opener = controller.opener

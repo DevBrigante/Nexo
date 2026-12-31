@@ -374,6 +374,8 @@ struct Surface: Sendable, Equatable {
         let (first, last, end): (UInt32, UInt32, CGFloat) = theme == .light ? (0x1A49BC, 0x14161D, 0.7) : (0x8CC4FF, 0xFFFFFF, 0.6)
         return SurfaceGradient(90, [(AlphaColor(first), 0), (AlphaColor(last), end)])
     }
+    /// The icon of that project without a color of its own, over the light at the start.
+    static func activeItemIcon(_ theme: Theme) -> ColorValue { ColorValue(theme == .light ? 0x1C53C9 : 0x99C3FF) }
     /// What shows how much is done, over its track.
     static let progressFill = SurfaceGradient(90, ColorValue(0x4AA5FF), ColorValue(0x2456FA))
     /// How far the gradient of a frame goes down.

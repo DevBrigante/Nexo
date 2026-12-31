@@ -327,14 +327,15 @@ final class CanvasController {
         reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }
     }
 
-    /// Keeps Git metadata from `WorkspaceController` in sync with this canvas.
+    /// Keeps Git metadata and the look from `WorkspaceController` in sync with this canvas.
     func syncWorkspace(_ updated: Workspace) {
         guard updated.id == workspace.id else { return }
         let changed = workspace.usesGit != updated.usesGit || workspace.branch != updated.branch
-            || workspace.firstCommit != updated.firstCommit
+            || workspace.firstCommit != updated.firstCommit || workspace.look != updated.look
         workspace.usesGit = updated.usesGit
         workspace.branch = updated.branch
         workspace.firstCommit = updated.firstCommit
+        workspace.look = updated.look
         if updated.usesGit == false {
             lastKnownProjectBranch = nil
         } else if let branch = updated.branch, !branch.isEmpty {
@@ -668,7 +669,7 @@ final class CanvasController {
         showSelection()
         if !isVisitSettled {
             isVisitSettled = true
-            setCamera(model.reopeningCamera(in: canvasView.bounds.size))
+            setCamera(model.reopeningCamera(in: canvasView.bounds.size, from: canvasView.openDeskStart))
             // What is typed is for the area in use, and an empty one takes no keys.
             inUse = model.frontElement(in: model.activeArea)
         }
@@ -888,7 +889,7 @@ final class CanvasController {
             select([])
             canvasView.window?.makeFirstResponder(canvasView)
         }
-        setCamera(model.cameraShowing(area, in: canvasView.bounds.size))
+        setCamera(model.cameraShowing(area, in: canvasView.bounds.size, from: canvasView.openDeskStart))
         showAreas()
         showDestination()
         onWorktreesChange?()
@@ -1102,7 +1103,7 @@ final class CanvasController {
         inUse = nil
         select([])
         canvasView.window?.makeFirstResponder(canvasView)
-        setCamera(model.cameraShowing(areaIn: place, in: canvasView.bounds.size))
+        setCamera(model.cameraShowing(areaIn: place, in: canvasView.bounds.size, from: canvasView.openDeskStart))
         showAreas()
         onWorktreesChange?()
         if let shown = canvasView.areaViews.first(where: \.isPreparing) { environment().announce(shown.statusLabel.text) }
@@ -1299,7 +1300,7 @@ final class CanvasController {
         guard isActive, canvasView.elementView(id) != nil else { return }
         if canvasView.enlarged != nil, canvasView.enlarged?.elementID != id { leaveEnlarged() }
         focus(id)
-        setCamera(model.cameraShowing(terminal: id, in: canvasView.bounds.size))
+        setCamera(model.cameraShowing(terminal: id, in: canvasView.bounds.size, from: canvasView.openDeskStart))
     }
 
     /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any element.
@@ -1319,7 +1320,7 @@ final class CanvasController {
             select([])
             canvasView.window?.makeFirstResponder(canvasView)
         }
-        setCamera(model.cameraShowing(target, in: canvasView.bounds.size))
+        setCamera(model.cameraShowing(target, in: canvasView.bounds.size, from: canvasView.openDeskStart))
         showAreas()
         showDestination()
         onWorktreesChange?()
@@ -2335,14 +2336,14 @@ final class CanvasController {
     }
 
     private func handle(_ key: CanvasKey) {
-        let viewport = canvasView.bounds.size
+        let viewport = canvasView.bounds.size, start = canvasView.openDeskStart
         switch key {
         case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.GroupNode.step)
         case .push(let direction): nudge(direction, by: Metrics.GroupNode.longStep)
         case .enlarge where canvasView.focusedGroup != nil:
             if let group = canvasView.focusedGroup { canvasView.onGroupClick?(group) }
-        case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
-        case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
+        case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport, from: start))
+        case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport, from: start))
         case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.elementID) }
         case .clearSelection: select([])
         }
@@ -2373,7 +2374,9 @@ final class CanvasController {
     /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
     func focusNeighbor(_ direction: Direction) {
         guard canvasView.takesCommands,
-              let element = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
+              let element = model.neighbor(
+                  of: current, to: direction, viewport: canvasView.bounds.size, from: canvasView.openDeskStart
+              ) else { return }
         focus(element)
         // The node of a group says it by itself.
         present(element)
@@ -2699,14 +2702,14 @@ final class CanvasController {
     private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
         canvasView.place(change.after)
         let frames = Array(change.after.values)
-        if !frames.contains(where: { model.camera.shows($0, in: canvasView.desk) }) {
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.openDesk) }) {
             reveal(frames.reduce(CGRect.null) { $0.union($1) })
         }
         finish(change, message)
     }
 
     /// Moves the camera only as far as it takes.
-    private func reveal(_ area: CGRect) { setCamera(model.camera.revealing(area, in: canvasView.desk)) }
+    private func reveal(_ area: CGRect) { setCamera(model.camera.revealing(area, in: canvasView.openDesk)) }
 
     private func fitGrids(_ change: LayoutChange) {
         for (id, frame) in change.after where frame.size != change.before[id]?.size {
@@ -2724,7 +2727,8 @@ final class CanvasController {
         case .zoomIn: setCamera(camera.zoomed(by: Metrics.ZoomControls.step, at: middle))
         case .zoomOut: setCamera(camera.zoomed(by: 1 / Metrics.ZoomControls.step, at: middle))
         case .actualSize: setCamera(camera.zoomed(to: 1, at: middle))
-        case .fitAll: setCamera(model.cameraShowingAll(in: canvasView.bounds.size) ?? camera)
+        case .fitAll:
+            setCamera(model.cameraShowingAll(in: canvasView.bounds.size, from: canvasView.openDeskStart) ?? camera)
         }
     }
 

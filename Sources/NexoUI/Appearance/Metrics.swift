@@ -147,7 +147,7 @@ enum Metrics {
         static let topWithoutRail = CanvasMetrics.header
     }
 
-    /// The round buttons beside the desk: to create and to search at the top, and the map at the bottom.
+    /// The round buttons beside the desk: to create, the projects and to search at the top, and the map at the bottom.
     enum Rail {
         static let x: CGFloat = 12
         static let width: CGFloat = 72
@@ -155,7 +155,8 @@ enum Metrics {
         /// Over the desk, in a window without the rail.
         static let narrowCreate = CGPoint(x: 18, y: 68)
         static let createIcon: CGFloat = 25
-        static let search = CGPoint(x: 22, y: 164)
+        static let spaces = CGPoint(x: 22, y: 164)
+        static let search = CGPoint(x: 22, y: 224)
         /// From the last button to the end of the rail.
         static let bottomInset: CGFloat = 10
     }
@@ -535,7 +536,9 @@ enum Metrics {
 
             var divider: CGFloat { dividerGap * 2 + border }
             /// Everything but the list.
-            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row }
+            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row * footerRows }
+            /// To make a project, and to open a folder or close.
+            private var footerRows: CGFloat { 2 }
             /// Of a row about a worktree.
             var worktree: CGFloat { self == .compact ? WorktreePanel.compactRowHeight : WorktreePanel.rowHeight }
             var messageHeight: CGFloat { messageTop + messageLine + messageGap + Button.smallHeight + messageBottom }
