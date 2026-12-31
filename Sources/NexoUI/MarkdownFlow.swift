@@ -299,6 +299,7 @@ final class MarkdownFlow {
         case .full: tell(.full)
         case .open(let url): if mayAct { openLink(url) }
         case .showOptions(let fromKeyboard): if mayAct { showOptions(of: view, in: project, fromKeyboard: fromKeyboard) }
+        case .takeOff: if mayAct { takeOff(id, of: project) }
         }
     }
 

@@ -244,6 +244,7 @@ final class NoteFlow {
         case .show(.reminder): askReminder(of: id, in: project, asKind: true)
         case .show(let kind): change(id, of: project) { $0.kind = kind }
         case .showOptions(let fromKeyboard): showOptions(of: view, in: project, fromKeyboard: fromKeyboard)
+        case .delete: delete(id, of: project)
         case .changeReminder: askReminder(of: id, in: project)
         }
     }

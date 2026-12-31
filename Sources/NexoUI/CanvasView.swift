@@ -21,6 +21,8 @@ final class CanvasView: NSView {
     var onFramesPlaced: (() -> Void)?
     /// The person clicked the empty canvas, and no element has the keyboard any more.
     var onEmptyClick: (() -> Void)?
+    /// The person clicked an empty worktree area on the canvas.
+    var onAreaClick: ((UUID) -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -1610,11 +1612,17 @@ final class CanvasView: NSView {
                 if target.kind == .move { frameView.mouseDown(with: event) } else { frameView.onClick?() }
             } else if canArrange(at: point), view(at: point) === self {
                 let isAdding = event.modifierFlags.contains(.shift)
+                let area = isAdding ? nil : emptyArea(at: point)
                 press = .arranging
-                arrange.pressGrid(at: point, adding: isAdding)
+                arrange.pressGrid(at: point, adding: isAdding, onEmptyArea: area != nil)
                 onGesture?()
-                // As any click on the empty canvas.
-                if !isAdding { mouseDown(with: event) }
+                if let area {
+                    window?.makeFirstResponder(self)
+                    onAreaClick?(area)
+                } else if !isAdding {
+                    // As any click on the empty canvas.
+                    mouseDown(with: event)
+                }
             } else if point.y < desk.minY, let target = view(at: point), target !== self {
                 isContentDrag = element(withContent: target) != nil
                 forward(event, to: target)
@@ -2147,6 +2155,12 @@ final class CanvasView: NSView {
         return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
     }
 
+    /// The topmost empty, ready worktree area containing `point` in view coordinates.
+    func emptyArea(at point: CGPoint) -> UUID? {
+        let place = camera.toDocument(point)
+        return areaViews.last { $0.isEmpty && !$0.isPreparing && $0.areaFrame.contains(place) }?.areaID
+    }
+
     private func showPreview(_ area: CGRect) {
         let entry = tool.flatMap { tool in createEntries.first { $0.choice == .element(tool) } }
         let preview = preview ?? TerminalPreviewView(
@@ -2522,7 +2536,7 @@ final class CanvasView: NSView {
     /// Without a focused element, most keys have nowhere to go, and the Mac does not need to beep.
     override func keyDown(with event: NSEvent) {
         // The buttons of the sidebar also leave here what they do not want.
-        if takesCommands, !sidebarHasKeyboard, let key = CanvasKey(event) { onKey?(key) }
+        if takesCommands, !sidebarHasKeyboard, !isKeyboardInElement, let key = CanvasKey(event) { onKey?(key) }
     }
 }
 
@@ -2535,6 +2549,7 @@ enum CanvasKey: Equatable {
     case chooseNext(forward: Bool)
     case enlarge
     case clearSelection
+    case deleteSelection
 
     init?(_ event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
@@ -2546,6 +2561,10 @@ enum CanvasKey: Equatable {
             self = .enlarge
         // Held down, it may be the one that closed the question, which gave the selection back.
         case (0x1B, []) where !event.isARepeat: self = .clearSelection
+        case (NSDeleteCharacter, []) where !event.isARepeat,
+             (NSBackspaceCharacter, []) where !event.isARepeat,
+             (NSDeleteFunctionKey, []) where !event.isARepeat:
+            self = .deleteSelection
         case (_, []), (_, .shift):
             guard let direction = Direction(event) else { return nil }
             self = modifiers.isEmpty ? .choose(direction) : .push(direction)

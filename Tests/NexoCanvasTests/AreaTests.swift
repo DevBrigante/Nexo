@@ -122,6 +122,32 @@ private func model(
         #expect(m.bounds(of: nil) == nil && m.cameraShowing(nil, in: window) == m.camera)
     }
 
+    @Test(arguments: [0.42, 1.0, 1.56])
+    func `choosing the empty project shows free space at the current zoom`(zoom: Double) throws {
+        let worktree = area("/worktree", rect(1600, 720, 560, 334))
+        let neighbor = area("/neighbor", rect(2150, 350, 560, 334))
+        let scale = CGFloat(zoom)
+        for viewport in [window, CGSize(width: 640, height: 480)] {
+            let desk = CanvasMetrics.desk(in: viewport, from: 80)
+            let camera = Camera(
+                origin: CGPoint(x: worktree.frame.midX - desk.midX / scale, y: worktree.frame.midY - desk.midY / scale), scale: scale
+            )
+            let (m, _) = model([], [worktree, neighbor], active: worktree.id, camera: camera)
+            m.activate(nil)
+            let before = m.document
+            let landing = m.cameraShowing(nil, in: viewport, from: 80)
+            #expect(landing.scale == scale && landing != camera)
+            for id in [worktree.id, neighbor.id] {
+                let bounds = try #require(m.labelledBounds(of: id))
+                #expect(!landing.shows(bounds, in: desk))
+            }
+            #expect(m.destination(from: landing.toDocument(CGPoint(x: desk.midX, y: desk.midY))) == nil)
+            #expect(m.document == before)
+            m.setCamera(landing, viewport: viewport)
+            #expect(m.cameraShowing(nil, in: viewport, from: 80) == landing)
+        }
+    }
+
     // MARK: Where a drawing goes
 
     @Test func `a drawing belongs to the terminal under it, then to the smallest area, then to the active one`() {

@@ -612,6 +612,18 @@ struct MarkdownQuitTests {
         let draft = try #require(desk.draft?.drafts[file.elementID])
         #expect(draft.data == Data("my text".utf8) && draft.isExpected)
     }
+
+    @Test func `Delete removes a selected Markdown frame from the canvas while keeping its file on disk`() async throws {
+        let desk = try await FileDesk(["a.md": "hello"]), file = try await desk.open("a.md")
+        desk.scene.esc()
+        #expect(!file.isFocused && file.isSelected && desk.scene.window.firstResponder === desk.scene.canvas)
+
+        desk.scene.key("\u{7F}", code: 51)
+        try #require(await waitUntil { desk.files.isEmpty })
+        #expect(FileManager.default.fileExists(atPath: desk.url("a.md").path))
+        #expect(desk.text("a.md") == "hello")
+        #expect(desk.notice == "a.md saiu do canvas. O arquivo foi mantido.")
+    }
 }
 
 /// A disk that answers when the test says so.

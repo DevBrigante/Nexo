@@ -752,4 +752,46 @@ struct KeyboardTests {
         scene.arrow(.left)
         #expect(scene.selected == [frames[0].id] && scene.announcements.last == "zsh, ~/um[31mdois")
     }
+
+    @Test(arguments: [
+        ("\u{7F}", NSEvent.ModifierFlags(), UInt16(51)),
+        (String(UnicodeScalar(NSDeleteFunctionKey)!), NSEvent.ModifierFlags.function, UInt16(117)),
+    ])
+    func `Delete closes selected terminals and respects running programs and focused input`(
+        key: String, modifiers: NSEvent.ModifierFlags, code: UInt16
+    ) async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
+        let shells = scene.service.shells
+
+        // Inside a focused terminal, Delete goes to the shell and never closes the frame.
+        #expect(c.isFocused)
+        scene.key(key, modifiers, code: code)
+        try await scene.settle(shells[2], c)
+        #expect(scene.canvas.frameViews == [a, b, c] && scene.canvas.dialog == nil && !shells[2].terminated)
+
+        // Selected idle terminal closes immediately, while modifiers and repeats do nothing.
+        scene.select(c)
+        scene.key(key, modifiers.union(.command), code: code)
+        scene.key(key, modifiers, code: code, isRepeat: true)
+        #expect(scene.canvas.frameViews == [a, b, c])
+        scene.key(key, modifiers, code: code)
+        try #require(await waitUntil { scene.canvas.frameViews == [a, b] })
+        #expect(scene.canvas.dialog == nil && shells[2].terminated)
+
+        // Multiple selection with one idle and one running terminal closes the idle one and asks about the running one.
+        shells[1].inForeground = .program(name: "npm", agent: nil)
+        scene.select(a, b)
+        scene.key(key, modifiers, code: code)
+        try #require(await waitUntil { scene.canvas.frameViews == [b] && scene.canvas.dialog != nil })
+        #expect(shells[0].terminated && !shells[1].terminated)
+        scene.esc()
+        #expect(scene.canvas.dialog == nil && scene.selected == [b.id] && !shells[1].terminated)
+
+        // Confirming closes the running terminal too.
+        scene.key(key, modifiers, code: code)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.click(try #require(scene.canvas.dialog?.confirmButton))
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(shells[1].terminated)
+    }
 }

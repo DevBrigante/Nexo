@@ -17,6 +17,8 @@ final class NoteFrameView: PaperFrameView {
         case restoreDone(Set<Int>)
         case show(Note.Kind)
         case showOptions(fromKeyboard: Bool)
+        /// The person deleted the note from the canvas with Delete.
+        case delete
         /// The person clicked the time of the reminder.
         case changeReminder
         case open(URL)

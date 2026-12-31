@@ -267,6 +267,10 @@ final class CanvasController {
     private weak var inUseBeforeDialog: ElementFrameView?
     /// What was selected then.
     private var selectionBeforeDialog: Set<UUID> = []
+    /// The empty worktree area selected on the canvas (for example, to remove with Delete).
+    private(set) var selectedArea: UUID?
+    /// The empty worktree area that was selected when a dialog opened.
+    private var areaBeforeDialog: UUID?
     /// The node that the keys were for.
     private var groupBeforeDialog: UUID?
     /// As in the design, the element in use stays outlined under the dialog. Without one, it is the one in question.
@@ -484,7 +488,9 @@ final class CanvasController {
             self?.keyboardChoice += 1
             self?.inUse = nil
             self?.canvasView.focusedGroup = nil
+            self?.clearSelectedArea()
         }
+        canvasView.onAreaClick = { [weak self] in self?.selectArea($0) }
         canvasView.onUncover = { [weak self] in
             if self?.canvasView.mapPanel == nil { self?.giveKeyboardBack() }
             self?.tellFailureLater()
@@ -560,6 +566,8 @@ final class CanvasController {
             canvasView.frameViews.forEach { client.post(.detach($0.id)) }
         }
         inUse = nil
+        selectedArea = nil
+        areaBeforeDialog = nil
         stopCheckingFolders()
         notices.dropMessage()
         model.select([])
@@ -681,6 +689,14 @@ final class CanvasController {
             setCamera(model.reopeningCamera(in: canvasView.bounds.size, from: canvasView.openDeskStart))
             // What is typed is for the area in use, and an empty one takes no keys.
             inUse = model.frontElement(in: model.activeArea)
+            if inUse == nil, let active = model.activeArea, model.isEmpty(active) {
+                if canvasView.modal == nil {
+                    selectedArea = active
+                    showAreas()
+                } else {
+                    areaBeforeDialog = active
+                }
+            }
         }
         onWorktreesChange?()
         if changed || hasNewElements || layoutPending { save() }
@@ -816,6 +832,7 @@ final class CanvasController {
 
     private func toolChanged(_ tool: CanvasElement?) {
         guard !isAskingWhatToOpen else { return }
+        if tool != nil { selectedArea = nil }
         inspectGeneration += 1
         drawing = nil
         strokeBranch = nil
@@ -830,6 +847,7 @@ final class CanvasController {
     }
 
     private func startDrawing(at point: CGPoint) {
+        selectedArea = nil
         drawing = destination(in: model.destination(from: point))
         inspected = nil
         showDestination()
@@ -896,6 +914,7 @@ final class CanvasController {
             // What is typed next is not for a terminal of another worktree.
             inUse = nil
             select([])
+            selectedArea = area
             canvasView.window?.makeFirstResponder(canvasView)
         }
         setCamera(model.cameraShowing(area, in: canvasView.bounds.size, from: canvasView.openDeskStart))
@@ -1244,6 +1263,9 @@ final class CanvasController {
 
     private func showAreas() {
         guard isActive else { return }
+        if let selected = selectedArea, isMakingInUse || model.area(selected) == nil || !model.isEmpty(selected) {
+            selectedArea = nil
+        }
         let home = environment().home, reported = self.reported
         func isActiveArea(_ area: UUID?) -> Bool {
             area == model.activeArea && !isMakingInUse
@@ -1274,6 +1296,7 @@ final class CanvasController {
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
                 isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id),
+                isSelected: area.id == selectedArea,
                 origin: area.origin.map(WorktreePresentation.cleanBranch) ?? origins[area.id],
                 diffSummary: areaSummary
             ))
@@ -1327,6 +1350,7 @@ final class CanvasController {
             model.activate(target)
             inUse = nil
             select([])
+            selectedArea = target
             canvasView.window?.makeFirstResponder(canvasView)
         }
         setCamera(model.cameraShowing(target, in: canvasView.bounds.size, from: canvasView.openDeskStart))
@@ -2318,6 +2342,8 @@ final class CanvasController {
     /// With something selected the keyboard is of the canvas, so that nothing typed goes to an element by mistake.
     private func select(_ elements: Set<UUID>) {
         canvasView.focusedGroup = nil
+        let hadSelectedArea = selectedArea != nil
+        selectedArea = nil
         model.select(elements)
         if !model.selection.isEmpty {
             inUse = nil
@@ -2327,7 +2353,28 @@ final class CanvasController {
                 save()
             }
         }
+        if hadSelectedArea { showAreas() }
         showSelection()
+    }
+
+    private func selectArea(_ id: UUID) {
+        guard isActive, model.area(id) != nil, model.isEmpty(id) else {
+            clearSelectedArea()
+            return
+        }
+        keyboardChoice += 1
+        inUse = nil
+        canvasView.focusedGroup = nil
+        model.select([])
+        showSelection()
+        selectedArea = id
+        showAreas()
+    }
+
+    private func clearSelectedArea() {
+        guard selectedArea != nil else { return }
+        selectedArea = nil
+        showAreas()
     }
 
     private func showSelection() {
@@ -2355,7 +2402,75 @@ final class CanvasController {
         case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport, from: start))
         case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.elementID) }
         case .clearSelection: select([])
+        case .deleteSelection: deleteSelection()
         }
+    }
+
+    private func deleteSelection() {
+        guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
+        if let area = selectedArea {
+            removeEmptyArea(area)
+            return
+        }
+        let targets = canvasView.elementViews.filter { model.selection.contains($0.elementID) }
+        guard !targets.isEmpty else { return }
+        deleteElements(targets)
+    }
+
+    private func deleteElements(_ targets: [ElementFrameView]) {
+        if targets.count == 1 {
+            switch targets[0] {
+            case let terminal as TerminalFrameView: requestClose(terminal.id)
+            case let note as NoteFrameView: note.onAction?(.delete)
+            case let markdown as MarkdownFrameView: markdown.onAction?(.takeOff)
+            default: break
+            }
+            return
+        }
+        var terminals: [TerminalFrameView] = []
+        var markdowns: [MarkdownFrameView] = []
+        for target in targets {
+            guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
+            switch target {
+            case let note as NoteFrameView: note.onAction?(.delete)
+            case let terminal as TerminalFrameView: terminals.append(terminal)
+            case let markdown as MarkdownFrameView: markdowns.append(markdown)
+            default: break
+            }
+        }
+        guard !terminals.isEmpty || !markdowns.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            for terminal in terminals {
+                guard isOnScreen, !canvasView.isCovered, !questions.isLeaving,
+                      model.selection.contains(terminal.elementID),
+                      canvasView.frameView(terminal.id) === terminal else { return }
+                await close(terminal.id, evenIfRunning: false)
+            }
+            for markdown in markdowns {
+                guard isOnScreen, !canvasView.isCovered, !questions.isLeaving,
+                      model.selection.contains(markdown.elementID),
+                      canvasView.elementView(markdown.elementID) === markdown else { return }
+                markdown.onAction?(.takeOff)
+            }
+        }
+    }
+
+    private func removeEmptyArea(_ id: UUID) {
+        guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
+        guard model.area(id) != nil, model.isEmpty(id) else {
+            if selectedArea == id { clearSelectedArea() }
+            return
+        }
+        guard !opening.values.contains(where: { $0.area == id }), drawing?.area != id else { return }
+        guard model.removeArea(id) else { return }
+        origins[id] = nil
+        selectedArea = nil
+        save()
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+        environment().announce("Área removida do canvas.")
     }
 
     private func choose(_ element: UUID?) {
@@ -2613,6 +2728,7 @@ final class CanvasController {
         // Behind something else, or without the service, the element in use is still waiting for the keyboard.
         inUseBeforeDialog = canvasView.elementViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.elementView)
         selectionBeforeDialog = model.selection
+        areaBeforeDialog = selectedArea
         groupBeforeDialog = canvasView.focusedGroup
         outlinedUnderDialog = frameView == nil ? inUseBeforeDialog : nil
         select([])
@@ -2625,9 +2741,15 @@ final class CanvasController {
             giveKeyboard(frameView)
         } else {
             select(selectionBeforeDialog)
+            if selectionBeforeDialog.isEmpty, let area = areaBeforeDialog,
+               model.area(area) != nil, model.isEmpty(area) {
+                selectedArea = area
+                showAreas()
+            }
             if canvasView.groupNode(groupBeforeDialog) != nil { canvasView.focusedGroup = groupBeforeDialog }
         }
         groupBeforeDialog = nil
+        areaBeforeDialog = nil
         inUseBeforeDialog = nil
         selectionBeforeDialog = []
         outlinedUnderDialog = nil

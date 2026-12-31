@@ -1130,4 +1130,22 @@ struct NoteFlowTests {
             #expect((shown.button != nil) == (notice.action != nil), "\(notice)")
         }
     }
+
+    @Test func `Delete removes a selected note with undo and keeps editing while typing inside it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("abc", in: note)
+        #expect(note.isFocused)
+
+        // Inside the note text, Delete edits text and never deletes the note.
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.count == 1 && note.text.string == "ab")
+
+        // Leaving the note selects it on the canvas; Delete removes it through NoteFlow with undo.
+        desk.scene.esc()
+        #expect(!note.isFocused && note.isSelected && desk.scene.window.firstResponder === desk.scene.canvas)
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.isEmpty && desk.notice == "Nota removida do canvas.")
+        desk.scene.click(try #require(desk.scene.canvas.notice?.button))
+        #expect(desk.notes.count == 1 && desk.notes[0].text.string == "ab")
+    }
 }
