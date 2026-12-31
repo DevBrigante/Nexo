@@ -739,7 +739,9 @@ struct GroupsWithServiceTests {
         #expect(scene.canvas.dialog?.note?.text == "O grupo Grupo 1 será desfeito.")
         scene.click(try #require(scene.canvas.dialog).confirmButton)
         #expect(await waitUntil { scene.notice == "Grupo 1 foi desfeito. A conversa ainda está guardada." })
-        #expect(scene.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty && scene.canvas.frameViews.count == 1)
+        #expect(scene.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty)
+        // The service tells the end of the group before it answers for the terminal.
+        #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
         _ = try? await asking.value
         #expect(scene.controller.groups.keptConversations.map(\.title) == ["Conversa de Grupo 1"])
         scene.controller.groups.openEnded(group)

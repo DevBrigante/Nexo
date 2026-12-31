@@ -285,6 +285,7 @@ extension WorktreePresentation {
 final class FadeView: NSView {
     var color: NSColor { didSet { if color != oldValue { needsDisplay = true } } }
     private let list: NSScrollView
+    private var radius: CGFloat = 0
 
     init(over list: NSScrollView, color: NSColor) {
         self.list = list
@@ -299,11 +300,11 @@ final class FadeView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// After the list and what is in it have their sizes. `inset` is for one with round corners.
-    func place(height: CGFloat, inset: CGFloat = 0) {
-        frame = CGRect(
-            x: list.frame.minX + inset, y: list.frame.maxY - height, width: max(0, list.frame.width - inset * 2), height: height
-        )
+    /// After the list and what is in it have their sizes. `radius` is the one of the corners of the list.
+    func place(height: CGFloat, radius: CGFloat) {
+        self.radius = radius
+        frame = CGRect(x: list.frame.minX, y: list.frame.maxY - height, width: list.frame.width, height: height)
+        needsDisplay = true
         moved()
     }
 
@@ -316,6 +317,11 @@ final class FadeView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        // The corners of the whole list, which ends where this does.
+        let shape = CGRect(x: 0, y: bounds.maxY - list.frame.height, width: bounds.width, height: list.frame.height)
+        NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).addClip()
         NSGradient(starting: color.withAlphaComponent(0), ending: color)?.draw(in: bounds, angle: 90)
     }
 }

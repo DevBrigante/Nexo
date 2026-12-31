@@ -97,7 +97,7 @@ final class CanvasView: NSView {
     /// Shows while there are elements or empty areas and none is in view.
     private(set) var showItems: ActionButton?
     /// Shows while an element is enlarged.
-    private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .notice, theme: theme)
+    private(set) lazy var exitButton = ActionButton("Voltar ao canvas", icon: .back, style: .notice, theme: theme)
     /// The element that takes the whole canvas. The camera waits as it was.
     private(set) var enlarged: ElementFrameView?
     /// Of the enlarged element, in the document.
@@ -615,7 +615,10 @@ final class CanvasView: NSView {
 
     private func placeEnlarged() {
         typealias E = Metrics.Enlarged
-        exitButton.frame = isNarrow ? E.narrowExit : E.exit
+        exitButton.frame = CGRect(
+            origin: isNarrow ? E.narrowExit : E.exit,
+            size: CGSize(width: exitButton.smallWidth, height: Metrics.Button.smallHeight)
+        )
         enlarged?.frame = isNarrow ? desk : desk.insetBy(dx: E.margin, dy: E.margin)
         placeEnlargedLabel()
         modal?.needsLayout = true

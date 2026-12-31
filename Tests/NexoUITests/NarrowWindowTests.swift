@@ -96,7 +96,7 @@ struct NarrowWindowTests {
         try #require(canvas.enlarged === frameView)
         resize(scene, Metrics.minWindow)
         #expect(scene.shownFrame(frameView) == CGRect(x: 12, y: 60, width: 616, height: 408))
-        #expect(canvas.exitButton.frame == CGRect(x: 88, y: 13, width: 150, height: 34))
+        #expect(canvas.exitButton.frame == CGRect(x: 88, y: 13, width: 53 + canvas.exitButton.label.naturalWidth, height: 34))
         #expect(canvas.workspaceStrip.isHidden && canvas.createButton.isHidden && canvas.toolbar.isHidden)
         if let label = canvas.enlargedLabel {
             // The name ends where the branch does on the canvas.

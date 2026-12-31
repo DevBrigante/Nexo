@@ -181,7 +181,7 @@ final class CanvasController {
     private var firstLines: [TerminalID: FirstLine] = [:]
 
     /// What the service said when the stroke began.
-    private enum StrokeBranch {
+    enum StrokeBranch {
         /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
         case known(String?)
         /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
@@ -202,7 +202,7 @@ final class CanvasController {
     /// Which look at the folder of a destination counts, for the dashed preview.
     private var inspectGeneration = 0
     /// The branch when the stroke began, which may still be on its way when it ends.
-    private var strokeBranch: Task<StrokeBranch, Never>?
+    private(set) var strokeBranch: Task<StrokeBranch, Never>?
     /// The drawing ended, and the person is saying what goes in it. Until then its preview and its destination stay.
     private var isAskingWhatToOpen = false
     /// What the last look said.
