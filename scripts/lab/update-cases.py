@@ -219,16 +219,28 @@ class Lab:
     def see(self, pid, text, seconds=30):
         return self.drive("text", pid, seconds, text).strip()
 
-    def recall(self, pid, text):
-        """Finds it in the history of the terminal, as a person would: Accessibility gives only the lines in view."""
-        for lines in (3, -3):
-            for turn in range(60):
-                if text in self.drive("terminal", pid):
-                    say("    %s: in the terminal, %d lines %s" % (text, turn * 3, "up" if lines > 0 else "back down"))
-                    return
-                self.drive("wheel", pid, lines)
-                time.sleep(0.05)
-        raise Failure("not in the history of the terminal: " + text)
+    def recall(self, pid, text, seconds=30):
+        """Finds it in the history of the terminal, as a person would: Accessibility gives only the lines in view. The terminal
+        may still be coming back, so it goes up and down the whole history until the time is over."""
+        end = time.monotonic() + seconds
+        while True:
+            for lines in (3, -3):
+                for turn in range(60):
+                    line = next((line for line in self.drive("terminal", pid).splitlines() if text in line), None)
+                    if line is not None:
+                        say("    read in the terminal, %d lines %s: %r" % (
+                            turn * 3, "up" if lines > 0 else "back down", line.strip()))
+                        return
+                    self.drive("wheel", pid, lines)
+                    time.sleep(0.05)
+            require(time.monotonic() < end, "not in the history of the terminal: " + text)
+
+    def ask_about_program(self, pid, seconds=120):
+        """The question names the program. The terminal behind it also shows the word, but never in this form."""
+        title = self.see(pid, "Encerrar tudo e atualizar?", seconds)
+        named = [line.strip() for line in self.screen(pid).splitlines() if line.strip().startswith('AXStaticText ["sleep, ')]
+        require(len(named) == 1, "the question does not name the program: %s" % named)
+        say("  question: %s %s" % (title, named[0]))
 
     def saved_text(self):
         return b"".join(file.read_bytes() for file in sorted((BASE / "service/text").glob("*")) if file.is_file())
@@ -500,8 +512,7 @@ def busy_terminal(lab):
     program, service = lab.program(pid), services()[0]
     lab.offer(pid)
     lab.press(pid, "Atualizar")
-    say("  question: " + lab.see(pid, "Encerrar tudo e atualizar?", 120))
-    require("sleep" in lab.screen(pid), "the question does not name the program")
+    lab.ask_about_program(pid)
     lab.press(pid, "Depois")
     time.sleep(5)
     lab.unchanged(pid, program, service)
@@ -605,7 +616,7 @@ def lost_question(lab):
     lab.offer(pid)
     with Watch() as watch:
         lab.press(pid, "Atualizar")
-        lab.see(pid, "Encerrar tudo e atualizar?", 120)
+        lab.ask_about_program(pid)
         require([name for _, name in installers()] == ["NexoUpdater"], "running before the answer: %s" % installers())
         os.kill(pid, signal.SIGKILL)
         until(15, "the updater to end", lambda: not installers())
@@ -618,7 +629,6 @@ def lost_question(lab):
     require(not left, "left behind: %s" % left)
     say("  no installer, no leftover, same app; the service and the program go on")
     pid = lab.launch()
-    until(30, "the terminal", lambda: "42" in lab.drive("terminal", pid), pause=0.3)
     lab.recall(pid, "before-42")
     require(windows() == [pid] and alive(program) and services() == [service], "the program or the service did not survive")
     lab.offer(pid)
@@ -635,32 +645,43 @@ def whole_app(lab):
 
 def reopened(lab):
     """The person opens Nexo again while it is being replaced."""
+    failures = []
     for delay in (0, 0.1, 0.3, 0.8):
-        pid = lab.begin()
-        lab.offer(pid)
-        with Watch() as watch:
-            lab.press(pid, "Atualizar")
-            until(120, "the old window to leave", lambda: not alive(pid), pause=0.002)
-            time.sleep(delay)
-            opened = subprocess.run(["/usr/bin/open", str(APP)], capture_output=True, text=True)
-            until(90, "the installer to end", lambda: not installers())
-            time.sleep(4)
-        require(all(seen in (lab.old["version"], lab.new["version"]) for seen in watch.disk),
-                "seen on the disk: %s" % watch.disk)
-        disk, open_windows = whole_app(lab), windows()
-        say("  after %.1f s: open gave %d; on the disk: %s; windows: %d" % (
-            delay, opened.returncode, " -> ".join(watch.disk), len(open_windows)))
-        require(len(open_windows) <= 1, "more than one Nexo")
-        if not open_windows:
-            say("    nothing was open in the end; opening again")
-            open_windows = [lab.launch()]
-        program = run("/usr/sbin/lsof", "-a", "-p", open_windows[0], "-d", "txt", "-Fin", check=False)
-        inode = os.stat(APP / "Contents/MacOS/Nexo").st_ino
-        same = re.search(r"^i%d$" % inode, program, re.M) is not None
-        say("    the open window is the program on the disk (%s): %s" % (disk, same))
-        until(30, "the terminal", lambda: "42" in lab.drive("terminal", open_windows[0]), pause=0.3)
-        lab.recall(open_windows[0], "before-42")
-        require(same, "the open window is of a version that is no longer on the disk")
+        try:
+            reopen_after(lab, delay)
+            say("    after %.1f s: PASS" % delay)
+        except Failure as failure:
+            say("    after %.1f s: FAIL: %s" % (delay, failure))
+            explain(lab)
+            failures.append("after %.1f s: %s" % (delay, failure))
+    require(not failures, "; ".join(failures))
+
+
+def reopen_after(lab, delay):
+    pid = lab.begin()
+    lab.offer(pid)
+    with Watch() as watch:
+        lab.press(pid, "Atualizar")
+        until(120, "the old window to leave", lambda: not alive(pid), pause=0.002)
+        time.sleep(delay)
+        opened = subprocess.run(["/usr/bin/open", str(APP)], capture_output=True, text=True)
+        until(90, "the installer to end", lambda: not installers())
+        time.sleep(4)
+    require(all(seen in (lab.old["version"], lab.new["version"]) for seen in watch.disk),
+            "seen on the disk: %s" % watch.disk)
+    disk, open_windows = whole_app(lab), windows()
+    say("  after %.1f s: open gave %d; on the disk: %s; windows: %d" % (
+        delay, opened.returncode, " -> ".join(watch.disk), len(open_windows)))
+    require(len(open_windows) <= 1, "more than one Nexo")
+    if not open_windows:
+        say("    nothing was open in the end; opening again")
+        open_windows = [lab.launch()]
+    program = run("/usr/sbin/lsof", "-a", "-p", open_windows[0], "-d", "txt", "-Fin", check=False)
+    inode = os.stat(APP / "Contents/MacOS/Nexo").st_ino
+    same = re.search(r"^i%d$" % inode, program, re.M) is not None
+    say("    the open window is the program on the disk (%s): %s" % (disk, same))
+    lab.recall(open_windows[0], "before-42")
+    require(same, "the open window is of a version that is no longer on the disk")
 
 
 CASES = [
@@ -697,7 +718,7 @@ def main():
         sys.exit("update-cases: only on a disposable CI runner")
     lab, chosen, results = Lab(sys.argv[1]), sys.argv[2:], []
     images = mounted()
-    say("disk images of the runner: %d" % len(images))
+    say("disk images mounted before: %d" % len(images))
     say("old %(version)s (%(build)s)" % lab.old + ", new %(version)s (%(build)s)" % lab.new)
     for name, title, case in [("0", "first use of the old version", Lab.prepare)] + CASES:
         if name != "0" and chosen and name not in chosen:
@@ -722,7 +743,9 @@ def main():
         if name == "0" and result != "PASS":
             break
     lab.quit()
-    left = mounted() - images
+    after = mounted()
+    say("disk images mounted after: %d" % len(after))
+    left = after - images
     results.append(("-", "disk images left mounted: %d" % len(left), "FAIL: %s" % left if left else "PASS", 0))
     print("\nRESULTS")
     for name, title, result, seconds in results:

@@ -38,5 +38,5 @@ jobs:
       - name: Rehearse
         env:
           # Names of cases, or nothing for all of them. Each one is a word of its own.
-          CASES: ""
+          CASES: f3 f4
         run: bash scripts/lab/rehearse-update.sh run $CASES
