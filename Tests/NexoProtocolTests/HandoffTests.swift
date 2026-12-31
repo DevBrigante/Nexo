@@ -10,19 +10,19 @@ import Testing
 
     /// A helper stays alive through an update, and talks to a service of another version.
     @Test func `the request says its version first of all`() throws {
-        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":30}"#)
+        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":31}"#)
         for cursor in [nil, "v1:3:ab"] {
             let frame = try AgentMessage.encode(.previousContext(cursor: cursor))
             #expect(AgentMessage.readRequest(frame) == .success(.previousContext(cursor: cursor)))
         }
         #expect(request(#"{"version":28,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
-        #expect(request(#"{"version":31}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":32}"#) == .failure(AgentFailure(.versionMismatch)))
     }
 
     @Test func `an agent says which conversation it is in with its id alone`() throws {
         let id = try #require(UUID(uuidString: "ABCDEFAB-2222-3333-4444-555555555555"))
         let frame = try AgentMessage.encode(.conversation(id: id, hasStarted: true))
-        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":30}"#)
+        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":31}"#)
         for hasStarted in [true, false] {
             let request = AgentRequest.conversation(id: id, hasStarted: hasStarted)
             #expect(AgentMessage.readRequest(try AgentMessage.encode(request)) == .success(request))
@@ -33,10 +33,10 @@ import Testing
             "", "..", "../abcdefab-2222-3333-4444-5555555555", "abcdefab-2222-3333-4444-55555555555/", "abcdefab-2222-3333-4444-5555555555555",
             "{abcdefab-2222-3333-4444-555555555555}", "abcdefab-2222-3333-4444-555555555555/../..", "abcdefab222233334444555555555555",
         ] {
-            #expect(request(#"{"version":30,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":31,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
         }
         for told in [#"{}"#, #"{"id":7,"hasStarted":true}"#, #"{"id":"abcdefab-2222-3333-4444-555555555555"}"#, "[]", "null"] {
-            #expect(request(#"{"version":30,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
+            #expect(request(#"{"version":31,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
         }
     }
 
@@ -60,8 +60,8 @@ import Testing
     @Test func `nothing else is a request`() throws {
         let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
         for json in [
-            "", "{", "[]", "{}", #"{"version":"30"}"#, #"{"version":30}"#, #"{"version":30,"previousContext":{"cursor":7}}"#,
-            #"{"version":30,"previousContext":{"cursor":""}}"#, #"{"version":30,"previousContext":{"cursor":"\#(long)"}}"#,
+            "", "{", "[]", "{}", #"{"version":"31"}"#, #"{"version":31}"#, #"{"version":31,"previousContext":{"cursor":7}}"#,
+            #"{"version":31,"previousContext":{"cursor":""}}"#, #"{"version":31,"previousContext":{"cursor":"\#(long)"}}"#,
             #"{"n":1,"body":{"list":{}}}"#,
         ] {
             #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
@@ -86,8 +86,8 @@ import Testing
             #expect(AgentMessage.isListening(frame) == (request == .listen) && !AgentMessage.isOfCodex(frame))
         }
         for json in [
-            #"{"version":30,"ask":{}}"#, #"{"version":30,"ask":{"to":"x","text":"a"}}"#, #"{"version":30,"readAnswer":{}}"#,
-            #"{"version":30,"answer":{"text":"a"}}"#, #"{"version":30,"answer":{"id":"\#(id)"}}"#,
+            #"{"version":31,"ask":{}}"#, #"{"version":31,"ask":{"to":"x","text":"a"}}"#, #"{"version":31,"readAnswer":{}}"#,
+            #"{"version":31,"answer":{"text":"a"}}"#, #"{"version":31,"answer":{"id":"\#(id)"}}"#,
         ] {
             #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
         }

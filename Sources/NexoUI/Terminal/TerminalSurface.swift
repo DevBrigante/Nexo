@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 
 @MainActor
@@ -21,6 +22,8 @@ final class SystemClipboard: Clipboard {
 final class TerminalSurface: NSView {
     let screen: TerminalScreenView
     let historyBar: HistoryBar
+    /// How the person wanted this terminal to look.
+    private let style: TerminalAppearance?
     /// Of the two corners at the bottom.
     var cornerRadius: CGFloat = 0 { didSet { if cornerRadius != oldValue { needsDisplay = true } } }
     /// What the current gesture does. `nil` when the rest of it is lost.
@@ -57,9 +60,10 @@ final class TerminalSurface: NSView {
         set { screen.isCovered = newValue }
     }
 
-    init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
-        screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)
-        historyBar = HistoryBar(color: Tokens.of(theme).frameIcons.ns)
+    init(grid: Grid, theme: Theme, style: TerminalAppearance? = nil, clipboard: any Clipboard) {
+        self.style = style
+        screen = TerminalScreenView(grid: grid, theme: theme, style: style, clipboard: clipboard)
+        historyBar = HistoryBar(color: Tokens.of(style.theme(over: theme)).frameIcons.ns)
         super.init(frame: .zero)
         // The frame may get smaller before the program does.
         clipsToBounds = true
@@ -74,8 +78,8 @@ final class TerminalSurface: NSView {
 
     /// How many cells fit in a new surface of this size, as far as the service accepts. From then on the grid is the one
     /// the service has.
-    static func grid(for size: CGSize) -> Grid {
-        let cell = TerminalScreenView.cell
+    static func grid(for size: CGSize, _ style: TerminalAppearance? = nil) -> Grid {
+        let cell = TerminalScreenView.cell(of: TerminalLetters(style))
         func fitting(_ length: CGFloat, _ cell: CGFloat, _ limits: ClosedRange<Int>) -> Int {
             min(max(Int(length / cell), limits.lowerBound), limits.upperBound)
         }
@@ -90,7 +94,7 @@ final class TerminalSurface: NSView {
 
     func apply(_ updated: Theme) {
         screen.apply(updated)
-        historyBar.color = Tokens.of(updated).frameIcons.ns
+        historyBar.color = Tokens.of(style.theme(over: updated)).frameIcons.ns
         needsDisplay = true
     }
 
@@ -110,9 +114,9 @@ final class TerminalSurface: NSView {
         // back an old command.
         guard let kind = scrollKind, kind == screen.scrollKind else { return scrollKind = nil }
         scrollRest += points
-        let exact = scrollRest / Metrics.Terminal.lineHeight, nearest = exact.rounded()
+        let line = screen.letters.lineHeight, exact = scrollRest / line, nearest = exact.rounded()
         let lines = abs(exact - nearest) < Metrics.Terminal.lineSlack ? nearest : exact.rounded(.towardZero)
-        scrollRest -= lines * Metrics.Terminal.lineHeight
+        scrollRest -= lines * line
         if lines != 0 { screen.scroll(kind, lines: Int(lines), at: convert(point, to: screen)) }
     }
 

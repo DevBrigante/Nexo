@@ -31,6 +31,17 @@ struct WindowEnvironment {
     var groups: (@MainActor (ServiceConnection) -> any GroupService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
+    /// Whether an area drawn for a terminal asks what to open in it. Without that the shell opens at once, for the tests that need a
+    /// terminal and are about something else.
+    var asksWhatToOpen = true
+    /// How long a new shell has to write something before what opens in it is typed anyway.
+    var shellSilence: Duration = .seconds(1)
+    var shellClock: any Clock<Duration> = ContinuousClock()
+    /// The shell of the account, by the name a terminal has while nothing else is open in it.
+    var shellName: () -> String = {
+        guard let shell = getpwuid(getuid())?.pointee.pw_shell, shell.pointee != 0 else { return "zsh" }
+        return URL(filePath: String(cString: shell)).lastPathComponent
+    }
     /// Opens an address the person clicked in a note. False when nothing took it.
     var openLink: @MainActor (URL) -> Bool = { _ in false }
     /// Reads the notes of a project away from the main actor, where the window and the terminals are. The tests may hold it.

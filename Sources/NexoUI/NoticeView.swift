@@ -102,6 +102,8 @@ enum CanvasNotice: Equatable, Sendable {
     /// To or from a Codex that Nexo does not follow.
     case wireNotLinked
     case wireWithoutAgent
+    /// To or from an agent that Nexo only recognizes.
+    case wireNotForAgent(Agent)
     /// They took this one away, and these were the two. It may come back while the two of them can be connected.
     case wireApart(CanvasWire, WireRoute, canReconnect: Bool)
     /// They changed their mind before the wire came back.
@@ -127,6 +129,13 @@ enum CanvasNotice: Equatable, Sendable {
     case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
     case notes(NoteNotice)
     case markdown(MarkdownNotice)
+    /// This opens in every new terminal, and nothing is asked.
+    case opensAlways(TerminalPreset)
+    /// They took that back.
+    case asksWhatToOpen
+    case presetNotSaved
+    /// They took it back, and the disk still has it.
+    case stillOpens(TerminalPreset)
 
     var text: String { text(nameLetters: .max) }
 
@@ -188,6 +197,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireDoesNotAnswer(let agent): "O \(agent.displayName) não recebe perguntas pelo cabo."
         case .wireNotLinked: "Este Codex não está ligado ao Nexo. O cabo não foi criado."
         case .wireWithoutAgent: "O cabo só liga terminais com um agente aberto."
+        case .wireNotForAgent(let agent): "O \(agent.displayName) ainda não pode ser ligado por cabo."
         case .wireApart(_, let route, _): route.apart
         case .wireStillApart: "Os terminais continuam independentes."
         case .wireNotMade: "Não foi possível conectar os terminais. Tente de novo."
@@ -212,6 +222,12 @@ enum CanvasNotice: Equatable, Sendable {
         case .groupNotErased: "Não foi possível apagar a conversa. Tente de novo."
         case .notes(let notice): notice.text(short: short)
         case .markdown(let notice): notice.text(short: short)
+        case .opensAlways(.shell): "Os novos terminais abrem só com o shell."
+        case .opensAlways(let preset): "Os novos terminais abrem com \(preset.title)."
+        case .asksWhatToOpen: "O Nexo volta a perguntar o que abrir."
+        case .presetNotSaved: "Não foi possível guardar essa escolha neste Mac."
+        case .stillOpens(.shell): "Não foi possível mudar isso. Os terminais ainda abrem só com o shell."
+        case .stillOpens(let preset): "Não foi possível mudar isso. Os terminais ainda abrem com \(preset.title)."
         }
     }
 
@@ -221,8 +237,8 @@ enum CanvasNotice: Equatable, Sendable {
     /// About the terminals on the screen, and nothing to tell in another project.
     var isAboutWire: Bool {
         switch self {
-        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart, .wireNotMade,
-             .wireNotRemoved, .wireNotCancelled, .wireReady, .wirePaused, .wireNotResumed: true
+        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireNotForAgent, .wireApart,
+             .wireStillApart, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wirePaused, .wireNotResumed: true
         default: false
         }
     }
@@ -270,14 +286,14 @@ enum CanvasNotice: Equatable, Sendable {
         case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
              .codexUnchecked, .wirePaused, .groupPaused: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
-             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart,
-             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone: .neutral
+             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireNotForAgent, .wireApart, .wireStillApart,
+             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone, .opensAlways, .asksWhatToOpen: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireNotMade, .wireNotRemoved,
              .wireNotCancelled, .wireNotResumed, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed,
-             .groupNotErased: .error
+             .groupNotErased, .presetNotSaved, .stillOpens: .error
         }
     }
 
@@ -306,12 +322,14 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(let notice): notice.action
         case .notes(let notice): notice.action
         case .markdown(let notice): notice.action
-        case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
+        case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals,
+             .stillOpens:
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
-             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
-             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased: nil
+             .wireWithoutAgent, .wireNotForAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
+             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased, .asksWhatToOpen,
+             .presetNotSaved: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
@@ -319,7 +337,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireExists, .groupEnded: "Ver conversa"
         case .wireApart(_, _, let canReconnect): canReconnect ? "Conectar novamente" : nil
         case .wirePaused, .groupPaused: "Continuar"
-        case .groupReady: "Desfazer"
+        case .groupReady, .opensAlways: "Desfazer"
         case .groupLeft(_, _, _, _, let canUndo): canUndo ? "Desfazer" : nil
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,

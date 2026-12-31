@@ -10,6 +10,11 @@ final class TerminalFrameView: ElementFrameView {
     let footer: FrameFooter
     let enlargeButton: IconButton
     let closeButton: IconButton
+    /// The name the person gave it. `nil` follows what is open in it.
+    let customTitle: String?
+    /// How the person wanted it to look.
+    let style: TerminalAppearance?
+    /// Of what goes over the terminal, which may have a background of its own.
     private var theme: Theme
     private var tokens: Tokens
     var iconStore: VectorArtStore = .shared { didSet { face.needsDisplay = true } }
@@ -23,19 +28,25 @@ final class TerminalFrameView: ElementFrameView {
     var folder: TextLabel { footer.folder }
     var branch: TextLabel { footer.branch }
 
-    init(state: TerminalState, theme: Theme, home: String, clipboard: any Clipboard) {
+    init(
+        state: TerminalState, theme window: Theme, title: String? = nil, style: TerminalAppearance? = nil, home: String,
+        clipboard: any Clipboard
+    ) {
+        let theme = style.theme(over: window)
         id = state.id
         self.state = state
+        customTitle = title
+        self.style = style
         self.theme = theme
         tokens = .of(theme)
-        surface = TerminalSurface(grid: state.grid, theme: theme, clipboard: clipboard)
-        name = TextLabel(Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
+        surface = TerminalSurface(grid: state.grid, theme: window, style: style, clipboard: clipboard)
+        name = TextLabel(title ?? Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
         footer = FrameFooter(folder: state.folder, branch: state.branch, home: home, theme: theme)
         enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.enlarge, label: "Ampliar terminal", theme: theme)
         closeButton = IconButton(.frameClose, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
         super.init(
             .terminal, id: state.id.value, content: surface, headerHeight: Metrics.TerminalFrame.header,
-            radius: Metrics.TerminalFrame.radius, theme: theme
+            radius: Metrics.TerminalFrame.radius, theme: window
         )
         for view in [face, surface, name, footer, enlargeButton, closeButton] { addSubview(view) }
         updateAccessibility()
@@ -47,8 +58,8 @@ final class TerminalFrameView: ElementFrameView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// The one that fills a frame of this size.
-    static func grid(for size: CGSize) -> Grid {
-        TerminalSurface.grid(for: content(of: size).size)
+    static func grid(for size: CGSize, _ style: TerminalAppearance? = nil) -> Grid {
+        TerminalSurface.grid(for: content(of: size).size, style)
     }
 
     /// The place of the terminal in a frame of this size: from side to side, inside the edge.
@@ -65,10 +76,10 @@ final class TerminalFrameView: ElementFrameView {
     }
 
     /// Smallest frame in which this grid fits whole, never smaller than the terminal minimum.
-    static func size(for grid: Grid) -> CGSize {
+    static func size(for grid: Grid, _ style: TerminalAppearance? = nil) -> CGSize {
         typealias M = Metrics.TerminalFrame
         let margins = (Metrics.Terminal.margin + Metrics.border) * 2
-        let cell = TerminalScreenView.cell
+        let cell = TerminalScreenView.cell(of: TerminalLetters(style))
         let minimum = CanvasElement.terminal.minimumSize
         let width = (CGFloat(grid.columns) * cell.width).rounded(.up) + margins
         let height = (CGFloat(grid.rows) * cell.height).rounded(.up) + Metrics.Terminal.topMargin + M.header + M.footer
@@ -99,7 +110,8 @@ final class TerminalFrameView: ElementFrameView {
         state = updated
         // Only here: the program already has this grid, and what it writes next is for it.
         surface.resize(to: updated.grid)
-        if name.text != Self.title(for: updated) { name.text = Self.title(for: updated) }
+        let title = customTitle ?? Self.title(for: updated)
+        if name.text != title { name.text = title }
         footer.update(folder: updated.folder, branch: updated.branch)
         updateAccessibility()
         if iconChanged {
@@ -110,11 +122,21 @@ final class TerminalFrameView: ElementFrameView {
 
     override func lookChanged() { face.needsDisplay = true }
 
-    override func apply(_ theme: Theme) {
-        super.apply(theme)
+    /// The edge is one of the canvas, as the others. What is inside it goes from the header to the footer in one color.
+    override var look: Surface {
+        var look = super.look
+        if let background = style?.background {
+            look.fill = background.frameFill(inFocus: isLit, plain: DisplayOptions.reducesTransparency)
+        }
+        return look
+    }
+
+    override func apply(_ window: Theme) {
+        super.apply(window)
+        let theme = style.theme(over: window)
         self.theme = theme
         tokens = .of(theme)
-        surface.apply(theme)
+        surface.apply(window)
         name.color = tokens.frameTitle.ns
         footer.apply(theme)
         enlargeButton.apply(theme)
@@ -128,7 +150,11 @@ final class TerminalFrameView: ElementFrameView {
     }
 
     /// For VoiceOver. What comes from the service may have anything in it.
-    override var spokenName: String { CleanName.clean(name.text) + ", " + footer.fullFolder }
+    override var spokenName: String {
+        // The icon says to the others what is open in one with a name of its own.
+        let program = customTitle == nil ? nil : CleanName.clean(Self.title(for: state))
+        return [CleanName.clean(name.text), program, footer.fullFolder].compactMap(\.self).joined(separator: ", ")
+    }
 
     override func updateAccessibility() {
         super.updateAccessibility()

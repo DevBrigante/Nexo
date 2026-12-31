@@ -840,6 +840,12 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         var short = dark
         short.ansi.removeLast()
         await #expect(throws: NexoError.invalidPalette) { try await client.request(.appearance(short), as: Done.self) }
+        await #expect(throws: NexoError.invalidPalette) {
+            try await client.request(
+                .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid, palette: short),
+                as: TerminalState.self
+            )
+        }
         for folder in ["/does/not/exist", "relative", "/etc/hosts", "/private/tmp\0"] {
             for branch in [nil, "main"] {
                 await #expect(throws: NexoError.invalidFolder) {
@@ -866,6 +872,25 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         client.close()
         factory.created[0].emit("\u{1B}]11;?\u{1B}\\")
         #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:1c1c/1d1d/2020\u{1B}\\" })
+    }
+
+    @Test func `a terminal with colors of its own answers with them, whatever the theme`() async throws {
+        let (client, _) = try window(core())
+        _ = try await client.request(.appearance(dark), as: Done.self)
+        for palette in [light, nil] {
+            let request = Request.open(
+                id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid, palette: palette
+            )
+            _ = try await client.request(request, as: TerminalState.self)
+        }
+        let own = "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}", ofDark = "\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}"
+        func ask() { factory.created.forEach { $0.emit("\u{1B}]11;?\u{07}") } }
+        ask()
+        #expect(await waitUntil { factory.created.map(\.typed) == [own, ofDark] })
+        _ = try await client.request(.appearance(light), as: Done.self)
+        _ = try await client.request(.appearance(dark), as: Done.self)
+        ask()
+        #expect(await waitUntil { factory.created.map(\.typed) == [own + own, ofDark + ofDark] })
     }
 
     @Test func `a color the program redefined survives reopening in the same theme, but not a theme change`() async throws {

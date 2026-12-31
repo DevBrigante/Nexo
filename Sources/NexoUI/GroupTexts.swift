@@ -62,7 +62,8 @@ extension GroupRow {
     private mutating func explain(_ source: Source) {
         if isOutside { side = source.role == .asksAndAnswers ? "Ligado de fora" : source.role == .onlyAsks ? "Só pergunta" : nil }
         switch source.role {
-        case .noAgent: note = "Sem agente. Quando um abrir, confirme aqui."
+        case .noAgent:
+            note = agent == nil ? "Sem agente. Quando um abrir, confirme aqui." : "O \(name) ainda não participa de grupos."
         case .notLinked: note = "Não está ligado ao Nexo. Abra de novo e confirme aqui."
         case .onlyAsks, .asksAndAnswers:
             if source.isAllowed == false {

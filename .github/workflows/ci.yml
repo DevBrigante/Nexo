@@ -39,6 +39,8 @@ jobs:
           persist-credentials: false
       - name: Check boundaries
         run: bash scripts/check-boundaries.sh
+      - name: Check DMG scanner self-test
+        run: python3 scripts/scan-dmg.py --self-test
       - name: Swift version
         id: swift
         run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -103,9 +105,11 @@ jobs:
         with:
           path: .build
           # build-app.sh chooses the folder inside .build, and a saved cache is never updated.
-          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
+          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh', 'scripts/fetch-sparkle.sh') }}
       - name: Build the apps
         run: bash scripts/build-app.sh production staging debug
+      - name: Verify DMG and updater with disposable keys
+        run: bash scripts/verify-dmg-ci.sh
       - name: Check the app icons
         run: bash scripts/check-app-icons.sh "$RUNNER_TEMP/app-icons"
       - name: Upload the app icon previews
