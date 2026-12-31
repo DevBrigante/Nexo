@@ -125,16 +125,8 @@ class DialogListView: NSView {
             scrollView.reflectScrolledClipView(scrollView.contentView)
             updateFades()
         }
-        let content = scrollView.contentView.frame
-        let fadeHeight = min(self.fadeHeight, content.height / 2)
-        let topY = scrollView.isFlipped ? content.minY : content.maxY - fadeHeight
-        let bottomY = scrollView.isFlipped ? content.maxY - fadeHeight : content.minY
-        topFade.frame = CGRect(x: content.minX, y: topY, width: content.width, height: fadeHeight)
-        bottomFade.frame = CGRect(x: content.minX, y: bottomY, width: content.width, height: fadeHeight)
-        if let scroller = scrollView.verticalScroller, scroller.superview === scrollView {
-            scrollView.addSubview(topFade, positioned: .below, relativeTo: scroller)
-            scrollView.addSubview(bottomFade, positioned: .below, relativeTo: scroller)
-        }
+        topFade.place(in: scrollView, height: fadeHeight)
+        bottomFade.place(in: scrollView, height: fadeHeight)
     }
 
     // MARK: Scrolling
@@ -235,7 +227,7 @@ private final class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class FadeEdgeView: NSView {
+final class FadeEdgeView: NSView {
     enum Edge { case top, bottom }
 
     private let edge: Edge
@@ -257,6 +249,15 @@ private final class FadeEdgeView: NSView {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         needsDisplay = true
+    }
+
+    func place(in scrollView: NSScrollView, height: CGFloat) {
+        let clip = scrollView.contentView.frame, height = min(height, clip.height / 2)
+        let first = (edge == .top) == scrollView.isFlipped
+        frame = CGRect(x: clip.minX, y: first ? clip.minY : clip.maxY - height, width: clip.width, height: height)
+        if let scroller = scrollView.verticalScroller, scroller.superview === scrollView {
+            scrollView.addSubview(self, positioned: .below, relativeTo: scroller)
+        }
     }
 
     override var isFlipped: Bool { true }

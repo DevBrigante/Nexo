@@ -6,7 +6,7 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
-private let enlargedFrame = CGRect(x: 112, y: 88, width: 976, height: 660)
+private let enlargedFrame = CGRect(x: 32, y: 84, width: 1056, height: 664)
 private let documentFrame = CGRect(x: 100, y: 200, width: 540, height: 342)
 
 /// Stands between the window and the service, and decides what happens to the requests for another size.
@@ -163,6 +163,7 @@ struct EnlargedTests {
         #expect(scene.shownFrame(a) == enlargedFrame)
         #expect(a.isFocused && !a.isOutlined && b.isHidden)
         #expect(scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden && scene.canvas.showItems == nil)
+        #expect(scene.canvas.workspaceStrip.isHidden)
         #expect(!scene.canvas.exitButton.isHidden)
         #expect(scene.canvas.exitButton.frame == CGRect(x: 112, y: 17, width: 150, height: 34))
         try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns && a.rows == Scene.enlargedGrid.rows })
@@ -396,14 +397,14 @@ struct EnlargedTests {
         // While the person drags the edge, the canvas tells no one.
         let onResize = scene.canvas.onResize
         scene.canvas.onResize = nil
-        for size in [CGSize(width: 1000, height: 740), CGSize(width: 920, height: 700)] {
+        for size in [CGSize(width: 1000, height: 740), CGSize(width: 900, height: 730), CGSize(width: 920, height: 700)] {
             scene.window.setContentSize(size)
-            #expect(scene.shownFrame(a) == CGRect(x: 112, y: 88, width: size.width - 144, height: size.height - 120))
+            #expect(scene.shownFrame(a) == CGRect(x: 32, y: 84, width: size.width - 64, height: size.height - 116))
         }
         scene.canvas.onResize = onResize
         #expect(shell.resizes == 1 && a.columns == Scene.enlargedGrid.columns)
         scene.canvas.viewDidEndLiveResize()
-        #expect(await waitUntil { a.columns == 92 && a.rows == 25 })
+        #expect(await waitUntil { a.columns == 102 && a.rows == 25 })
         #expect(shell.resizes == 2)
         scene.esc()
         #expect(isBack(scene) && a.frame == documentFrame)
@@ -557,7 +558,7 @@ struct EnlargedTests {
         #expect(before)
         scene.click(a.enlargeButton)
         try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns })
-        let enlarged = await answers("29 117", "b")
+        let enlarged = await answers("30 127", "b")
         #expect(enlarged)
         scene.click(scene.canvas.exitButton)
         try #require(await waitUntil { a.columns == Scene.grid.columns })

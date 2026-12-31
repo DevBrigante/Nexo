@@ -141,7 +141,7 @@ enum Metrics {
     enum Desk {
         /// In a window as wide as this.
         static func radius(in width: CGFloat) -> CGFloat { CanvasMetrics.isNarrow(width) ? 22 : Radius.well }
-        /// Without a project there is no rail, and it takes its place too.
+        /// Where the desk takes the place of the rail.
         static let marginWithoutRail: CGFloat = 16
         static let topWithoutRail = CanvasMetrics.header
     }
@@ -258,10 +258,9 @@ enum Metrics {
         static let exit = CGRect(x: 112, y: 17, width: 150, height: 34)
         /// In a narrow window, in the place of the project. There the terminal takes all of the desk.
         static let narrowExit = CGRect(x: 88, y: 13, width: 150, height: 34)
-        /// Of the name of its area, which starts this much before the middle of the canvas.
+        /// Of the name of its area.
         static let labelY: CGFloat = 22.5
         static let narrowLabelY: CGFloat = 18.5
-        static let labelBeforeMiddle: CGFloat = 67
         /// At the least, after the button.
         static let labelGap: CGFloat = 12
     }
@@ -817,6 +816,8 @@ enum Metrics {
     /// Of a new worktree. The Y of each thing counts from the top of the card.
     enum WorktreeForm {
         static let size = CGSize(width: 558, height: 709)
+        static let compactHeader: CGFloat = 50
+        static let compactFooter: CGFloat = 82
         static let x: CGFloat = 29
         static let fieldSize = CGSize(width: 500, height: 44)
         static let fieldInset: CGFloat = 18
@@ -835,10 +836,7 @@ enum Metrics {
         static let problemHeight: CGFloat = 24
         /// The same, for what is below the last field.
         static let helpMiddle: CGFloat = 35
-        static let existingX: CGFloat = 345
-        /// From the top of "Usar existente" to its field. It sits a little higher than the name of the field.
-        static let existingAboveField: CGFloat = 26
-        static let existingHeight: CGFloat = 18
+        static let linkHeight: CGFloat = 18
         static let lineX: CGFloat = 26
         static let lineTop: CGFloat = 598
         static let lineToButtons: CGFloat = 38
@@ -862,8 +860,10 @@ enum Metrics {
         static let buttonsSlack: CGFloat = 24
         static let lineSlack: CGFloat = 25
         static let filesSlack: CGFloat = 40
-        /// What stays in sight around whatever has the keyboard.
-        static let reveal: CGFloat = 12
+        /// Keeps room for the files warning and the field in use in the compact viewport.
+        static let compactFilesSlack: CGFloat = 64
+        /// Of each edge that fades, and the room to keep around whatever has the keyboard.
+        static let fade: CGFloat = 24
     }
 
     enum CheckBox {

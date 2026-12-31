@@ -75,6 +75,26 @@ struct DeskTests {
         #expect(!inUse.isOutlined && shadows(scene).isEmpty)
     }
 
+    @Test func `the wide desk takes the place of the rail while a terminal is enlarged`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let terminal = try await scene.open(at: 150, 180), canvas = scene.canvas
+        let originalDesk = canvas.desk
+        func drawsRail() throws -> Bool {
+            let image = try scene.screenshot()
+            // At the left edge of the rail, outside even the widened desk.
+            return !image.color(14, 350).isClose(image.color(8, 350))
+        }
+        try #require(try drawsRail())
+        scene.click(terminal.enlargeButton)
+        try #require(canvas.enlarged === terminal && canvas.toolbar.isHidden)
+        #expect(canvas.desk == CGRect(x: 16, y: 68, width: 1088, height: 696))
+        #expect(try !drawsRail())
+        scene.click(canvas.exitButton)
+        #expect(canvas.desk == originalDesk && !canvas.toolbar.isHidden)
+        #expect(try drawsRail())
+    }
+
     @Test(arguments: Theme.allCases)
     func `the edge has more than one color from half of its size on, and the one in use another`(theme: Theme) async throws {
         let scene = Scene()

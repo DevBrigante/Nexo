@@ -244,7 +244,7 @@ final class CanvasView: NSView {
 
     /// Where the elements show, in view points.
     var desk: CGRect {
-        guard welcomeView != nil, !isNarrow else { return CanvasMetrics.desk(in: bounds.size) }
+        guard (welcomeView != nil || enlarged != nil), !isNarrow else { return CanvasMetrics.desk(in: bounds.size) }
         typealias D = Metrics.Desk
         return CGRect(
             x: D.marginWithoutRail, y: D.topWithoutRail, width: max(0, bounds.width - D.marginWithoutRail * 2),
@@ -590,7 +590,9 @@ final class CanvasView: NSView {
 
     private func updateChromeVisibility() {
         let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
-        toolbar.isHidden = !showCanvasChrome || isNarrow
+        let hidesRail = !showCanvasChrome || isNarrow
+        if toolbar.isHidden != hidesRail { needsDisplay = true }
+        toolbar.isHidden = hidesRail
         workspaceStrip.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = toolbar.isHidden
@@ -626,9 +628,8 @@ final class CanvasView: NSView {
             return
         }
         // The label has its icon a little after its start.
-        let first = exitButton.frame.maxX + E.labelGap
-        let start = (isNarrow ? first : max((bounds.midX - E.labelBeforeMiddle).rounded(), first)) - Metrics.Area.labelX
-        let end = isNarrow ? bounds.maxX - Metrics.WorktreeBar.narrowMargin : desk.maxX - E.margin
+        let start = exitButton.frame.maxX + E.labelGap - Metrics.Area.labelX
+        let end = bounds.maxX - (isNarrow ? Metrics.WorktreeBar.narrowMargin : Metrics.WorktreeBar.margin)
         let display = AreaDisplay(
             id: enlargedArea.id, title: enlargedArea.title, isDetached: enlargedArea.isDetached, folder: "",
             areaFrame: CGRect(
@@ -646,7 +647,7 @@ final class CanvasView: NSView {
             enlargedLabel = label
         }
         // It ends where the branch does on the canvas.
-        if isNarrow { label.frame.origin.x += max(0, label.frame.width - label.nameEnd) }
+        label.frame.origin.x += max(0, label.frame.width - label.nameEnd)
     }
 
     // MARK: Camera
@@ -2362,7 +2363,7 @@ final class CanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let tokens = Tokens.of(theme)
-        DeskPainting.draw(in: bounds, desk: desk, rail: welcomeView == nil && !isNarrow ? rail : nil, theme, context)
+        DeskPainting.draw(in: bounds, desk: desk, rail: toolbar.isHidden ? nil : rail, theme, context)
         guard !arrange.previousPlaces.isEmpty else { return }
         context.clip(to: desk)
         tokens.previousPlace.ns.setStroke()

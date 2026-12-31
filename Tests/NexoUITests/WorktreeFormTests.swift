@@ -370,7 +370,7 @@ private extension WorktreeFormView {
 
     var showsWarning: Bool {
         guard state.warnsOfFiles, isInSight(filesBox), isInSight(filesMessage) else { return false }
-        let aboveFade = scrollView.contentView.bounds.maxY - Metrics.WorktreeForm.reveal
+        let aboveFade = scrollView.contentView.bounds.maxY - Metrics.WorktreeForm.fade
         return !filesMessage.isHidden && filesMessage.text == state.files.warning && filesMessage.frame.maxY <= aboveFade
     }
 }
@@ -821,6 +821,8 @@ struct WorktreeFormTests {
         let scene = try await start()
         scene.window.setContentSize(size)
         let form = try await scene.openForm()
+        let content = try #require(form.scrollView.documentView)
+        let branchLabel = try #require(content.subviews.compactMap { $0 as? TextLabel }.first { $0.text == "Nova branch" })
         for problem in [nil, .blankName, .branchMissing, .folderOccupied] as [WorktreeProblem?] {
             var state = form.state
             state.problem = FieldProblem(problem)
@@ -829,6 +831,11 @@ struct WorktreeFormTests {
             #expect(scene.canvas.bounds.insetBy(dx: 0, dy: 8).contains(form.card.frame))
             let shown = form.problem.isHidden ? form.help : form.problem
             func place(_ view: NSView) -> CGRect { form.card.convert(view.bounds, from: view) }
+            let link = form.existingButton, label = link.label
+            let linkBaseline = content.convert(CGPoint(x: 0, y: label.baseline), from: link).y
+            #expect(abs(linkBaseline - branchLabel.baseline) < 0.01)
+            #expect(place(label).maxX == place(form.branch).maxX)
+            #expect(form.branch.frame.maxX == 529)
             let fields = [form.base, form.branch, form.folder, form.filesTitle, form.filesBox] as [NSView]
             for (above, below) in zip(fields, fields.dropFirst()) { #expect(place(above).maxY < place(below).minY) }
             #expect(fields.allSatisfy { !place($0).intersects(place(shown)) })
@@ -851,6 +858,43 @@ struct WorktreeFormTests {
         #expect(scene.canvas.bounds.contains(list.card.frame))
         #expect(list.footer.frame.maxY < list.confirmButton.frame.minY)
         #expect(list.card.bounds.contains(list.confirmButton.frame) && list.card.bounds.contains(list.backButton.frame))
+    }
+
+    @Test func `in the smallest window the form fades at each edge that can still scroll`() async throws {
+        let scene = try await start()
+        scene.window.setContentSize(CGSize(width: 640, height: 480))
+        let form = try await scene.openForm()
+        scene.window.layoutIfNeeded()
+        let scrollView = form.scrollView, clip = scrollView.contentView
+        let content = try #require(scrollView.documentView)
+        let top = form.topFade, bottom = form.bottomFade
+        let title = form.title.frame, buttons = [form.backButton.frame, form.confirmButton.frame]
+        #expect(form.card.bounds.size == CGSize(width: 558, height: 420))
+        #expect(scrollView.frame.minY == 50 && scrollView.frame.height == 288 && scrollView.frame.maxY == 338)
+        #expect(form.card.bounds.height - scrollView.frame.maxY == 82)
+        #expect(title.maxY <= 50 && buttons.allSatisfy { $0.minY >= 338 })
+        let topStrip = form.card.convert(top.bounds, from: top)
+        let bottomStrip = form.card.convert(bottom.bounds, from: bottom)
+        #expect(topStrip.minY == 50 && topStrip.height == 24)
+        #expect(bottomStrip.minY == 314 && bottomStrip.height == 24)
+        #expect(scrollView.hasVerticalScroller && scrollView.autohidesScrollers)
+        #expect(scrollView.scrollerStyle == .overlay && !scrollView.hasHorizontalScroller)
+        #expect(clip.bounds.minY == 0 && top.isHidden && !bottom.isHidden)
+        #expect(!form.isInSight(form.filesTitle))
+
+        let end = content.frame.height - clip.bounds.height
+        try #require(end > 0)
+        clip.scroll(to: CGPoint(x: 0, y: end / 2))
+        #expect(!top.isHidden && !bottom.isHidden)
+        clip.scroll(to: CGPoint(x: 0, y: end))
+        #expect(!top.isHidden && bottom.isHidden)
+        #expect(form.isInSight(form.filesTitle) && form.isInSight(form.filesNote[1]))
+        #expect(form.title.frame == title && [form.backButton.frame, form.confirmButton.frame] == buttons)
+
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        #expect(clip.bounds.minY == 0 && top.isHidden && bottom.isHidden)
+        #expect(form.isInSight(form.base) && form.isInSight(form.filesNote[1]))
     }
 
     // MARK: A branch that exists

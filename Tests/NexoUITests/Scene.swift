@@ -693,7 +693,7 @@ final class Scene {
     }
 
     /// Of a terminal that `open` made, and of any one that takes the whole window of the tests.
-    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 117, rows: 29)
+    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 127, rows: 30)
 
     /// Opens a terminal with its top left corner here.
     @discardableResult

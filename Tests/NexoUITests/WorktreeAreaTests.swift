@@ -506,22 +506,24 @@ struct WorktreeAreaTests {
         theme: Theme, name: String?
     ) async throws {
         let scene = try await scene([(rect(100, 100, 540, 342), name)], active: name)
-        let canvas = scene.canvas, point = CGPoint(x: 530, y: 33)
+        let canvas = scene.canvas
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         #expect(canvas.enlargedLabel == nil)
         let terminal = canvas.frameViews[0]
         scene.click(terminal.enlargeButton)
         try #require(canvas.enlarged === terminal)
         let label = try #require(canvas.enlargedLabel), title = label.titleLabel, blue = Tokens.of(theme).blue
-        #expect(label.frame.origin == CGPoint(x: 481, y: 22.5) && title.frame.minX == 36)
+        #expect(label.frame.minY == 22.5 && title.frame.minX == 36)
+        #expect(label.frame.minX + label.nameEnd == 1098)
         #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(15, weight: 500))
-        // In the middle of the header.
+        // In line with the branch on the canvas.
         #expect(abs(label.frame.minY + title.baseline - 39.4) <= 0.5, "\(title.baseline)")
         #expect(title.color == blue.ns)
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(image.has(blue, in: CGRect(x: 493 * 2, y: 25 * 2, width: 18 * 2, height: 18 * 2)))
+        #expect(image.has(blue, in: CGRect(x: (label.frame.minX + 12) * 2, y: 25 * 2, width: 18 * 2, height: 18 * 2)))
 
         // It takes no clicks, and the keyboard stays in the terminal.
+        let point = CGPoint(x: label.frame.minX + title.frame.minX + 4, y: 33)
         #expect(terminal.isFocused && canvas.hitTest(canvas.convert(point, to: canvas.superview)) === canvas)
         scene.click(at: point)
         #expect(terminal.isFocused && canvas.enlarged === terminal)
@@ -539,14 +541,10 @@ struct WorktreeAreaTests {
         }
         let long = "feat/" + String(repeating: "exportar-", count: 20) + "fim"
         try await scene.read(exporting(long), git)
-        for (size, x, end) in [(Metrics.window, 481, 1088), (Metrics.minWindow, 238, 622)] as [(CGSize, CGFloat, CGFloat)] {
+        for (size, end) in [(Metrics.window, 1098), (Metrics.minWindow, 622)] as [(CGSize, CGFloat)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()
-            if canvas.isNarrow {
-                #expect(label.frame.minX >= x && abs(label.frame.minX + label.nameEnd - end) <= 1)
-            } else {
-                #expect(label.frame.minX == x && label.frame.maxX == end)
-            }
+            #expect(abs(label.frame.minX + label.nameEnd - end) <= 1)
             #expect(!label.frame.intersects(canvas.exitButton.frame))
             #expect(title.text.hasPrefix("feat/") && title.text.contains("…") && title.text.hasSuffix("fim"))
             #expect(title.naturalWidth <= title.frame.width && title.accessibleText == long)
