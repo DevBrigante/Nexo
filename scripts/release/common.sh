@@ -124,6 +124,12 @@ clean_up() {
     trap '' INT TERM HUP
     set +e
     drop_secrets
+    # A command that macOS did not answer, in a place that has no explanation of its own.
+    if [ "$status" -eq 142 ] && [ -e "$no_answer" ]; then
+        (stop "um comando do macOS não terminou." "")
+        has_explained=yes
+        status=1
+    fi
     clean_up_more
     if [ -e "$keychain" ]; then
         if lock_keychain "$keychain"; then
