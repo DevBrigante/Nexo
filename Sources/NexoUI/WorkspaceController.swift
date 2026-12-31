@@ -1284,13 +1284,13 @@ final class WorkspaceController {
             isPicking = false
             active.tellFailureLater()
         }
-        return await environment.folderPicker.pick(message: "Escolha a pasta do espaço.", prompt: "Escolher")
+        return await environment.folderPicker.pick(message: "Escolha a pasta do projeto.", prompt: "Escolher")
     }
 
     /// Only a quick look, so that the person knows before they go on. `open` reads the folder all the way.
     private func problem(ofNew folder: String) async -> String? {
         func isKnown(_ path: String) -> String? {
-            list.workspace(at: path).map { "Esta pasta já é do espaço “\(CleanName.clean($0.name))”." }
+            list.workspace(at: path).map { "Esta pasta já é do projeto “\(CleanName.clean($0.name))”." }
         }
         // The folder may come with a slash at the end.
         if let known = isKnown(URL(filePath: folder).path) { return known }
@@ -1315,12 +1315,12 @@ final class WorkspaceController {
 
     /// The one on the screen has nowhere to go, and nobody would see the terminals of another.
     private func whyStays(_ id: UUID) -> String? {
-        if id == activeWorkspaceID { return "Este espaço está aberto. Vá para outro antes de remover." }
+        if id == activeWorkspaceID { return "Este projeto está aberto. Vá para outro antes de remover." }
         // Without the service the list of terminals is empty, and not because there are none.
-        guard connection.client != nil else { return "Espere o serviço do Nexo voltar para remover este espaço." }
+        guard connection.client != nil else { return "Espere o serviço do Nexo voltar para remover este projeto." }
         let isBusy = canvases[id].map { $0.isOpeningTerminal || $0.creator.isMaking || $0.remover.isRemoving } ?? false
         guard isBusy || connection.terminals.contains(where: { $0.project == id }) else { return nil }
-        return "Este espaço tem terminais. Encerre-os antes de remover."
+        return "Este projeto tem terminais. Encerre-os antes de remover."
     }
 
     private func askRemoval(of id: UUID) {

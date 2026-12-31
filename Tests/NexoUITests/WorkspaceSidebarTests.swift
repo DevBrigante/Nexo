@@ -73,7 +73,7 @@ struct WorkspaceSidebarTests {
         let frameView = try await scene.open(at: 460, 283)
         let before = (frame: frameView.frame, camera: canvas.camera, desk: canvas.desk)
         #expect(canvas.spacesButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
-        #expect(canvas.spacesButton.accessibilityLabel() == "Espaços" && !canvas.spacesButton.isAccessibilityExpanded())
+        #expect(canvas.spacesButton.accessibilityLabel() == "Projetos" && !canvas.spacesButton.isAccessibilityExpanded())
 
         let sidebar = try await openSidebar(scene)
         #expect(sidebar.frame == CGRect(x: 96, y: 72, width: 332, height: 692))
@@ -81,7 +81,7 @@ struct WorkspaceSidebarTests {
         #expect(canvas.spacesButton.isOpen && canvas.spacesButton.isAccessibilityExpanded())
         let spoken = (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(spoken.filter { $0 === sidebar }.count == 1 && spoken.contains(canvas.spacesButton) && spoken.contains(frameView))
-        #expect(sidebar.isAccessibilityElement() && sidebar.accessibilityLabel() == "Espaços")
+        #expect(sidebar.isAccessibilityElement() && sidebar.accessibilityLabel() == "Projetos")
         #expect(frameView.frame == before.frame && canvas.camera == before.camera && canvas.desk == before.desk)
         // What is over the desk goes to where the desk still shows.
         #expect(canvas.openDesk.minX > sidebar.frame.maxX && canvas.openDesk.maxX == canvas.desk.maxX)
@@ -344,11 +344,11 @@ struct WorkspaceSidebarTests {
         let app = try project("app"), blog = try project("blog")
         let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
         let menu = try await menu(of: app.id, in: sidebar, scene)
-        #expect(menu.items.map(\.title) == ["Editar espaço…", "Mostrar no Finder", "", "Remover da lista"])
+        #expect(menu.items.map(\.title) == ["Editar projeto…", "Mostrar no Finder", "", "Remover da lista"])
         try choose("Mostrar no Finder", in: menu)
         #expect(scene.revealedFolders == [app.folder])
 
-        try choose("Editar espaço…", in: menu)
+        try choose("Editar projeto…", in: menu)
         let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
         scene.window.layoutIfNeeded()
         #expect(dialog.name.text == "app" && dialog.folder.value.text.hasSuffix("/app"))
@@ -422,7 +422,7 @@ struct WorkspaceSidebarTests {
         sidebar.model.onSelect(blog.id)
         try #require(await waitUntil { scene.controller.document.id == blog.id })
         let removal = try #require(try await menu(of: app.id, in: sidebar, scene).item(withTitle: "Remover da lista"))
-        #expect(!removal.isEnabled && removal.toolTip == "Este espaço tem terminais. Encerre-os antes de remover.")
+        #expect(!removal.isEnabled && removal.toolTip == "Este projeto tem terminais. Encerre-os antes de remover.")
         sidebar.model.actions.remove(app.id)
         #expect(scene.canvas.dialog == nil && scene.controller.list.workspaces.count == 2)
     }
@@ -441,7 +441,7 @@ struct WorkspaceSidebarTests {
         func removal(_ id: UUID) async throws -> NSMenuItem {
             try #require(try await menu(of: id, in: sidebar, scene).item(withTitle: "Remover da lista"))
         }
-        let withTerminals = "Este espaço tem terminais. Encerre-os antes de remover."
+        let withTerminals = "Este projeto tem terminais. Encerre-os antes de remover."
         #expect(try await removal(app.id).toolTip == withTerminals)
 
         // Answering a question from before removes nothing.
@@ -456,10 +456,10 @@ struct WorkspaceSidebarTests {
         scene.click(question.confirmButton)
         #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
         // Nor does the menu that was already open, which says so as soon as the service is gone.
-        let away = "Espere o serviço do Nexo voltar para remover este espaço."
+        let away = "Espere o serviço do Nexo voltar para remover este projeto."
         let old = try #require(before.item(withTitle: "Remover da lista"))
         #expect(!old.isEnabled && old.toolTip == away)
-        #expect(before.item(withTitle: "Editar espaço…")?.isEnabled == true)
+        #expect(before.item(withTitle: "Editar projeto…")?.isEnabled == true)
         sidebar.model.actions.remove(empty.id)
         #expect(scene.canvas.dialog == nil)
         for id in [app.id, empty.id] {
@@ -495,7 +495,7 @@ struct WorkspaceSidebarTests {
     @Test(arguments: [Metrics.window, Metrics.minWindow])
     func `a new one comes to the screen with the look it was given`(size: CGSize) async throws {
         let app = try project("app"), loja = try project("loja"), scene = await start([app], size: size)
-        let item = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Novo espaço…"))
+        let item = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Novo projeto…"))
         #expect(scene.window.validateMenuItem(item))
         scene.window.newWorkspace(nil)
         let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
@@ -506,7 +506,7 @@ struct WorkspaceSidebarTests {
         scene.picker.answers = [app.folder]
         scene.click(dialog.folder)
         try #require(await waitUntil { !dialog.folderProblem.text.isEmpty })
-        #expect(dialog.folderProblem.text == "Esta pasta já é do espaço “app”." && !dialog.confirmButton.isEnabled)
+        #expect(dialog.folderProblem.text == "Esta pasta já é do projeto “app”." && !dialog.confirmButton.isEnabled)
 
         scene.picker.answers = [loja.folder]
         try #require(await waitUntil {
@@ -543,7 +543,7 @@ struct WorkspaceSidebarTests {
             service.isDown = true
             service.crash()
             try #require(await waitUntil { connection.client == nil })
-            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este espaço.")
+            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este projeto.")
             service.isDown = false
             try #require(await waitUntil { connection.client != nil })
             #expect(item.isEnabled && item.toolTip == nil)

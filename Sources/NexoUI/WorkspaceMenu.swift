@@ -18,7 +18,7 @@ final class WorkspaceMenu: NSObject {
         id = workspace.id
         self.model = model
         self.isShown = isShown
-        let editItem = NSMenuItem(title: "Editar espaço…", action: #selector(edit), keyEquivalent: "")
+        let editItem = NSMenuItem(title: "Editar projeto…", action: #selector(edit), keyEquivalent: "")
         let revealItem = NSMenuItem(title: "Mostrar no Finder", action: #selector(reveal), keyEquivalent: "")
         removeItem = NSMenuItem(title: "Remover da lista", action: #selector(remove), keyEquivalent: "")
         super.init()

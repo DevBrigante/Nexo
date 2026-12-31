@@ -183,7 +183,7 @@ final class CanvasView: NSView {
         worktreeBar = WorktreeBar(theme: theme)
         createButton = RailButton(.plus, label: "Criar", theme: theme)
         createButton.setAccessibilityExpanded(false)
-        spacesButton = RailButton(.home, label: "Espaços", help: "Mostrar a lista de projetos ao lado", theme: theme)
+        spacesButton = RailButton(.home, label: "Projetos", help: "Mostrar a lista de projetos ao lado", theme: theme)
         spacesButton.setAccessibilityExpanded(false)
         searchButton = RailButton(
             .find, label: "Buscar no projeto", help: "Buscar terminais, worktrees e projetos", theme: theme

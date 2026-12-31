@@ -158,7 +158,7 @@ public enum NexoApp {
         )
         switchProject.keyEquivalentModifierMask = [.command, .shift]
         let project = submenu("Projeto", [
-            NSMenuItem(title: "Novo espaço…", action: #selector(CanvasWindow.newWorkspace), keyEquivalent: ""),
+            NSMenuItem(title: "Novo projeto…", action: #selector(CanvasWindow.newWorkspace), keyEquivalent: ""),
             NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
             switchProject,
             NSMenuItem(title: "Worktrees…", action: #selector(CanvasWindow.toggleWorktreePanel), keyEquivalent: ""),

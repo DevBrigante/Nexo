@@ -70,9 +70,9 @@ private extension Scene {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct WorktreeScreensTests {
-    // MARK: S1 · Order, subtitles, panel switch and "Neste workspace"
+    // MARK: S1 · Order, subtitles, panel switch and "Neste projeto"
 
-    @Test func `list order, subtitles, panel switch, Neste workspace, filter and single worktree`() async throws {
+    @Test func `list order, subtitles, panel switch, Neste projeto, filter and single worktree`() async throws {
         let git = ScreenGit()
         let app = Workspace(id: Scene.project, folder: homePath)
         let single = Workspace(id: UUID(), folder: "/other/single")
@@ -110,14 +110,14 @@ struct WorktreeScreensTests {
         // Alone, the main one says it with fewer words.
         #expect(WorktreePresentation.subtitle(of: worktrees[0], isOnly: true) == "Principal  ·  tmp")
 
-        // Opening projects panel closes Worktrees panel and shows "Neste workspace" with the same rows, without the main one.
+        // Opening projects panel closes Worktrees panel and shows "Neste projeto" with the same rows, without the main one.
         scene.click(scene.canvas.workspaceBar)
         #expect(scene.canvas.worktreePanel == nil)
         let wsPanel = try #require(scene.canvas.workspacePanel)
         #expect(wsPanel.model.showsWorktrees)
         #expect(wsPanel.model.worktrees.map(\.path) == ["/wt/beta", "/wt/alfa", "/wt/rev-b", "/wt/rev-a"])
 
-        // Arrow down moves past both projects into "Neste workspace".
+        // Arrow down moves past both projects into "Neste projeto".
         #expect(wsPanel.model.selectedID == app.id)
         scene.downArrow()
         #expect(wsPanel.model.selectedID == single.id)
@@ -126,13 +126,13 @@ struct WorktreeScreensTests {
         scene.downArrow()
         #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
 
-        // Typing a filter hides "Neste workspace".
+        // Typing a filter hides "Neste projeto".
         wsPanel.model.query = "tmp"
         #expect(!wsPanel.model.showsWorktrees)
         wsPanel.model.clearFilter()
         #expect(wsPanel.model.showsWorktrees)
 
-        // Pressing Return on a worktree in "Neste workspace" closes the panel and goes to its area.
+        // Pressing Return on a worktree in "Neste projeto" closes the panel and goes to its area.
         for _ in 0..<3 { scene.downArrow() }
         #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
         scene.pressReturn()
@@ -157,7 +157,7 @@ struct WorktreeScreensTests {
             #expect(try subtitle().hasPrefix("\(label)  ·  "))
         }
 
-        // Switching to a project with nothing but its main worktree hides "Neste workspace".
+        // Switching to a project with nothing but its main worktree hides "Neste projeto".
         await scene.controller.enter(single.id)
         try await scene.settleReadings()
         scene.click(scene.canvas.workspaceBar)

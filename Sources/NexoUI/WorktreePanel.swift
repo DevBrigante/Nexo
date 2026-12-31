@@ -666,7 +666,7 @@ private struct WorktreePanelView: View {
     }
 }
 
-/// One worktree row, shared between the worktrees panel and "Neste workspace" in the projects panel.
+/// One worktree row, shared between the worktrees panel and "Neste projeto" in the projects panel.
 struct WorktreeRowView: View {
     private typealias P = Metrics.WorktreePanel
     let worktree: Worktree

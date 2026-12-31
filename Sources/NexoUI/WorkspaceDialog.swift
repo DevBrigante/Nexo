@@ -79,7 +79,7 @@ final class WorkspaceDialog: WorktreeCardView {
             WorkspaceAccent.allCases.map { SwatchCell($0, theme: theme) }, label: "Cor", columns: WorkspaceAccent.allCases.count,
             gap: F.swatchGap, theme: theme
         )
-        name = FormField(label: "Nome", placeholder: "Nome do espaço", theme: theme)
+        name = FormField(label: "Nome", placeholder: "Nome do projeto", theme: theme)
         folder = FolderField(isFixed: kind == .edit, theme: theme)
         let letters = Fonts.workspaceLabel(.regular)
         colorLabel = TextLabel("Cor", font: letters, color: secondary)
@@ -87,8 +87,8 @@ final class WorkspaceDialog: WorktreeCardView {
         folderLabel = TextLabel("Pasta", font: letters, color: secondary)
         folderProblem = TextLabel(font: Fonts.worktreeLabel(.regular), color: Tokens.of(theme).error.ns, lines: F.problemLines)
         super.init(
-            title: kind == .new ? "Novo espaço" : "Editar espaço", back: "Cancelar",
-            confirm: kind == .new ? "Criar espaço" : "Salvar", theme: theme
+            title: kind == .new ? "Novo projeto" : "Editar projeto", back: "Cancelar",
+            confirm: kind == .new ? "Criar projeto" : "Salvar", theme: theme
         ) { onAnswer(nil) }
         // As in the design. Esc and "Cancelar" do the same.
         closeButton.isHidden = true
@@ -325,7 +325,7 @@ final class FolderField: Clickable {
             setAccessibilityEnabled(true)
             setAccessibilityRole(.staticText)
         } else {
-            setAccessibilityHelp("Escolhe a pasta do espaço")
+            setAccessibilityHelp("Escolhe a pasta do projeto")
         }
         // The field says them.
         for label in [value, action] { label.setAccessibilityElement(false) }

@@ -16,7 +16,7 @@ final class WorkspaceSidebarHostView: WorkspaceListHostView {
         // Otherwise VoiceOver goes past it, straight to what is inside.
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Espaços")
+        setAccessibilityLabel("Projetos")
         host(HostingView(rootView: WorkspaceSidebarView(model: model, links: links)))
     }
 
