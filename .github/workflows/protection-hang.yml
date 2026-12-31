@@ -22,15 +22,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: alone 1
-            rounds: 4
+          - part: slow is not stuck
+            limit: 200
             tests: --filter ^NexoServiceTests\.ProtectionTests
-          - part: alone 2
-            rounds: 4
+          - part: stuck is found
+            limit: 20
             tests: --filter ^NexoServiceTests\.ProtectionTests
-          - part: with the others
-            rounds: 1
-            tests: --skip ^NexoUITests\. --skip ^NexoServiceTests\.Worktree
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -46,13 +43,17 @@ jobs:
           restore-keys: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
       - name: Build
         run: swift build --disable-sandbox --build-tests
-      - name: Repeat
+      - name: Run
         env:
           TESTS: ${{ matrix.tests }}
-          ROUNDS: ${{ matrix.rounds }}
-          NEXO_TEST_HANG_LIMIT: 300
+          PART: ${{ matrix.part }}
+          NEXO_TEST_HANG_LIMIT: ${{ matrix.limit }}
         run: |
-          for round in $(seq "$ROUNDS"); do
-            echo "=== round $round at $(date +%T)"
-            bash scripts/test.sh --skip-build --no-parallel $TESTS || exit 1
-          done
+          status=0
+          bash scripts/test.sh --skip-build --no-parallel $TESTS 2>&1 | tee "$RUNNER_TEMP/out" || status=$?
+          # With 20 s, a test that is only slow is taken for a stuck one: it shows what the script tells then.
+          if [ "$PART" = "stuck is found" ]; then
+            [ "$status" -ne 0 ] && grep -q "no test began or ended" "$RUNNER_TEMP/out" && grep -q '"testID"' "$RUNNER_TEMP/out"
+          else
+            exit "$status"
+          fi
