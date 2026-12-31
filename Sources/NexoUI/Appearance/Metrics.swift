@@ -159,6 +159,9 @@ enum Metrics {
         static let search = CGPoint(x: 22, y: 224)
         /// From the last button to the end of the rail.
         static let bottomInset: CGFloat = 10
+        /// Between the two at the end, and from one of them to its tip.
+        static let gap: CGFloat = 8
+        static let tipGap: CGFloat = 10
     }
 
     /// What opens from the button that creates. It goes around it.

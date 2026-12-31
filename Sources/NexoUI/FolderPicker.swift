@@ -8,10 +8,13 @@ protocol FolderPicker {
     func pick(message: String, prompt: String) async -> String?
     /// A Markdown file, and with `folders` also a folder.
     func pickMarkdown(message: String, prompt: String, folders: Bool) async -> String?
+    /// A picture for the feedback.
+    func pickImage(message: String, prompt: String) async -> String?
 }
 
 extension FolderPicker {
     func pickMarkdown(message: String, prompt: String, folders: Bool) async -> String? { nil }
+    func pickImage(message: String, prompt: String) async -> String? { nil }
 }
 
 /// The one of the Mac.
@@ -34,6 +37,17 @@ struct SystemFolderPicker: FolderPicker {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+        panel.message = message
+        panel.prompt = prompt
+        return await path(from: panel)
+    }
+
+    func pickImage(message: String, prompt: String) async -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP]
         panel.message = message
         panel.prompt = prompt
         return await path(from: panel)

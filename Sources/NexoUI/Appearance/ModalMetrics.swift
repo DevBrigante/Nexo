@@ -68,6 +68,7 @@ extension Metrics {
         static let closingWidth: CGFloat = 460
         static let questionWidth: CGFloat = 490
         static let locateWidth: CGFloat = 438
+        static let discardWidth: CGFloat = 436.5
         static let leaveLine: CGFloat = 362
         static let endLine: CGFloat = 404
         static let occupiedLine: CGFloat = 321

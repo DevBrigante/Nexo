@@ -9,7 +9,7 @@ final class CreateMenuView: NSView {
         case element(CanvasElement)
         case wire, worktree
         /// What the rail has, in a window without it.
-        case search, map
+        case search, map, feedback
 
         static var terminal: Choice { .element(.terminal) }
     }
@@ -36,6 +36,11 @@ final class CreateMenuView: NSView {
         }
         static var map: Entry {
             Entry(choice: .map, tool: ElementTool(icon: .map, label: "Mapa", help: "Mostrar o mapa do projeto"))
+        }
+        static var feedback: Entry {
+            Entry(choice: .feedback, tool: ElementTool(
+                icon: .feedback, label: "Enviar feedback", help: "Contar um problema ou uma sugestão"
+            ))
         }
     }
 

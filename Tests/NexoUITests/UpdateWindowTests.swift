@@ -32,7 +32,7 @@ struct UpdateWindowTests {
         defer { scene.controller.shutDown() }
         let items = NexoApp.menu(channel: .production).items.first?.submenu?.items ?? []
         #expect(items.filter { !$0.isSeparatorItem }.map(\.title)
-            == ["Sobre o Nexo", "Conexão entre agentes…", "Ocultar Nexo", "Encerrar Nexo"])
+            == ["Sobre o Nexo", "Conexão entre agentes…", "Enviar feedback…", "Ocultar Nexo", "Encerrar Nexo"])
         #expect(scene.controller.updates == nil && scene.canvas.dialog == nil)
         // Without a configured public key (such as the default build or tests), the real updater stays disabled.
         #expect(NexoApp.makeUpdates(channel: .production) == nil)
@@ -51,14 +51,14 @@ struct UpdateWindowTests {
             #expect(titles == [
                 "Sobre o Nexo", "",
                 "Buscar atualizações…", "Buscar atualizações automaticamente", "",
-                "Conexão entre agentes…", "",
+                "Conexão entre agentes…", "Enviar feedback…", "",
                 "Ocultar Nexo", "", "Encerrar Nexo",
             ])
             #expect(NexoApp.updates(for: channel, engine.flow) === engine.flow)
         } else {
             #expect(titles == [
                 "Sobre o \(channel.name)", "",
-                "Conexão entre agentes…", "",
+                "Conexão entre agentes…", "Enviar feedback…", "",
                 "Ocultar \(channel.name)", "", "Encerrar \(channel.name)",
             ])
             #expect(NexoApp.updates(for: channel, engine.flow) == nil)

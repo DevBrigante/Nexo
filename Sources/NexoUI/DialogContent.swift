@@ -14,6 +14,8 @@ struct DialogContent {
         case folder, locate
         /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
         case worktree, occupied
+        /// A feedback that nobody sent.
+        case discard
 
         /// Of the card, at the least, in the compact measures. Like the ones of the buttons.
         var width: CGFloat {
@@ -21,6 +23,7 @@ struct DialogContent {
             case .closing: Metrics.Modal.closingWidth
             case .alert, .quit, .save, .folder, .worktree: Metrics.Modal.questionWidth
             case .locate, .occupied: Metrics.Modal.locateWidth
+            case .discard: Metrics.Modal.discardWidth
             }
         }
 
@@ -40,7 +43,7 @@ struct DialogContent {
             case .closing, .alert, .quit, .save: 600
             case .folder, .worktree: 500
             case .locate: 550
-            case .occupied: 400
+            case .occupied, .discard: 400
             }
         }
     }

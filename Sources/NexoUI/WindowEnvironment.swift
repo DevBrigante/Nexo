@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import NexoCanvas
+import NexoFeedback
 import NexoProcess
 import NexoProtocol
 import NexoStorage
@@ -147,4 +148,14 @@ struct WindowEnvironment {
     var agentCLIRunner: (any AgentCLIRunning)? = nil
     /// Fixed PATH directories for CLI lookup in tests.
     var agentSearchPaths: [String]? = nil
+    /// Without an address it only says that it could not.
+    var feedbackSender: any FeedbackSender = UnconfiguredFeedbackSender()
+    /// The versions that go with a feedback.
+    var feedbackOrigin = FeedbackOrigin.of(
+        info: Bundle.main.infoDictionary, system: ProcessInfo.processInfo.operatingSystemVersion
+    )
+    /// The picture that was copied, for the feedback. `true` while the person types, when a text comes first.
+    var pictureOnClipboard: @MainActor (Bool) -> IncomingPrint? = { _ in nil }
+    /// For a picture to be read and drawn again. A disk that does not answer takes longer than this.
+    var printLimit: Duration = .seconds(20)
 }
