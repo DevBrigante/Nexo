@@ -24,10 +24,23 @@ public struct ChatPath: Equatable, Sendable {
     private static func isInside(_ path: String) -> Bool {
         // A program may take `~` for the folder of the person.
         guard path.utf8.count <= ChatLimits.pathBytes, path.utf8.first != UInt8(ascii: "~"), ChatLimits.isPlain(path),
-              !path.unicodeScalars.contains(where: { ["\u{2028}", "\u{2029}"].contains($0) }) else { return false }
+              !path.unicodeScalars.contains(where: { breaksLine($0) || isInvisible($0) }) else { return false }
         // An empty part is a path from the root, one that ends in `/`, or no path at all.
         return path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy { part in
             !part.isEmpty && !part.elementsEqual(".".utf8) && !part.elementsEqual("..".utf8)
+        }
+    }
+
+    private static func breaksLine(_ scalar: Unicode.Scalar) -> Bool { scalar == "\u{2028}" || scalar == "\u{2029}" }
+
+    /// Draws nothing, so two names could look the same.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        // They join or part letters in Persian and in the scripts of India, and the first also makes one emoji of many.
+        case 0x200D, 0x200C: false
+        // The marks around notes between the lines, which Unicode does not count with the others.
+        case 0xFFF9...0xFFFB: true
+        default: scalar.properties.isDefaultIgnorableCodePoint && !scalar.properties.isVariationSelector
         }
     }
 

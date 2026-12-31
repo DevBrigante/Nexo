@@ -31,7 +31,7 @@ private func pathMention(_ path: String, kind: ChatPath.Kind = .file, at offset:
 @Suite struct ChatPathTests {
     @Test(arguments: [
         "README", "Sources/App/main.swift", ".gitignore", "..hidden/...", "a b/it's \"here\".txt", "caf\u{E9}", "cafe\u{301}", "dir/~",
-        "a\\b", "\u{1F469}\u{200D}\u{1F4BB}.txt", "-rf",
+        "a\\b", "\u{1F469}\u{200D}\u{1F4BB}.txt", "\u{2764}\u{FE0F}.txt", "\u{845B}\u{E0100}", "\u{645}\u{6CC}\u{200C}\u{62E}", " a ", "-rf",
     ])
     func acceptsWhatIsInsideTheWorktree(_ path: String) throws {
         for kind in [ChatPath.Kind.file, .folder] {
@@ -50,6 +50,9 @@ private func pathMention(_ path: String, kind: ChatPath.Kind = .file, at offset:
         // What would change how the text around it looks, or break the line.
         "a\0b", "a\nb", "a\r\nb", "a\tb", "a\u{1B}[31m", "a\u{7F}", "a\u{85}b", "a\u{2028}b", "a\u{2029}b", "a\u{202E}txt.exe", "a\u{2066}b",
         "a\u{200F}b",
+        // What draws nothing.
+        "a\u{AD}b", "a\u{34F}b", "a\u{3164}b", "a\u{180E}b", "a\u{200B}b", "a\u{2060}b", "a\u{2063}b", "a\u{FEFF}b", "\u{FEFF}a", "a\u{FFF9}b",
+        "a\u{E0061}b",
     ])
     func refusesEverythingElse(_ path: String) throws {
         #expect(throws: ChatError.invalidMention) { try ChatPath(path, kind: .file) }

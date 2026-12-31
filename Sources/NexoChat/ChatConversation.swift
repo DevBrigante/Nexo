@@ -140,8 +140,9 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
 
     /// Starts a turn with the message of the person. `point` finds each mentioned chat as it is now, and the mention goes that
     /// far. `kind` tells what the disk has now at each mentioned path of the worktree, and is `nil` when nothing is there, when the
-    /// path itself or any folder on the way is a link, and for what Nexo does not offer, such as a secret. Without one of them
-    /// nothing is sent: the person has to know before.
+    /// path itself or any folder on the way is a link, and for what Nexo does not offer, such as a secret. The answer has to
+    /// come from the disk, inside the worktree of this chat, and never from the kind that the path says. Without one of them nothing
+    /// is sent: the person has to know before.
     public mutating func send(
         _ draft: ChatDraft, turnID: UUID = UUID(), at date: Date, point: (ChatDraft.Mention.Chat) -> ChatPoint?,
         kind: (ChatPath) -> ChatPath.Kind? = { _ in nil }
