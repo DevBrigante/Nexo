@@ -323,6 +323,9 @@ final class ChatProcess: Sendable {
                     failInput(EPIPE, emit: emit)
                     emit(.exited(code))
                 } else {
+                    // A keeper lost before the CLI exited. Closing the input may end the CLI, and what it left without a parent
+                    // can only be tied to it while it lives: look first.
+                    if !sawExit { watcher.refresh(&known, holdsLeaderPID: false, additional: supervisor) }
                     closeAt(0)
                     if stopBy == nil { stopBy = .now + .seconds(9) }
                     closeAt(1)
@@ -654,7 +657,10 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
     }
 
     let clean = ProcessEnding.endChat(leader, tracking: known, holdsPID: true)
-    guard observeExit(), sawExit else { return 1 }
+    // macOS stops telling of a process as it starts to exit, a moment before it can be waited for.
+    let exitBy = SuspendingClock.now + .seconds(1)
+    while observeExit(), !sawExit, SuspendingClock.now < exitBy { usleep(1_000) }
+    guard sawExit else { return 1 }
     var collected: pid_t
     repeat { collected = waitpid(pid, nil, 0) } while collected < 0 && errno == EINTR
     return clean && collected == pid ? 0 : 1

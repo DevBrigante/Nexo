@@ -44,12 +44,12 @@ struct ChatProcessTests {
         )
     }
 
-    private func until(_ check: () -> Bool) async throws {
+    private func until(sourceLocation: SourceLocation = #_sourceLocation, _ check: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(30)
         while !check() && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(check())
+        try #require(check(), sourceLocation: sourceLocation)
     }
 
     @Test func floodsBothStreamsAndEmitsFinalOutputAfterExit() async throws {
