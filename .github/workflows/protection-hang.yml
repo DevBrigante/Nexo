@@ -1,0 +1,58 @@
+name: Protection hang
+
+# A laboratory: repeats the tests that hung twice, to tell which command they were waiting for. It publishes nothing and uses
+# no secret.
+on:
+  push:
+    branches: [lab/protection-hang]
+
+concurrency:
+  group: protection-hang
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: ${{ matrix.part }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: alone 1
+            rounds: 4
+            tests: --filter ^NexoServiceTests\.ProtectionTests
+          - part: alone 2
+            rounds: 4
+            tests: --filter ^NexoServiceTests\.ProtectionTests
+          - part: with the others
+            rounds: 1
+            tests: --skip ^NexoUITests\. --skip ^NexoServiceTests\.Worktree
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # Only reads the cache of the CI.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
+      - name: Build
+        run: swift build --disable-sandbox --build-tests
+      - name: Repeat
+        env:
+          TESTS: ${{ matrix.tests }}
+          ROUNDS: ${{ matrix.rounds }}
+          NEXO_TEST_HANG_LIMIT: 300
+        run: |
+          for round in $(seq "$ROUNDS"); do
+            echo "=== round $round at $(date +%T)"
+            bash scripts/test.sh --skip-build --no-parallel $TESTS || exit 1
+          done
