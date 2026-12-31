@@ -11,6 +11,9 @@ final class TextLabel: NSView {
     var accessibleText: String? { didSet { updateAccessibilityValue() } }
     var color: NSColor { didSet { needsDisplay = true } }
     var font: NSFont { didSet { needsDisplay = true } }
+    /// A text button reserves room for both weights. Other labels use their own font.
+    var textButtonIsEnabled: Bool? { didSet { needsDisplay = true } }
+    var drawingFont: NSFont { textButtonIsEnabled == false ? Fonts.disabledButton(font) : font }
     private let lines: Int
     private let centered: Bool
     private let truncation: NSLineBreakMode
@@ -77,7 +80,9 @@ final class TextLabel: NSView {
 
     var naturalWidth: CGFloat {
         let size = leadIn == nil ? (text as NSString).size(withAttributes: attributes) : attributedText.size()
-        return size.width.rounded(.up)
+        guard textButtonIsEnabled != nil else { return size.width.rounded(.up) }
+        let disabledWidth = (text as NSString).size(withAttributes: [.font: Fonts.disabledButton(font)]).width
+        return max(size.width, disabledWidth).rounded(.up)
     }
     var lineHeight: CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
 
@@ -160,7 +165,7 @@ final class TextLabel: NSView {
     private var fittedLine: CTLine? {
         func line(_ text: String) -> CTLine {
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+                .font: drawingFont, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
             ]
             return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         }
@@ -473,6 +478,8 @@ final class ActionButton: Clickable {
 
         /// It is part of a line of text, and not in a button of its own.
         var isInLine: Bool { surface == nil }
+        // This style is used for the clickable label of a checkbox.
+        var isTextButton: Bool { self != .selection }
 
         var surface: Surface.Kind? {
             switch self {
@@ -495,7 +502,7 @@ final class ActionButton: Clickable {
     var margins = NSEdgeInsets() { didSet { needsLayout = true } }
     private var tokens: Tokens
     private let focusOutline: FocusOutline
-    private let face: SurfaceView?
+    private let face: SurfaceView
     /// Before the text. VoiceOver does not tell it.
     private let icon: DeskIconView?
 
@@ -507,10 +514,11 @@ final class ActionButton: Clickable {
             text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
         focusOutline = FocusOutline(color: tokens.accent.ns, gap: Metrics.Button.ringGap)
-        face = style.surface.map { SurfaceView($0, theme: theme) }
+        face = SurfaceView(style.surface ?? .disabledTextButton, theme: theme)
         self.icon = icon.map { DeskIconView($0, color: Self.textColor(style, .of(theme))) }
         super.init(label: text)
         focusOutline.isHidden = true
+        enabledChanged()
         for case let view? in [face, self.icon, label, focusOutline] as [NSView?] { addSubview(view) }
     }
 
@@ -540,19 +548,24 @@ final class ActionButton: Clickable {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         focusOutline.color = tokens.accent.ns
-        face?.theme = theme
+        face.theme = theme
         enabledChanged()
     }
 
-    override func hoverChanged() { face?.state = look }
-    override func pressChanged() { face?.state = look }
+    override func hoverChanged() { face.state = look }
+    override func pressChanged() { face.state = look }
 
     override func enabledChanged() {
-        face?.isEnabled = isEnabled
-        face?.state = look
-        // Without a surface there is nothing to fade but the text.
-        label.color = isEnabled || face != nil ? Self.textColor(style, tokens) : tokens.secondary.ns
-        label.alphaValue = isEnabled || face == nil ? 1 : Surface.disabledOpacity
+        let showsDisabledButton = !isEnabled && !style.isInLine
+        face.kind = showsDisabledButton ? .disabledTextButton : style.surface ?? .disabledTextButton
+        face.isHidden = !showsDisabledButton && style.isInLine
+        face.isEnabled = isEnabled || showsDisabledButton
+        face.state = look
+        label.textButtonIsEnabled = style.isInLine ? nil : isEnabled
+        label.color = !isEnabled && style.isTextButton
+            ? Surface.textColor(on: .disabledTextButton, tokens.theme).ns
+            : Self.textColor(style, tokens)
+        label.alphaValue = isEnabled || style.isTextButton ? 1 : Surface.disabledOpacity
         icon?.color = label.color
         icon?.alphaValue = label.alphaValue
     }
@@ -564,7 +577,7 @@ final class ActionButton: Clickable {
             height: max(0, bounds.height - margins.top - margins.bottom)
         )
         focusOutline.surround(shown)
-        face?.frame = shown
+        face.frame = shown
         guard let icon else {
             return label.place(x: shown.minX, midY: shown.midY, width: shown.width, isExact: !style.isInLine)
         }
@@ -634,11 +647,14 @@ final class FocusOutline: NSView {
     /// Of the corners of what is inside. `nil` for a capsule.
     var radius: CGFloat? { didSet { if radius != oldValue { needsDisplay = true } } }
     private let gap: CGFloat
+    /// For a second one, above the shadow of what it surrounds. The solid one stays below, behind the curves.
+    private let isHollow: Bool
 
-    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {
+    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0, isHollow: Bool = false) {
         self.color = color
         self.radius = radius
         self.gap = gap
+        self.isHollow = isHollow || gap > 0
         super.init(frame: .zero)
     }
 
@@ -655,13 +671,61 @@ final class FocusOutline: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let outer = radius.map { $0 + gap + Metrics.focus } ?? min(bounds.width, bounds.height) / 2
         let path = NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer)
-        if gap > 0 {
+        if isHollow {
             let inner = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus), corner = outer - Metrics.focus
             path.append(NSBezierPath(roundedRect: inner, xRadius: corner, yRadius: corner))
             path.windingRule = .evenOdd
         }
         color.setFill()
         path.fill()
+    }
+}
+
+/// The outline goes above the face and its shadow. When it touches the face, a solid backing closes the seam
+/// around the curves.
+@MainActor
+final class LayeredFocusOutline {
+    private let backing: FocusOutline?
+    private let outline: FocusOutline
+
+    var color: NSColor {
+        get { outline.color }
+        set {
+            backing?.color = newValue
+            outline.color = newValue
+        }
+    }
+
+    var radius: CGFloat? {
+        get { outline.radius }
+        set {
+            backing?.radius = newValue
+            outline.radius = newValue
+        }
+    }
+
+    var isHidden: Bool {
+        get { outline.isHidden }
+        set {
+            backing?.isHidden = newValue
+            outline.isHidden = newValue
+        }
+    }
+
+    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {
+        backing = gap == 0 ? FocusOutline(color: color, radius: radius) : nil
+        outline = FocusOutline(color: color, radius: radius, gap: gap, isHollow: true)
+    }
+
+    func install(in parent: NSView, around face: NSView? = nil) {
+        if let backing { parent.addSubview(backing) }
+        if let face { parent.addSubview(face) }
+        parent.addSubview(outline)
+    }
+
+    func surround(_ area: CGRect) {
+        backing?.surround(area)
+        outline.surround(area)
     }
 }
 

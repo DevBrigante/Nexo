@@ -165,15 +165,15 @@ struct CapsuleButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(Fonts.inter(isSmall ? 14 : 15, weight: kind == .subtle ? 500 : 600).swiftUI)
-                .foregroundStyle(Surface.textColor(on: kind, tokens.theme).swiftUI)
-                .lineLimit(1)
+            TextButtonLabel(
+                title: title, font: Fonts.inter(isSmall ? 14 : 15, weight: kind == .subtle ? 500 : 600),
+                color: Surface.textColor(on: kind, tokens.theme), theme: tokens.theme
+            )
                 .fixedSize()
                 .padding(.horizontal, isSmall ? Metrics.Button.smallPadding : Metrics.Button.padding)
                 .frame(minWidth: width, minHeight: height, maxHeight: height)
         }
-        .buttonStyle(SurfaceButtonStyle(kind: kind, theme: tokens.theme))
+        .buttonStyle(SurfaceButtonStyle(kind: kind, theme: tokens.theme, isTextButton: true))
     }
 }
 

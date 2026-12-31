@@ -1814,7 +1814,7 @@ struct WorkspaceScreensTests {
         for y in parts.map({ shared.minY + shared.height * $0 }) + onCard {
             let point = CGPoint(x: shared.midX, y: y)
             try #require(shared.contains(point))
-            // Where the design has the only project of the panel and, one below the other, "Novo espaço…" and "Abrir outra pasta…".
+            // Where the design has the only project of the panel and, one below the other, "Novo projeto…" and "Abrir outra pasta…".
             let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<305).contains(point.y))
             let expected = isOnButton ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)
             #expect(cursors == [expected, expected])
@@ -1865,7 +1865,7 @@ struct WorkspaceScreensTests {
     @Test func `each button of the panel has the cursor of a click, and the rest of the card the arrow`() {
         defer { disk.cleanUp() }
         let scene = Scene(), panel = showPanel([makeProject("/tmp/a"), makeProject("/tmp/b")], in: scene)
-        // The first row, its last points, the second, "Novo espaço…", "Esc Fechar" and "Abrir outra pasta…".
+        // The first row, its last points, the second, "Novo projeto…", "Esc Fechar" and "Abrir outra pasta…".
         for (x, y) in [
             (560, 166), (366, 138), (754, 194), (560, 226), (560, 299), (366, 279), (754, 319), (704, 343), (754, 323), (500, 343),
             (366, 363),
@@ -2615,7 +2615,7 @@ struct WorkspaceScreensTests {
         #expect(isInk(nameInk, of: tokens.text, on: tokens.selectedRowBackground), "\(String(describing: nameInk))")
         let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 258, width: 410, height: 16), image)
         #expect(isAt(line, 378, 266, 364, 1), "\(line)")
-        // "Novo espaço…" starts after its plus, and nothing else is in its row.
+        // "Novo projeto…" starts after its plus, and nothing else is in its row.
         let new = try place(in: CGRect(x: 408, y: 280, width: 346, height: 38), image, where: isInk)
         #expect(abs(new.minX - 414) <= 2 && abs(new.midY - 299) <= 3 && new.maxX < 540, "\(new)")
         // "Abrir outra pasta…" starts after its folder, and "Esc Fechar" ends where the rows have their menu end.

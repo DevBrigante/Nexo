@@ -181,7 +181,7 @@ final class WorkspacePanelModel {
 
     var visibleProjects: [Workspace] { results + backgroundProjects }
 
-    /// "Neste workspace" only shows without a filter, and when there is something besides the main worktree.
+    /// "Neste projeto" only shows without a filter, and when there is something besides the main worktree.
     var showsWorktrees: Bool { style == .panel && !isFiltering && !worktrees.isEmpty }
 
     func isWorktreeEnabled(_ worktree: Worktree) -> Bool {
@@ -327,7 +327,7 @@ final class WorkspacePanelModel {
     }
 
     static func optionsTitle(of workspace: Workspace) -> String { "Opções de \(CleanName.clean(workspace.name))" }
-    static let newWorkspaceTitle = "Novo espaço…"
+    static let newWorkspaceTitle = "Novo projeto…"
 
     static let closeTitle = "Fechar"
     static let clearTitle = "Limpar filtro"
@@ -635,7 +635,7 @@ private struct WorkspacePanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .surface(.menu, radius: look.radius, theme: model.theme)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Espaços")
+        .accessibilityLabel("Projetos")
     }
 
     private var divider: some View {
@@ -703,7 +703,7 @@ private struct WorkspacePanelView: View {
 
     private var worktreesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionTitle("Neste workspace")
+            sectionTitle("Neste projeto")
             ForEach(model.worktrees, id: \.path) { worktree in
                 WorktreeRowView(
                     worktree: worktree,

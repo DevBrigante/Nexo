@@ -149,9 +149,10 @@ struct SurfaceButtonStyle: ButtonStyle {
     let kind: Surface.Kind?
     var radius: CGFloat? = nil
     let theme: Theme
+    var isTextButton = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, kind: kind, radius: radius, theme: theme)
+        Face(configuration: configuration, kind: kind, radius: radius, theme: theme, isTextButton: isTextButton)
     }
 
     private struct Face: View {
@@ -159,6 +160,7 @@ struct SurfaceButtonStyle: ButtonStyle {
         let kind: Surface.Kind?
         let radius: CGFloat?
         let theme: Theme
+        let isTextButton: Bool
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
 
@@ -169,9 +171,11 @@ struct SurfaceButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .opacity(isEnabled ? 1 : Surface.disabledOpacity)
+                .opacity(isEnabled || isTextButton ? 1 : Surface.disabledOpacity)
                 .background {
-                    if let kind {
+                    if !isEnabled && isTextButton {
+                        Color.clear.surface(.disabledTextButton, radius: radius, theme: theme)
+                    } else if let kind {
                         Color.clear.surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
                     } else if let highlight = Surface.pointer(state, theme) {
                         Capsule().fill(highlight.swiftUI).allowsHitTesting(false).accessibilityHidden(true)
@@ -221,6 +225,31 @@ struct KeyButtonStyle: ButtonStyle {
     }
 }
 
+/// Measures both weights so the button keeps its width when its availability changes.
+struct TextButtonLabel: View {
+    let title: String
+    let font: NSFont
+    let color: ColorValue
+    let theme: Theme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .font(font.swiftUI)
+                .foregroundStyle(color.swiftUI)
+                .opacity(isEnabled ? 1 : 0)
+            Text(title)
+                .font(Fonts.disabledButton(font).swiftUI)
+                .foregroundStyle(Surface.textColor(on: .disabledTextButton, theme).swiftUI)
+                .opacity(isEnabled ? 0 : 1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .lineLimit(1)
+    }
+}
+
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
     enum Style { case normal, primary, secondary, destructive, unavailable }
@@ -263,23 +292,20 @@ struct SwiftUIButton: View {
 
     private var font: NSFont {
         if let modal { return modal.buttonFont(actionStyle) }
-        return style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton
+        return Fonts.panelButton
     }
 
     private var height: CGFloat { modal?.buttonHeight ?? Metrics.Dialog.buttonHeight }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(font.swiftUI)
-                .foregroundStyle(foregroundColor.swiftUI)
-                .lineLimit(1)
+            TextButtonLabel(title: title, font: font, color: foregroundColor, theme: tokens.theme)
                 .frame(
                     maxWidth: width == nil ? .infinity : width,
                     minHeight: height, maxHeight: height
                 )
         }
-        .buttonStyle(SurfaceButtonStyle(kind: surface, theme: tokens.theme))
+        .buttonStyle(SurfaceButtonStyle(kind: surface, theme: tokens.theme, isTextButton: true))
         .disabled(style == .unavailable)
         .frame(width: width)
     }

@@ -78,7 +78,7 @@ enum Fonts {
     static var button: NSFont { inter(13, weight: 600) }
     /// Of the ones in the panels, in the opening of a project and on the canvas.
     static var panelButton: NSFont { inter(13, weight: 400) }
-    static var unavailableButton: NSFont { inter(13, weight: 500) }
+    static func disabledButton(_ font: NSFont) -> NSFont { inter(font.pointSize, weight: 500) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
     static var selectionCount: NSFont { inter(15, weight: 600) }

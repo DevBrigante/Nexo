@@ -34,8 +34,8 @@ struct WorkspaceDialogTests {
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let dialog = show(theme: theme)
         #expect(dialog.card.frame.size == CGSize(width: 800, height: 400))
-        #expect(dialog.title.text == "Novo espaço" && dialog.closeButton.isHidden)
-        #expect(dialog.backButton.label.text == "Cancelar" && dialog.confirmButton.label.text == "Criar espaço")
+        #expect(dialog.title.text == "Novo projeto" && dialog.closeButton.isHidden)
+        #expect(dialog.backButton.label.text == "Cancelar" && dialog.confirmButton.label.text == "Criar projeto")
         #expect(dialog.pages.cells.compactMap { $0.accessibilityLabel() } == ["Emoji", "Ícones"])
         #expect(dialog.folder.value.text == "Sem pasta" && dialog.folder.action.text == "Escolher")
         for grid in [dialog.emojis, dialog.icons] {
@@ -52,7 +52,7 @@ struct WorkspaceDialogTests {
     func `all of it fits in the window, and nothing covers anything`(theme: Theme, size: CGSize) {
         scene.window.setContentSize(size)
         let dialog = show(theme: theme)
-        dialog.tell("Esta pasta já é do espaço “um nome comprido que ocupa mais de uma linha do cartão”.")
+        dialog.tell("Esta pasta já é do projeto “um nome comprido que ocupa mais de uma linha do cartão”.")
         scene.window.layoutIfNeeded()
         let card = dialog.card
         #expect(dialog.bounds.contains(card.frame))
@@ -130,6 +130,43 @@ struct WorkspaceDialogTests {
     }
 
     @Test(arguments: Theme.allCases)
+    func `focus and selection rings keep their accent next to the face`(theme: Theme) throws {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let accent = Tokens.of(theme).accent
+        func expectRing(_ view: NSView) throws {
+            let image = try scene.screenshot(pixelsPerPoint: 2)
+            let frame = scene.canvas.convert(view.bounds, from: view)
+            #expect(edge(of: view, image, movedBy: -1).isNear(accent))
+            // The shadow of a field is a line of one point, next to its bottom in the window and to its top in a screenshot.
+            for y in [Int(frame.minY * 2) - 1, Int(frame.maxY * 2)] {
+                #expect(image.color(Int(frame.midX * 2), y).isNear(accent), "\(y)")
+            }
+        }
+
+        let preset = PresetOption(.shell, theme: theme)
+        let options = OptionsView([preset], label: "Terminal", widths: .equal, gap: 0)
+        options.frame = CGRect(x: 250, y: 250, width: 120, height: 80)
+        scene.canvas.addSubview(options)
+        defer { options.removeFromSuperview() }
+        try expectRing(preset)
+
+        let choice = ChoiceField(label: "Base", theme: theme)
+        choice.frame = CGRect(x: 250, y: 370, width: 160, height: 40)
+        scene.canvas.addSubview(choice)
+        try #require(scene.window.makeFirstResponder(choice))
+        try expectRing(choice)
+        choice.removeFromSuperview()
+
+        let dialog = show(theme: theme)
+        try #require(scene.window.makeFirstResponder(dialog.folder))
+        try expectRing(dialog.folder)
+        try #require(scene.window.makeFirstResponder(dialog.name.field))
+        try expectRing(dialog.name)
+        try #require(scene.window.makeFirstResponder(dialog.pages))
+        try expectRing(dialog.pages.cells[0])
+    }
+
+    @Test(arguments: Theme.allCases)
     func `a color to choose has an edge that shows on the card`(theme: Theme) throws {
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let dialog = show(theme: theme), image = try scene.screenshot(pixelsPerPoint: 2), card = grounds([.menu], theme)
@@ -180,12 +217,9 @@ struct WorkspaceDialogTests {
         for cell in dialog.pages.cells + dialog.emojis.cells + dialog.swatches.cells where !cell.isChosen {
             #expect(edge(of: cell, image).isNear(line), "\(cell.accessibilityLabel() ?? "")")
         }
-        // In the design what is chosen casts its shadow over its own ring. This is the pixel that touches the cell.
-        let shade = try #require(Surface.of(.raised, theme, options: .current).shadow)
-        let share = shadeShare(at: 0.25, blur: shade.blur)
-        let shaded = AlphaColor(color: shade.color.color, alpha: shade.color.alpha * share).over(tokens.accent)
+        // The shadow of what is chosen falls under its ring. This is the pixel of the ring that touches the cell.
         let painted = edge(of: dialog.emojis.cells[2], image, movedBy: -1)
-        #expect(painted.isNear(shaded), "\(painted), not \(shaded)")
+        #expect(painted.isNear(tokens.accent), "\(painted), not \(tokens.accent)")
         let ring = -Metrics.WorkspaceForm.swatchRing - 1.5
         #expect(edge(of: dialog.swatches.cells[1], image, movedBy: ring).isNear(tokens.accent))
 
@@ -225,7 +259,7 @@ struct WorkspaceDialogTests {
         var spoken: [String] = []
         dialog.announce = { spoken.append($0) }
         #expect(dialog.hasKeyboard(dialog.name.field))
-        // The folder, "Cancelar" and the pages. Without a folder "Criar espaço" is off.
+        // The folder, "Cancelar" and the pages. Without a folder "Criar projeto" is off.
         for _ in 0..<4 { scene.key("\t", code: 48) }
         try #require(dialog.hasKeyboard(dialog.emojis))
         #expect(dialog.emojis.cells[0].hasRing && dialog.emojis.chosen == nil)
@@ -262,7 +296,7 @@ struct WorkspaceDialogTests {
         let answers = Answers(), dialog = show(answers: answers)
         var folders: [String?] = [nil, "/tmp/loja", "/tmp/outra"]
         dialog.chooseFolder = { folders.removeFirst() }
-        dialog.checkFolder = { $0 == "/tmp/loja" ? "Esta pasta já é do espaço “loja”." : nil }
+        dialog.checkFolder = { $0 == "/tmp/loja" ? "Esta pasta já é do projeto “loja”." : nil }
         #expect(!dialog.confirmButton.isEnabled)
         dialog.confirmButton.onClick?()
         scene.key("\r", code: 36)
@@ -332,7 +366,7 @@ struct WorkspaceDialogTests {
     @Test func `editing keeps the folder, and an empty name is the one of the folder`() throws {
         let answers = Answers(), look = WorkspaceLook(displayName: "Loja", symbol: .emoji("🦊"), accentColor: .rose)
         let dialog = show(.edit, .init(folder: "/tmp/loja", look: look), answers: answers)
-        #expect(dialog.title.text == "Editar espaço" && dialog.confirmButton.label.text == "Salvar" && dialog.confirmButton.isEnabled)
+        #expect(dialog.title.text == "Editar projeto" && dialog.confirmButton.label.text == "Salvar" && dialog.confirmButton.isEnabled)
         #expect(dialog.folder.action.isHidden && !dialog.folder.isEnabled && dialog.name.text == "Loja")
         // One that is not among the ones to choose from is still there to be seen.
         #expect(dialog.emojis.chosen == 11 && dialog.emojis.cells.count == 12)
