@@ -140,7 +140,9 @@ ask_new_phrase() {
 }
 
 create_keys() {
-    local draft="$work/new.keychain-db" content sum again="avise o líder do Nexo. Nenhuma chave foi guardada."
+    local draft content sum again="avise o líder do Nexo. Nenhuma chave foi guardada."
+    make_draft_folder || stop "não consegui criar uma pasta ao lado do chaveiro, em $keychains." "veja se há espaço no disco e rode de novo."
+    draft="$drafts/new.keychain-db"
     printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' 'x509_extensions = ext' '[dn]' "CN = $certificate_name" \
         '[ext]' 'basicConstraints = critical,CA:FALSE' 'keyUsage = critical,digitalSignature' \
         'extendedKeyUsage = critical,codeSigning' >"$work/certificate.cnf"
@@ -646,7 +648,7 @@ show_result() {
 # restore [<copy>]: makes the keychain again, with the same keys. What is approved stays approved; without the record of that, the
 # next run tests a copy again.
 restore() {
-    local draft="$work/new.keychain-db"
+    local draft
     ! exists "$keychain" || stop "o chaveiro do Nexo já existe neste Mac." "não mexi nele. Só restaure uma cópia se ele sumir."
     say "Vou refazer o chaveiro do Nexo a partir de ${1:-uma nota}. A cópia não muda."
     if [ -z "$1" ]; then
@@ -671,6 +673,8 @@ restore() {
     ask_new_phrase "Senha nova do chaveiro" ""
     keychain_phrase=$typed
     typed=
+    make_draft_folder || stop "não consegui criar uma pasta ao lado do chaveiro, em $keychains." "veja se há espaço no disco e rode de novo."
+    draft="$drafts/new.keychain-db"
     restore_to "$draft" "$keychain_phrase" || stop "a cópia não foi restaurada: $problem." "tente com a outra cópia e avise o líder do Nexo."
     keychain_phrase=
     close_keychain "$draft"

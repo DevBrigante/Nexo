@@ -25,7 +25,7 @@ state="$HOME/Library/Application Support/Nexo Release Setup"
 # The search list and the default keychain of macOS belong to the person. What a script is about to change in them is written here
 # first: the entry that comes in, the default keychain and the list as they were.
 pending="$state/pending"
-# The name of the temporary folder of the run that has the lock, written down before anything is put in it.
+# The names of the temporary folders of the run that has the lock, written down before anything is put in them.
 folder_in_use="$state/folder"
 # macOS locks the keychain by itself after so many seconds without use, also when a script was cut by force. Assembling and signing
 # the app takes less than half of it, and compiling is done before with the keychain locked.
@@ -111,6 +111,8 @@ digest() {
 
 terminal_settings=
 temporary=
+keychains=
+drafts=
 temporary_keychains=()
 problems=()
 
@@ -136,8 +138,9 @@ clean_up() {
         [ ! -e "$one" ] || security delete-keychain "$one" >/dev/null 2>&1
     done
     rm -rf "$work"
-    if exists "$work"; then
-        problems+=("não consegui apagar a pasta temporária $work. Rode este script de novo, que ele apaga.")
+    [ -z "$drafts" ] || rm -rf "$drafts"
+    if exists "$work" || exists "$drafts"; then
+        problems+=("não consegui apagar a pasta temporária $work${drafts:+ ou $drafts}. Rode este script de novo, que ele apaga.")
     else
         rm -f "$folder_in_use"
     fi
@@ -178,16 +181,18 @@ start() {
     # Always the folder that macOS gives to each person, and not TMPDIR, so that a name is enough to find it again.
     temporary=$(getconf DARWIN_USER_TEMP_DIR) && temporary=$(cd "$temporary" && pwd -P) && [ -O "$temporary" ] &&
         [ "$(stat -f %Lp "$temporary")" = 700 ] || stop "a pasta temporária do macOS não é só sua." "avise o líder do Nexo."
+    keychains=$(cd "${keychain%/*}" && pwd -P)
     no_answer="$state/no-answer"
     rm -f "$no_answer"
-    lock_left_behind
+    for_each_left_behind lock_left_behind
     if [ -f "$pending" ]; then
         security lock-keychain "$keychain" >/dev/null 2>&1 || true
         give_search_list_back ||
             stop "a última execução foi cortada e não consegui arrumar a lista de chaveiros do macOS." "avise o líder do Nexo."
         say "A última execução foi cortada. Arrumei a lista de chaveiros do macOS."
     fi
-    erase_left_behind
+    for_each_left_behind erase_left_behind
+    rm -f "$folder_in_use"
     terminal_settings=$(stty -g)
     work=$(mktemp -d "$temporary/nexo-$1.XXXXXX")
     trap clean_up EXIT
@@ -203,13 +208,27 @@ start() {
     cd "$work"
 }
 
-# The folder that a run cut by force left, in `left`: only a name that these scripts give, in the only place where they make one. The
-# lock is taken, so nothing uses it any more.
+# find_left_behind <name>: the folder that a run cut by force left, in `left`. Only a name that these scripts give, in the only place
+# where they make it. The lock is taken, so nothing uses it any more.
 find_left_behind() {
-    left=$(cat "$folder_in_use" 2>/dev/null) || return 1
-    [[ $left =~ ^nexo-(release-keys|appcast|build-release)\.[A-Za-z0-9]{6}$ ]] || return 1
-    left="$temporary/$left"
+    if [[ $1 =~ ^nexo-(release-keys|appcast|build-release)\.[A-Za-z0-9]{6}$ ]]; then
+        left="$temporary/$1"
+    elif [[ $1 =~ ^nexo-draft\.[A-Za-z0-9]{6}$ ]]; then
+        left="$keychains/$1"
+    else
+        return 1
+    fi
     [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ]
+}
+
+# for_each_left_behind <function>
+for_each_left_behind() {
+    local left name names=()
+    [ -f "$folder_in_use" ] || return 0
+    while IFS= read -r name; do names+=("$name"); done <"$folder_in_use"
+    for name in ${names[@]+"${names[@]}"}; do
+        ! find_left_behind "$name" || "$1"
+    done
 }
 
 # for_each_keychain_left <command of security>. One that was cut while it was created may not even lock. All of them are erased.
@@ -220,28 +239,28 @@ for_each_keychain_left() {
     done
 }
 
-lock_left_behind() {
-    local left
-    ! find_left_behind || for_each_keychain_left lock-keychain
-}
+lock_left_behind() { for_each_keychain_left lock-keychain; }
 
 erase_left_behind() {
-    local left one is_free=yes
-    if find_left_behind; then
-        # Disk images that it had open.
-        for one in "$left/image" "$left"/nexo-dmg-scan-*; do
-            [ -d "$one" ] && [ ! -L "$one" ] && [ "$(stat -f %d "$one")" != "$(stat -f %d "$left")" ] || continue
-            hdiutil detach -force "$one" >/dev/null 2>&1 || is_free=no
-        done
-        if [ "$is_free" = yes ]; then
-            for_each_keychain_left delete-keychain
-            rm -rf "${left:?}" 2>/dev/null || true
-        fi
-        ! exists "$left" ||
-            stop "a última execução foi cortada e não consegui apagar a pasta temporária dela, $left." "reinicie o Mac e rode de novo. Se repetir, avise o líder do Nexo."
-        say "A última execução foi cortada. Apaguei os arquivos temporários dela."
+    local one is_free=yes
+    # Disk images that it had open.
+    for one in "$left/image" "$left"/nexo-dmg-scan-*; do
+        [ -d "$one" ] && [ ! -L "$one" ] && [ "$(stat -f %d "$one")" != "$(stat -f %d "$left")" ] || continue
+        hdiutil detach -force "$one" >/dev/null 2>&1 || is_free=no
+    done
+    if [ "$is_free" = yes ]; then
+        for_each_keychain_left delete-keychain
+        rm -rf "${left:?}" 2>/dev/null || true
     fi
-    rm -f "$folder_in_use"
+    ! exists "$left" ||
+        stop "a última execução foi cortada e não consegui apagar a pasta temporária dela, $left." "reinicie o Mac e rode de novo. Se repetir, avise o líder do Nexo."
+    say "A última execução foi cortada. Apaguei os arquivos temporários dela."
+}
+
+# make_draft_folder: a second folder, in `drafts`, in the disk of the keychains. The new keychain is built there because `link`, which
+# gives it its name without ever replacing another, does not go from one disk to another.
+make_draft_folder() {
+    drafts=$(mktemp -d "$keychains/nexo-draft.XXXXXX") && printf '%s\n' "${drafts##*/}" >>"$folder_in_use"
 }
 
 list_entry() { printf '    "%s"' "$1"; }
