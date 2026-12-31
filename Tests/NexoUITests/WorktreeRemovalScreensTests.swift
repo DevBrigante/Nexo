@@ -718,6 +718,7 @@ struct WorktreeRemovalScreensTests {
         try await scene.ask()
         let view = try #require(scene.listed), clip = view.list.contentView
         #expect(scene.window.firstResponder === view.backButton && !view.names.acceptsFirstResponder)
+        #expect(clip.bounds.minY == 0)
         // Held since the panel, or pressed again.
         for isRepeat in [true, false] { scene.pressReturn(isRepeat: isRepeat) }
         #expect(scene.canvas.modal === view && removals.tickets.isEmpty)

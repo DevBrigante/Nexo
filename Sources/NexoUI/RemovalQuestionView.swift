@@ -18,6 +18,8 @@ final class RemovalQuestionView: WorktreeCardView {
     /// Before anything is cut to fit in a small window.
     private let whole: (branch: String, folder: String)
     private let files: String
+    /// Of all the names, which only change of color.
+    private var measured: (width: CGFloat, height: CGFloat)?
     private var hasFiles: Bool { !files.isEmpty }
 
     /// `branch`, `folder` and `files` have nothing that cannot be seen.
@@ -163,11 +165,19 @@ final class RemovalQuestionView: WorktreeCardView {
         }
     }
 
+    /// Measured apart: to resize the names before their list has a size leaves it scrolled.
     private func namesHeight(forWidth width: CGFloat) -> CGFloat {
-        guard let container = names.textContainer, let layout = names.layoutManager else { return 0 }
-        names.frame.size.width = width
+        if let measured, measured.width == width { return measured.height }
+        let inset = names.textContainerInset
+        let storage = NSTextStorage(attributedString: names.attributedString()), layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width - inset.width * 2, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
-        return (layout.usedRect(for: container).height + names.textContainerInset.height * 2).rounded(.up)
+        let height = (layout.usedRect(for: container).height + inset.height * 2).rounded(.up)
+        measured = (width, height)
+        return height
     }
 
     // MARK: Keyboard
