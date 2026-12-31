@@ -76,7 +76,8 @@ struct WorkspaceLookTests {
             return
         }
         #expect(read == list && read.workspaces.map(\.name) == ["Primeiro"])
-        #expect(read.open(folder: "/tmp/b").id == b && read.workspace(b)?.symbol == .emoji("🚀"))
+        read.bringBack(b, in: "/tmp/b")
+        #expect(read.workspace(at: "/tmp/b")?.id == b && read.workspace(b)?.symbol == .emoji("🚀"))
     }
 
     @Test(arguments: [#""removed":7"#, #""removed":[{"id":"x"}]"#, #""removed":[{"id":"\#(id)","folder":"tmp"}]"#, #""removed":null"#])
@@ -184,8 +185,30 @@ struct WorkspaceLookTests {
         list.remove(a)
         list.remove(a)
         #expect(list.workspaces.map(\.folder) == ["/tmp/b"] && list.removed?.map(\.id) == [a])
-        #expect(list.open(folder: "//tmp/a").id == a)
+        #expect(list.removedWorkspaces(at: "//tmp/a").map(\.id) == [a])
+        list.bringBack(a, in: "/tmp/a")
         #expect(list.workspaces.first?.look == look && list.removed == nil && list.workspaces.count == 2)
+    }
+
+    /// The folder may have another project now, or Git may not have said which one it is.
+    @Test func `opening its folder does not bring back one that was taken away, which stays for later`() throws {
+        let base = TestFolder.new(), file = WorkspaceFile(base: base)
+        defer { try? FileManager.default.removeItem(at: base) }
+        var list = WorkspaceList([Workspace(id: UUID(), folder: "/tmp/a")])
+        let a = list.workspaces[0].id
+        list.remove(a)
+        let other = list.open(folder: "/tmp/a").id
+        #expect(other != a && list.workspaces.map(\.id) == [other] && list.removed?.map(\.id) == [a])
+        try file.write(list)
+        guard case .current(var read) = file.read() else {
+            Issue.record("the list was refused")
+            return
+        }
+        #expect(read == list)
+        read.remove(other)
+        #expect(read.removedWorkspaces(at: "/tmp/a").map(\.id) == [other, a])
+        read.bringBack(a, in: "/tmp/b")
+        #expect(read.workspaces.map(\.id) == [a] && read.workspace(a)?.folder == "/tmp/b" && read.removed?.map(\.id) == [other])
     }
 
     @Test func `a terminal that is still alive brings its project back`() throws {

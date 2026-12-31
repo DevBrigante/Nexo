@@ -1729,16 +1729,19 @@ struct WorkspaceScreensTests {
 
     // MARK: One that was taken away
 
+    /// What Git says of the folder the person chooses, where one that was taken away seems to be.
+    enum Proof: CaseIterable { case same, other, unreadable, notChecked }
+
     /// macOS may ask the person about a folder as soon as something in it is read, and they did not choose the one of the link.
-    @Test(arguments: [false, true])
-    func `a link brings back only the project it was of, in its real folder, and nothing opens the link`(
-        isRedirected: Bool
+    @Test(arguments: Proof.allCases, [false, true])
+    func `one that was taken away only comes back when Git says that it is there, and nothing opens its link`(
+        proof: Proof, isLinked: Bool
     ) async throws {
         defer { disk.cleanUp() }
-        let app = makeProject(try disk.folder("app")), link = disk.base + "/atalho"
+        let app = makeProject(try disk.folder("app")), link = disk.base + "/atalho", files = FileManager.default
         let blog = try await disk.repository("blog"), other = try await disk.repository("outro")
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: blog.folder)
-        let project = makeProject(link, commit: blog.commit), scene = makeScene(projects: [app, project])
+        if isLinked { try files.createSymbolicLink(atPath: link, withDestinationPath: blog.folder) }
+        let project = makeProject(isLinked ? link : blog.folder, commit: blog.commit), scene = makeScene(projects: [app, project])
         await scene.controller.start()
         scene.controller.openSidebar()
         try #require(scene.canvas.sidebar).model.actions.remove(project.id)
@@ -1746,19 +1749,28 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         scene.click(question.confirmButton)
         try #require(scene.controller.list.workspaces.map(\.id) == [app.id])
-        if isRedirected {
-            try FileManager.default.removeItem(atPath: link)
-            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: other.folder)
-        }
 
-        let chosen = isRedirected ? other.folder : blog.folder
+        var chosen = blog.folder
+        if proof != .same {
+            // The link leads to another one, or another one is in its place.
+            try files.removeItem(atPath: project.folder)
+            if isLinked {
+                try files.createSymbolicLink(atPath: link, withDestinationPath: other.folder)
+                chosen = other.folder
+            } else {
+                chosen = try disk.move(other.folder, to: "blog")
+            }
+        }
+        if proof == .unreadable { disk.answer(chosen, .ready(path: chosen, git: .unreadable)) }
+        if proof == .notChecked { disk.answer(chosen, .ready(path: chosen, git: .notChecked)) }
         scene.picker.answers = [chosen]
         await scene.controller.chooseFolder()
         try #require(await waitUntil { scene.controller.document.id != app.id && !scene.canvas.emptyCanvasView.isHidden })
-        let opened = try #require(scene.controller.list.workspace(scene.controller.document.id))
-        #expect(opened.folder == chosen && (opened.id == project.id) == !isRedirected)
-        #expect(scene.controller.list.workspaces.count == 2)
-        #expect(disk.checks(of: link).allSatisfy { $0 == .presence })
+        let list = scene.controller.list, opened = try #require(list.workspace(scene.controller.document.id))
+        #expect(opened.folder == chosen && (opened.id == project.id) == (proof == .same) && list.workspaces.count == 2)
+        // The other one waits for its folder.
+        #expect(list.removed?.map(\.id) == (proof == .same ? nil : [project.id]))
+        if isLinked { #expect(disk.checks(of: link).allSatisfy { $0 == .presence }) }
         try await scene.open(at: 460, 283)
         #expect(scene.service.shells.last?.folder == chosen)
     }

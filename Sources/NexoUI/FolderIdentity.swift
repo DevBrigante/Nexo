@@ -15,15 +15,15 @@ struct FolderIdentity: Equatable, Sendable {
         number = info.st_ino
     }
 
-    /// One at a time: a disk that never answers holds one thread, and not one per folder.
-    private static let queue = DispatchQueue(label: "nexo.folder-identity")
+    /// A search stuck in a disk that never answers does not hold the next ones. Whoever asks has to stop waiting by itself.
+    private static let queue = DispatchQueue(label: "nexo.folder-identity", attributes: .concurrent)
 
     /// The places in `folders` of the ones that lead where `path` does.
     static func places(of path: String, in folders: [String]) async -> [Int] {
         await withCheckedContinuation { continuation in
             queue.async {
-                let wanted = FolderIdentity(path)
-                continuation.resume(returning: wanted == nil ? [] : folders.indices.filter { FolderIdentity(folders[$0]) == wanted })
+                guard let wanted = FolderIdentity(path) else { return continuation.resume(returning: []) }
+                continuation.resume(returning: folders.indices.filter { FolderIdentity(folders[$0]) == wanted })
             }
         }
     }

@@ -1611,21 +1611,26 @@ final class WorkspaceController {
     /// The same, among the ones the person took away from the list. They did not choose the folders of those, so none is
     /// opened: see `FolderIdentity`. A link may have any name.
     private func removedProject(in path: String, _ choice: Int) async -> Workspace? {
-        if let exact = list.removedWorkspace(at: path) { return exact }
-        guard let removed = list.removed else { return nil }
+        let exact = list.removedWorkspaces(at: path)
+        if let found = await proven(exact, in: path, choice) { return found }
+        let others = (list.removed ?? []).filter { other in !exact.contains { $0.id == other.id } }
+        guard choice == self.choice, !others.isEmpty else { return nil }
         let places = await ServiceConnection.race(environment.silenceLimit, environment.silenceClock) {
-            await FolderIdentity.places(of: path, in: removed.map(\.folder))
+            await FolderIdentity.places(of: path, in: others.map(\.folder))
         }
-        for place in places ?? [] {
-            let candidate = removed[place]
+        return await proven((places ?? []).map { others[$0] }, in: path, choice)
+    }
+
+    /// The first of these that is the project in this folder. Another one may have taken its place, or a link may lead somewhere
+    /// else now. So with a known commit Git has to say that it is there, as in `locate`. Only the folder the person chose is read.
+    private func proven(_ candidates: [Workspace], in path: String, _ choice: Int) async -> Workspace? {
+        for candidate in candidates {
             guard choice == self.choice else { return nil }
+            // Without one there is nothing to compare.
             guard let commit = candidate.firstCommit else { return candidate }
-            // The link may lead to another project now. What is read is the folder the person chose.
-            guard case .ready(_, let git)? = await inspect(path, .git(knownCommit: commit)) else { return nil }
-            switch git {
-            case .repository(_, _, firstCommit: commit), .unreadable, .notChecked: return candidate
-            case .repository, .none: continue
-            }
+            let report = await inspect(path, .git(knownCommit: commit, waitsForGit: true))
+            guard case .ready(_, let git)? = report, case .repository(_, _, firstCommit: commit) = git else { continue }
+            return candidate
         }
         return nil
     }
@@ -2040,11 +2045,7 @@ final class WorkspaceController {
     private func bringBack(_ removed: Workspace, in folder: String) -> Workspace? {
         guard !list.isFull else { return nil }
         let id = removed.id
-        change {
-            $0.adopt(id, folder: folder)
-            $0.relocate(id, to: folder)
-            $0.touch(id)
-        }
+        change { $0.bringBack(id, in: folder) }
         if removed.folder != folder {
             canvases[id]?.move(to: folder, takingAreas: true)
             saidDenied.remove(id)

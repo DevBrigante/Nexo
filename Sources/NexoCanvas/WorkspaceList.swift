@@ -63,7 +63,8 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     private(set) var version = currentVersion
     public private(set) var workspaces: [Workspace]
     /// The ones the person took away from the list, the last one first. What is on their canvas stays on the disk, and their
-    /// folder brings it back. `nil` without any, as in the files from before there was this.
+    /// folder brings it back, unless another project is there now. `nil` without any, as in the files from before there was
+    /// this.
     public private(set) var removed: [Workspace]?
 
     public init(_ workspaces: [Workspace] = []) {
@@ -73,10 +74,8 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     /// As a file has it. A removed one that is wrong, or that is also in the list, is only forgotten.
     init(_ workspaces: [Workspace], removed: [Workspace]) {
         self.workspaces = workspaces
-        var ids = Set(workspaces.map(\.id)), folders = Set(workspaces.map(\.folder))
-        let kept = removed.filter {
-            Self.isValid($0) && ids.insert($0.id).inserted && folders.insert($0.folder).inserted
-        }
+        var ids = Set(workspaces.map(\.id))
+        let kept = removed.filter { Self.isValid($0) && ids.insert($0.id).inserted }
         self.removed = kept.isEmpty ? nil : Array(kept.prefix(Self.limit))
     }
 
@@ -98,22 +97,29 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     public func workspace(at folder: String) -> Workspace? {
         workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
     }
-    /// One that the person took away from the list.
-    public func removedWorkspace(at folder: String) -> Workspace? {
-        removed?.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+    /// The ones that the person took away from the list. One may have come after another in the same folder.
+    public func removedWorkspaces(at folder: String) -> [Workspace] {
+        (removed ?? []).filter { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
     }
 
     /// See `adopt`.
     private static func withoutExtraSlashes(_ folder: String) -> String { "/" + folder.drop { $0 == "/" } }
 
-    /// The project of this folder, one that was taken away included, or a new one. It goes to the top.
+    /// The project of this folder, or a new one. It goes to the top. One that was taken away only comes back with `bringBack`,
+    /// because the folder alone does not tell that it is the same project.
     @discardableResult
     public mutating func open(folder: String) -> Workspace {
-        let workspace = workspace(at: folder) ?? removedWorkspace(at: folder) ?? Workspace(id: UUID(), folder: folder)
+        let workspace = workspace(at: folder) ?? Workspace(id: UUID(), folder: folder)
         if self.workspace(workspace.id) == nil { workspaces.append(workspace) }
-        forgetRemoved { $0.id == workspace.id }
         touch(workspace.id)
         return workspace
+    }
+
+    /// One that was taken away, as it was, now in this folder. It goes to the top.
+    public mutating func bringBack(_ id: UUID, in folder: String) {
+        adopt(id, folder: folder)
+        relocate(id, to: folder)
+        touch(id)
     }
 
     /// The same project, now in this folder.
@@ -139,7 +145,7 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     public mutating func remove(_ id: UUID) {
         guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let gone = workspaces.remove(at: i)
-        removed = Array(([gone] + (removed ?? []).filter { $0.folder != gone.folder }).prefix(Self.limit))
+        removed = Array(([gone] + (removed ?? []).filter { $0.id != gone.id }).prefix(Self.limit))
     }
 
     private mutating func forgetRemoved(where isBack: (Workspace) -> Bool) {
