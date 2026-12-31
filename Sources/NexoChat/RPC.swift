@@ -24,9 +24,13 @@ extension ChatAdapter {
                 try receiveServerRequest(method, id: id, params: frame["params"] as? WireObject ?? [:], into: &exchange)
             } else if let params = frame["params"] as? WireObject {
                 if provider == .codex {
-                    try codexNotification(method, params, line: line, into: &exchange)
+                    if !observeCodexChild(method, params, into: &exchange) {
+                        try codexNotification(method, params, line: line, into: &exchange)
+                    }
                 } else {
-                    try acpNotification(method, params, into: &exchange)
+                    if !observeACPChild(method, params, into: &exchange) {
+                        try acpNotification(method, params, into: &exchange)
+                    }
                 }
             }
             return
@@ -156,14 +160,17 @@ extension ChatAdapter {
 
     mutating func registerPermission(
         _ id: WireID, kind: ChatPermissionRequest.Kind, refusal: PermissionRefusal, item: String?,
-        details: ChatPermissionRequest.Details, into exchange: inout ChatExchange
+        details: ChatPermissionRequest.Details, child: SubagentObserver.Child? = nil, into exchange: inout ChatExchange
     ) throws {
         guard let active, active.permissions.count < ActiveTurn.maximumItems, trackServerRequest(id) else {
             try refuse(id, using: refusal, into: &exchange)
             return
         }
-        let activityID = item.flatMap { active.activities[$0]?.id }
-        let model = ChatPermissionRequest(turnID: active.turn.id, activityID: activityID, kind: kind, details: details)
+        let activityID = item.flatMap { key in
+            if let child { return child.tools[key]?.id }
+            return active.activities[key]?.id
+        }
+        let model = ChatPermissionRequest(turnID: active.turn.id, activityID: activityID, subagentID: child?.model.id, kind: kind, details: details)
         self.active?.addPermission(PendingPermission(model: model, id: id, refusal: refusal), into: &exchange)
     }
 

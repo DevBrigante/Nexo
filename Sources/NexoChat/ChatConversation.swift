@@ -17,6 +17,7 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
         public enum Item: Equatable, Sendable {
             case message(ChatMessage)
             case activity(ChatActivity)
+            case subagent(ChatSubagent)
         }
 
         /// Its place in the conversation, which never changes and is never used again.
@@ -86,9 +87,37 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
 
     /// The conversation as it was at that point: nothing that came later, not even the end of what was still running.
     public func entries(through sequence: UInt64 = .max) -> [Entry] {
-        turns.flatMap(\.entries).filter { $0.sequence <= sequence }.sorted { $0.sequence < $1.sequence }.map { entry in
+        turns.flatMap(\.entries).filter {
+            guard $0.sequence <= sequence else { return false }
+            switch $0.item {
+            case .message(let message): return message.parentActivityID == nil
+            case .activity(let activity): return activity.parentID == nil
+            case .subagent: return false
+            }
+        }.sorted { $0.sequence < $1.sequence }.map { entry in
             guard entry.changedAt > sequence, case .activity(let activity) = entry.item else { return entry }
             return Entry(sequence: entry.sequence, changedAt: entry.sequence, item: .activity(activity.with(.running)))
+        }
+    }
+
+    public var subagentConversations: [ChatSubagentConversation] {
+        let all = turns.flatMap(\.entries)
+        let activity = Dictionary(grouping: all) { entry -> UUID? in
+            switch entry.item {
+            case .message(let message): message.parentActivityID
+            case .activity(let item): item.parentID
+            case .subagent(let child): child.parentID
+            }
+        }
+        return all.compactMap { entry in
+            guard case .subagent(let child) = entry.item else { return nil }
+            let entries = (activity[child.id] ?? []).sorted { $0.sequence < $1.sequence }.map { entry in
+                guard child.state == .unknown, case .activity(let item) = entry.item, item.isUnfinished else { return entry }
+                return Entry(sequence: entry.sequence, changedAt: entry.changedAt, item: .activity(item.with(.unknown)))
+            }
+            return ChatSubagentConversation(
+                subagent: child, entries: entries, lastActivity: max(entry.changedAt, entries.map(\.changedAt).max() ?? 0)
+            )
         }
     }
 
@@ -151,9 +180,35 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
             try turns[index].turn.transition(to: turn.state, reason: turn.failureReason)
             changed(turn.id, at: date)
             return true
+        case .subagentUpdated(var child):
+            let index = try index(of: child.turnID)
+            guard child.isValid, child.provider == record.provider else { throw .invalidAction }
+            let place = turns[index].entries.firstIndex {
+                if case .subagent(let old) = $0.item { old.id == child.id } else { false }
+            }
+            if let place, case .subagent(let old) = turns[index].entries[place].item {
+                guard old.parentID == child.parentID, old.nativeID == child.nativeID, old.origin == child.origin else { return false }
+                let sameRun = old.nativeRunID == child.nativeRunID && !(child.state == .running && (old.state.isTerminal || old.state == .idle))
+                if sameRun {
+                    child.startedAt = child.startedAt ?? old.startedAt
+                    child.endedAt = child.endedAt ?? old.endedAt
+                }
+                child.recordObservation(at: date)
+                guard old != child else { return false }
+                guard child.bytes - old.bytes <= ChatLimits.turnBytes - turns[index].bytes else { throw .limitExceeded }
+                turns[index].entries[place].changedAt = try advance()
+                turns[index].entries[place].item = .subagent(child)
+            } else {
+                child.recordObservation(at: date)
+                guard child.bytes <= ChatLimits.turnBytes - turns[index].bytes else { throw .limitExceeded }
+                try append(.subagent(child), to: index)
+            }
+            changed(child.turnID, at: date)
+            return true
         case .messageCompleted(let message):
             let index = try index(of: message.turnID)
-            guard message.role == .assistant, message.mentions.isEmpty, message.attachments.isEmpty else { throw .invalidAction }
+            guard message.role == .assistant || ([.delegator, .agentPeer].contains(message.role) && message.parentActivityID != nil),
+                  message.mentions.isEmpty, message.attachments.isEmpty else { throw .invalidAction }
             guard !hasMessage(message.id) else { return false }
             guard message.text.utf8.count <= ChatLimits.turnBytes - turns[index].bytes else { throw .limitExceeded }
             try append(.message(message), to: index)
@@ -169,6 +224,10 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
 
     private mutating func update(_ activity: ChatActivity, at date: Date) throws(ChatError) -> Bool {
         let index = try index(of: activity.turnID)
+        if let label = activity.label {
+            guard label.utf8.count <= 256, Wire.withoutControls(label) == label else { throw .invalidAction }
+            guard label.utf8.count <= ChatLimits.turnBytes - turns[index].bytes else { throw .limitExceeded }
+        }
         let known = turns[index].entries.lastIndex { if case .activity(let old) = $0.item { old.id == activity.id } else { false } }
         if let known, case .activity(let old) = turns[index].entries[known].item {
             guard old.isUnfinished, old.state != activity.state, old.kind == activity.kind, old.parentID == activity.parentID
@@ -185,14 +244,28 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     /// For a conversation that comes from the disk, when the process that had its turn is gone. Nobody knows how that turn
     /// ended, and only the person decides whether to send it again.
     public mutating func endAbandonedTurns(at date: Date) throws(ChatError) {
-        for index in turns.indices where turns[index].turn.state.isActive {
-            try turns[index].turn.transition(to: .unknown, reason: .processExited)
-            for place in turns[index].entries.indices {
-                guard case .activity(let activity) = turns[index].entries[place].item, activity.isUnfinished else { continue }
-                turns[index].entries[place].changedAt = try advance()
-                turns[index].entries[place].item = .activity(activity.with(.unknown))
+        for index in turns.indices {
+            let abandoned = turns[index].turn.state.isActive
+            if abandoned {
+                try turns[index].turn.transition(to: .unknown, reason: .processExited)
+                changed(turns[index].id, at: date)
             }
-            changed(turns[index].id, at: date)
+            for place in turns[index].entries.indices {
+                let item: Entry.Item
+                switch turns[index].entries[place].item {
+                case .activity(let activity) where activity.isUnfinished && (abandoned || activity.parentID != nil):
+                    item = .activity(activity.with(.unknown))
+                case .subagent(var child) where child.state.isActive:
+                    child.state = .unknown
+                    child.observationLoss = .connectionEnded
+                    item = .subagent(child)
+                default:
+                    continue
+                }
+                turns[index].entries[place].changedAt = try advance()
+                turns[index].entries[place].item = item
+                changed(turns[index].id, at: date)
+            }
         }
     }
 
@@ -223,12 +296,12 @@ extension ChatActivity {
     fileprivate var isUnfinished: Bool { state == .pending || state == .running }
 
     fileprivate func with(_ state: State) -> ChatActivity {
-        ChatActivity(id: id, turnID: turnID, parentID: parentID, kind: kind, state: state)
+        ChatActivity(id: id, turnID: turnID, parentID: parentID, kind: kind, state: state, label: label)
     }
 }
 
 extension ChatConversation.Entry: Codable {
-    private enum CodingKeys: String, CodingKey { case sequence, changedAt, message, activity }
+    private enum CodingKeys: String, CodingKey { case sequence, changedAt, message, activity, subagent }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -236,6 +309,8 @@ extension ChatConversation.Entry: Codable {
         changedAt = try fields.decode(UInt64.self, forKey: .changedAt)
         if let message = try fields.decodeIfPresent(ChatMessage.self, forKey: .message) {
             item = .message(message)
+        } else if let child = try fields.decodeIfPresent(ChatSubagent.self, forKey: .subagent) {
+            item = .subagent(child)
         } else {
             item = .activity(try fields.decode(ChatActivity.self, forKey: .activity))
         }
@@ -248,6 +323,13 @@ extension ChatConversation.Entry: Codable {
         switch item {
         case .message(let message): try fields.encode(message, forKey: .message)
         case .activity(let activity): try fields.encode(activity, forKey: .activity)
+        case .subagent(var child):
+            // The disk is a history snapshot. A fresh connection must confirm live work again.
+            if child.state.isActive {
+                child.state = .unknown
+                child.observationLoss = .connectionEnded
+            }
+            try fields.encode(child, forKey: .subagent)
         }
     }
 }
@@ -257,7 +339,15 @@ extension ChatConversation.Turn: Codable {
         entries.lazy.compactMap { if case .message(let message) = $0.item { message } else { nil } }
     }
 
-    fileprivate var bytes: Int { messages.reduce(0) { $0 + $1.text.utf8.count } }
+    fileprivate var bytes: Int {
+        entries.reduce(0) { sum, entry in
+            switch entry.item {
+            case .message(let message): sum + message.text.utf8.count
+            case .activity(let activity): sum + (activity.label?.utf8.count ?? 0)
+            case .subagent(let child): sum + child.bytes
+            }
+        }
+    }
 
     /// What the store takes, and gives back.
     package func isValid(in chat: UUID) -> Bool {
@@ -270,9 +360,14 @@ extension ChatConversation.Turn: Codable {
             last = entry.sequence
             switch entry.item {
             case .activity(let activity):
-                guard activity.turnID == id else { return false }
+                guard activity.turnID == id,
+                      activity.label.map({ $0.utf8.count <= 256 && Wire.withoutControls($0) == $0 }) ?? true
+                else { return false }
+            case .subagent(let child):
+                guard child.turnID == id, child.isValid else { return false }
             case .message(let message):
-                guard message.turnID == id, message.attachments.count <= ChatLimits.attachmentsPerMessage,
+                guard message.turnID == id, ![.delegator, .agentPeer].contains(message.role) || message.parentActivityID != nil,
+                      message.attachments.count <= ChatLimits.attachmentsPerMessage,
                       message.attachments.allSatisfy(\.isValid), message.mentions.count <= ChatLimits.mentionsPerMessage,
                       message.mentions.allSatisfy({
                           $0.isValid(in: message.text) && $0.snapshotTitle.utf8.count <= ChatLimits.titleBytes

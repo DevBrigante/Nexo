@@ -320,6 +320,7 @@ extension ChatAdapter {
             options: [permissionOption("deny", .rejectOnce), permissionOption("allow", .allowOnce)],
             isIncomplete: !complete
         )
-        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, into: &exchange)
+        let child = (try? Wire.id(request?["agent_id"])).flatMap { children.byID[$0] }
+        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, child: child, into: &exchange)
     }
 }

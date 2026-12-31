@@ -20,6 +20,7 @@ public enum ChatEvent: Equatable, Sendable {
     case messageDelta(turnID: UUID, messageID: UUID, parentActivityID: UUID?, text: String)
     case messageCompleted(ChatMessage)
     case activityUpdated(ChatActivity)
+    case subagentUpdated(ChatSubagent)
     case permissionRequested(ChatPermissionRequest)
     /// Response bytes are ready for the service to send. The request is awaiting confirmation.
     case permissionResponseSent(id: UUID)

@@ -25,8 +25,11 @@ extension ChatAdapter {
         _ method: String, _ params: WireObject, line: Data, into exchange: inout ChatExchange
     ) throws {
         if method == "serverRequest/resolved" {
-            guard let session = nativeSessionID, params["threadId"] as? String == session,
+            guard let session = params["threadId"] as? String, session == nativeSessionID || children.byID[session] != nil,
                   let id = WireID(params["requestId"]) else { return }
+            let request = active?.permissions.values.first { $0.id == id }
+            let owner = children.byID[session]?.model.id
+            guard request?.model.subagentID == owner else { return }
             if let active, active.nativeID == nil, serverRequests.contains(id) {
                 try deferCodexControl(.resolved(id))
             } else {
@@ -178,6 +181,18 @@ extension ChatAdapter {
         }
         try active?.run(into: &exchange)
         try active?.activity(id, kind: kind, state: state, into: &exchange)
+        if type == "collabAgentToolCall", let session = nativeSessionID {
+            if item["tool"] as? String == "wait" {
+                if completed {
+                    active?.codexChildWaits.removeValue(forKey: id)
+                } else if active?.activities[id]?.state == .running,
+                          let ids = item["receiverThreadIds"] as? [String], ids.count <= 128,
+                          (active?.codexChildWaits.count ?? 0) < 128 {
+                    active?.codexChildWaits[id] = ids.filter { children.byID[$0] != nil }
+                }
+            }
+            observeCodexCollaboration(item, sender: session, turn: active?.turn, into: &exchange)
+        }
     }
 
     mutating func codexPermission(_ method: String, id: WireID, params: WireObject, into exchange: inout ChatExchange) throws {
@@ -192,7 +207,9 @@ extension ChatAdapter {
             try refuse(id, using: .unknown, into: &exchange)
             return
         }
-        guard let session = nativeSessionID, let active, params["threadId"] as? String == session,
+        let session = try? Wire.id(params["threadId"])
+        let child = session.flatMap { children.byID[$0] }
+        guard let session, session == nativeSessionID || child != nil, let active,
               let turnID = try? Wire.id(params["turnId"]), !nativeTurns.contains(turnID) || active.nativeID == turnID else {
             try refuse(id, using: refusal, into: &exchange)
             return
@@ -223,6 +240,14 @@ extension ChatAdapter {
             workingDirectory: cwd ?? params["grantRoot"] as? String,
             options: options, isIncomplete: !complete
         )
+        if let child {
+            guard child.run == turnID else {
+                try refuse(id, using: refusal, into: &exchange)
+                return
+            }
+            try registerPermission(id, kind: kind, refusal: refusal, item: item, details: details, child: child, into: &exchange)
+            return
+        }
         let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: refusal, item: item, details: details)
         if active.nativeID == nil {
             if active.codexEarlyFrames.count - active.codexEarlyNotificationCount < ActiveTurn.maximumItems, trackServerRequest(id) {

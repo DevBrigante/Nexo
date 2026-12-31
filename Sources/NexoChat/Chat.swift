@@ -160,7 +160,7 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public enum Role: String, Codable, Sendable {
-        case user, assistant
+        case user, assistant, delegator, agentPeer
     }
 
     public let id: UUID
@@ -199,13 +199,15 @@ public struct ChatActivity: Codable, Equatable, Identifiable, Sendable {
     public let parentID: UUID?
     public let kind: Kind
     public let state: State
+    public let label: String?
 
-    public init(id: UUID = UUID(), turnID: UUID, parentID: UUID? = nil, kind: Kind, state: State) {
+    public init(id: UUID = UUID(), turnID: UUID, parentID: UUID? = nil, kind: Kind, state: State, label: String? = nil) {
         self.id = id
         self.turnID = turnID
         self.parentID = parentID
         self.kind = kind
         self.state = state
+        self.label = label
     }
 }
 
@@ -287,13 +289,15 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
     public let id: UUID
     public let turnID: UUID
     public let activityID: UUID?
+    public let subagentID: UUID?
     public let kind: Kind
     public let details: Details
 
-    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, kind: Kind, details: Details = Details()) {
+    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, subagentID: UUID? = nil, kind: Kind, details: Details = Details()) {
         self.id = id
         self.turnID = turnID
         self.activityID = activityID
+        self.subagentID = subagentID
         self.kind = kind
         self.details = details
     }
@@ -304,6 +308,7 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
             id: fields.decode(UUID.self, forKey: .id),
             turnID: fields.decode(UUID.self, forKey: .turnID),
             activityID: fields.decodeIfPresent(UUID.self, forKey: .activityID),
+            subagentID: fields.decodeIfPresent(UUID.self, forKey: .subagentID),
             kind: fields.decode(Kind.self, forKey: .kind),
             details: fields.decodeIfPresent(Details.self, forKey: .details) ?? Details(isIncomplete: true)
         )
@@ -384,7 +389,8 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let multipleTurnsPerConnection: Bool
     public var imageAttachments: Bool { false }
     public var fileAttachments: Bool { false }
-    public var subagents: Bool { false }
+    public let subagentCapability: ChatSubagentCapability
+    public var subagents: Bool { subagentCapability.evidence == .measured }
     public var interactivePermissions: Bool { false }
 }
 
