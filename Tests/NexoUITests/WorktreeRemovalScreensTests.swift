@@ -711,6 +711,25 @@ struct WorktreeRemovalScreensTests {
         #expect(many.names.frame.height > many.list.contentSize.height && many.list.verticalScrollElasticity == .automatic)
     }
 
+    @Test func `the list stays at its top when the window changes its size`() throws {
+        let files = (1...38).map { "saida/\($0)" + String(repeating: "-longo", count: $0 % 14) + ".o" }
+        let view = RemovalQuestionView(branch: "feat/a", folder: "~/a", files: files, theme: .dark) { _ in }
+        for size in [Metrics.window, Metrics.minWindow, Metrics.window, Metrics.minWindow, Metrics.window] {
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.list.contentView.bounds.minY == 0, "\(size)")
+        }
+
+        // What says that there is more has the round corners of the list.
+        let fade = try #require(view.card.subviews.compactMap { $0 as? FadeView }.first)
+        #expect(!fade.isHidden && fade.frame.width == view.list.frame.width && fade.frame.maxY == view.list.frame.maxY)
+        let image = try #require(fade.bitmapImageRepForCachingDisplay(in: fade.bounds))
+        fade.cacheDisplay(in: fade.bounds, to: image)
+        let last = image.pixelsHigh - 1
+        func alpha(_ x: Int) -> CGFloat { image.colorAt(x: x, y: last)?.alphaComponent ?? 0 }
+        #expect(alpha(1) < 0.1 && alpha(image.pixelsWide - 2) < 0.1 && alpha(image.pixelsWide / 2) > 0.8)
+    }
+
     @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {
         let files = (1...400).map { "saida/\($0).o" }
         removals.change { $0.reports = [.clean(preview(files))] }

@@ -139,6 +139,7 @@ final class RemovalQuestionView: WorktreeCardView {
         var bottom = secondary.frame.maxY
         if hasFiles {
             headingLabel.frame = CGRect(x: x, y: bottom + headingTop, width: width, height: headingLabel.lineHeight)
+            let scrolled = list.contentView.bounds.minY
             list.frame = CGRect(
                 x: x, y: headingLabel.frame.maxY + listTop, width: width,
                 height: max(minListHeight, min(namesHeight, L.listHeight, left - branchHeight - folderHeight))
@@ -147,7 +148,9 @@ final class RemovalQuestionView: WorktreeCardView {
             list.verticalScrollElasticity = namesHeight > list.frame.height ? .automatic : .none
             well.frame = list.frame
             names.frame.size.width = list.contentSize.width
-            fade.place(height: L.fade, inset: L.listRadius / 2)
+            // With another width, a text view scrolls to keep the same letters in view, and leaves the top.
+            scroll(to: scrolled)
+            fade.place(height: L.fade, radius: L.listRadius)
             bottom = list.frame.maxY
         }
         placeCard(CGSize(width: cardWidth, height: bottom + end), titleX: plain?.inset)
