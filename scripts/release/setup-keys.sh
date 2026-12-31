@@ -20,10 +20,11 @@
 #                             that it is worth nothing for another copy or other keys. The last two also have the letter of the
 #                             place and "sent" or "tested". The second one is optional
 #   done                      the public key and the SHA-1 of the certificate, once a copy is tested
-#   pending                   see common.sh
+#   pending, folder, no-answer, lock   see common.sh
 #
-# To restore a copy, use --restore. For whoever does not have this script any more: a copy is a text encrypted by
-# `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256`, and the text of a note is that file in base64. After the line
+# To restore a copy, use --restore. For whoever does not have this script any more: the text of a note is the copy in base64
+# (`openssl base64 -d -A`), and a copy opens with `openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in <copy>`, which asks
+# for the phrase of the copies and shows what is inside, on the screen. After the line
 # "nexo-release-keys 2" it has name=value lines: public_key, certificate_sha1, ed25519_seed (what sign_update reads), p12_phrase and
 # p12_base64 (the certificate and its private key). The last one, sha256, is of all the lines before it. Do not write any of it to
 # a file.
@@ -67,13 +68,15 @@ read_copy_digest() {
     copy_digest=$(digest "$copy") || stop "não consegui ler a cópia cifrada $copy." "avise o líder do Nexo e não apague nada."
 }
 
-# Only for keys that were never shown nor used. The person decides, and nothing is erased.
+# What is there cannot go on. The person never has to decide alone if these keys are in use, and nothing is erased.
 stop_to_start_over() {
     local now
+    ! exists "$state/done" ||
+        stop "$1" "não mexa em nada e avise o líder do Nexo. Estas chaves já tiveram uma cópia aprovada e podem ter assinado uma versão."
     now=$(date +%Y%m%d%H%M%S)
     stop "$1" "não criei outra chave no lugar.
-  Se as chaves já foram usadas, ou se você não tem certeza, não mexa em nada e avise o líder do Nexo.
-  Se o script nunca chegou a dizer PRONTO, elas nunca foram usadas e dá para recomeçar. Guarde as antigas com outro nome:
+  Avise o líder do Nexo antes de recomeçar: só ele confere se estas chaves já assinaram alguma versão.
+  Se ele disser que pode, guarde as antigas com outro nome:
     mv \"$keychain\" \"${keychain%.keychain-db}-antigo-$now.keychain-db\"
     mv \"$state\" \"$state antigo $now\"
   Se um desses comandos disser que o arquivo não existe, tudo bem. Depois rode o script de novo."
@@ -116,8 +119,8 @@ ask_new_phrase() {
     for attempt in 1 2 3; do
         ask_secret "$1"
         first=$typed
-        if [ "${#first}" -lt 12 ]; then
-            say "Muito curta: use pelo menos 12 caracteres."
+        if [ "${#first}" -lt 16 ]; then
+            say "Muito curta: use pelo menos 16 caracteres."
             continue
         fi
         case "$first" in *[!\ -~]*)
@@ -408,20 +411,26 @@ take_outgoing_back() {
     outgoing=
 }
 
-# read_note <file>: puts there the copy whose text is in the clipboard, and its length in `length`. An application may break the
-# lines or add spaces. Fails when the clipboard has something else.
+# read_note: puts in `note` the text of a copy that is in the clipboard. An application may break the lines or add spaces, also ones
+# that are not ASCII. The person may have copied a password by mistake, so nothing that is refused is ever written or shown: fails, with
+# `note` empty, when it is too long, does not begin as every copy ("Salted__") or has what base64 does not.
 read_note() {
-    pbpaste 2>/dev/null | tr -cd 'A-Za-z0-9+/=' >"$work/note" || true
-    length=$(wc -c <"$work/note" | tr -d ' ')
-    openssl base64 -A -d -in "$work/note" -out "$1" 2>/dev/null || true
-    # "Salted__", as every copy begins.
-    [ "$(head -c 10 "$work/note")" = U2FsdGVkX1 ]
+    note=$(LC_ALL=en_US.UTF-8 pbpaste 2>/dev/null | head -c 20000 | tr -d '[:space:]\200-\377') || note=
+    [[ $note =~ ^U2FsdGVkX1[A-Za-z0-9+/]*=?=?$ ]] || { note=; return 1; }
+}
+
+# is_whole: may `note` be a copy that is not in this Mac? With the size of one, and in blocks of 16 bytes.
+is_whole() {
+    local padding=${note##*[!=]}
+    [ "${#note}" -ge 3000 ] && [ "${#note}" -le 10000 ] && [ $((${#note} % 4)) -eq 0 ] && [ $(((${#note} / 4 * 3 - ${#padding}) % 16)) -eq 0 ]
 }
 
 # Only while the clipboard still has the copy: the person may have copied something else.
 clear_clipboard() {
-    read_note "$work/clipboard" || true
-    ! same "$(digest "$work/clipboard")" "$copy_digest" || pbcopy </dev/null
+    if read_note && same "$(printf '%s' "$note" | openssl base64 -A -d 2>/dev/null | digest /dev/stdin)" "$copy_digest"; then
+        pbcopy </dev/null
+    fi
+    note=
     used_clipboard=no
 }
 
@@ -481,7 +490,7 @@ dropped_path() {
 # bring_back: puts in $work/came-back what the person brings from the place in `place`, and says in `came_from` where it was. Fails
 # when the person wants another place.
 bring_back() {
-    local how length whole
+    local how whole
     came_from="o texto da nota"
     find_downloads
     if [ "$place" = a ]; then
@@ -499,16 +508,21 @@ Para eu mandar a cópia outra vez, digite: copiar. Para escolher outro lugar, di
             copiar) send_out && continue ;;
         esac
         if [ "$place" = a ]; then
-            if ! read_note "$work/came-back"; then
-                say "A área de transferência não tem o texto da cópia, que começa com U2FsdGVkX1."
+            if ! read_note; then
+                say "A área de transferência não tem o texto da cópia, que começa com U2FsdGVkX1. Não guardei nem mostrei o que está nela."
                 continue
             fi
-            whole=$(openssl base64 -A -in "$copy" | wc -c | tr -d ' ')
-            if [ "$length" -lt "$whole" ]; then
-                say "" "A NOTA CORTOU O TEXTO: voltaram $length de $whole letras. Se você copiou a nota inteira, ela não serve para esta cópia." \
+            whole=$(openssl base64 -A -in "$copy") && [ -n "$whole" ] || stop "não consegui ler a cópia cifrada." "rode de novo."
+            if [ "${#note}" -lt "${#whole}" ]; then
+                say "" "A NOTA CORTOU O TEXTO: voltaram ${#note} de ${#whole} letras. Se você copiou a nota inteira, ela não serve para esta cópia." \
                     "Digite trocar para escolher outro lugar."
                 continue
+            elif [ "$note" != "$whole" ]; then
+                say "" "O texto que voltou é diferente da cópia que eu criei: foi alterado, tem algo a mais ou é de outras chaves." \
+                    "Copie só o texto da nota certa. Se ela mudou, digite copiar para eu mandar a cópia outra vez."
+                continue
             fi
+            printf '%s' "$note" | openssl base64 -A -d >"$work/came-back" 2>/dev/null || stop "não consegui guardar o texto da nota." "veja se há espaço no disco e rode de novo."
             clear_clipboard
             return 0
         fi
@@ -632,12 +646,14 @@ show_result() {
 # restore [<copy>]: makes the keychain again, with the same keys. What is approved stays approved; without the record of that, the
 # next run tests a copy again.
 restore() {
-    local draft="$work/new.keychain-db" length
+    local draft="$work/new.keychain-db"
     ! exists "$keychain" || stop "o chaveiro do Nexo já existe neste Mac." "não mexi nele. Só restaure uma cópia se ele sumir."
     say "Vou refazer o chaveiro do Nexo a partir de ${1:-uma nota}. A cópia não muda."
     if [ -z "$1" ]; then
         ask "Abra a nota no gerenciador de senhas, copie o texto inteiro com Command+C e tecle Enter aqui. Não cole nesta janela."
-        read_note "$work/copy" || stop "a área de transferência não tem o texto da cópia." "copie o texto da nota e rode de novo."
+        read_note && is_whole ||
+            stop "a área de transferência não tem o texto inteiro da cópia. Não guardei nem mostrei o que está nela." "copie o texto inteiro da nota e rode de novo."
+        printf '%s' "$note" | openssl base64 -A -d >"$work/copy" 2>/dev/null || stop "não consegui guardar o texto da nota." "veja se há espaço no disco e rode de novo."
         copy_digest=$(digest "$work/copy")
         clear_clipboard
     fi
@@ -719,7 +735,8 @@ if ! exists "$keychain"; then
     ask "Invente duas senhas diferentes e escreva as duas no papel ANTES de digitar, cada uma com o seu nome:
   senha do chaveiro: abre as chaves neste Mac, a cada versão nova do Nexo
   senha das cópias: abre as cópias cifradas, se este Mac se perder
-Sugestão: cinco ou mais palavras comuns, sem acento, minúsculas, separadas por espaço. O mínimo é de 12 caracteres.
+Use cinco ou mais palavras sorteadas, por exemplo abrindo um livro ou dicionário em páginas ao acaso. Não use frase conhecida,
+trecho de música, nomes nem datas. Escreva sem acento, em minúsculas, com espaço entre elas. O mínimo é de 16 caracteres.
 Sem o papel, as cópias não servem. Guarde o papel longe deste Mac e das cópias.
 Quando as duas estiverem no papel, tecle Enter."
     say "" "Agora digite cada uma duas vezes. Elas não aparecem enquanto você digita."
@@ -768,6 +785,7 @@ backup_phrase=
 step 4 "guardar e testar a cópia"
 store_copy 1
 put_in_state done "$public_key $certificate"
+say "As chaves já podem assinar versões do Nexo."
 
 step 5 "terminar"
 store_copy 2 || true
