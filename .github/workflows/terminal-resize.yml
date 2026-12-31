@@ -1,0 +1,56 @@
+name: Terminal resize rehearsal
+
+on:
+  push:
+    branches: [lab/terminal-resize]
+
+concurrency:
+  group: terminal-resize
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.engine }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # `original` is the engine of main with the new tests, and has to fail.
+        engine: [fixed, original]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Put back the engine of main
+        if: matrix.engine == 'original'
+        run: |
+          git checkout HEAD~2 -- Vendor/SwiftTerm
+          git diff --cached --stat
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - name: Build
+        id: build
+        run: swift build --disable-sandbox --build-tests
+      # A test that ends the process hides the others, so these go one by one.
+      - name: A program that draws again at each size, in the window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash scripts/test.sh --skip-build --no-parallel --filter 'NexoUITests\.RowWidthResizeTests/.a.program'
+      - name: The checksum, in the service
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash scripts/test.sh --skip-build --no-parallel --filter 'NexoServiceTests\.ResizeTests/.the'
+      - name: Many sizes in a row, in the service
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash scripts/test.sh --skip-build --no-parallel --filter 'NexoServiceTests\.ResizeTests/.many'
+      - name: The width of the rows, in the engine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash scripts/test.sh --skip-build --no-parallel --filter 'NexoUITests\.RowWidthResizeTests/' --skip 'RowWidthResizeTests/.a.program'
