@@ -141,6 +141,8 @@ final class RemovalQuestionView: WorktreeCardView {
                 x: x, y: headingLabel.frame.maxY + listTop, width: width,
                 height: max(minListHeight, min(namesHeight, L.listHeight, left - branchHeight - folderHeight))
             )
+            // With all of the names in view, a gesture does not move them.
+            list.verticalScrollElasticity = namesHeight > list.frame.height ? .automatic : .none
             well.frame = list.frame
             names.frame.size.width = list.contentSize.width
             fade.place(height: L.fade, inset: L.listRadius / 2)

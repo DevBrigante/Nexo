@@ -166,7 +166,10 @@ struct EnlargedTests {
         #expect(scene.canvas.workspaceStrip.isHidden)
         #expect(!scene.canvas.exitButton.isHidden)
         let button = scene.canvas.exitButton
-        #expect(button.frame == CGRect(x: 112, y: 17, width: button.smallWidth, height: 34))
+        #expect(button.frame.origin == CGPoint(x: 112, y: 17) && button.frame.height == 34)
+        // 14 before the arrow, 16 of it, 9 to the text and 14 after.
+        #expect(button.label.frame.minX == 39 && button.label.frame.width == button.label.naturalWidth)
+        #expect(button.frame.width == 53 + button.label.naturalWidth)
         try #require(await waitUntil { a.columns == Scene.enlargedGrid.columns && a.rows == Scene.enlargedGrid.rows })
         #expect(a.state.grid == Scene.enlargedGrid)
         #expect(shell.resizes == 1 && a.lastLine == 200)
@@ -219,7 +222,7 @@ struct EnlargedTests {
             scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
             let image = try scene.screenshot(), tokens = Tokens.of(theme)
             #expect(Surface.of(.subtle, theme).paints(image.color(120, 34), over: image.color(100, 34)))
-            #expect(image.has(tokens.buttonText, in: button.frame.insetBy(dx: 10, dy: 6)))
+            #expect(image.has(tokens.buttonText, in: button.convert(button.label.frame, to: scene.canvas)))
             // The arrow, before the text.
             #expect(image.has(tokens.buttonText, in: CGRect(x: 126, y: 26, width: 16, height: 16)))
         }

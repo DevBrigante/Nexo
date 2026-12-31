@@ -701,8 +701,14 @@ struct WorktreeRemovalScreensTests {
         #expect(many.list.frame.height <= Metrics.RemovalList.listHeight)
         // The card gives back what the list does not take.
         #expect(two.card.frame.height - one.card.frame.height == two.list.frame.height - one.list.frame.height)
-        for view in [one, two] { #expect(view.names.frame.height <= view.list.contentSize.height) }
-        #expect(many.names.frame.height > many.list.contentSize.height)
+        // Around where a path takes one more line, too.
+        let paths = (30...75).map { question([String(repeating: "a", count: $0)]) }
+        for view in [one, two] + paths {
+            #expect(view.names.frame.height <= view.list.contentSize.height && view.list.verticalScrollElasticity == .none)
+            #expect(view.names.frame.width == view.list.contentSize.width)
+        }
+        #expect(paths.last?.list.frame.height ?? 0 > one.list.frame.height)
+        #expect(many.names.frame.height > many.list.contentSize.height && many.list.verticalScrollElasticity == .automatic)
     }
 
     @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {
