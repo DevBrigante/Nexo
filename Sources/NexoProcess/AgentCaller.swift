@@ -76,6 +76,7 @@ public struct AgentCaller: Equatable, Sendable {
         let agents = records.dropFirst().compactMap { record in agent(record.run.pid).map { (agent: $0, record: record) } }
         guard let found = agents.last else { throw .noAgent }
         guard agents.allSatisfy({ $0.agent == found.agent }) else { throw .severalAgents }
+        guard found.agent.connects else { throw .noAgent }
         guard agents.allSatisfy({ $0.record.terminal == device }) else { throw .otherTerminal }
 
         // A number may have gone to another process between two readings. Then the one below it lost its parent, and this shows

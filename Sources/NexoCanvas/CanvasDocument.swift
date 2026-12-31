@@ -19,13 +19,22 @@ public struct CanvasNode: Codable, Equatable, Sendable {
     public var area: UUID?
     /// The one it shows, when what it has is of the person and not of Nexo. Never what is in it.
     public var file: FileReference?
+    /// The name the person gave this terminal. `nil` follows what is open in it.
+    public var customTitle: String?
+    /// Only of this terminal. `nil` is the look of Nexo.
+    public var terminalAppearance: TerminalAppearance?
 
-    public init(id: UUID, kind: Kind, frame: CGRect, area: UUID? = nil, file: FileReference? = nil) {
+    public init(
+        id: UUID, kind: Kind, frame: CGRect, area: UUID? = nil, file: FileReference? = nil, customTitle: String? = nil,
+        terminalAppearance: TerminalAppearance? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.frame = frame
         self.area = area
         self.file = file
+        self.customTitle = kind == .terminal ? customTitle.flatMap(TerminalTitle.clean) : nil
+        self.terminalAppearance = kind == .terminal ? terminalAppearance.flatMap { $0.isDefault ? nil : $0 } : nil
     }
 
     public init(terminal: UUID, frame: CGRect, area: UUID? = nil) {
@@ -35,7 +44,7 @@ public struct CanvasNode: Codable, Equatable, Sendable {
     public var isTerminal: Bool { kind == .terminal }
 
     private enum Key: String, CodingKey {
-        case terminal, id, kind, area, file
+        case terminal, id, kind, area, file, customTitle, terminalAppearance
     }
 
     /// A terminal has its id under its own name, as in the first version of the file.
@@ -53,6 +62,11 @@ public struct CanvasNode: Codable, Equatable, Sendable {
         area = try? container.decodeIfPresent(UUID.self, forKey: .area)
         // Without it there is nothing to show.
         file = try container.decodeIfPresent(FileReference.self, forKey: .file)
+        guard kind == .terminal else { return }
+        // Nor do these: a terminal without them only looks like the others.
+        customTitle = (try? container.decodeIfPresent(String.self, forKey: .customTitle)).flatMap(TerminalTitle.clean)
+        let look = try? container.decodeIfPresent(TerminalAppearance.self, forKey: .terminalAppearance)
+        terminalAppearance = look.flatMap { $0.isDefault ? nil : $0 }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -65,6 +79,8 @@ public struct CanvasNode: Codable, Equatable, Sendable {
         }
         try container.encodeIfPresent(area, forKey: .area)
         try container.encodeIfPresent(file, forKey: .file)
+        try container.encodeIfPresent(customTitle, forKey: .customTitle)
+        try container.encodeIfPresent(terminalAppearance, forKey: .terminalAppearance)
         try frame.encodeFlat(to: encoder)
     }
 }

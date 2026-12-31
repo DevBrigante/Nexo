@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 import NexoTerminal
 import SwiftTerm
@@ -44,6 +45,10 @@ final class TerminalScreenView: TerminalView {
     var isMovingLayer = false
 
     private(set) var colors: TerminalColors
+    /// How the person wanted this terminal to look.
+    private let style: TerminalAppearance?
+    let letters: TerminalLetters
+    private var cell: CGSize { Self.cell(of: letters) }
     private let clipboard: any Clipboard
     private var splitter = SequenceSplitter()
     private var textLimit = CellTextLimit()
@@ -62,13 +67,19 @@ final class TerminalScreenView: TerminalView {
 
     /// The cell as the library draws it, which is not as wide as the letter: it is rounded to the pixels of the screen.
     /// With the font of the app the result is the same on all screens. Only a view of the library tells it.
-    static let cell: CGSize = {
-        let view = TerminalView(frame: .zero, font: Fonts.terminal, options: .default)
-        view.lineSpacing = Fonts.terminalLineSpacing
+    static func cell(of letters: TerminalLetters) -> CGSize {
+        if let known = cells[letters] { return known }
+        let view = TerminalView(frame: .zero, font: Fonts.terminal(for: letters), options: .default)
+        view.lineSpacing = Fonts.terminalLineSpacing(for: letters)
         let size = view.caretFrame.size
         view.updateUiClosed()
+        cells[letters] = size
         return size
-    }()
+    }
+
+    private static var cells: [TerminalLetters: CGSize] = [:]
+    /// With the letters of Nexo.
+    static var cell: CGSize { cell(of: .standard) }
 
     /// A full reset. By itself, the library would keep the cursor hidden, or where it was on the alternate screen, and some
     /// modes on. The service does the same.
@@ -82,8 +93,10 @@ final class TerminalScreenView: TerminalView {
         let terminal: SwiftTerm.Terminal
     }
 
-    init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
-        colors = TerminalColors(palette: TerminalPalette.of(theme))
+    init(grid: Grid, theme: Theme, style: TerminalAppearance? = nil, clipboard: any Clipboard) {
+        self.style = style
+        letters = TerminalLetters(style)
+        colors = TerminalColors(palette: TerminalPalette.of(theme, style))
         self.clipboard = clipboard
         var options = TerminalOptions.default
         options.cols = grid.columns
@@ -93,15 +106,15 @@ final class TerminalScreenView: TerminalView {
         options.enableOsc8Hyperlinks = false
         // By default, the library mixes the colors 16 to 255 from those of the theme. The service answers the xterm ones.
         options.ansi256PaletteStrategy = .xterm
-        super.init(frame: .zero, font: Fonts.terminal, options: options)
+        super.init(frame: .zero, font: Fonts.terminal(for: letters), options: options)
 
         // `HistoryBar` takes its place.
         subviews.first { $0 is NSScroller }?.removeFromSuperview()
         terminalDelegate = self
-        lineSpacing = Fonts.terminalLineSpacing
+        lineSpacing = Fonts.terminalLineSpacing(for: letters)
         // The size of the cell and the line of the letters stay the ones of the first font. The library puts each symbol in
         // its cell, whatever font it comes from.
-        fallbackFonts = [Fonts.terminalReserve]
+        fallbackFonts = [Fonts.terminalReserve(for: letters)]
         // Option belongs to the accents. In the keys without text, such as Return and the arrows, it stays Meta.
         optionAsMetaKey = false
         optionAsMetaKeyForFunctionalKeys = true
@@ -145,9 +158,9 @@ final class TerminalScreenView: TerminalView {
     }
 
     func apply(_ theme: Theme) {
-        let palette = TerminalPalette.of(theme)
+        let palette = TerminalPalette.of(theme, style)
         colors.apply(palette)
-        selectedTextBackgroundColor = Tokens.of(theme).terminalSelection.ns
+        selectedTextBackgroundColor = Tokens.of(style.theme(over: theme)).terminalSelection.ns
         selectedTextForegroundColor = palette.text.ns
         showColors()
     }
@@ -200,7 +213,7 @@ final class TerminalScreenView: TerminalView {
         // Only the service tells the program its size.
         whileReading {
             withEngine { $0.changeWidth(columns: grid.columns, rows: grid.rows) }
-            setFrameSize(CGSize(width: Self.cell.width * CGFloat(grid.columns), height: Self.cell.height * CGFloat(grid.rows)))
+            setFrameSize(CGSize(width: cell.width * CGFloat(grid.columns), height: cell.height * CGFloat(grid.rows)))
             // While the person drags the edge of the window, the library leaves it for later, and the next output already
             // counts on this grid.
             withEngine { terminal in
@@ -247,7 +260,7 @@ final class TerminalScreenView: TerminalView {
                 for _ in 0..<abs(lines) {
                     terminal.sendEvent(
                         buttonFlags: wheel,
-                        x: clamp(place.x / Self.cell.width, to: terminal.cols), y: clamp(place.y / Self.cell.height, to: terminal.rows),
+                        x: clamp(place.x / cell.width, to: terminal.cols), y: clamp(place.y / cell.height, to: terminal.rows),
                         pixelX: clamp(place.x * pixels, to: Int(bounds.width * pixels)),
                         pixelY: clamp(place.y * pixels, to: Int(bounds.height * pixels))
                     )
@@ -258,6 +271,9 @@ final class TerminalScreenView: TerminalView {
             sendInput(Data(String(repeating: "\u{1B}\(form)\(lines > 0 ? "A" : "B")", count: abs(lines)).utf8))
         }
     }
+
+    /// Of a shell that has just opened.
+    var hasOutput: Bool { withEngine { $0.hasOutput } ?? false }
 
     @discardableResult
     private func withEngine<R>(_ body: (SwiftTerm.Terminal) -> R) -> R? {

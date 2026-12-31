@@ -62,6 +62,7 @@ final class CanvasController {
     private let connection: ServiceConnection
     private let notices: NoticeBoard
     private let questions: QuestionBoard
+    private let opener: OpenTerminalFlow
     /// Of the window, whatever the project.
     private let secureInput: SecureInput
     private let layoutFile: LayoutFile
@@ -168,6 +169,17 @@ final class CanvasController {
         var identity: String?
     }
 
+    /// What goes into a new terminal, while its shell starts.
+    private struct FirstLine {
+        /// The line, and behind it what the person has typed since.
+        var text: Data
+        let client: NexoClient
+        /// Types it even if the shell writes nothing.
+        let limit: Task<Void, Never>
+    }
+
+    private var firstLines: [TerminalID: FirstLine] = [:]
+
     /// What the service said when the stroke began.
     private enum StrokeBranch {
         /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
@@ -191,6 +203,8 @@ final class CanvasController {
     private var inspectGeneration = 0
     /// The branch when the stroke began, which may still be on its way when it ends.
     private var strokeBranch: Task<StrokeBranch, Never>?
+    /// The drawing ended, and the person is saying what goes in it. Until then its preview and its destination stay.
+    private var isAskingWhatToOpen = false
     /// What the last look said.
     private var inspected: (folder: String, info: FolderInfo)?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
@@ -268,7 +282,7 @@ final class CanvasController {
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
-        questions: QuestionBoard, secureInput: SecureInput, layoutFile: LayoutFile,
+        questions: QuestionBoard, opener: OpenTerminalFlow, secureInput: SecureInput, layoutFile: LayoutFile,
         environment: @escaping () -> WindowEnvironment
     ) {
         self.workspace = workspace
@@ -276,6 +290,7 @@ final class CanvasController {
         self.connection = connection
         self.notices = notices
         self.questions = questions
+        self.opener = opener
         self.secureInput = secureInput
         self.layoutFile = layoutFile
         self.environment = environment
@@ -429,19 +444,13 @@ final class CanvasController {
         isActive = true
         questions.canvas = self
         (canvasView.window as? CanvasWindow)?.controller = self
-        canvasView.onDrawArea = { [weak self] element, frame in
+        canvasView.onDrawArea = { [weak self] element, frame, withOption in
             guard let self else { return }
             let destination = self.drawing ?? self.destination(in: self.model.activeArea)
             let branch = self.strokeBranch
             self.strokeBranch = nil
             guard element == .terminal else { return self.addElement(element, at: frame, in: destination.area) }
-            self.keyboardChoice += 1
-            // Before the task starts, a click may already have come.
-            let choice = self.keyboardChoice, asked = self.notices.offers
-            // From now on: a reading of the worktrees may come before the task starts.
-            let id = TerminalID()
-            self.opening[id] = destination
-            Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice, asked: asked) }
+            self.askWhatToOpen(at: frame, in: destination, expecting: branch, asking: withOption)
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.canCreate = { [weak self] choice in
@@ -631,9 +640,13 @@ final class CanvasController {
         // The ones of the terminals are about to be replaced, and the canvas shows them all again.
         if canvasView.enlarged is TerminalFrameView { canvasView.show(enlarged: nil) }
         let alive = visibleTerminals.filter { opening[$0.id] == nil }
+        let styles = Dictionary(uniqueKeysWithValues: model.savedDocument.nodes.compactMap { node in
+            node.terminalAppearance.map { (node.id, $0) }
+        })
         let placed = Set(model.savedDocument.nodes.map(\.id))
         let changed = model.reconcile(
-            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea,
+            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid, styles[$0.id.value])) },
+            visibleArea: canvasView.visibleArea,
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces, settingAside: Set(kept.map(\.value))
         )
@@ -645,7 +658,8 @@ final class CanvasController {
         for state in alive {
             guard let frame = frames[state.id.value] else { continue }
             // The last window may have gone with this terminal enlarged. One without a saved place keeps the grid it has.
-            let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
+            let needsGrid = placed.contains(state.id.value)
+                && state.grid != TerminalFrameView.grid(for: frame.size, styles[state.id.value])
             showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         model.document.nodes.forEach(showElement)
@@ -692,11 +706,16 @@ final class CanvasController {
         case .snapshot(let id, let bytes):
             if let surface = attachedSurface(id) {
                 surface.show(snapshot: bytes)
+                // It wrote its prompt before this window was listening.
+                if surface.screen.hasOutput { typeFirstLine(in: id) }
                 if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
             }
             snapshotArrived(id)
-        case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
+        case .output(let id, let bytes):
+            attachedSurface(id)?.show(output: bytes)
+            if !bytes.isEmpty { typeFirstLine(in: id) }
         case .event(.changed(let state)):
+            if state.situation != .live { forgetFirstLine(of: state.id) }
             receivedChange.insert(state.id)
             let frameView = canvasView.frameView(state.id)
             frameView?.update(state)
@@ -735,6 +754,7 @@ final class CanvasController {
             showAreas()
             showSelection()
         }
+        for id in Array(firstLines.keys) { forgetFirstLine(of: id) }
         creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
@@ -785,6 +805,7 @@ final class CanvasController {
     }
 
     private func toolChanged(_ tool: CanvasElement?) {
+        guard !isAskingWhatToOpen else { return }
         inspectGeneration += 1
         drawing = nil
         strokeBranch = nil
@@ -1322,15 +1343,16 @@ final class CanvasController {
             guard let view = viewsByID[node.id] else { return nil }
             guard let frameView = view as? TerminalFrameView else { return view.searchItem(in: placeName(of: node)) }
             let state = frameView.state
-            let title = CleanName.clean(state.agent?.displayName ?? state.shell)
+            let program = CleanName.clean(state.agent?.displayName ?? state.shell)
             let branch = branchLabel(for: node, state: state)
             let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(state.folder, home: home))
-            let context = [branch, folder].compactMap { $0 }.joined(separator: " ")
+            // One with a name of its own is also found by what is open in it.
+            let context = [frameView.customTitle.map { _ in program }, branch, folder].compactMap { $0 }.joined(separator: " ")
             return SearchItem(
                 target: .terminal(node.id),
                 kind: .terminal,
                 icon: DisplayIcon.of(state.agent),
-                title: title,
+                title: frameView.customTitle ?? program,
                 subtitleLeading: branch,
                 subtitleTrailing: folder,
                 searchableContext: context.isEmpty ? nil : context,
@@ -1545,10 +1567,39 @@ final class CanvasController {
 
     // MARK: Open
 
+    /// The area stays on the canvas until the answer, and without one nothing is created.
+    private func askWhatToOpen(
+        at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?, asking: Bool
+    ) {
+        isAskingWhatToOpen = true
+        drawing = destination
+        canvasView.holdPreview(at: frame)
+        let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(destination.folder, home: environment().home))
+        opener.open(in: folder, asking: asking) { [weak self] content in
+            guard let self else { return }
+            isAskingWhatToOpen = false
+            canvasView.releasePreview()
+            // The tool turned off when the question came, and this waited for the answer.
+            if !canvasView.isToolActive { toolChanged(nil) }
+            guard let content, isActive else { return }
+            keyboardChoice += 1
+            // Before the task starts, a click may already have come.
+            let choice = keyboardChoice, asked = notices.offers
+            // From now on: a reading of the worktrees may come before the task starts.
+            let id = TerminalID()
+            opening[id] = destination
+            Task {
+                await self.openTerminal(
+                    id, with: content, at: frame, in: destination, expecting: branch, choice: choice, asked: asked
+                )
+            }
+        }
+    }
+
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(
-        _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
-        choice: Int, asked: Int
+        _ id: TerminalID, with content: TerminalOpening, at frame: CGRect, in destination: Destination,
+        expecting branch: Task<StrokeBranch, Never>?, choice: Int, asked: Int
     ) async {
         defer {
             opening[id] = nil
@@ -1572,7 +1623,9 @@ final class CanvasController {
         let request = Request.open(
             id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,
             worktree: destination.area.map { _ in WorktreeClaim(project: workspace.folder, identity: destination.identity) },
-            grid: TerminalFrameView.grid(for: frame.size)
+            grid: TerminalFrameView.grid(for: frame.size, content.style),
+            // The other ones go along with the theme, which the service already knows.
+            palette: content.style?.background == nil ? nil : TerminalPalette.of(canvasView.theme, content.style)
         )
         do {
             _ = try await client.request(request, as: TerminalState.self) { @MainActor [weak connection] state in
@@ -1599,7 +1652,9 @@ final class CanvasController {
         if !isSettled, isActive { showTerminals() }
         // Its shell may have exited already.
         guard let known = connection.terminals.first(where: { $0.id == id }) else { return }
-        model.add(id.value, at: frame, in: destination.area)
+        model.add(id.value, at: frame, in: destination.area, title: content.title, appearance: content.style)
+        // Only to this one, which has just opened: a terminal that comes back never runs it again.
+        if let input = content.input { typeOnceReady(input, in: id, client) }
         if choice > areaChoice {
             areaChoice = choice
             model.activate(destination.area)
@@ -1620,6 +1675,39 @@ final class CanvasController {
             // Nobody was waiting for the keyboard, and this is the last thing the person asked for.
             inUseBeforeDialog = frameView
         }
+    }
+
+    // MARK: What a new terminal opens with
+
+    /// A shell that is still starting may throw away what comes before it can read. It is ready when it writes something, as its
+    /// prompt. One that writes nothing, or that is no longer on the screen, gets the line a moment later.
+    private func typeOnceReady(_ line: Data, in id: TerminalID, _ client: NexoClient) {
+        let environment = environment()
+        firstLines[id] = FirstLine(text: line, client: client, limit: Task { [weak self, clock = environment.shellClock] in
+            try? await clock.sleep(for: environment.shellSilence)
+            if !Task.isCancelled { self?.typeFirstLine(in: id) }
+        })
+    }
+
+    /// Once, and never to a shell that is gone or to another service.
+    private func typeFirstLine(in id: TerminalID) {
+        guard let line = forgetFirstLine(of: id), connection.client === line.client,
+              connection.terminals.first(where: { $0.id == id })?.situation == .live else { return }
+        line.client.sendInput(id, line.text)
+    }
+
+    /// What opens goes first, or it would end in the middle of what the person writes. The shell is ready for neither before
+    /// that.
+    private func sendTyped(_ bytes: Data, to id: TerminalID, _ client: NexoClient) {
+        guard firstLines[id]?.client === client else { return client.sendInput(id, bytes) }
+        firstLines[id]?.text.append(bytes)
+    }
+
+    @discardableResult
+    private func forgetFirstLine(of id: TerminalID) -> FirstLine? {
+        let line = firstLines.removeValue(forKey: id)
+        line?.limit.cancel()
+        return line
     }
 
     /// The person drew one that is not a terminal. Nobody else has to answer: it is there at once, with the keyboard. Before
@@ -1761,13 +1849,20 @@ final class CanvasController {
         let id = state.id, environment = environment()
         receivedChange.remove(id)
         noteBranch(state)
-        let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
+        let node = model.place(of: id.value)?.node
+        let frameView = TerminalFrameView(
+            state: state, theme: canvasView.theme, title: node?.customTitle, style: node?.terminalAppearance, home: environment.home,
+            clipboard: environment.clipboard
+        )
         frameView.frame = frame
         frameView.surface.screen.onTyping = { [weak self, weak questions] in
             questions?.edited()
             self?.typed(in: id.value)
         }
-        frameView.surface.onInput = { client.sendInput(id, $0) }
+        frameView.surface.onInput = { [weak self] in
+            guard let self else { return client.sendInput(id, $0) }
+            sendTyped($0, to: id, client)
+        }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
         let isCovered: () -> Bool = { [weak canvasView] in canvasView?.isCovered ?? false }
@@ -2384,7 +2479,7 @@ final class CanvasController {
     /// the terminal goes on with the one it has. No other element has one.
     private func fitGrid(of view: ElementFrameView) {
         guard let frameView = view as? TerminalFrameView else { return }
-        connection.client?.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
+        connection.client?.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size, frameView.style)))
     }
 
     // MARK: Groups
@@ -2530,6 +2625,7 @@ final class CanvasController {
 
     /// It ended. Out of the screen only its place goes away.
     func removeTerminal(_ id: TerminalID) {
+        forgetFirstLine(of: id)
         guard openings.question(workspace.id) == nil, !kept.contains(id) else { return }
         if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
         snapshotArrived(id)

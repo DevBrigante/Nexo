@@ -29,6 +29,29 @@ struct TextPositionTests {
 
     private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
 
+    /// The lines that have something drawn in them, from the top.
+    private func drawnLines(of label: TextLabel, pitch: CGFloat) throws -> [Bool] {
+        let image = try #require(label.bitmapImageRepForCachingDisplay(in: label.bounds))
+        label.cacheDisplay(in: label.bounds, to: image)
+        let scale = CGFloat(image.pixelsHigh) / label.bounds.height
+        return (0..<Int((label.bounds.height / pitch).rounded())).map { line in
+            // Away from the edges of the line, where the letters of another one may get to.
+            let rows = Int((CGFloat(line) + 0.4) * pitch * scale)..<Int((CGFloat(line) + 0.8) * pitch * scale)
+            return rows.contains { y in
+                (0..<image.pixelsWide).contains { (image.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.5 }
+            }
+        }
+    }
+
+    @Test func `the text of a dialog shows all the lines it has room for`() throws {
+        let programs = (1...4).map { RunningProgram(id: TerminalID(), program: "agente \($0)", folder: "/p/loja") }
+        let dialog = DialogView(.question(.running(programs), home: "/p"), theme: .dark) { _ in }
+        dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+        dialog.layout()
+        let note = try #require(dialog.note)
+        #expect(try drawnLines(of: note, pitch: 20) == [true, true, true])
+    }
+
     @Test func `the texts of the bars, the frame and the notice sit where the design has them`() async throws {
         let scene = Scene()
         await scene.controller.start()
