@@ -616,10 +616,6 @@ struct BranchSite {
         #expect(site.deletion.undo(undo) { true } == .problem(.git(.branchExists)))
         #expect(try site.head("topic").commit == oldCommit)
         try site.run("update-ref", "-d", "refs/heads/topic", oldCommit)
-        let lock = site.repository.records.common + "/config.lock"
-        try Data().write(to: URL(filePath: lock))
-        #expect(site.deletion.undo(undo) { true } == .problem(.git(.gitBusy)))
-        try FileManager.default.removeItem(atPath: lock)
         // Git accepts an empty directory in place of the name of a ref.
         try FileManager.default.createDirectory(atPath: site.repository.records.common + "/refs/heads/topic", withIntermediateDirectories: false)
         #expect(site.deletion.undo(undo) { true } == .changed(BranchHead(branch: "topic", commit: newer)))
@@ -767,8 +763,8 @@ struct BranchSite {
             #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
         }
         let config = URL(filePath: site.repository.records.common + "/config"), left = try Data(contentsOf: config)
-        #expect(site.deletion.undo(undo) { true } == .changed(topic))
         // The branch comes back, and what somebody else wrote of it stays.
+        #expect(site.deletion.undo(undo) { true } == (ofBranch ? .changedWithoutSettings(topic) : .changed(topic)))
         if ofBranch { #expect(try Data(contentsOf: config) == left) }
         else { #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin") }
         if !ofBranch { #expect(try site.run("config", "--get", "example.key") == "theirs") }
@@ -791,11 +787,67 @@ struct BranchSite {
         try site.run("config", "branch.topic.remote", "origin")
         let (seen, _) = try site.inspectDeletion("topic")
         guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
-        let race = try site.gitBefore("update-ref --no-deref refs/heads/topic", "printf '[example]\\n\\tkey = theirs\\n' >> .git/config")
+        // With the lock of Nexo already there, and only once.
+        let race = try site.gitBefore("--null --list", """
+        ! test -e .git/config.lock || test -e .git/edited || { touch .git/edited; printf '[example]\\n\\tkey = theirs\\n' >> .git/config; }
+        """)
         let deletion = BranchDeletion(git: race, stop: GitCommand.Stop(), history: site.history)
         #expect(deletion.undo(undo) { true } == .changed(BranchHead(branch: "topic", commit: seen.commit)))
         #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin")
         #expect(try site.run("config", "--get", "example.key") == "theirs")
+        #expect(FileManager.default.fileExists(atPath: site.repository.records.common + "/edited"))
+    }
+
+    /// A branch with a commit of its own, already deleted.
+    private func deleted(_ site: BranchSite, tracking: Bool = true) throws -> (undo: BranchDeletion.Snapshot, head: BranchHead) {
+        try site.run("switch", "-c", "topic")
+        try site.run("commit", "--allow-empty", "-m", "exclusive")
+        try site.run("switch", "main")
+        if tracking { try site.run("config", "branch.topic.remote", "origin") }
+        let head = try site.head("topic"), (seen, _) = try site.inspectDeletion("topic")
+        guard case .deleted(let undo) = site.remove(seen, allow: true) else { throw CancellationError() }
+        return (undo, head)
+    }
+
+    @Test(arguments: [true, false])
+    func `a branch comes back while another Git keeps the lock of the settings`(_ tracking: Bool) throws {
+        let site = try BranchSite(), (undo, topic) = try deleted(site, tracking: tracking)
+        let config = URL(filePath: site.repository.records.common + "/config"), lock = config.path + ".lock"
+        let before = try Data(contentsOf: config)
+        try Data("theirs".utf8).write(to: URL(filePath: lock))
+        #expect(site.deletion.undo(undo) { true } == (tracking ? .changedWithoutSettings(topic) : .changed(topic)))
+        #expect(try site.head("topic") == topic)
+        #expect(try Data(contentsOf: config) == before)
+        #expect(try String(contentsOfFile: lock, encoding: .utf8) == "theirs")
+    }
+
+    @Test func `an undo waits for a lock of the settings that is soon let go`() throws {
+        let site = try BranchSite(), (undo, topic) = try deleted(site)
+        let lock = site.repository.records.common + "/config.lock"
+        try Data("theirs".utf8).write(to: URL(filePath: lock))
+        // Let go only after the branch is back, so that the wait is what brings the settings.
+        let freeing = try site.gitBefore("update-ref --no-deref refs/heads/topic", "(sleep 0.5; rm .git/config.lock) >/dev/null 2>&1 & true")
+        let deletion = BranchDeletion(git: freeing, stop: GitCommand.Stop(), history: site.history)
+        #expect(deletion.undo(undo) { true } == .changed(topic))
+        #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin")
+        #expect(!FileManager.default.fileExists(atPath: lock))
+    }
+
+    @Test func `an edit and then a lock of somebody else do not hide that the branch is back`() throws {
+        let site = try BranchSite(), (undo, topic) = try deleted(site)
+        // With the lock of Nexo there: an edit of the file, and another lock in its place.
+        let race = try site.gitBefore("--null --list", """
+        ! test -e .git/config.lock || test -e .git/edited || {
+          touch .git/edited; printf '[example]\\n\\tkey = theirs\\n' >> .git/config
+          echo theirs > .git/other; mv .git/other .git/config.lock
+        }
+        """)
+        let deletion = BranchDeletion(git: race, stop: GitCommand.Stop(), history: site.history)
+        #expect(deletion.undo(undo) { true } == .changedWithoutSettings(topic))
+        #expect(try site.head("topic") == topic)
+        #expect(try site.run("config", "--get", "example.key") == "theirs")
+        #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
+        #expect(try String(contentsOfFile: site.repository.records.common + "/config.lock", encoding: .utf8) == "theirs\n")
     }
 
     @Test func `not knowing which programs run asks as a running one does`() async throws {

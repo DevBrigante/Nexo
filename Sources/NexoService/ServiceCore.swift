@@ -462,7 +462,7 @@ public actor ServiceCore {
                 window.branchUndoInFlight = nil
                 if window.branchUndo?.ticket == ticket {
                     switch outcome {
-                    case .changed, .problem(.unconfirmed): window.branchUndo = nil
+                    case .changed, .changedWithoutSettings, .problem(.unconfirmed): window.branchUndo = nil
                     default: break
                     }
                 }

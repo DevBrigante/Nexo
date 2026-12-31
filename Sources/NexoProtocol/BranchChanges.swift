@@ -112,6 +112,8 @@ public enum BranchProblem: Error, Codable, Equatable, Sendable {
 public enum BranchChangeOutcome: Codable, Equatable, Sendable {
     case ready(tracked: Int, untracked: Int)
     case changed(BranchHead)
+    /// Only when undoing a deletion: the branch is back, and its settings, as the tie to the server, are not the ones it had.
+    case changedWithoutSettings(BranchHead)
     case problem(BranchProblem)
 }
 

@@ -35,6 +35,12 @@ struct BranchProtocolTests {
         #expect(try Message.readResponse(frame.body, as: WorktreeBranchRemoval.self) == reply)
     }
 
+    @Test func `the reply can say a branch came back without its settings`() throws {
+        let reply = BranchChangeOutcome.changedWithoutSettings(.init(branch: "topic", commit: String(repeating: "a", count: 40)))
+        let frame = try Message.encode(Result<BranchChangeOutcome, NexoError>.success(reply), n: 5)
+        #expect(try Message.readResponse(frame.body, as: BranchChangeOutcome.self) == reply)
+    }
+
     @Test func `branch overview keeps unknown integration distinct on the wire`() throws {
         let statuses: [BranchIntegration] = [.integrated(inBranch: "main"), .notIntegrated, .unknown]
         let branches = statuses.enumerated().map { index, status in

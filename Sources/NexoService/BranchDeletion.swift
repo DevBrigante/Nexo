@@ -84,7 +84,7 @@ struct BranchDeletion: GitWorker {
                 // Recheck occupancy after the potentially long history walk, just before the compare-and-delete.
                 try confirmUse(request, branch: exact(request.branch, checked), repository, until: deadline)
                 guard mayWrite() else { throw WorktreeProblem.interrupted }
-                let config = try prepareConfiguration(seen, restoring: false, in: repository, until: deadline)
+                let config = try prepareRemoval(seen, in: repository, until: deadline)
                 defer { config?.discard() }
                 try confirmUse(request, branch: exact(request.branch, checked), repository, until: deadline)
                 let answer: GitCommand.Answer?
@@ -109,7 +109,7 @@ struct BranchDeletion: GitWorker {
                 }
                 // Without the branch, an answer with no way back would leave its commits without a name.
                 var gone = seen
-                gone.settingsStayed = !settle(config, seen, restoring: false, in: repository)
+                gone.settingsStayed = !finishRemoval(config, seen, in: repository)
                 return .deleted(gone)
             }
         } catch {
@@ -144,8 +144,6 @@ struct BranchDeletion: GitWorker {
                 guard !GitCommand.hasWorktree(of: name, in: try worktreeList(repository, until: deadline)),
                       !GitWorktreeActivity.reserves(name, in: common) else { throw BranchProblem.branchInUse }
                 guard mayWrite() else { throw WorktreeProblem.interrupted }
-                let config = try prepareConfiguration(seen, restoring: true, in: repository, until: deadline)
-                defer { config?.discard() }
                 let answer: GitCommand.Answer
                 do {
                     answer = try git.run(
@@ -165,8 +163,10 @@ struct BranchDeletion: GitWorker {
                     // Nothing was written, and the same confirmation may be used again.
                     throw answer.branchProblem ?? .git(.other)
                 }
-                guard settle(config, seen, restoring: true, in: repository) else { throw BranchProblem.unconfirmed }
-                return .changed(BranchHead(branch: name, commit: seen.commit))
+                // The commits matter more than the settings, so the branch comes first and is told even without them.
+                let restored = BranchHead(branch: name, commit: seen.commit)
+                let hasSettings = restoreSettings(seen, in: repository, until: .init(awakeFor: .seconds(10)))
+                return hasSettings ? .changed(restored) : .changedWithoutSettings(restored)
             }
         } catch {
             return .problem(error)
@@ -264,32 +264,25 @@ struct BranchDeletion: GitWorker {
         }
     }
 
-    /// Holds the local settings until the ref is written. `nil` when there is nothing to change, or when Git cannot take only
-    /// these out: the ref goes alone then.
-    private func prepareConfiguration(
-        _ seen: Snapshot, restoring: Bool, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    /// Holds the local settings until the ref is gone. `nil` when there is nothing to take out, or when Git cannot take only
+    /// these: the ref goes alone then.
+    private func prepareRemoval(
+        _ seen: Snapshot, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws -> BranchConfigEdit? {
         guard !seen.upstream.isEmpty else { return nil }
         let edit = try BranchConfigEdit(in: repository.records.common)
-        let name = seen.request.branch
-        let current = try branchSettings(name, repository, until: deadline)
-        // What somebody else wrote meanwhile stays, and does not keep the branch from coming back.
-        guard restoring == current.isEmpty else { return nil }
-        let original = try edit.read()
-        if restoring {
-            try edit.stage(original + BranchConfigEdit.section(name, settings: seen.upstream))
-        } else {
-            guard current == seen.upstream else { throw BranchProblem.upstreamChanged }
-            guard let left = try withoutSettings(seen, original, in: repository, until: deadline) else { return nil }
-            try edit.stage(left)
-        }
+        let current = try branchSettings(seen.request.branch, repository, until: deadline)
+        guard !current.isEmpty else { return nil }
+        guard current == seen.upstream else { throw BranchProblem.upstreamChanged }
+        guard let left = try withoutSettings(seen, edit.read(), in: repository, until: deadline) else { return nil }
+        try edit.stage(left)
         return edit
     }
 
-    /// Makes the change that was held, now that the ref is written. Something that does not wait for the lock of Git, as an
-    /// editor, may have written the settings meanwhile, and then the change is made again over what it wrote.
-    private func settle(
-        _ held: BranchConfigEdit?, _ seen: Snapshot, restoring: Bool, in repository: WorktreeCreation.Repository
+    /// Takes the settings out, now that the ref is gone. Something that does not wait for the lock of Git, as an editor, may
+    /// have written them meanwhile, and then the change is made again over what it wrote.
+    private func finishRemoval(
+        _ held: BranchConfigEdit?, _ seen: Snapshot, in repository: WorktreeCreation.Repository
     ) -> Bool {
         guard !seen.upstream.isEmpty else { return true }
         let deadline = GitCommand.Deadline(awakeFor: .seconds(10))
@@ -298,10 +291,38 @@ struct BranchDeletion: GitWorker {
             guard let ready = edit else { break }
             if (try? ready.commit()) != nil { return true }
             ready.discard()
-            edit = try? prepareConfiguration(seen, restoring: restoring, in: repository, until: deadline)
+            edit = try? prepareRemoval(seen, in: repository, until: deadline)
         }
         edit?.discard()
-        return (try? branchSettings(seen.request.branch, repository, until: deadline))?.isEmpty == !restoring
+        return (try? branchSettings(seen.request.branch, repository, until: deadline))?.isEmpty == true
+    }
+
+    /// Writes the settings of a branch that is already back, and tells whether it has them. Waits a little for whoever has the
+    /// lock of Git, and never writes without it. What somebody else wrote of the branch stays.
+    private func restoreSettings(
+        _ seen: Snapshot, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    ) -> Bool {
+        let patience = deadline.within(.seconds(2))
+        while true {
+            do {
+                let left = try branchSettings(seen.request.branch, repository, until: deadline)
+                guard left.isEmpty, !seen.upstream.isEmpty else { return left == seen.upstream }
+                let edit = try BranchConfigEdit(in: repository.records.common)
+                defer { edit.discard() }
+                // Again, with the lock: another Git may have just written them.
+                if try branchSettings(seen.request.branch, repository, until: deadline).isEmpty {
+                    try edit.stage(edit.read() + BranchConfigEdit.section(seen.request.branch, settings: seen.upstream))
+                    try edit.commit()
+                    return true
+                }
+            } catch BranchProblem.git(.gitBusy), BranchProblem.upstreamChanged, BranchProblem.unconfirmed {
+                // Somebody else has the lock, or wrote the file without it.
+            } catch {
+                return false
+            }
+            guard patience.remaining() > 0 else { return false }
+            usleep(50_000)
+        }
     }
 
     /// Git takes them out of a private copy. `nil` when it does not, or when anything else would go along.
