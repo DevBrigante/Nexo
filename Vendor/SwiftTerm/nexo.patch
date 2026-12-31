@@ -18,7 +18,7 @@
      }
      
      public var isCursorInViewPort : Bool {
-@@ -1064,7 +1068,12 @@
+@@ -1064,25 +1068,33 @@
          // is cancelled; if not, the cursor stays on the last column and the
          // wrap stays pending, as in xterm and Ghostty.
          let cursorColumns = columnsBeforeCursor
@@ -32,7 +32,10 @@
          marginLeft = 0
          marginRight = newCols - 1
          let newMaxLength = getCorrectBufferLength(newRows)
-@@ -1072,6 +1081,10 @@
+-        if newMaxLength > lines.maxLength {
++        // Nexo: a buffer without lines, as the alternate one is while it is not shown, also gets shorter here. The rest only
++        // shortens one that has lines, and the alternate screen then had room for a history.
++        if newMaxLength > lines.maxLength || lines.count == 0 {
              lines.maxLength = newMaxLength
          }
          if lines.count > 0 {
@@ -43,7 +46,23 @@
              // Deal with columns increasing (reducing needs to happen after reflow)
              
              if cols < newCols {
-@@ -1144,6 +1157,11 @@
+-                // Iterate only the lines that exist: touching every capacity slot
+-                // materializes a BufferLine per empty slot (the CircularList subscript
+-                // calls makeEmpty), making resize O(scrollback capacity). Empty slots
+-                // are created on demand at the buffer's current cols, so they never
+-                // need resizing here.
+-                for i in 0..<lines.count {
+-                    lines[i].resize(cols: newCols,
+-                                    fill: defaultBlank)
++                // Nexo: widen every line the ring holds, not only the counted ones. A row below `lines.count` keeps the width it was
++                // created with, and may be on the screen later: a full row printed there went past its cells and ended the process.
++                // Empty slots stay empty, and get the width of the buffer when they are first used.
++                lines.forEachHeldLine { line in
++                    line.resize(cols: newCols, fill: defaultBlank)
+                 }
+ 
+             }
+@@ -1144,6 +1156,11 @@
              if addToY != 0 {
                  y += addToY
              }
@@ -55,7 +74,7 @@
  
              scrollTop = 0
          }
-@@ -1158,7 +1176,7 @@
+@@ -1158,7 +1175,7 @@
          }
          
          if isReflowEnabled {
@@ -64,10 +83,20 @@
              // Trim the end of the line off if cols shrunk
              if cols > newCols {
                  // lines.count, not lines.maxLength (see the widen loop above).
-@@ -1169,6 +1187,11 @@
+@@ -1169,6 +1186,21 @@
              }
          }
          
++        // Nexo: a row created while this method ran, because reflow reads rows through the subscript, has the old width. `cols`
++        // only changes below.
++        if cols < newCols {
++            lines.forEachHeldLine { line in
++                if line.count < newCols {
++                    line.resize(cols: newCols, fill: defaultBlank)
++                }
++            }
++        }
++
 +        // Nexo: the lines cut above, or cut when the alternate screen grew by less than it had shrunk.
 +        for i in 0..<lines.count {
 +            lines[i].clearSplitCharacter()
@@ -76,7 +105,7 @@
          // DEBUG: Post-condition
          if lines.count > 0 {
              // lines.count, not lines.maxLength: checking every capacity slot would
-@@ -1188,11 +1211,17 @@
+@@ -1188,11 +1220,17 @@
          if lines.count > 0 {
              // After reflow: it moves rows, which clears the flag.
              _x = min (cursorColumns, newCols - 1)
@@ -96,7 +125,7 @@
      
      /// Removes the scrollback history (the lines above the visible screen)
      /// without touching the visible screen contents or the buffer's capacity
-@@ -1400,7 +1429,8 @@
+@@ -1400,7 +1438,8 @@
          // Detect whether the following line starts with a wide character and the end of the current line
          // is null, if so then we can be pretty sure the null character should be excluded from the line
          // length]
@@ -106,7 +135,7 @@
          let followingLineStartsWithWide = nextLine?.getWidth (index: 0) == 2
  
          if endsInNull && followingLineStartsWithWide {
-@@ -1547,6 +1577,10 @@
+@@ -1547,6 +1586,10 @@
                  if destCol == newCols {
                      destLineIndex += 1
                      destCol = 0;
@@ -117,7 +146,7 @@
                  }
  
                  srcCol += cellsToCopy;
-@@ -1568,9 +1602,12 @@
+@@ -1568,9 +1611,12 @@
              }
  
              // Clear out remaining cells or fragments could remain;
@@ -133,7 +162,7 @@
  
              // Work backwards and remove any rows at the end that only contain null cells
              var countToRemove = 0
-@@ -1596,7 +1633,8 @@
+@@ -1596,7 +1642,8 @@
          return toRemove
      }
      
@@ -143,7 +172,7 @@
      {
          let toRemove = getLinesToRemove(
              oldCols: oldCols, newCols: newCols, bufferAbsoluteY: yBase + y,
-@@ -1651,10 +1689,7 @@
+@@ -1651,10 +1698,7 @@
              while viewportAdjustments > 0 {
                  viewportAdjustments -= 1
                  if yBase == 0 {
@@ -155,7 +184,7 @@
                      if lines.count < newRows {
                          // Add an extra row at the bottom of the viewport
                          lines.push(makeBlankLine(cols: newCols,
-@@ -1667,8 +1702,8 @@
+@@ -1667,8 +1711,8 @@
                      yBase -= 1
                  }
              }
@@ -165,7 +194,7 @@
      }
      
      // Gets the new line lengths for a given wrapped line. The purpose of this function it to pre-
-@@ -1732,8 +1767,10 @@
+@@ -1732,8 +1776,10 @@
          public static func Null () -> InsertionSet { InsertionSet (lines: [], start: 0, isNull: true) }
      }
      
@@ -177,7 +206,7 @@
          // Gather all BufferLines that need to be inserted into the Buffer here so that they can be
          // batched up and only committed once
          var toInsert : [InsertionSet] = []
-@@ -1782,14 +1819,6 @@
+@@ -1782,14 +1828,6 @@
              }
              let linesToAdd = destLineLengths.count - wrappedLines.count
  
@@ -192,7 +221,7 @@
              // Add the new lines
              var newLines : [BufferLine] = []
              let paragraphBidiState = wrappedLines[0].bidiState
-@@ -1805,6 +1834,7 @@
+@@ -1805,6 +1843,7 @@
                  toInsert.append (InsertionSet (lines: newLines, start: y + wrappedLines.count + countToInsert, isNull: false))
                  
                  countToInsert += newLines.count
@@ -200,7 +229,7 @@
              }
              for l in newLines {
                  wrappedLines.append (l)
-@@ -1856,35 +1886,29 @@
+@@ -1856,35 +1895,29 @@
                  }
              }
              Buffer.clearReflowedWrapsAfterGaps (wrappedLines, cols: newCols)
@@ -256,7 +285,7 @@
      }
  
      func rearrange (_ toInsert: [InsertionSet], _ countToInsert: Int)
-@@ -1944,18 +1968,51 @@
+@@ -1944,18 +1977,51 @@
          }
      }
      
@@ -266,7 +295,6 @@
          if cols == newCols {
              return
          }
--        // iterate through rows, ignore the last one as it cannot be wrapped
 +        // Nexo: the cursor and the saved position stay on the same character. In rows from the start of the history, each
 +        // one moves by the rows that came in or went out above it, and only then the new top of the screen counts.
 +        let cursorRow = yBase + y
@@ -295,19 +323,20 @@
 +                savedRow = start
 +            }
 +        }
++
+         // iterate through rows, ignore the last one as it cannot be wrapped
  
 -        if newCols > cols {
 -            reflowWider (cols, rows, newCols, newRows)
 -        } else {
 -            reflowNarrower (cols, rows, newCols, newRows)
-+        // iterate through rows, ignore the last one as it cannot be wrapped
-+
+-        }
 +        let changes = newCols > cols
 +            ? reflowWider (cols, rows, newCols, newRows)
 +            : reflowNarrower (cols, rows, newCols, newRows)
 +        func moved (_ row: Int) -> Int {
 +            changes.reduce (row) { $1.row <= row ? $0 + $1.count : $0 }
-         }
++        }
 +        // The text below the cursor may take the whole screen. The cursor then stays on the first row.
 +        y = min (max (moved (cursorRow) - yBase, 0), newRows - 1)
 +        savedY = moved (savedRow) + rowsIntoParagraph - yBase
@@ -316,19 +345,39 @@
      
 --- a/Sources/SwiftTerm/BufferLine.swift
 +++ b/Sources/SwiftTerm/BufferLine.swift
-@@ -413,6 +413,12 @@
- #endif
-             bump()
+@@ -415,6 +415,12 @@
          }
-+    }
-+
+     }
+ 
 +    // Nexo: the last column may hold the first half of a wide character whose second half was cut off. Reflow would count
 +    // two cells for it. It becomes a blank cell with the same colors, in the same line object.
 +    func clearSplitCharacter() {
 +        repairWideSeam(at: storage.count)
++    }
++
+     func repairWideSeam(at x: Int) {
+ #if SWIFTTERM_SEAM_COUNTER
+         SeamRepairCounter.shared.recordCall()
+--- a/Sources/SwiftTerm/CircularList.swift
++++ b/Sources/SwiftTerm/CircularList.swift
+@@ -381,6 +381,17 @@
+       }
      }
  
-     func repairWideSeam(at x: Int) {
++    // Nexo: calls `body` with every line the ring holds, counted or not. The subscript creates a row below the counted ones on
++    // first use, and `pop`, `trimStart` and a smaller `count` leave theirs behind. Empty slots are not created.
++    func forEachHeldLine(_ body: (BufferLine) -> Void)
++    {
++        for index in 0..<capacity {
++            if let line = storage[index] {
++                body(line)
++            }
++        }
++    }
++
+     func push (_ value: BufferLine)
+     {
+ #if SWIFTTERM_EMBEDDED
 --- a/Sources/SwiftTerm/Terminal.swift
 +++ b/Sources/SwiftTerm/Terminal.swift
 @@ -1458,9 +1458,8 @@
@@ -357,7 +406,24 @@
          }
          altBuffer.resize (newCols: newColumns, newRows: newRows)
      }
-@@ -5860,6 +5858,8 @@
+@@ -5476,12 +5474,14 @@
+                         let text = cell.code == 0 ? " " : cell.getText()
+                         
+                         for scalar in text.unicodeScalars {
+-                            checksum += scalar.value
++                            // Nexo: a large screen of high characters did not fit in 32 bits, and ended the process.
++                            checksum &+= scalar.value
+                         }
+                     }
+                 }
+             }
+-            result = String(checksum, radix: 16).leftPadding(toLength: 4, withPad: "0")
++            // Nexo: the answer has 16 bits.
++            result = String(checksum & 0xffff, radix: 16).leftPadding(toLength: 4, withPad: "0")
+         }
+         sendResponse (cc.DCS, "\(rid)!~\(result)", cc.ST)
+     }
+@@ -5860,6 +5860,8 @@
          buffer.savedOriginMode = originMode
          buffer.savedMarginMode = marginMode
          buffer.savedCharacterProtection = characterProtection

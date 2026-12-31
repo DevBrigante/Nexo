@@ -381,6 +381,17 @@ internal final class CircularBufferLineList {
       }
     }
 
+    // Nexo: calls `body` with every line the ring holds, counted or not. The subscript creates a row below the counted ones on
+    // first use, and `pop`, `trimStart` and a smaller `count` leave theirs behind. Empty slots are not created.
+    func forEachHeldLine(_ body: (BufferLine) -> Void)
+    {
+        for index in 0..<capacity {
+            if let line = storage[index] {
+                body(line)
+            }
+        }
+    }
+
     func push (_ value: BufferLine)
     {
 #if SWIFTTERM_EMBEDDED
