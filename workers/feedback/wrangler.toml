@@ -1,0 +1,15 @@
+name = "feedback-intake"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+# Keeps the plain variables that were typed in the dashboard.
+keep_vars = true
+
+# Secrets are never written here. Set them in the dashboard or with `wrangler secret put`:
+#   GITHUB_TOKEN, GITHUB_REPO and, optionally, IP_HASH_SALT.
+# Optional variables: FEEDBACK_LABELS, DAILY_GLOBAL_LIMIT, IP_HOURLY_LIMIT, IP_DAILY_LIMIT.
+
+# Recommended: shares the limits between isolates. Without it they count per isolate.
+# [[kv_namespaces]]
+# binding = "RATE_LIMIT_KV"
+# id = "<namespace id>"
