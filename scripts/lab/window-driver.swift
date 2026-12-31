@@ -113,6 +113,16 @@ case "dump": // <pid>
         print(String(repeating: " ", count: depth) + text(element, "AXRole"), said)
     }
 
+case "terminal": // <pid>: the lines in view, of every terminal
+    for (element, _) in all(under: elements(application(2), "AXWindows")) where text(element, "AXRole") == "AXTextArea" {
+        print(text(element, "AXValue"))
+    }
+
+case "wheel": // <pid> <lines>, over the middle of the main window: positive goes back in the history
+    guard let window = elements(application(2), "AXWindows").first, let place = frame(window) else { stop(1, "no window") }
+    mouse(.mouseMoved, CGPoint(x: place.midX, y: place.midY))
+    post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: Int32(number(3)), wheel2: 0, wheel3: 0))
+
 case "text": // <pid> <seconds> <part>: prints the first text that has this part
     let app = application(2), part = argument(4)
     var found = ""

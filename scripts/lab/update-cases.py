@@ -213,6 +213,20 @@ class Lab:
     def see(self, pid, text, seconds=30):
         return self.drive("text", pid, seconds, text).strip()
 
+    def recall(self, pid, text):
+        """Finds it in the history of the terminal, as a person would: Accessibility gives only the lines in view."""
+        for lines in (3, -3):
+            for turn in range(60):
+                if text in self.drive("terminal", pid):
+                    say("    %s: in the terminal, %d lines %s" % (text, turn * 3, "up" if lines > 0 else "back down"))
+                    return
+                self.drive("wheel", pid, lines)
+                time.sleep(0.05)
+        raise Failure("not in the history of the terminal: " + text)
+
+    def saved_text(self):
+        return b"".join(file.read_bytes() for file in sorted((BASE / "service/text").glob("*")) if file.is_file())
+
     def press(self, pid, label, seconds=15):
         self.drive("press", pid, seconds, label)
 
@@ -347,6 +361,7 @@ class Lab:
         self.quit()
         self.copy_data(self.work / "baseline", BASE)
         shutil.rmtree(CACHE, ignore_errors=True)
+        run("/usr/bin/defaults", "delete", "local.nexo.desktop", "updates.receipt", check=False)
         self.serve(feed, limit)
         self.install_old()
         pid = self.launch()
@@ -405,8 +420,10 @@ def full_update(lab):
     say("  on the disk: " + " -> ".join(watch.disk))
     require(watch.disk == [lab.old["version"], lab.new["version"]], "the app was not replaced in one step")
     lab.check_new(new, service[0])
-    lab.see(new, "before-42", 30)
-    lab.see(new, "again-42", 5)
+    lab.recall(new, "before-42")
+    lab.recall(new, "again-42")
+    saved = lab.saved_text()
+    require(b"before-42" in saved and b"again-42" in saved, "the text of before is not on the disk")
     require(lab.data() == before, "the projects or the canvas are not the same")
     lab.mark(new, "after")
     say("  same project, same canvas, text of before, and the terminal takes commands")
@@ -493,7 +510,8 @@ def busy_terminal(lab):
     new = lab.updated(pid)
     lab.check_new(new, service)
     require(not alive(program), "the program outlived the update")
-    lab.see(new, "before-42", 30)
+    lab.recall(new, "before-42")
+    require(b"before-42" in lab.saved_text(), "the text of before is not on the disk")
     say("  Encerrar tudo e atualizar: updated, and the program ended")
 
 
@@ -517,25 +535,32 @@ def cancelled_download(lab):
 
 def lost_window(lab):
     """The window dies after the terminals ended and before the installer takes over."""
-    pid = lab.begin()
-    lab.offer(pid)
-    with Watch() as watch:
-        lab.press(pid, "Atualizar")
-        until(120, "the installer to start",
-              lambda: any(name == "Autoupdate" for _, name in installers()) or not alive(pid), pause=0.01)
-        in_time = alive(pid)
+    for delay in (0, 0.8, 1.6):
+        pid = lab.begin()
+        lab.offer(pid)
+        with Watch() as watch:
+            lab.press(pid, "Atualizar")
+            until(120, "the installer to start",
+                  lambda: any(name == "Autoupdate" for _, name in installers()) or not alive(pid), pause=0.01)
+            time.sleep(delay)
+            in_time = alive(pid)
+            if in_time:
+                os.kill(pid, signal.SIGKILL)
+            until(60, "the installer to end", lambda: not installers())
+            time.sleep(3)
+        say("  %.1f s after the installer started: window killed before it left by itself: %s; on the disk: %s" % (
+            delay, in_time, " -> ".join(watch.disk)))
+        whole_app(lab)
+        mounted = run("/usr/bin/hdiutil", "info").count("image-path")
+        say("    disk images still mounted: %d" % mounted)
+        if delay == 0:
+            require(in_time, "the window had already left, so this proved nothing")
         if in_time:
-            os.kill(pid, signal.SIGKILL)
-        until(60, "the installer to end", lambda: not installers())
-        time.sleep(3)
-    say("  window killed before it left by itself: %s; on the disk: %s" % (in_time, " -> ".join(watch.disk)))
-    require(in_time, "the window had already left, so this proved nothing")
-    whole_app(lab)
-    require(digest(APP) == lab.old["digest"], "replaced although the window was lost before the handoff")
-    require(not windows(), "Nexo opened by itself")
-    pid = lab.launch()
-    say("  notice: " + lab.see(pid, "Não foi possível instalar o Nexo %s." % lab.new["version"], 40))
-    lab.see(pid, "before-42", 30)
+            require(digest(APP) == lab.old["digest"], "replaced although the window was lost before the handoff")
+            require(not windows(), "Nexo opened by itself")
+            pid = lab.launch()
+            say("    notice: " + lab.see(pid, "Não foi possível instalar o Nexo %s." % lab.new["version"], 40))
+            lab.recall(pid, "before-42")
 
 
 def whole_app(lab):
@@ -570,7 +595,8 @@ def reopened(lab):
         inode = os.stat(APP / "Contents/MacOS/Nexo").st_ino
         same = re.search(r"^i%d$" % inode, program, re.M) is not None
         say("    the open window is the program on the disk (%s): %s" % (disk, same))
-        lab.see(open_windows[0], "before-42", 40)
+        until(30, "the terminal", lambda: "42" in lab.drive("terminal", open_windows[0]), pause=0.3)
+        lab.recall(open_windows[0], "before-42")
         require(same, "the open window is of a version that is no longer on the disk")
 
 
@@ -598,7 +624,7 @@ def explain(lab):
     log = run("/usr/bin/log", "show", "--last", "3m", "--style", "compact", "--predicate",
               'process == "NexoUpdater" OR process == "Autoupdate" OR (process == "Updater" AND sender CONTAINS "Sparkle")',
               check=False, timeout=120)
-    kept = [line[:400] for line in log.splitlines() if "parkle" in line or "rror" in line]
+    kept = [line[:400] for line in log.splitlines() if "org.sparkle-project" in line]
     print("--- log\n" + "\n".join(kept[-60:]), flush=True)
 
 

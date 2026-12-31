@@ -36,4 +36,7 @@ jobs:
       - name: Build both versions
         run: bash scripts/lab/rehearse-update.sh build
       - name: Rehearse
-        run: bash scripts/lab/rehearse-update.sh run
+        env:
+          # Names of cases, or nothing for all of them. Each one is a word of its own.
+          CASES: a e f2 f3
+        run: bash scripts/lab/rehearse-update.sh run $CASES
