@@ -17,6 +17,7 @@ umask 077
 ulimit -c 0
 
 keychain="$HOME/Library/Keychains/nexo-release.keychain-db"
+login="$HOME/Library/Keychains/login.keychain-db"
 certificate_name="Nexo Self-Signed Release"
 seed_service=nexo.eddsa.seed
 seed_account=local.nexo.desktop
@@ -245,7 +246,7 @@ erase_left_behind() {
 
 list_entry() { printf '    "%s"' "$1"; }
 
-# set_search_list <list as macOS prints it>. An empty one is a list too.
+# set_search_list <list as macOS prints it>, which has at least one.
 set_search_list() {
     local entry paths=()
     while IFS= read -r entry; do
@@ -253,7 +254,7 @@ set_search_list() {
         entry=${entry#*\"}
         paths+=("${entry%\"*}")
     done < <(printf '%s\n' "$1")
-    security list-keychains -d user -s ${paths[@]+"${paths[@]}"} >/dev/null 2>&1
+    security list-keychains -d user -s "${paths[@]}" >/dev/null 2>&1
 }
 
 # default_keychain: what macOS answers, in one line: the entry, or with 1 the message that there is none, in the language of the
@@ -281,14 +282,15 @@ note_change() {
 # in the milliseconds between the two would lose its change. This is known and accepted.
 #
 # There is no command to have no default keychain either. If there was none and ours took the place, it goes to the login one, which is
-# what macOS itself answers when nobody chose. The same when the default one was ours and is already erased.
+# what macOS itself answers when nobody chose. The same when the default one was ours and is already erased, and for a list that would
+# be empty without ours.
 give_search_list_back() {
     local ours default now entry kept=
     [ -f "$pending" ] || return 0
     { IFS= read -r ours && IFS= read -r default; } <"$pending" || return 1
     now=$(default_keychain) || return 1
     if [ "$now" = "$ours" ] || { [ "$now" != "$default" ] && ! is_entry "$now"; }; then
-        is_entry "$default" || default=$(list_entry "$HOME/Library/Keychains/login.keychain-db")
+        is_entry "$default" || default=$(list_entry "$login")
         default=${default#*\"}
         security default-keychain -d user -s "${default%\"*}" >/dev/null 2>&1 && now=$(default_keychain) &&
             is_entry "$now" && [ "$now" != "$ours" ] || return 1
@@ -298,6 +300,7 @@ give_search_list_back() {
         [ "$entry" = "$ours" ] || kept="$kept${kept:+$'\n'}$entry"
     done < <(printf '%s\n' "$now")
     if [ "$kept" != "$now" ]; then
+        [ -n "$kept" ] || kept=$(list_entry "$login")
         set_search_list "$kept" || return 1
         now=$(security list-keychains -d user 2>/dev/null) && [ "$now" = "$kept" ] || return 1
     fi
