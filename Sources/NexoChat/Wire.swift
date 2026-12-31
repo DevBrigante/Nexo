@@ -85,6 +85,20 @@ enum Wire {
         return String(cleaned)
     }
 
+    /// White space stays, also the kind that a terminal takes as a control.
+    static func withoutControls(_ text: String) -> String {
+        var cleaned = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 9, 10, 13: cleaned.append(scalar)
+            case 0...31, 127...159: break
+            default:
+                if !isDirectional(scalar.value) { cleaned.append(scalar) }
+            }
+        }
+        return String(cleaned)
+    }
+
     static func hasOnlyFields(_ object: WireObject, _ represented: Set<String>) -> Bool {
         object.allSatisfy { represented.contains($0.key) || $0.value is NSNull }
     }

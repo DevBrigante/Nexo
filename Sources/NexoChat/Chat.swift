@@ -14,16 +14,17 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public let worktreePath: String
     public let provider: ChatProvider
     public let createdAt: Date
-    public var title: String
+    public private(set) var title: String
     public var updatedAt: Date
     public var nativeSessionID: String?
     public var providerVersion: String?
     public var permissionMode: ChatPermissionMode
     /// An opaque reference into the service's account store.
-    public var providerAccountId: String?
+    public private(set) var providerAccountId: String?
     public var modelId: String?
     public var reasoningEffort: String?
-    public var isTitleManual: Bool
+    /// The person chose the title, and nothing else may change it.
+    public private(set) var isTitleManual: Bool
 
     public init(
         id: UUID = UUID(), workspaceID: UUID, worktreePath: String, provider: ChatProvider,
@@ -63,6 +64,45 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         modelId = try fields.decodeIfPresent(String.self, forKey: .modelId)
         reasoningEffort = try fields.decodeIfPresent(String.self, forKey: .reasoningEffort)
         isTitleManual = try fields.decodeIfPresent(Bool.self, forKey: .isTitleManual) ?? false
+    }
+
+    /// The person wrote this title. False when there is nothing in it, and the chat keeps the one it had.
+    @discardableResult
+    public mutating func rename(_ title: String) -> Bool {
+        let title = Self.clean(title)
+        guard !title.isEmpty else { return false }
+        self.title = title
+        isTitleManual = true
+        return true
+    }
+
+    /// A title that Nexo or a model made, which may arrive late. False when the person already chose one.
+    @discardableResult
+    public mutating func suggest(title: String) -> Bool {
+        let title = Self.clean(title)
+        guard !isTitleManual, !title.isEmpty else { return false }
+        self.title = title
+        return true
+    }
+
+    /// What the person allowed in one account does not follow the chat to another.
+    public mutating func use(account: String?) {
+        guard account != providerAccountId else { return }
+        providerAccountId = account
+        permissionMode = .ask
+    }
+
+    /// One line, without what could change how the text around it looks.
+    private static func clean(_ title: String) -> String {
+        let words = Wire.withoutControls(title).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return ChatLimits.cut(words, toBytes: ChatLimits.titleBytes)
+    }
+
+    /// What the store takes, and gives back.
+    package var isValid: Bool {
+        let names = [nativeSessionID, providerVersion, providerAccountId, modelId, reasoningEffort].compactMap(\.self)
+        return worktreePath.hasPrefix("/") && worktreePath.utf8.count <= 4096 && !worktreePath.utf8.contains(0)
+            && title.utf8.count <= ChatLimits.titleBytes && names.allSatisfy(ChatLimits.isName)
     }
 }
 
@@ -320,8 +360,12 @@ public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
 
     /// A chip can be placed only between characters of the containing message.
     public func isValid(in text: String) -> Bool {
+        Self.isPlace(utf16Offset, in: text)
+    }
+
+    static func isPlace(_ utf16Offset: Int, in text: String) -> Bool {
         let utf16 = text.utf16
-        guard let offset = utf16.index(utf16.startIndex, offsetBy: utf16Offset, limitedBy: utf16.endIndex),
+        guard utf16Offset >= 0, let offset = utf16.index(utf16.startIndex, offsetBy: utf16Offset, limitedBy: utf16.endIndex),
               let index = String.Index(offset, within: text) else { return false }
         return index == text.endIndex || text.indices.contains(index)
     }
