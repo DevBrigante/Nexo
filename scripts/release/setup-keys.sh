@@ -49,8 +49,8 @@ is_creating=no
 step() { printf '\n== Passo %s de 5: %s\n' "$1" "$2"; }
 
 put_in_state() {
-    printf '%s\n' "$2" >"$work/mark"
-    mv -f "$work/mark" "$state/$1"
+    printf '%s\n' "$2" >"$state/$1.new"
+    mv -f "$state/$1.new" "$state/$1"
 }
 
 # mark <name> [<words>], and marked <name>, which prints the words: for this copy of these keys, and no other.
@@ -679,7 +679,8 @@ restore() {
     keychain_phrase=
     close_keychain "$draft"
     if ! exists "$state/done"; then
-        mv -f "$work/copy" "$copy"
+        cp "$work/copy" "$copy.new"
+        mv -f "$copy.new" "$copy"
         read_copy_digest
         mark copy-made
     fi

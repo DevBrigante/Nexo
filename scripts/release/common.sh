@@ -189,7 +189,7 @@ start() {
         [ "$(stat -f %Lp "$temporary")" = 700 ] || stop "a pasta temporária do macOS não é só sua." "avise o líder do Nexo."
     keychains=$(cd "${keychain%/*}" && pwd -P)
     no_answer="$state/no-answer"
-    rm -f "$no_answer"
+    rm -f "$no_answer" "$state"/*.new
     for_each_left_behind lock_left_behind
     if [ -f "$pending" ]; then
         security lock-keychain "$keychain" >/dev/null 2>&1 || true
@@ -200,9 +200,15 @@ start() {
     for_each_left_behind erase_left_behind
     rm -f "$folder_in_use"
     terminal_settings=$(stty -g)
-    work=$(mktemp -d "$temporary/nexo-$1.XXXXXX")
+    # Its name is written down first, so that a cut between the two leaves nothing that nobody knows about.
+    work="nexo-$1.$(openssl rand -hex 3)"
+    printf '%s\n' "$work" >"$folder_in_use"
+    if ! mkdir -m 700 "$temporary/$work" 2>/dev/null; then
+        rm -f "$folder_in_use"
+        stop "não consegui criar a pasta temporária em $temporary." "veja se há espaço no disco e rode de novo."
+    fi
+    work="$temporary/$work"
     trap clean_up EXIT
-    printf '%s\n' "${work##*/}" >"$folder_in_use"
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -231,7 +237,7 @@ find_left_behind() {
 for_each_left_behind() {
     local left name names=()
     [ -f "$folder_in_use" ] || return 0
-    while IFS= read -r name; do names+=("$name"); done <"$folder_in_use"
+    while IFS= read -r name || [ -n "$name" ]; do names+=("$name"); done <"$folder_in_use"
     for name in ${names[@]+"${names[@]}"}; do
         ! find_left_behind "$name" || "$1"
     done
@@ -266,7 +272,13 @@ erase_left_behind() {
 # make_draft_folder: a second folder, in `drafts`, in the disk of the keychains. The new keychain is built there because `link`, which
 # gives it its name without ever replacing another, does not go from one disk to another.
 make_draft_folder() {
-    drafts=$(mktemp -d "$keychains/nexo-draft.XXXXXX") && printf '%s\n' "${drafts##*/}" >>"$folder_in_use"
+    local name
+    name="nexo-draft.$(openssl rand -hex 3)" && printf '%s\n' "$name" >>"$folder_in_use" || return 1
+    if ! mkdir -m 700 "$keychains/$name" 2>/dev/null; then
+        printf '%s\n' "${work##*/}" >"$folder_in_use"
+        return 1
+    fi
+    drafts="$keychains/$name"
 }
 
 list_entry() { printf '    "%s"' "$1"; }
@@ -293,11 +305,13 @@ default_keychain() {
 
 is_entry() { case "$1" in '    "'*'"') ;; *) return 1 ;; esac; }
 
+# What is in $state always gets there whole: written beside its place, and then renamed, which is only at once in the same disk.
+#
 # note_change <keychain>: before any command that may put it in the search list or make it the default one, as creating it does.
 note_change() {
     local list default
     give_search_list_back && list=$(security list-keychains -d user 2>/dev/null) && default=$(default_keychain) || return 1
-    printf '%s\n' "$(list_entry "$1")" "$default" "$list" >"$work/pending" && mv -f "$work/pending" "$pending"
+    printf '%s\n' "$(list_entry "$1")" "$default" "$list" >"$pending.new" && mv -f "$pending.new" "$pending"
 }
 
 # Takes out only what note_change wrote down. What the person or another app changed meanwhile stays as it is. The note only goes
