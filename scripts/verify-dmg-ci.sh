@@ -16,7 +16,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-dmg-ci.XXXXXX")
 chmod 0700 "$work"
 keychain="$work/disposable.keychain-db"
 
+searched=()
+is_list_changed=no
 cleanup() {
+    if [ "$is_list_changed" = yes ]; then
+        /usr/bin/security list-keychains -d user -s "${searched[@]}" || true
+    fi
     if [ -f "$keychain" ]; then
         /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
     fi
@@ -66,14 +71,17 @@ p12_pass=$(/usr/bin/openssl rand -hex 24)
 /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
 
 # On the runner codesign finds no identity outside the search list, even with --keychain. Only there: the list of a person's Mac
-# is not touched. Deleting the keychain also takes it out of the list.
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    listed=()
+# is not touched. It is put back at the end, and is not changed at all when it cannot be read.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+    list=$(/usr/bin/security list-keychains -d user) || fail "could not read the keychain search list"
     while IFS= read -r line; do
+        case "$line" in *\"*\"*) ;; *) continue ;; esac
         line=${line#*\"}
-        listed+=("${line%\"*}")
-    done < <(/usr/bin/security list-keychains -d user)
-    /usr/bin/security list-keychains -d user -s "$keychain" ${listed[@]+"${listed[@]}"}
+        searched+=("${line%\"*}")
+    done <<<"$list"
+    [ "${#searched[@]}" -gt 0 ] || fail "the keychain search list is empty"
+    is_list_changed=yes
+    /usr/bin/security list-keychains -d user -s "$keychain" "${searched[@]}"
 fi
 
 # Erase temporary certificate export files right after importing into the isolated keychain.

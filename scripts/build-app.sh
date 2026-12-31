@@ -36,8 +36,13 @@ license="Vendor/SwiftTerm/LICENSE"
 [ -f "$license" ] || fail "SwiftTerm license not found at $license"
 [ -d Sources/NexoUI/Resources/Icons ] || fail "UI icons not found at Sources/NexoUI/Resources/Icons"
 
+# Empty is a certificate that was looked for and not found, and never a wish for an ad hoc signature.
+[ -n "${NEXO_SIGN_IDENTITY-unset}" ] || fail "NEXO_SIGN_IDENTITY is empty"
 sign_identity=${NEXO_SIGN_IDENTITY:--}
 sign_keychain=${NEXO_SIGN_KEYCHAIN:-}
+if [ -n "$sign_keychain" ] && [ "$sign_identity" = - ]; then
+    fail "NEXO_SIGN_KEYCHAIN needs NEXO_SIGN_IDENTITY"
+fi
 if [ -n "$sign_keychain" ] && [ ! -f "$sign_keychain" ]; then
     fail "signing keychain not found"
 fi
@@ -142,6 +147,7 @@ assemble_updater_helper() {
         -framework Foundation -framework Security -framework Sparkle \
         -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
         -o "$helper/Contents/MacOS/NexoUpdater" || fail "failed to link NexoUpdater"
+    strip -S "$helper/Contents/MacOS/NexoUpdater" || fail "could not remove the debug symbols of NexoUpdater"
 
     cat >"$helper/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
