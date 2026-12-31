@@ -53,7 +53,7 @@ extern int32_t nexo_verify_ed25519_file(const char *path,
 
 static const int kControlFD = 3;
 static const uint8_t kHandshakeCall = 0xFF;
-static const size_t kChallengeLength = 32;
+enum : size_t { kChallengeLength = 32 };
 static const size_t kMaxLineBytes = 16384;
 static const uint64_t kHandshakeTimeoutMs = 2000;
 static const double kWindowExitWaitSeconds = 20.0;

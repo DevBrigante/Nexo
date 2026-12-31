@@ -62,7 +62,7 @@ p12_pass=$(/usr/bin/openssl rand -hex 24)
 /usr/bin/security create-keychain -p "$kc_pass" "$keychain"
 /usr/bin/security set-keychain-settings -lut 1800 "$keychain"
 /usr/bin/security unlock-keychain -p "$kc_pass" "$keychain"
-/usr/bin/security import "$work/cert.p12.tmp" -k "$keychain" -P "$p12_pass" -T /usr/bin/codesign >/dev/null
+/usr/bin/security import "$work/cert.p12.tmp" -f pkcs12 -k "$keychain" -P "$p12_pass" -T /usr/bin/codesign >/dev/null
 /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
 
 # Erase temporary certificate export files right after importing into the isolated keychain.

@@ -200,6 +200,8 @@ assemble() {
     app="$staging/$name.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$BIN/Nexo" "$BIN/nexo-service" "$BIN/nexo-mcp" "$BIN/nexo-cli" "$app/Contents/MacOS/"
+    # The linker writes the path of every object file in the debug symbols, and no prefix map gets there.
+    strip -S "$app/Contents/MacOS/"* || fail "could not remove the debug symbols"
     cp "$staging/$channel.plist" "$app/Contents/Info.plist"
     cp -R Sources/NexoUI/Resources/Fonts "$app/Contents/Resources/Fonts"
     cp -R Sources/NexoUI/Resources/Icons "$app/Contents/Resources/Icons"
@@ -207,6 +209,8 @@ assemble() {
         [ -d "$bundle" ] || continue
         # Ours only has the fonts and icons, which are already in Resources.
         [ "$(basename "$bundle")" = Nexo_NexoUI.bundle ] && continue
+        # SwiftPM may also build the resources of the test targets, which never go into the app.
+        case "$(basename "$bundle")" in Nexo_*Tests.bundle) continue ;; esac
         cp -R "$bundle" "$app/Contents/Resources/"
     done
     cp "$license" "$app/Contents/Resources/Fonts/SwiftTerm-LICENSE.txt"
