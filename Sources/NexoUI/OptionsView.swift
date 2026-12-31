@@ -135,18 +135,17 @@ class OptionView: Clickable {
     }
     fileprivate(set) var hasKeyboard = false { didSet { focusRing.isHidden = !hasKeyboard } }
     private(set) var tokens: Tokens
-    let focusRing: FocusOutline
+    let focusRing: LayeredFocusOutline
     var naturalWidth: CGFloat { 0 }
 
     /// `gap` is from the option to the ring of the keyboard.
     init(_ label: String, radius: CGFloat? = nil, gap: CGFloat = 0, theme: Theme) {
         tokens = .of(theme)
-        focusRing = FocusOutline(color: tokens.accent.ns, radius: radius, gap: gap)
+        focusRing = LayeredFocusOutline(color: tokens.accent.ns, radius: radius, gap: gap)
         super.init(label: label)
         setAccessibilityRole(.radioButton)
         setAccessibilityValue(NSNumber(value: false))
         focusRing.isHidden = true
-        addSubview(focusRing)
     }
 
     func apply(_ theme: Theme) {
@@ -176,7 +175,8 @@ final class SegmentOption: OptionView {
         label.setAccessibilityElement(false)
         face = SurfaceView(.raised, theme: theme)
         super.init(text, theme: theme)
-        for view in [face, label] { addSubview(view) }
+        focusRing.install(in: self, around: face)
+        addSubview(label)
         showLook()
     }
 
@@ -204,12 +204,13 @@ final class PresetOption: OptionView {
         didSet {
             guard shape != oldValue else { return }
             label.font = Fonts.option(isCompact: shape.isTitleBeside)
-            for ring in [focusRing, chosenRing] { ring.radius = shape.optionRadius }
+            focusRing.radius = shape.optionRadius
+            chosenRing.radius = shape.optionRadius
             face.radius = shape.optionRadius
             needsLayout = true
         }
     }
-    private let chosenRing: FocusOutline
+    private let chosenRing: LayeredFocusOutline
     private let face: SurfaceView
     private lazy var icon = FaceView { [unowned self] in drawIcon() }
 
@@ -218,10 +219,13 @@ final class PresetOption: OptionView {
         let tokens = Tokens.of(theme), radius = Metrics.OpenTerminal.regular.optionRadius
         label = TextLabel(preset.title, font: Fonts.option(isCompact: false), color: tokens.text.ns, centered: true)
         label.setAccessibilityElement(false)
-        chosenRing = FocusOutline(color: tokens.accent.ns, radius: radius)
+        chosenRing = LayeredFocusOutline(color: tokens.accent.ns, radius: radius)
         face = SurfaceView(.subtle, radius: radius, theme: theme)
         super.init(preset.title, radius: radius, gap: Metrics.focus + Metrics.OpenTerminal.focusGap, theme: theme)
-        for view in [chosenRing, face, icon, label] { addSubview(view) }
+        chosenRing.install(in: self, around: face)
+        // The selected face also casts its shadow as far as the keyboard ring.
+        focusRing.install(in: self)
+        for view in [icon, label] { addSubview(view) }
         showLook()
     }
 
@@ -263,6 +267,7 @@ final class SwatchOption: OptionView {
             background?.title ?? TerminalBackgroundChoice.themeTitle, gap: O.swatchRingGap + Metrics.focus + O.focusGap, theme: theme
         )
         toolTip = background?.title ?? TerminalBackgroundChoice.themeTitle
+        focusRing.install(in: self)
         for view in [chosenRing, face] { addSubview(view) }
         showLook()
     }

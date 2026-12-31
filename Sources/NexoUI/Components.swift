@@ -679,6 +679,54 @@ final class FocusOutline: NSView {
     }
 }
 
+/// The outline goes above the face and its shadow. When it touches the face, a solid backing closes the seam
+/// around the curves.
+@MainActor
+final class LayeredFocusOutline {
+    private let backing: FocusOutline?
+    private let outline: FocusOutline
+
+    var color: NSColor {
+        get { outline.color }
+        set {
+            backing?.color = newValue
+            outline.color = newValue
+        }
+    }
+
+    var radius: CGFloat? {
+        get { outline.radius }
+        set {
+            backing?.radius = newValue
+            outline.radius = newValue
+        }
+    }
+
+    var isHidden: Bool {
+        get { outline.isHidden }
+        set {
+            backing?.isHidden = newValue
+            outline.isHidden = newValue
+        }
+    }
+
+    init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {
+        backing = gap == 0 ? FocusOutline(color: color, radius: radius) : nil
+        outline = FocusOutline(color: color, radius: radius, gap: gap, isHollow: true)
+    }
+
+    func install(in parent: NSView, around face: NSView? = nil) {
+        if let backing { parent.addSubview(backing) }
+        if let face { parent.addSubview(face) }
+        parent.addSubview(outline)
+    }
+
+    func surround(_ area: CGRect) {
+        backing?.surround(area)
+        outline.surround(area)
+    }
+}
+
 /// What a view with a `FocusOutline` would draw itself. A subview always sits above that drawing, and the outline has to
 /// be under it.
 final class FaceView: NSView {

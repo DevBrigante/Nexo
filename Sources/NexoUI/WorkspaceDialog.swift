@@ -307,7 +307,7 @@ final class FolderField: Clickable {
     var isWrong = false { didSet { showWrong() } }
     private let isFixed: Bool
     private var tokens: Tokens
-    private let focusOutline: FocusOutline
+    private let focusOutline: LayeredFocusOutline
     private let face: SurfaceView
     private lazy var icon: FaceView = FaceView { [unowned self] in DeskIcon.folder.draw(in: icon.bounds, color: tokens.secondary.ns) }
 
@@ -317,7 +317,7 @@ final class FolderField: Clickable {
         tokens = .of(theme)
         value = TextLabel(font: Fonts.fieldText, color: tokens.text.ns, truncation: .byTruncatingMiddle)
         action = TextLabel(Self.change, font: Fonts.control, color: tokens.secondary.ns)
-        focusOutline = FocusOutline(color: tokens.accent.ns)
+        focusOutline = LayeredFocusOutline(color: tokens.accent.ns)
         face = SurfaceView(.field, theme: theme)
         super.init(label: "Pasta")
         if isFixed {
@@ -331,7 +331,8 @@ final class FolderField: Clickable {
         for label in [value, action] { label.setAccessibilityElement(false) }
         action.isHidden = isFixed
         focusOutline.isHidden = true
-        for view in [focusOutline, face, icon, value, action] as [NSView] { addSubview(view) }
+        focusOutline.install(in: self, around: face)
+        for view in [icon, value, action] as [NSView] { addSubview(view) }
         showText()
     }
 

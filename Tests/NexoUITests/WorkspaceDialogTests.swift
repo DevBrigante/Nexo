@@ -130,6 +130,41 @@ struct WorkspaceDialogTests {
     }
 
     @Test(arguments: Theme.allCases)
+    func `focus and selection rings keep their accent next to the face`(theme: Theme) throws {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let accent = Tokens.of(theme).accent
+        func expectRing(_ view: NSView) throws {
+            let image = try scene.screenshot(pixelsPerPoint: 2)
+            let frame = scene.canvas.convert(view.bounds, from: view)
+            #expect(edge(of: view, image, movedBy: -1).isNear(accent))
+            // The first pixel below the face is also where its shadow falls.
+            #expect(image.color(Int(frame.midX * 2), Int(frame.maxY * 2)).isNear(accent))
+        }
+
+        let preset = PresetOption(.shell, theme: theme)
+        let options = OptionsView([preset], label: "Terminal", widths: .equal, gap: 0)
+        options.frame = CGRect(x: 250, y: 250, width: 120, height: 80)
+        scene.canvas.addSubview(options)
+        defer { options.removeFromSuperview() }
+        try expectRing(preset)
+
+        let choice = ChoiceField(label: "Base", theme: theme)
+        choice.frame = CGRect(x: 250, y: 370, width: 160, height: 40)
+        scene.canvas.addSubview(choice)
+        try #require(scene.window.makeFirstResponder(choice))
+        try expectRing(choice)
+        choice.removeFromSuperview()
+
+        let dialog = show(theme: theme)
+        try #require(scene.window.makeFirstResponder(dialog.folder))
+        try expectRing(dialog.folder)
+        try #require(scene.window.makeFirstResponder(dialog.name.field))
+        try expectRing(dialog.name)
+        try #require(scene.window.makeFirstResponder(dialog.pages))
+        try expectRing(dialog.pages.cells[0])
+    }
+
+    @Test(arguments: Theme.allCases)
     func `a color to choose has an edge that shows on the card`(theme: Theme) throws {
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let dialog = show(theme: theme), image = try scene.screenshot(pixelsPerPoint: 2), card = grounds([.menu], theme)
