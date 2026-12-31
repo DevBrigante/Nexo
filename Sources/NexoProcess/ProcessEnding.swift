@@ -40,7 +40,9 @@ public struct ProcessEnding: Sendable {
         let ending = ProcessEnding()
         for (signal, limit) in [(SIGTERM, ending.second), (SIGTERM, ending.kill), (SIGKILL, ending.last)] {
             tracked.refresh(holdsLeaderPID: holdsPID)
+            if holdsPID { _ = Darwin.kill(-leader.pid, signal) }
             for child in tracked.runs.union([leader]) {
+                if holdsPID && getpgid(child.pid) == leader.pid { continue }
                 if nexo_chat_same_user(child.pid) == 1 { _ = Self.signal(child, signal) }
             }
             if wait(limit, until: {
@@ -101,6 +103,7 @@ struct ChatDescendants {
         for child in Array(runs) { runs.formUnion(ProcessEnding.descendants(of: child)) }
 
         var anchored: Set<pid_t> = []
+        let leaderObserved = Date()
         if holdsLeaderPID || leader.isAlive { anchored.insert(leader.pid) }
         for child in runs {
             let observed = Date()
@@ -111,7 +114,7 @@ struct ChatDescendants {
             membership[Membership(session: session, group: group)] = observed
         }
         if anchored.contains(leader.pid) {
-            membership[Membership(session: leader.pid, group: leader.pid)] = Date()
+            membership[Membership(session: leader.pid, group: leader.pid)] = leaderObserved
         }
         guard !membership.isEmpty else { return }
 

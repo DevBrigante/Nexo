@@ -340,7 +340,10 @@ struct ChatProcessTests {
         try await until { events.all.contains { if case .finished = $0 { true } else { false } } }
         // A child that escaped observation keeps stdout open. The process result can only
         // describe the identities that the keeper and its parent actually observed.
-        if child.isAlive { #expect(!events.all.contains(.outputClosed)) }
+        if child.isAlive {
+            #expect(!events.all.contains(.outputClosed))
+            if mode == "wait" { #expect(events.all.contains(.finished(observedProcessesGone: false))) }
+        }
     }
 
     @Test func reportsExitMinusOneAs255() async throws {

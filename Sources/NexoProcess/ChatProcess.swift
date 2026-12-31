@@ -103,7 +103,13 @@ final class ChatProcess: Sendable {
         var stopping = false
     }
 
-    private static let instances = Mutex(0)
+    private struct Instances {
+        var active = 0
+        var abandoned: [UUID: any DispatchSourceProcess] = [:]
+    }
+
+    private static let instances = Mutex(Instances())
+    private static let reaper = DispatchQueue(label: "nexo.chat-reaper")
     private let input = Mutex(Input())
     private let wakeup: ChatWakeup
 
@@ -116,9 +122,9 @@ final class ChatProcess: Sendable {
         else { throw Failure.invalidLaunch }
 
         wakeup = try ChatWakeup()
-        guard Self.instances.withLock({ count in
-            guard count < 4 else { return false }
-            count += 1
+        guard Self.instances.withLock({ instances in
+            guard instances.active < 4, instances.abandoned.count < 4 else { return false }
+            instances.active += 1
             return true
         }) else { throw Failure.instanceLimit }
 
@@ -128,11 +134,13 @@ final class ChatProcess: Sendable {
                 let (pid, cli, fds) = try self.start(supervisor: supervisor, configuration: config, opening: opening)
                 self.run(pid: pid, cli: cli, fds: fds, emit: onEvent)
             } catch let failure as FailedStartup {
-                DispatchQueue.global().async { Self.reap(failure.pid) }
+                Self.abandon(failure.pid)
                 self.finishOpening(failure.reason, emit: onEvent)
             } catch Failure.system(let reason) {
+                Self.instances.withLock { $0.active -= 1 }
                 self.finishOpening(reason, emit: onEvent)
             } catch {
+                Self.instances.withLock { $0.active -= 1 }
                 self.finishOpening(EIO, emit: onEvent)
             }
         }
@@ -140,7 +148,6 @@ final class ChatProcess: Sendable {
 
     private func finishOpening(_ reason: Int32, emit: (ChatProcessEvent) -> Void) {
         failInput(reason, emit: emit)
-        Self.instances.withLock { $0 -= 1 }
         emit(.launchFailed(error: reason))
         emit(.finished(observedProcessesGone: false))
     }
@@ -331,7 +338,7 @@ final class ChatProcess: Sendable {
             }
         }
 
-        let confirmed = sawExit && reaped && status == 0 && !known.uncertain &&
+        let confirmed = sawExit && reaped && status == 0 &&
             !known.runs.contains(where: \.isAlive)
         for index in descriptors.indices { closeAt(index) }
         if !confirmed && !recovering {
@@ -341,12 +348,9 @@ final class ChatProcess: Sendable {
         }
         failInput(ECANCELED, emit: emit)
         if !reaped {
-            DispatchQueue.global().async {
-                Self.reap(pid)
-                Self.instances.withLock { $0 -= 1 }
-            }
+            Self.abandon(pid)
         } else {
-            Self.instances.withLock { $0 -= 1 }
+            Self.instances.withLock { $0.active -= 1 }
         }
         emit(.finished(observedProcessesGone: confirmed))
     }
@@ -416,8 +420,27 @@ final class ChatProcess: Sendable {
         return true
     }
 
-    private static func reap(_ pid: pid_t) {
-        while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
+    private static func abandon(_ pid: pid_t) {
+        let id = UUID()
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: reaper)
+        let collect: @Sendable () -> Void = {
+            instances.withLock { state in
+                guard let source = state.abandoned[id] else { return }
+                var result: pid_t
+                repeat { result = waitpid(pid, nil, WNOHANG) } while result < 0 && errno == EINTR
+                guard result == pid || (result < 0 && errno == ECHILD) else { return }
+                state.abandoned.removeValue(forKey: id)
+                source.cancel()
+            }
+        }
+        // Check once after registration in case the child exited before the source was armed.
+        source.setRegistrationHandler(handler: collect)
+        source.setEventHandler(handler: collect)
+        instances.withLock {
+            $0.active -= 1
+            $0.abandoned[id] = source
+        }
+        source.activate()
     }
 }
 
