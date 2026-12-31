@@ -34,6 +34,10 @@ struct UpdateWindowTests {
         #expect(items.filter { !$0.isSeparatorItem }.map(\.title)
             == ["Sobre o Nexo", "Conexão entre agentes…", "Ocultar Nexo", "Encerrar Nexo"])
         #expect(scene.controller.updates == nil && scene.canvas.dialog == nil)
+        // Without a configured public key (such as the default build or tests), the real updater stays disabled.
+        #expect(NexoApp.makeUpdates(channel: .production) == nil)
+        #expect(NexoApp.makeUpdates(channel: .staging) == nil)
+        #expect(NexoApp.makeUpdates(channel: .debug) == nil)
     }
 
     @Test(arguments: AppChannel.allCases)
