@@ -169,7 +169,7 @@ final class CanvasController {
     }
 
     /// What the service said when the stroke began.
-    private enum StrokeBranch {
+    enum StrokeBranch {
         /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
         case known(String?)
         /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
@@ -190,7 +190,7 @@ final class CanvasController {
     /// Which look at the folder of a destination counts, for the dashed preview.
     private var inspectGeneration = 0
     /// The branch when the stroke began, which may still be on its way when it ends.
-    private var strokeBranch: Task<StrokeBranch, Never>?
+    private(set) var strokeBranch: Task<StrokeBranch, Never>?
     /// What the last look said.
     private var inspected: (folder: String, info: FolderInfo)?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.

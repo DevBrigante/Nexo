@@ -452,9 +452,11 @@ struct WorktreeAreaTests {
         scene.mouse(.leftMouseDown, 320, 300)
         scene.mouse(.leftMouseDragged, 720, 520)
         #expect(scene.canvas.preview != nil && scene.canvas.previewBranch == nil)
-        // The look runs apart from the readings: a busy machine may end one of them before the look starts.
-        try #require(await waitUntil { git.looks(folder) >= 1 })
-        // By the end of this, the look has answered too.
+        // The look of this stroke ends only after the drawing has its answer.
+        let look = try #require(scene.controller.strokeBranch)
+        _ = await look.value
+        #expect(git.looks(folder) >= 1 && scene.canvas.preview != nil && scene.canvas.previewBranch == nil)
+        // A reading that still tells the old branch does not bring it back.
         try await scene.read(git.report, git)
         #expect(scene.canvas.previewBranch == nil)
         scene.mouse(.leftMouseUp, 720, 520)
