@@ -176,7 +176,8 @@ git_here archive --format=tar "$commit" | tar -xf - -C "$source" || stop "não c
 tree_of_copy=$(
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_ATTR_NOSYSTEM=1
     git init --quiet --bare --template= "$work/check" &&
-        cd "$source" && git --git-dir="$work/check" --work-tree=. -c core.attributesFile=/dev/null add --all --force . >/dev/null 2>&1 &&
+        cd "$source" && find . \( -type f -o -type l \) -print0 |
+        git --git-dir="$work/check" --work-tree=. -c core.attributesFile=/dev/null update-index --add -z --stdin >/dev/null 2>&1 &&
         git --git-dir="$work/check" write-tree
 ) || tree_of_copy=
 same "$tree_of_copy" "$(git_here rev-parse "$commit^{tree}")" ||
