@@ -189,7 +189,7 @@ struct IconsTests {
 
     @Test("each agent renders distinct artwork in both light and dark themes")
     func agentArtworkAcrossThemes() throws {
-        let agents: [Agent] = [.claudeCode, .codex, .antigravity]
+        let agents: [Agent] = [.claudeCode, .codex, .antigravity, .openCode]
         let expectedColors: [(Agent, Theme, ColorValue)] = [
             // Toucan beak orange (light and dark).
             (.claudeCode, .light, ColorValue(0xFA921C)),
@@ -217,8 +217,8 @@ struct IconsTests {
             let eggPixels = rgbaPixels(of: eggImage)
             #expect(opaqueCount(in: eggPixels) > 100)
             themeBitmaps.append(eggPixels)
-            // All three agents and the egg differ pixel-for-pixel within each theme.
-            #expect(Set(themeBitmaps).count == 4)
+            // All the agents and the egg differ pixel-for-pixel within each theme.
+            #expect(Set(themeBitmaps).count == 5)
         }
 
         // Every agent has distinct light and dark artwork.
@@ -465,7 +465,7 @@ struct IconsTests {
         // 42%..156% of 18 pt at 1x and 2x, plus 21 pt search row and 65 pt brand mark.
         let sizes = [8, 15, 18, 21, 28, 36, 42, 56]
         for size in sizes {
-            for agent in [Agent.claudeCode, .codex, .antigravity] {
+            for agent in [Agent.claudeCode, .codex, .antigravity, .openCode] {
                 let image = try #require(AgentArtwork.cgImage(for: agent, theme: .light, pixelSize: size))
                 #expect(image.width == size && image.height == size)
                 #expect(VectorDrawing.hasVisiblePixel(image))

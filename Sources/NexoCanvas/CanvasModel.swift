@@ -187,10 +187,14 @@ public final class CanvasModel {
 
     /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
     public func add(
-        _ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil, file: FileReference? = nil
+        _ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil, file: FileReference? = nil,
+        title: String? = nil, appearance: TerminalAppearance? = nil
     ) {
         guard !document.nodes.contains(where: { $0.id == id }) else { return }
-        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id, file: file))
+        document.nodes.append(CanvasNode(
+            id: id, kind: element.kind, frame: frame, area: self.area(area)?.id, file: file, customTitle: title,
+            terminalAppearance: appearance
+        ))
     }
 
     /// The file has another name or is somewhere else, and its place here is the same. `true` if that changed something.

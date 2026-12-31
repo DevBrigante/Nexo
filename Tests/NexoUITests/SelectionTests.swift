@@ -512,8 +512,9 @@ struct KeyboardTests {
         #expect(items.map(\.title) == [
             "Fechar terminal", "Ampliar terminal", "Ir para o canvas",
             "Terminal à esquerda", "Terminal à direita", "Terminal acima", "Terminal abaixo",
+            "Perguntar o que abrir",
         ])
-        let neighborItems = items.suffix(4)
+        let neighborItems = items.dropFirst(3).prefix(4)
         #expect(neighborItems.map(\.keyEquivalent) == [Direction.left, .right, .up, .down].map(\.key))
         #expect(neighborItems.allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] })
     }

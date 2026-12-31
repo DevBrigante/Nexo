@@ -413,6 +413,7 @@ final class Scene {
     let service: TestService
     /// What the canvas shows besides the terminals, which in the app is nothing.
     private let elementTypes: [ElementType]
+    private let asksWhatToOpen: Bool
     let window: TestWindow
     let controller: WorkspaceController
     /// How many times the window asked the app to quit.
@@ -434,19 +435,21 @@ final class Scene {
     /// In the app the service has 5 seconds to answer and loading waits 250 ms. Here it shares the process with the heavy
     /// tests, so only the tests about timeouts, relapses or loading pass short limits. The screen has room for any window,
     /// unless the test says otherwise. `projects` go to the list of a new folder, and `nil` leaves it without a list. With
-    /// `base`, the files there stay as they are. `Scene.project` is always in `home`.
+    /// `base`, the files there stay as they are. `Scene.project` is always in `home`. A drawing opens the shell at once unless the
+    /// test is about the question that comes before it, and `asksWhatToOpen` says so.
     init(
         service: TestService = TestService(), base: URL? = nil, home: String = Scene.home, timeout: Duration = .seconds(60),
         versionSwitchTimeout: Duration = .seconds(60), relapse: Duration = .seconds(60),
         loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
         openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
         projects: [Workspace]? = [Workspace(id: project, folder: home)], elementTypes: [ElementType] = [],
-        updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
+        asksWhatToOpen: Bool = false, updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         DisplayOptions.override = DisplayOptions()
         self.service = service
         self.elementTypes = elementTypes
+        self.asksWhatToOpen = asksWhatToOpen
         self.home = home
         self.base = base ?? TestFolder.new()
         window = TestWindow(screenArea: screen, notifications: notifications)
@@ -455,7 +458,7 @@ final class Scene {
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
-            elementTypes: elementTypes, revealFolder: { person.scene?.revealedFolders.append($0) },
+            elementTypes: elementTypes, asksWhatToOpen: asksWhatToOpen, shellName: { "zsh" }, revealFolder: { person.scene?.revealedFolders.append($0) },
             revealFile: { person.scene?.revealedFiles.append($0) },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
@@ -471,6 +474,7 @@ final class Scene {
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+        window.opener = controller.opener
         controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
         controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }
         controller.environment.silenceLimit = .seconds(60)
@@ -486,7 +490,8 @@ final class Scene {
     func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
         let reopened = Scene(
-            service: service, base: base, home: home, screen: screen, elementTypes: elementTypes, connect: connect
+            service: service, base: base, home: home, screen: screen, elementTypes: elementTypes, asksWhatToOpen: asksWhatToOpen,
+            connect: connect
         )
         await reopened.controller.start()
         return reopened

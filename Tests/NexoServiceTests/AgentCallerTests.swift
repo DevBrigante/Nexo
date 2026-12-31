@@ -129,6 +129,13 @@ private final class Processes {
         processes.add(240, parent: 210, .claudeCode)
         processes.add(250, parent: 240)
         #expect(find(250) == .failure(.severalAgents))
+        // Nexo shows OpenCode, and what it does or calls is of nobody that takes part.
+        processes.add(260, parent: 200, .openCode)
+        processes.add(270, parent: 260)
+        #expect(find(270) == .failure(.noAgent))
+        processes.add(280, parent: 260, .claudeCode)
+        processes.add(290, parent: 280)
+        #expect(find(290) == .failure(.severalAgents))
     }
 
     /// What an agent says of itself only counts from the one the terminal shows.

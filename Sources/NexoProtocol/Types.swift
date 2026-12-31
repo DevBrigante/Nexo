@@ -42,7 +42,8 @@ import Foundation
 /// and `wireQuestion` tell of it and of what goes by, and `TerminalState` has `wireRole`. In the socket of the agents there is how to ask, to answer and to be asked.
 /// 30: `formGroup`, `joinGroup`, `leaveGroup`, `dissolveGroup`, `continueGroup` and `eraseGroup` are of a group of terminals, and
 /// `group`, `groupEnded`, `groupErased` and `groupQuestion` tell of it. `cancelQuestion` is also of a question in a group.
-public let protocolVersion = 30
+/// 31: `open` tells the colors of a terminal that does not follow the theme, and `TerminalState` may say that OpenCode is in front.
+public let protocolVersion = 31
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -139,13 +140,18 @@ public enum Situation: String, Codable, Sendable {
 
 /// The agents Nexo recognizes. Only information: being recognized gives no permission.
 public enum Agent: String, Codable, Sendable {
-    case claudeCode, codex, antigravity
+    case claudeCode, codex, antigravity, openCode
+
+    /// Whether it goes on with the work of another one, and talks to the others through wires and groups. Of one that does not, Nexo
+    /// only shows that it is there.
+    public var connects: Bool { self != .openCode }
 
     public var displayName: String {
         switch self {
         case .claudeCode: "Claude Code"
         case .codex: "Codex"
         case .antigravity: "Antigravity"
+        case .openCode: "OpenCode"
         }
     }
 }
@@ -190,6 +196,9 @@ public struct TerminalState: Codable, Equatable, Sendable {
         self.hidesInput = hidesInput
         self.wireRole = wireRole
     }
+
+    /// The one that wires and groups may count on.
+    public var connectedAgent: Agent? { agent.flatMap { $0.connects ? $0 : nil } }
 }
 
 /// Response to `list`: the open terminals, and how those of the last session came back from the disk.

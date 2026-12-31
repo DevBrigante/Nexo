@@ -17,6 +17,8 @@ class CanvasWindow: NSWindow {
     var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
     weak var controller: CanvasController?
+    /// Who knows whether a new terminal asks what to open.
+    weak var opener: OpenTerminalFlow?
     private var placingMacButtons = false
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
@@ -254,6 +256,10 @@ class CanvasWindow: NSWindow {
         let isFromKeyboard = NSApplication.shared.currentEvent?.type == .keyDown
         run { $0.noteInUse?.showOptions(fromKeyboard: isFromKeyboard) }
     }
+    @objc func askWhatToOpen(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        opener?.askAgain()
+    }
     @objc func openMarkdown(_ sender: Any?) {
         canvasView.shortcutUsed()
         onOpenMarkdown?()
@@ -310,6 +316,12 @@ class CanvasWindow: NSWindow {
             return controller?.noteInUse?.hasOptions == true
         case #selector(openMarkdown):
             return onOpenMarkdown != nil && canvasView.takesCommands && controller?.isOnScreen == true
+        case #selector(askWhatToOpen):
+            guard let opener, !canvasView.isOpeningData else { return false }
+            menuItem.state = opener.asksAlways ? .on : .off
+            // What opens without the question is chosen in the question itself.
+            menuItem.toolTip = opener.asksAlways ? "Para não perguntar mais, use “Abrir sempre assim” ao criar um terminal." : nil
+            return !opener.asksAlways && canvasView.modal == nil
         case #selector(toggleNoteTask):
             return noteText?.isInTask == true
         case #selector(connectTerminal):

@@ -68,7 +68,16 @@ public struct PrivateFolder: Sendable {
 
     // MARK: Reading
 
-    public func read(_ name: String, limit: Int) -> ReadResult {
+    public func read(_ name: String, limit: Int) -> ReadResult { read(name, limit: limit) { _ in true } }
+
+    /// The same, only of a file that is of this user, that no other can open and that does not run, as `write` leaves it. Another
+    /// one is `invalid`.
+    public func readOwn(_ name: String, limit: Int) -> ReadResult {
+        read(name, limit: limit) { $0.st_uid == getuid() && $0.st_mode & 0o177 == 0 }
+    }
+
+    /// What `accepts` sees is of the file that is read, whatever comes to its name meanwhile.
+    private func read(_ name: String, limit: Int, accepts: (stat) -> Bool) -> ReadResult {
         guard !isLinked else { return .unreadable }
         // O_NONBLOCK: a FIFO in place of the file must not block the open.
         let descriptor = open(path(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -82,7 +91,7 @@ public struct PrivateFolder: Sendable {
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { return .unreadable }
-        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return .invalid }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit, accepts(info) else { return .invalid }
         do {
             let data = try file.read(upToCount: limit + 1) ?? Data()
             return data.count <= limit ? .data(data) : .invalid

@@ -47,7 +47,7 @@ public struct CodeHash: Equatable, Sendable {
     }
 
     /// Whether macOS confirms that the process runs this code, intact and without a debugger. Any doubt is a no.
-    func isRunning(in identity: audit_token_t) -> Bool {
+    public func isRunning(in identity: audit_token_t) -> Bool {
         let attributes = [kSecGuestAttributeAudit: withUnsafeBytes(of: identity) { Data($0) }] as CFDictionary
         var found: SecCode?
         guard SecCodeCopyGuestWithAttributes(nil, attributes, SecCSFlags(), &found) == errSecSuccess, let code = found,
@@ -83,7 +83,7 @@ public struct ProcessToken: Equatable, Sendable {
         self.version = version
     }
 
-    init(_ identity: audit_token_t) {
+    public init(_ identity: audit_token_t) {
         // The order of the fields of the kernel, the same `audit_token_to_pid` reads.
         self.init(pid: pid_t(bitPattern: identity.val.5), version: identity.val.7)
     }

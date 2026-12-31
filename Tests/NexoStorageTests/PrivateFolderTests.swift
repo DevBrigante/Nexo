@@ -36,6 +36,22 @@ private func mode(_ url: URL) -> mode_t {
         #expect(f.folder.names() == ["a"])
     }
 
+    @Test(arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o610, 0o601, 0o666, 0o700, 0o500] as [mode_t])
+    func `one that another user could open, or that runs, is not read as our own`(open: mode_t) throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(f.folder.readOwn("a", limit: 10) == .missing)
+        try f.folder.write("a", Data("one".utf8))
+        #expect(f.folder.readOwn("a", limit: 3) == .data(Data("one".utf8)) && f.folder.readOwn("a", limit: 2) == .invalid)
+        chmod(f.file("a").path, open)
+        #expect(f.folder.readOwn("a", limit: 10) == .invalid && f.folder.read("a", limit: 10) == .data(Data("one".utf8)))
+        chmod(f.file("a").path, 0o400)
+        #expect(f.folder.readOwn("a", limit: 10) == .data(Data("one".utf8)))
+        try FileManager.default.createSymbolicLink(at: f.file("link"), withDestinationURL: f.file("a"))
+        try FileManager.default.createDirectory(at: f.file("folder"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        #expect(f.folder.readOwn("link", limit: 10) == .invalid && f.folder.readOwn("folder", limit: 1 << 20) == .invalid)
+    }
+
     @Test func `a folder already open to others loses that access`() throws {
         let f = Fixture()
         defer { f.cleanUp() }

@@ -75,7 +75,8 @@ public struct ProcessRecord: Equatable, Sendable {
     }
 }
 
-/// An agent in the foreground of a terminal, and the process it is.
+/// An agent in the foreground of a terminal, and the process it is. Only one that `connects`: what comes from here is who asks and who
+/// is asked.
 public struct SeenAgent: Equatable, Sendable {
     public let agent: Agent
     public let run: ProcessRun
@@ -85,9 +86,10 @@ public struct SeenAgent: Equatable, Sendable {
         self.run = run
     }
 
-    /// `nil` without one among these, and when it has exited.
+    /// `nil` without one among these, and when it has exited. Nor under one that does not connect: the person
+    /// sees only that one.
     init?(among members: [SeenProcess]) {
-        guard let found = AgentRecognizer.find(in: members, invokedName: ProgramName.invokedName),
+        guard let found = AgentRecognizer.find(in: members, invokedName: ProgramName.invokedName), found.agent.connects,
               let record = ProcessRecord.read(found.pid) else { return nil }
         self.init(agent: found.agent, run: record.run)
     }

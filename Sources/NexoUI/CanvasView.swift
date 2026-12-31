@@ -7,8 +7,8 @@ import NexoProtocol
 ///
 /// The frames and the preview are in document points, and the camera moves them. Everything else stays where it is.
 final class CanvasView: NSView {
-    /// The person drew this area for an element of this type. In document points.
-    var onDrawArea: ((CanvasElement, CGRect) -> Void)?
+    /// The person drew this area for an element of this type, holding Option or not. In document points.
+    var onDrawArea: ((CanvasElement, CGRect, Bool) -> Void)?
     /// `nil` when it turned off.
     var onToolChange: ((CanvasElement?) -> Void)?
     /// Whether the person may draw one of these now. Whoever says no also tells them why.
@@ -101,7 +101,7 @@ final class CanvasView: NSView {
     /// Shows while there are elements or empty areas and none is in view.
     private(set) var showItems: ActionButton?
     /// Shows while an element is enlarged.
-    private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .notice, theme: theme)
+    private(set) lazy var exitButton = ActionButton("Voltar ao canvas", icon: .back, style: .notice, theme: theme)
     /// The element that takes the whole canvas. The camera waits as it was.
     private(set) var enlarged: ElementFrameView?
     /// Of the enlarged element, in the document.
@@ -139,6 +139,8 @@ final class CanvasView: NSView {
     /// The terminal lifted above the dialog backdrop while a close question is about it.
     private(set) var highlightedFrame: TerminalFrameView?
     private(set) var preview: TerminalPreviewView?
+    /// The stroke ended, and what goes in its place is being asked: it stays there until `releasePreview`.
+    private(set) var isPreviewHeld = false
     private(set) var tip: TipView?
     /// What the element with the keyboard shows under it.
     private(set) var elementTools: NSView?
@@ -367,11 +369,11 @@ final class CanvasView: NSView {
         let existing = Dictionary(uniqueKeysWithValues: areaViews.map { ($0.areaID, $0) })
         let updated: [AreaView] = areas.map { display in
             if let view = existing[display.id] {
-                view.showsEmptyContent = !isToolActive
+                view.showsEmptyContent = showsEmptyContent
                 view.update(display)
                 return view
             }
-            return AreaView(display, theme: theme, showsEmptyContent: !isToolActive)
+            return AreaView(display, theme: theme, showsEmptyContent: showsEmptyContent)
         }
         areaViews = updated
         areasLayer.stage.subviews = updated
@@ -627,7 +629,10 @@ final class CanvasView: NSView {
 
     private func placeEnlarged() {
         typealias E = Metrics.Enlarged
-        exitButton.frame = isNarrow ? E.narrowExit : E.exit
+        exitButton.frame = CGRect(
+            origin: isNarrow ? E.narrowExit : E.exit,
+            size: CGSize(width: exitButton.smallWidth, height: Metrics.Button.smallHeight)
+        )
         enlarged?.frame = isNarrow ? desk : desk.insetBy(dx: E.margin, dy: E.margin)
         placeEnlargedLabel()
         modal?.needsLayout = true
@@ -1417,7 +1422,7 @@ final class CanvasView: NSView {
     private(set) var tool: CanvasElement? {
         didSet {
             showCreateState()
-            areaViews.forEach { $0.showsEmptyContent = !isToolActive }
+            areaViews.forEach { $0.showsEmptyContent = showsEmptyContent }
             updateChromeVisibility()
             updateCursor()
             onToolChange?(tool)
@@ -1425,6 +1430,8 @@ final class CanvasView: NSView {
         }
     }
     var isToolActive: Bool { tool != nil }
+    /// What an empty area says would be under the preview.
+    private var showsEmptyContent: Bool { !isToolActive && !isPreviewHeld }
 
     func setPreviewDestination(folder: String, branch: String?) {
         previewFolder = folder
@@ -1644,7 +1651,7 @@ final class CanvasView: NSView {
                 deactivateTool()
             } else if let tool, let area = drawing.finalArea(minimum: tool.minimumSize, visibleArea: visibleArea) {
                 // Before the tool turns off, which forgets the destination of this drawing.
-                onDrawArea?(tool, area)
+                onDrawArea?(tool, area, event.modifierFlags.contains(.option))
                 deactivateTool()
             } else {
                 onCancelDrawing?()
@@ -2154,8 +2161,22 @@ final class CanvasView: NSView {
     }
 
     private func hidePreview() {
+        guard !isPreviewHeld else { return }
         preview?.removeFromSuperview()
         preview = nil
+    }
+
+    /// Shows where the element will be, also after the tool turns off. Call it while the tool is still on.
+    func holdPreview(at area: CGRect) {
+        showPreview(area)
+        isPreviewHeld = true
+    }
+
+    func releasePreview() {
+        guard isPreviewHeld else { return }
+        isPreviewHeld = false
+        hidePreview()
+        areaViews.forEach { $0.showsEmptyContent = showsEmptyContent }
     }
 
     private func noticeButton(at point: CGPoint) -> Clickable? {
