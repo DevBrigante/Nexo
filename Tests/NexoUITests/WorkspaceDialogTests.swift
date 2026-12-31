@@ -137,8 +137,10 @@ struct WorkspaceDialogTests {
             let image = try scene.screenshot(pixelsPerPoint: 2)
             let frame = scene.canvas.convert(view.bounds, from: view)
             #expect(edge(of: view, image, movedBy: -1).isNear(accent))
-            // The first pixel below the face is also where its shadow falls.
-            #expect(image.color(Int(frame.midX * 2), Int(frame.maxY * 2)).isNear(accent))
+            // The shadow of a field is a line of one point, next to its bottom in the window and to its top in a screenshot.
+            for y in [Int(frame.minY * 2) - 1, Int(frame.maxY * 2)] {
+                #expect(image.color(Int(frame.midX * 2), y).isNear(accent), "\(y)")
+            }
         }
 
         let preset = PresetOption(.shell, theme: theme)

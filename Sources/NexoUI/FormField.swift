@@ -58,7 +58,7 @@ final class FormField: NSView, NSTextFieldDelegate {
         }
         focusOutline.isHidden = true
         focusOutline.install(in: self, around: face)
-        for view in [field] + [button].compactMap(\.self) { addSubview(view) }
+        for view in [field] as [NSView] + [button].compactMap(\.self) { addSubview(view) }
         showColors()
     }
 
