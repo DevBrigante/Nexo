@@ -457,16 +457,22 @@ static int add_process(pid_t *list, int count, int capacity, pid_t pid) {
     return count + 1;
 }
 
-int nexo_chat_session_members(pid_t session, pid_t *members, int capacity) {
+int nexo_chat_snapshot(pid_t *members, int capacity) {
     int total, found = 0;
     pid_t *all = all_processes(&total);
     if (!all) return -1;
     if (total <= 0) found = -1;
     for (int i = 0; i < total && found >= 0; i++) {
-        if (all[i] > 1 && getsid(all[i]) == session) found = add_process(members, found, capacity, all[i]);
+        if (all[i] > 1 && nexo_chat_same_user(all[i])) found = add_process(members, found, capacity, all[i]);
     }
     free(all);
     return found;
+}
+
+int nexo_chat_same_user(pid_t pid) {
+    struct proc_bsdshortinfo info;
+    return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) == sizeof info &&
+           info.pbsi_uid == getuid();
 }
 
 int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity) {

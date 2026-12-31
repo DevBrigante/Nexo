@@ -70,7 +70,7 @@ struct ChatProcessTests {
         defer { chat.stop() }
 
         #expect(chat.send(Data("{}".utf8), id: 1) == .queued)
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         let all = events.all
         let exit = try #require(all.firstIndex(of: .exited(7)))
         let last = try #require(all.firstIndex(of: .line(Data("true".utf8))))
@@ -106,7 +106,7 @@ struct ChatProcessTests {
             }
         }
         chat.stop()
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         #expect(events.all.filter { if case .inputFailed = $0 { true } else { false } }.count == 1)
     }
 
@@ -125,7 +125,7 @@ struct ChatProcessTests {
         try await until { events.all.contains { if case .line = $0 { true } else { false } } }
         let child = try #require(childRun(events.all))
         chat.stop()
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         #expect(events.all.contains(.exited(-SIGKILL)))
         #expect(!child.isAlive)
 
@@ -135,7 +135,7 @@ struct ChatProcessTests {
         try await until { eof.all.contains(.outputClosed) }
         #expect(!eof.all.contains { if case .exited = $0 { true } else { false } })
         #expect(waitsForInput.send(Data("true".utf8), id: 1) == .queued)
-        try await until { eof.all.contains(.finished(complete: true)) }
+        try await until { eof.all.contains(.finished(observedProcessesGone: true)) }
     }
 
     @Test func cleansAChildStillAliveAfterItsLeaderExits() async throws {
@@ -151,7 +151,7 @@ struct ChatProcessTests {
         try await until { childRun(events.all) != nil }
         let child = try #require(childRun(events.all))
         #expect(chat.send(Data("true".utf8), id: 1) == .queued)
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         #expect(events.all.contains(.exited(0)))
         #expect(!child.isAlive)
     }
@@ -168,7 +168,7 @@ struct ChatProcessTests {
             supervisor: supervisor.path, opening: .seconds(30), onEvent: events.append
         )
         defer { chat.stop() }
-        try await until { events.all.contains(.finished(complete: false)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: false)) }
         #expect(events.all.contains(.launchFailed(error: ELOOP)) || events.all.contains(.launchFailed(error: ENOTDIR)))
     }
 
@@ -182,26 +182,56 @@ struct ChatProcessTests {
         defer { chat.stop() }
         try await until { events.all.contains(.line(Data("0".utf8))) }
         chat.stop()
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         #expect(events.all.contains(.line(Data("true".utf8))))
         #expect(events.all.contains(.exited(255)))
     }
 
-    @Test func stopsTheCLIIfTheSupervisorDies() async throws {
+    @Test(arguments: [false, true])
+    func stopsAnOrphanWhenTheKeeperDies(afterExit: Bool) async throws {
         let events = Events()
-        let chat = try start("printf '%s %s\\n' \"$$\" \"$PPID\"; exec /bin/sleep 60", events: events)
+        let script = """
+            ( /bin/sleep 60 & printf '%s\\n' "$!" ) &
+            wait "$!"
+            printf '%s\\n' "$PPID"
+            IFS= read -r command
+            """
+        let chat = try start(script, events: events)
         defer { chat.stop() }
-        try await until { events.all.contains { if case .line = $0 { true } else { false } } }
-        let runs = events.all.flatMap { event -> [ProcessRun] in
-            guard case let .line(data) = event else { return [] }
-            return String(decoding: data, as: UTF8.self).split(separator: " ").compactMap {
-                pid_t($0).flatMap { ProcessRecord.read($0)?.run }
-            }
+        try await until {
+            events.all.filter { if case .line = $0 { true } else { false } }.count == 2
+        }
+        let runs = events.all.compactMap { event -> ProcessRun? in
+            guard case let .line(data) = event, let pid = pid_t(String(decoding: data, as: UTF8.self)) else { return nil }
+            return ProcessRecord.read(pid)?.run
         }
         try #require(runs.count == 2)
+        defer { if runs[0].isAlive { kill(runs[0].pid, SIGKILL) } }
+
+        if afterExit {
+            #expect(chat.send(Data("true".utf8), id: 1) == .queued)
+            try await until { events.all.contains(.exited(0)) }
+        }
         try #require(runs[1].isAlive)
         #expect(kill(runs[1].pid, SIGKILL) == 0)
-        try await until { events.all.contains(.finished(complete: false)) && !runs[0].isAlive }
+        try await until { events.all.contains(.finished(observedProcessesGone: false)) }
+        if !afterExit {
+            #expect(!runs[0].isAlive)
+        } else if runs[0].isAlive {
+            #expect(!events.all.contains(.outputClosed))
+        }
+    }
+
+    @Test func aTerminationSignalToTheKeeperRequestsCleanShutdown() async throws {
+        let events = Events()
+        let chat = try start("printf '%s\\n' \"$PPID\"; exec /bin/sleep 60", events: events)
+        defer { chat.stop() }
+        try await until { childRun(events.all) != nil }
+        let keeper = try #require(childRun(events.all))
+        try #require(keeper.isAlive)
+        #expect(kill(keeper.pid, SIGTERM) == 0)
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
+        #expect(events.all.contains(.exited(-SIGTERM)))
     }
 
     @Test func missingExecutableDoesNotConsumeAnInstance() async throws {
@@ -244,30 +274,54 @@ struct ChatProcessTests {
         let pending = Data(("\"" + String(repeating: "x", count: 1024 * 1024) + "\"").utf8)
         #expect(chats[0].send(pending, id: 9) == .queued)
         chats.forEach { $0.stop() }
-        try await self.until { events.all.filter { $0 == .finished(complete: true) }.count == 4 }
+        try await self.until { events.all.filter { $0 == .finished(observedProcessesGone: true) }.count == 4 }
     }
 
-    @Test func stopsDuringOpening() async throws {
+    @Test(arguments: [false, true])
+    func reportsOpeningFailureWhileTheHelperIsStillBlocked(cancel: Bool) async throws {
         let helper = TestFolder.new("slow-chat-helper")
-        try Data("#!/bin/sh\nexec /bin/cat <&3 >/dev/null\n".utf8).write(to: helper)
+        let marker = URL(filePath: helper.path + ".pid")
+        try Data("""
+            #!/bin/sh
+            printf '%s\\n' "$$" > "$0.pid"
+            exec /bin/sleep 60
+            """.utf8).write(to: helper)
         try #require(chmod(helper.path, 0o700) == 0)
         let events = Events()
         let chat = try ChatProcess(
             ChatLaunch(executable: "/usr/bin/true", arguments: [], environment: [:], directory: "/"),
-            supervisor: helper.path, opening: .seconds(30), onEvent: events.append
+            supervisor: helper.path, opening: cancel ? .seconds(30) : .seconds(1), onEvent: events.append
         )
-        chat.stop()
-        try await until { events.all.contains(.launchFailed(error: ECANCELED)) }
+        defer { chat.stop() }
+        func helperPID() -> pid_t? {
+            guard let contents = try? String(contentsOf: marker, encoding: .utf8), contents.hasSuffix("\n") else { return nil }
+            return pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        try await until { helperPID() != nil }
+        let pid = try #require(helperPID())
+        let helperRun = try #require(ProcessRecord.read(pid)?.run)
+        defer { if helperRun.isAlive { kill(pid, SIGKILL) } }
+
+        if cancel { chat.stop() }
+        try await until { events.all.contains(.launchFailed(error: cancel ? ECANCELED : ETIMEDOUT)) }
+        #expect(helperRun.isAlive)
     }
 
-    @Test func findsAMemberOfAnObservedSessionAfterItsShellExits() async throws {
+    @Test(arguments: ["wait", "command", "immediate"])
+    func checksWhatWasProvenWhenASessionLeaderExits(mode: String) async throws {
         let agent = try #require(builtProgram("fake-agent"))
         let helper = try #require(builtProgram("nexo-cli"))
         let script = TestFolder.new("chat-session")
+        let beforeFork: String
+        switch mode {
+        case "wait": beforeFork = "printf 'ready\\n'; IFS= read -r command"
+        case "command": beforeFork = "/usr/bin/true"
+        default: beforeFork = ""
+        }
         try Data("""
+            \(beforeFork)
             /bin/sleep 60 &
-            printf '%s %s\\n' "$$" "$!"
-            IFS= read -r command
+            printf '%s\\n' "$!"
             """.utf8).write(to: script)
         let events = Events()
         let chat = try ChatProcess(
@@ -275,25 +329,25 @@ struct ChatProcessTests {
             supervisor: helper.path, opening: .seconds(30), onEvent: events.append
         )
         defer { chat.stop() }
-        try await until { events.all.contains { if case .line = $0 { true } else { false } } }
-        let runs = events.all.flatMap { event -> [ProcessRun] in
-            guard case let .line(data) = event else { return [] }
-            return String(decoding: data, as: UTF8.self).split(separator: " ").compactMap {
-                pid_t($0).flatMap { ProcessRecord.read($0)?.run }
-            }
+        if mode == "wait" {
+            try await until { events.all.contains(.line(Data("ready".utf8))) }
+            #expect(chat.send(Data("true".utf8), id: 1) == .queued)
         }
-        try #require(runs.count == 2)
-        #expect(chat.send(Data("true".utf8), id: 1) == .queued)
-        try await until { !runs[0].isAlive }
+        try await until { childRun(events.all) != nil }
+        let child = try #require(childRun(events.all))
+        defer { if child.isAlive { kill(child.pid, SIGKILL) } }
         chat.stop()
-        try await until { events.all.contains(.finished(complete: true)) && !runs[1].isAlive }
+        try await until { events.all.contains { if case .finished = $0 { true } else { false } } }
+        // A child that escaped observation keeps stdout open. The process result can only
+        // describe the identities that the keeper and its parent actually observed.
+        if child.isAlive { #expect(!events.all.contains(.outputClosed)) }
     }
 
     @Test func reportsExitMinusOneAs255() async throws {
         let events = Events()
         let chat = try start("exit -1", events: events)
         defer { chat.stop() }
-        try await until { events.all.contains(.finished(complete: true)) }
+        try await until { events.all.contains(.finished(observedProcessesGone: true)) }
         #expect(events.all.contains(.exited(255)))
     }
 

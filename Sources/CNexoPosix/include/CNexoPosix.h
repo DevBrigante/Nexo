@@ -41,7 +41,8 @@ int nexo_chat_exit(pid_t pid, int32_t *status);
 
 /// 1 if the group has a live member, or if membership cannot be determined.
 int nexo_chat_group_live(pid_t group);
-int nexo_chat_session_members(pid_t session, pid_t *members, int capacity);
+int nexo_chat_snapshot(pid_t *members, int capacity);
+int nexo_chat_same_user(pid_t pid);
 
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.

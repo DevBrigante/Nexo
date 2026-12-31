@@ -46,8 +46,8 @@ enum ChatProcessEvent: Equatable, Sendable {
     case outputFailed(error: Int32)
     /// Exit code, or the negative signal number.
     case exited(Int32)
-    /// True when the supervisor confirmed cleanup and the streams reached EOF.
-    case finished(complete: Bool)
+    /// Whether shutdown confirmed that the observed processes are gone. Stream evidence arrives separately.
+    case finished(observedProcessesGone: Bool)
 }
 
 #if os(macOS)
@@ -128,7 +128,7 @@ final class ChatProcess: Sendable {
                 let (pid, cli, fds) = try self.start(supervisor: supervisor, configuration: config, opening: opening)
                 self.run(pid: pid, cli: cli, fds: fds, emit: onEvent)
             } catch let failure as FailedStartup {
-                Self.reap(failure.pid)
+                DispatchQueue.global().async { Self.reap(failure.pid) }
                 self.finishOpening(failure.reason, emit: onEvent)
             } catch Failure.system(let reason) {
                 self.finishOpening(reason, emit: onEvent)
@@ -142,7 +142,7 @@ final class ChatProcess: Sendable {
         failInput(reason, emit: emit)
         Self.instances.withLock { $0 -= 1 }
         emit(.launchFailed(error: reason))
-        emit(.finished(complete: false))
+        emit(.finished(observedProcessesGone: false))
     }
 
     /// Queues a serialized JSON value. The capacity includes the record currently being written.
@@ -223,10 +223,10 @@ final class ChatProcess: Sendable {
             let reason = response ?? errno
             throw FailedStartup(pid: pid, reason: reason == 0 ? EIO : reason)
         }
-        guard let child = Self.readWord(control[0], until: deadline), child > 1,
-              let low = Self.readWord(control[0], until: deadline), let high = Self.readWord(control[0], until: deadline),
-              let microseconds = Self.readWord(control[0], until: deadline)
-        else { throw FailedStartup(pid: pid, reason: EIO) }
+        guard let child = Self.readWord(control[0], until: deadline, cancelled: cancelled), child > 1,
+              let low = Self.readWord(control[0], until: deadline, cancelled: cancelled), let high = Self.readWord(control[0], until: deadline, cancelled: cancelled),
+              let microseconds = Self.readWord(control[0], until: deadline, cancelled: cancelled)
+        else { throw FailedStartup(pid: pid, reason: errno == 0 ? EIO : errno) }
         let seconds = (Int64(high) << 32) | Int64(UInt32(bitPattern: low))
         owned.removeAll()
         return (pid, ProcessRun(pid: child, seconds: seconds, microseconds: microseconds), parent)
@@ -234,7 +234,8 @@ final class ChatProcess: Sendable {
 
     private func run(pid: pid_t, cli: ProcessRun, fds: [Int32], emit: (ChatProcessEvent) -> Void) {
         let watcher = ChatProcessWatcher(wakeup)
-        watcher.watch([pid], events: .exit)
+        let supervisor = ProcessRecord.read(pid)?.run
+        var known = ChatDescendants(leader: cli)
         var descriptors = fds
         func closeAt(_ index: Int) {
             if descriptors[index] >= 0 { close(descriptors[index]) }
@@ -245,13 +246,13 @@ final class ChatProcess: Sendable {
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         var stopBy: SuspendingClock.Instant?
         var sawExit = false
-        var recovered = false
-        var outputOK = true
+        var recovering = false
         var status: Int32 = 0
         var reaped = false
+        var refreshBy = SuspendingClock.now
 
         func stopSupervisor() {
-            if stopBy == nil { stopBy = .now + .seconds(7) }
+            if stopBy == nil { stopBy = .now + .seconds(9) }
             if descriptors[0] >= 0 { shutdown(descriptors[0], SHUT_WR) }
             closeAt(1)
             failInput(ECANCELED, emit: emit)
@@ -266,6 +267,15 @@ final class ChatProcess: Sendable {
                 if collected < 0 && errno == ECHILD { status = -1 }
             }
             if reaped && descriptors[0] < 0 && descriptors[2] < 0 && descriptors[3] < 0 { break }
+            if SuspendingClock.now >= refreshBy {
+                watcher.refresh(&known, holdsLeaderPID: false, additional: supervisor)
+                refreshBy = .now + .seconds(1)
+            }
+            if reaped && status != 0 && !recovering {
+                recovering = true
+                _ = ProcessEnding.endChat(cli, tracking: known, holdsPID: false)
+                if stopBy == nil { stopBy = .now + .seconds(1) }
+            }
             if let stopBy, SuspendingClock.now >= stopBy { break }
 
             var ready = descriptors.enumerated().map { index, fd in
@@ -274,7 +284,10 @@ final class ChatProcess: Sendable {
             }
             ready.append(wakeup.pollDescriptor)
             let polled = poll(&ready, nfds_t(ready.count), ChatWakeup.delay(until: stopBy))
-            if ready.last?.revents != 0 { wakeup.drain() }
+            if ready.last?.revents != 0 {
+                wakeup.drain()
+                refreshBy = .now
+            }
             if polled < 0 {
                 if errno == EINTR { continue }
                 break
@@ -289,7 +302,6 @@ final class ChatProcess: Sendable {
                 } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
                     let reason = errno
                     closeAt(index)
-                    outputOK = outputOK && count == 0
                     if index == 2 {
                         reader.finish(emit: emit)
                         emit(count == 0 ? .outputClosed : .outputFailed(error: reason))
@@ -299,17 +311,13 @@ final class ChatProcess: Sendable {
             if ready[0].revents != 0 {
                 if !sawExit, let code = Self.readWord(descriptors[0], until: .now + .milliseconds(100)) {
                     sawExit = true
-                    if stopBy == nil { stopBy = .now + .seconds(7) }
+                    if stopBy == nil { stopBy = .now + .seconds(9) }
                     closeAt(1)
                     failInput(EPIPE, emit: emit)
                     emit(.exited(code))
                 } else {
                     closeAt(0)
-                    if !sawExit {
-                        recovered = true
-                        ProcessEnding().end(cli)
-                    }
-                    if stopBy == nil { stopBy = .now + .seconds(7) }
+                    if stopBy == nil { stopBy = .now + .seconds(9) }
                     closeAt(1)
                     failInput(EPIPE, emit: emit)
                 }
@@ -323,9 +331,14 @@ final class ChatProcess: Sendable {
             }
         }
 
-        if !sawExit && !recovered && reaped && status != 0 { ProcessEnding().end(cli) }
-        let complete = sawExit && descriptors[2] < 0 && descriptors[3] < 0 && outputOK && reaped && status == 0
+        let confirmed = sawExit && reaped && status == 0 && !known.uncertain &&
+            !known.runs.contains(where: \.isAlive)
         for index in descriptors.indices { closeAt(index) }
+        if !confirmed && !recovering {
+            // The keeper can die before or after reporting CLI exit. Use only identities learned
+            // while we could still prove their relationship to the CLI.
+            _ = ProcessEnding.endChat(cli, tracking: known, holdsPID: false)
+        }
         failInput(ECANCELED, emit: emit)
         if !reaped {
             DispatchQueue.global().async {
@@ -335,7 +348,7 @@ final class ChatProcess: Sendable {
         } else {
             Self.instances.withLock { $0 -= 1 }
         }
-        emit(.finished(complete: complete))
+        emit(.finished(observedProcessesGone: confirmed))
     }
 
     private func writeInput(_ fd: Int32) -> ChatProcessEvent? {
@@ -466,26 +479,41 @@ private final class ChatWakeup: Sendable {
 private final class ChatProcessWatcher {
     private let queue = DispatchQueue(label: "nexo.chat-process-watch")
     private let wakeup: ChatWakeup
-    private var watched: [pid_t: any DispatchSourceProcess] = [:]
+    private var watched: [ProcessRun: any DispatchSourceProcess] = [:]
 
     init(_ wakeup: ChatWakeup) { self.wakeup = wakeup }
 
     deinit { watched.values.forEach { $0.cancel() } }
 
-    func watch(_ pids: Set<pid_t>, events: DispatchSource.ProcessEvent) {
-        for pid in Array(watched.keys) where !pids.contains(pid) {
-            watched.removeValue(forKey: pid)?.cancel()
-        }
-        for pid in pids where watched[pid] == nil {
-            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: events, queue: queue)
-            source.setEventHandler { [wakeup] in wakeup.ring() }
-            source.activate()
-            watched[pid] = source
+    func refresh(_ tracked: inout ChatDescendants, holdsLeaderPID: Bool, additional: ProcessRun? = nil) {
+        for _ in 0..<4 {
+            tracked.refresh(holdsLeaderPID: holdsLeaderPID)
+            var active = tracked.runs.union([tracked.leader])
+            if let additional { active.insert(additional) }
+            active = Set(active.filter { $0.isAlive })
+            guard watch(active) else { return }
         }
     }
+
+    private func watch(_ runs: Set<ProcessRun>) -> Bool {
+        for run in Array(watched.keys) where !runs.contains(run) {
+            watched.removeValue(forKey: run)?.cancel()
+        }
+        var added = false
+        for run in runs where watched[run] == nil && run.isAlive {
+            let source = DispatchSource.makeProcessSource(identifier: run.pid, eventMask: [.fork, .exec, .exit], queue: queue)
+            source.setRegistrationHandler { [wakeup] in wakeup.ring() }
+            source.setEventHandler { [wakeup] in wakeup.ring() }
+            source.activate()
+            watched[run] = source
+            added = true
+        }
+        return added
+    }
+
 }
 
-/// Entry point only for the standalone supervisor. Its control socket is never passed to the CLI.
+/// Entry point for the hidden keeper mode. Its control socket is never passed to the CLI.
 package func runChatSupervisor(opening: Duration) -> Int32 {
     let control: Int32 = 3
     let standard: [Int32] = [4, 5, 6]
@@ -504,6 +532,17 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
         }
     }
 
+    guard let wakeup = try? ChatWakeup() else { return 1 }
+    let termination = Mutex(false)
+    signal(SIGTERM, SIG_IGN)
+    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global())
+    termSource.setEventHandler {
+        termination.withLock { $0 = true }
+        wakeup.ring()
+    }
+    termSource.activate()
+    defer { termSource.cancel() }
+
     let deadline = SuspendingClock.now + opening
     guard let length = ChatProcess.readWord(control, until: deadline), length > 0, length <= ChatProcess.configurationLimit
     else { return 1 }
@@ -512,8 +551,12 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
           let launch = try? JSONDecoder().decode(ChatLaunch.self, from: config), launch.valid
     else { return 1 }
 
-    var ready = pollfd(fd: control, events: Int16(POLLIN), revents: 0)
-    guard poll(&ready, 1, 0) == 0, launcher.isAlive, getppid() == parent else { return 1 }
+    func mayLaunch() -> Bool {
+        var ready = pollfd(fd: control, events: Int16(POLLIN), revents: 0)
+        return !termination.withLock { $0 } && SuspendingClock.now < deadline &&
+            poll(&ready, 1, 0) == 0 && launcher.isAlive && getppid() == parent
+    }
+    guard mayLaunch() else { return 1 }
 
     let folder = open(launch.directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard folder >= 0 else {
@@ -538,6 +581,7 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
     args.append(nil)
     environment.append(nil)
     var pid: pid_t = 0
+    guard mayLaunch() else { return 1 }
     let reason = nexo_spawn_chat(launch.executable, &args, &environment, standard, &pid)
     standard.forEach { close($0) }
     guard reason == 0 else {
@@ -565,25 +609,23 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
     if !hasIdentity { _ = report(ESRCH) }
     if hasIdentity && report(0) && report(pid) && report(Int32(truncatingIfNeeded: seconds))
         && report(Int32(truncatingIfNeeded: seconds >> 32)) && report(microseconds) {
-        let wakeup = try? ChatWakeup()
-        let watcher = wakeup.map(ChatProcessWatcher.init)
+        let watcher = ChatProcessWatcher(wakeup)
         var drainBy: SuspendingClock.Instant?
         while true {
-            known.refresh()
-            watcher?.watch(Set(known.runs.map(\.pid)).union([pid]), events: [.fork, .exit])
+            watcher.refresh(&known, holdsLeaderPID: true)
+            if termination.withLock({ $0 }) { break }
             guard observeExit() else { return 1 }
             if sawExit && drainBy == nil { drainBy = .now + .seconds(2) }
             if let drainBy, SuspendingClock.now >= drainBy { break }
-            var ready = [pollfd(fd: control, events: Int16(POLLIN), revents: 0)]
-            if let wakeup { ready.append(wakeup.pollDescriptor) }
-            let delay = wakeup == nil ? 250 : ChatWakeup.delay(until: drainBy)
+            var ready = [pollfd(fd: control, events: Int16(POLLIN), revents: 0), wakeup.pollDescriptor]
+            let delay = ChatWakeup.delay(until: drainBy)
             let result = poll(&ready, nfds_t(ready.count), delay)
             if ready[0].revents != 0 || (result < 0 && errno != EINTR) { break }
-            if ready.count > 1 && ready[1].revents != 0 { wakeup?.drain() }
+            if ready[1].revents != 0 { wakeup.drain() }
         }
     }
 
-    let clean = ProcessEnding.endChatGroup(pid, tracking: known)
+    let clean = ProcessEnding.endChat(leader, tracking: known, holdsPID: true)
     guard observeExit(), sawExit else { return 1 }
     var collected: pid_t
     repeat { collected = waitpid(pid, nil, 0) } while collected < 0 && errno == EINTR
