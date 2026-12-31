@@ -17,6 +17,7 @@ final class TerminalSampleView: NSView {
     /// The folder and the command, what an agent says when it opens, and the folder again.
     let prompt, command, sign, greeting, end: TextLabel
     private var windowTheme: Theme
+    private static let mark = "✻"
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     init(_ sample: Sample, theme: Theme) {
@@ -27,7 +28,7 @@ final class TerminalSampleView: NSView {
         name = label(sample.name, Fonts.sampleTitle)
         prompt = label(sample.folder, font)
         command = label(sample.command, font)
-        sign = label("✻", font)
+        sign = label(Self.mark, font)
         greeting = label("Pronto para começar", font)
         end = label(sample.folder, font)
         super.init(frame: .zero)
@@ -108,7 +109,7 @@ final class TerminalSampleView: NSView {
             rest.place(x: restX, midY: midY, width: max(0, end - restX))
         }
         place(prompt, sample.folder, command, midY: first)
-        place(sign, sign.text, greeting, midY: first + pitch * 2)
+        place(sign, Self.mark, greeting, midY: first + pitch * 2)
         self.end.text = fitMiddle(sample.folder, width: max(0, end - x), font: self.end.font)
         self.end.place(x: x, midY: first + pitch + pitch * 2, width: max(0, end - x))
     }

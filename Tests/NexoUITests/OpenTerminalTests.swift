@@ -509,6 +509,17 @@ private extension FakeProcess {
         #expect(scene.service.shells.last?.typed == "claude\r")
     }
 
+    @Test func `the sample gets its mark back after having no room for it`() {
+        Fonts.register()
+        let sample = TerminalSampleView(.init(name: "Claude Code", folder: "~/loja", command: "claude", style: nil), theme: .dark)
+        for width in [0, 310] as [CGFloat] {
+            sample.frame = CGRect(x: 0, y: 0, width: width, height: 240)
+            sample.layout()
+        }
+        #expect(sample.sign.text == "✻" && sample.sign.frame.width > 0)
+        #expect(sample.greeting.frame.minX > sample.sign.frame.maxX)
+    }
+
     @Test func `a terminal with a color of its own keeps it when the theme changes`() async throws {
         let scene = await start()
         let dialog = try scene.ask()
