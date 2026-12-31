@@ -452,9 +452,11 @@ struct WorktreeAreaTests {
         scene.mouse(.leftMouseDown, 320, 300)
         scene.mouse(.leftMouseDragged, 720, 520)
         #expect(scene.canvas.preview != nil && scene.canvas.previewBranch == nil)
+        // The look runs apart from the readings: a busy machine may end one of them before the look starts.
+        try #require(await waitUntil { git.looks(folder) >= 1 })
         // By the end of this, the look has answered too.
         try await scene.read(git.report, git)
-        #expect(git.looks(folder) >= 1 && scene.canvas.previewBranch == nil)
+        #expect(scene.canvas.previewBranch == nil)
         scene.mouse(.leftMouseUp, 720, 520)
         #expect(await waitUntil { scene.service.shells.map(\.folder) == [folder] })
     }
