@@ -96,9 +96,14 @@ extension NSView {
         layer.shadowColor = shade.color.color.ns.cgColor
         layer.shadowOpacity = Float(shade.color.alpha)
         layer.shadowRadius = shade.blur / 2
-        // Core Animation shadow offsets point up on macOS even in a flipped view, so downward shadows use a negative y.
-        layer.shadowOffset = CGSize(width: 0, height: -shade.y)
+        layer.shadowOffset = shadowOffset(of: shade)
         layer.shadowPath = Surface.path(bounds, radius: radius)
+    }
+
+    /// Down on the screen. AppKit gives the layer of a view the same y as the view, and the window reads the offset in it. An
+    /// image from `cacheDisplay` does not: there the offset always points up, so it shows this shadow on the wrong side.
+    func shadowOffset(of shade: Surface.Shade, scale: CGFloat = 1) -> CGSize {
+        CGSize(width: 0, height: (isFlipped ? shade.y : -shade.y) * scale)
     }
 }
 

@@ -231,7 +231,7 @@ struct SurfacePaintingTests {
 
     @Test func `a shadow always comes with its path, and follows the size`() throws {
         let menu = view(.menu, CGSize(width: 200, height: 120), radius: 26), layer = try #require(menu.layer)
-        #expect(layer.shadowOpacity > 0 && layer.shadowOffset.height < 0 && covers(layer.shadowPath, menu.bounds))
+        #expect(layer.shadowOpacity > 0 && layer.shadowOffset.height > 0 && covers(layer.shadowPath, menu.bounds))
         menu.setFrameSize(CGSize(width: 300, height: 90))
         #expect(covers(layer.shadowPath, CGRect(x: 0, y: 0, width: 300, height: 90)))
         // Only the frame in use casts one.
@@ -239,22 +239,42 @@ struct SurfacePaintingTests {
         #expect(frame.layer?.shadowOpacity == 0)
         frame.kind = .focusedFrame
         #expect(covers(frame.layer?.shadowPath, frame.bounds))
-        #expect(frame.layer?.shadowOpacity == 0.17 && (frame.layer?.shadowOffset.height ?? 0) < 0)
+        #expect(frame.layer?.shadowOpacity == 0.17 && (frame.layer?.shadowOffset.height ?? 0) > 0)
         frame.kind = .frame
         #expect(frame.layer?.shadowOpacity == 0)
         let card = DialogCard(theme: .light)
         card.frame = CGRect(x: 0, y: 0, width: 460, height: 222)
         #expect(covers(card.layer?.shadowPath, card.bounds))
-        #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) < 0)
-        // Downward shadows darken below the piece rather than above it, including when sized before entering a window.
-        let scene = Scene(), piece = view(.menu, CGSize(width: 200, height: 60), radius: 16, theme: .light)
-        piece.frame.origin = CGPoint(x: 150, y: 200)
-        scene.canvas.addSubview(piece)
-        defer { piece.removeFromSuperview() }
+        #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) > 0)
+    }
+
+    /// The offset is compared with where the layer has the bottom of the view. A screenshot can not tell: `cacheDisplay` paints
+    /// the shadow with Core Graphics, where a positive offset always goes up, while the window goes by the y of the layer.
+    @Test func `a shadow falls towards the bottom of its view, whichever way its y points`() async throws {
+        func fall(_ view: NSView) throws -> CGFloat {
+            let box = view.bounds, (top, bottom) = view.isFlipped ? (box.minY, box.maxY) : (box.maxY, box.minY)
+            let down = view.convertToLayer(CGPoint(x: 0, y: bottom)).y - view.convertToLayer(CGPoint(x: 0, y: top)).y
+            return try #require(view.layer).shadowOffset.height * (down > 0 ? 1 : -1)
+        }
+        let scene = Scene(), area = CGRect(x: 150, y: 200, width: 200, height: 60)
+        let shade = try #require(Surface.of(.menu, .light).shadow)
+        // Sized before entering the window, as most are.
+        let flipped = view(.menu, area.size, radius: 16, theme: .light), upright = NSView(frame: area)
+        flipped.frame.origin = area.origin
+        upright.castShadow(shade, radius: 16)
+        #expect(flipped.isFlipped && !upright.isFlipped)
+        for piece in [flipped, upright] {
+            scene.canvas.addSubview(piece)
+            defer { piece.removeFromSuperview() }
+            scene.window.layoutIfNeeded()
+            #expect(try fall(piece) == shade.y, "flipped: \(piece.isFlipped)")
+        }
+        // A frame of the canvas has a shadow of its own, in the scale of its layer.
+        await scene.controller.start()
+        let frameView = try await scene.open()
         scene.window.layoutIfNeeded()
-        #expect(piece.layer?.shadowOpacity == 0.24 && (piece.layer?.shadowOffset.height ?? 0) < 0)
-        let image = try scene.screenshot()
-        #expect(Int(image.color(250, 280).r) + 10 < Int(image.color(250, 180).r))
+        #expect(frameView.isLit && frameView.layer?.shadowOpacity == 0.17)
+        #expect(try fall(frameView) > 0)
     }
 
     @Test func `pieces with the same corners share one picture of the glow`() throws {
