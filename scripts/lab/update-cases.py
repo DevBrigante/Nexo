@@ -141,6 +141,12 @@ class Image:
         run("/usr/bin/hdiutil", "detach", "-force", self.place, check=False)
 
 
+def mounted():
+    """The files of the disk images in use. The runner has some of its own."""
+    return {line.partition(":")[2].strip() for line in run("/usr/bin/hdiutil", "info").splitlines()
+            if line.startswith("image-path")}
+
+
 class Watch(threading.Thread):
     """What the disk and the processes show while something happens, looked at many times a second."""
 
@@ -534,10 +540,15 @@ def cancelled_download(lab):
 
 
 def lost_window(lab):
-    """The window dies after the terminals ended and before the installer takes over."""
+    """The window dies after the terminals ended. The update may finish or not, but the app is whole and tells which."""
+    done = "O Nexo foi atualizado para a versão %s." % lab.new["version"]
+    failed = "Não foi possível instalar o Nexo %s." % lab.new["version"]
+    offer = "Atualizar para o Nexo %s…" % lab.new["version"]
     for delay in (0, 0.8, 1.6):
         pid = lab.begin()
+        time.sleep(8)  # A window that dies soon after it opens is another question.
         lab.offer(pid)
+        opened = notice = None
         with Watch() as watch:
             lab.press(pid, "Atualizar")
             until(120, "the installer to start",
@@ -546,21 +557,73 @@ def lost_window(lab):
             in_time = alive(pid)
             if in_time:
                 os.kill(pid, signal.SIGKILL)
-            until(60, "the installer to end", lambda: not installers())
-            time.sleep(3)
-        say("  %.1f s after the installer started: window killed before it left by itself: %s; on the disk: %s" % (
-            delay, in_time, " -> ".join(watch.disk)))
-        whole_app(lab)
-        mounted = run("/usr/bin/hdiutil", "info").count("image-path")
-        say("    disk images still mounted: %d" % mounted)
-        if delay == 0:
-            require(in_time, "the window had already left, so this proved nothing")
-        if in_time:
-            require(digest(APP) == lab.old["digest"], "replaced although the window was lost before the handoff")
-            require(not windows(), "Nexo opened by itself")
-            pid = lab.launch()
-            say("    notice: " + lab.see(pid, "Não foi possível instalar o Nexo %s." % lab.new["version"], 40))
-            lab.recall(pid, "before-42")
+            require(in_time or delay > 0, "the window had already left, so this proved nothing")
+            end, quiet = time.monotonic() + 90, None
+            # Until nothing of the installer is seen for some seconds. A window that opens by itself shows its notice only briefly.
+            while quiet is None or time.monotonic() < quiet + 4:
+                require(time.monotonic() < end, "the installer did not end: %s" % installers())
+                if opened is None:
+                    opened = next((other for other in windows() if other != pid), None)
+                    if opened is not None:
+                        notice = lab.see_any(opened, (done, failed), 40)
+                quiet = None if installers() else quiet or time.monotonic()
+                time.sleep(0.1)
+        disk = whole_app(lab)
+        replaced = disk == lab.new["version"]
+        say("  %.1f s after the installer started: %s; the update %s; on the disk: %s" % (
+            delay, "window killed" if in_time else "the window had left by itself",
+            "FINISHED" if replaced else "DID NOT HAPPEN", " -> ".join(watch.disk)))
+        require(len(windows()) <= 1, "more than one Nexo: %s" % windows())
+        say("    opened by itself: %s" % (opened is not None))
+        if opened is None:
+            opened = lab.launch()
+            notice = lab.see_any(opened, (done, failed), 40)
+        say("    notice: " + notice)
+        require(notice == (done if replaced else failed), "the notice is not the one of the installed version")
+        lab.recall(opened, "before-42")
+        time.sleep(3)
+        require(windows() == [opened], "not exactly one Nexo: %s" % windows())
+        require(len(services()) == 1, "services running: %s" % services())
+        require(not installers(), "an installer is running: %s" % installers())
+        if replaced:
+            time.sleep(4)  # Until the notice is gone.
+            lab.menu(opened, SEARCH)
+            say("    next search: " + lab.see(opened, "O Nexo já está na versão mais nova, a %s." % disk, 45))
+        else:
+            lab.menu(opened, "Ver problema da atualização…")
+            lab.press(opened, "Agora não")
+            lab.menu(opened, offer)
+            say("    offered again: " + lab.see(opened, "Nexo %s disponível" % lab.new["version"], 15))
+            lab.press(opened, "Depois")
+
+
+def lost_question(lab):
+    """The window dies while it asks about the running programs, before anything ended."""
+    pid = lab.begin()
+    program, service = lab.program(pid), services()[0]
+    time.sleep(8)
+    lab.offer(pid)
+    with Watch() as watch:
+        lab.press(pid, "Atualizar")
+        lab.see(pid, "Encerrar tudo e atualizar?", 120)
+        require([name for _, name in installers()] == ["NexoUpdater"], "running before the answer: %s" % installers())
+        os.kill(pid, signal.SIGKILL)
+        until(15, "the updater to end", lambda: not installers())
+        time.sleep(5)
+    require("Autoupdate" not in watch.programs and not installers(), "the installer started")
+    require(watch.disk == [lab.old["version"]] and digest(APP) == lab.old["digest"], "the installed app changed")
+    require(not windows(), "Nexo opened by itself")
+    require(alive(program) and services() == [service], "the program or the service ended")
+    left = [str(path.relative_to(DOWNLOADS)) for path in DOWNLOADS.rglob("*")] if DOWNLOADS.exists() else []
+    require(not left, "left behind: %s" % left)
+    say("  no installer, no leftover, same app; the service and the program go on")
+    pid = lab.launch()
+    until(30, "the terminal", lambda: "42" in lab.drive("terminal", pid), pause=0.3)
+    lab.recall(pid, "before-42")
+    require(windows() == [pid] and alive(program) and services() == [service], "the program or the service did not survive")
+    lab.offer(pid)
+    lab.press(pid, "Depois")
+    say("  opened again: same service and program, and the update is offered")
 
 
 def whole_app(lab):
@@ -607,8 +670,9 @@ CASES = [
     ("d", "same or older version", nothing_newer),
     ("e", "terminal running something", busy_terminal),
     ("f1", "cancelled during the download", cancelled_download),
-    ("f2", "window lost before the handoff", lost_window),
+    ("f2", "window lost after the terminals ended", lost_window),
     ("f3", "opened again during the replacement", reopened),
+    ("f4", "window lost at the question", lost_question),
 ]
 
 
@@ -632,6 +696,8 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or sys.platform != "darwin":
         sys.exit("update-cases: only on a disposable CI runner")
     lab, chosen, results = Lab(sys.argv[1]), sys.argv[2:], []
+    images = mounted()
+    say("disk images of the runner: %d" % len(images))
     say("old %(version)s (%(build)s)" % lab.old + ", new %(version)s (%(build)s)" % lab.new)
     for name, title, case in [("0", "first use of the old version", Lab.prepare)] + CASES:
         if name != "0" and chosen and name not in chosen:
@@ -640,6 +706,7 @@ def main():
         start = time.monotonic()
         try:
             case(lab)
+            until(15, "no disk image left mounted", lambda: not mounted() - images, pause=1)
             result = "PASS"
         except Exception as error:  # One case never hides the next ones.
             result = "FAIL: %s" % error
@@ -655,6 +722,8 @@ def main():
         if name == "0" and result != "PASS":
             break
     lab.quit()
+    left = mounted() - images
+    results.append(("-", "disk images left mounted: %d" % len(left), "FAIL: %s" % left if left else "PASS", 0))
     print("\nRESULTS")
     for name, title, result, seconds in results:
         print("%-3s %-45s %4d s  %s" % (name, title, seconds, result))
