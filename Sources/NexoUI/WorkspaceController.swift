@@ -1188,19 +1188,29 @@ final class WorkspaceController {
         }
         guard case .ready(let path, _) = report else { return refuse(report) }
         let client = connection.client
-        let found = await wait { await self.project(in: path, orRemoved: true, choice) }
+        let (known, removed) = await wait { () -> (Workspace?, Workspace?) in
+            if let known = await self.project(in: path, choice) { return (known, nil) }
+            guard choice == self.choice else { return (nil, nil) }
+            return (nil, await self.removedProject(in: path, choice))
+        }
         guard dataAccess != nil, !questions.isClosed else {
             stopOpeningIndicator(of: choice)
             return
         }
-        if let found, choice == self.choice { await wakeTerminals(of: found.id, choice: choice) }
+        if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
         guard dataAccess != nil, !questions.isClosed, choice == self.choice, let client, connection.client === client
         else { return }
-        // One that was taken away comes back with the folder it had, which is how the list knows it.
-        let known = found.flatMap { list.workspace($0.id) }
-        guard let workspace = known ?? add(found?.folder ?? path) else { return notices.notify(.listFull, asked: asked) }
+        // Before anything changes, as in `locate`: its areas go along to the folder, and the person may give up.
+        if let removed, removed.folder != path {
+            guard await canvas(of: removed).readLayout(), dataAccess != nil, !questions.isClosed, choice == self.choice,
+                  connection.client === client
+            else { return }
+        }
+        guard let workspace = known ?? removed.flatMap({ bringBack($0, in: path) }) ?? add(path) else {
+            return notices.notify(.listFull, asked: asked)
+        }
         // One that the person took away from the list keeps the look it had, unless they gave it another now.
         if known == nil, let look, !look.isPlain(for: workspace) { change { $0.setLook(look, of: workspace.id) } }
         // Something else may have looked at the folder of this project later, and then that is what counts.
@@ -1407,10 +1417,7 @@ final class WorkspaceController {
         files.projectMoved(id)
         saidDenied.remove(id)
         if path != workspace.folder {
-            // What was known is of the other folder.
-            deniedProjects.remove(id)
-            newestReadings[id] = nil
-            newestGitReadings[id] = nil
+            forgetReadings(of: id)
             know(report, from: reading, of: id)
         }
         if isShowing(id) {
@@ -1589,24 +1596,45 @@ final class WorkspaceController {
     }
 
     /// `path` is as on the disk, and was just opened. The list may have the same folder in another way: only the case of a
-    /// name changed, or it came through a link. The last name is the same then, and only the service can tell the rest. With
-    /// `orRemoved`, it may also be one that the person took away from the list.
-    private func project(in path: String, orRemoved: Bool = false, _ choice: Int) async -> Workspace? {
+    /// name changed, or it came through a link. The last name is the same then, and only the service can tell the rest.
+    private func project(in path: String, _ choice: Int) async -> Workspace? {
         if let exact = list.workspace(at: path) { return exact }
-        if let known = await project(in: path, among: list.workspaces, choice) { return known }
-        guard orRemoved, choice == self.choice else { return nil }
-        if let exact = list.removedWorkspace(at: path) { return exact }
-        return await project(in: path, among: list.removed ?? [], choice)
-    }
-
-    private func project(in path: String, among candidates: [Workspace], _ choice: Int) async -> Workspace? {
         let name = Workspace.name(of: path)
-        for candidate in candidates where candidate.folderName.caseInsensitiveCompare(name) == .orderedSame {
+        for candidate in list.workspaces where candidate.folderName.caseInsensitiveCompare(name) == .orderedSame {
             let report = await inspect(candidate, .git(knownCommit: candidate.firstCommit))
             guard choice == self.choice else { return nil }
             if case .ready(path, _) = report { return candidate }
         }
         return nil
+    }
+
+    /// The same, among the ones the person took away from the list. They did not choose the folders of those, so none is
+    /// opened: see `FolderIdentity`. A link may have any name.
+    private func removedProject(in path: String, _ choice: Int) async -> Workspace? {
+        if let exact = list.removedWorkspace(at: path) { return exact }
+        guard let removed = list.removed else { return nil }
+        let places = await ServiceConnection.race(environment.silenceLimit, environment.silenceClock) {
+            await FolderIdentity.places(of: path, in: removed.map(\.folder))
+        }
+        for place in places ?? [] {
+            let candidate = removed[place]
+            guard choice == self.choice else { return nil }
+            guard let commit = candidate.firstCommit else { return candidate }
+            // The link may lead to another project now. What is read is the folder the person chose.
+            guard case .ready(_, let git)? = await inspect(path, .git(knownCommit: commit)) else { return nil }
+            switch git {
+            case .repository(_, _, firstCommit: commit), .unreadable, .notChecked: return candidate
+            case .repository, .none: continue
+            }
+        }
+        return nil
+    }
+
+    /// What was known is of another folder.
+    private func forgetReadings(of id: UUID) {
+        deniedProjects.remove(id)
+        newestReadings[id] = nil
+        newestGitReadings[id] = nil
     }
 
     /// Reads the folder of a project all the way, with its repository. Nothing waits for this, and Git may take long.
@@ -2005,6 +2033,24 @@ final class WorkspaceController {
     private func change(_ change: @escaping (inout WorkspaceList) -> Void) {
         change(&list)
         changesBeforeReading?.append(change)
+    }
+
+    /// One that was taken away, as it was, in the folder as it is on the disk: the link it had may lead to another one later.
+    /// `nil` when no other fits in the list.
+    private func bringBack(_ removed: Workspace, in folder: String) -> Workspace? {
+        guard !list.isFull else { return nil }
+        let id = removed.id
+        change {
+            $0.adopt(id, folder: folder)
+            $0.relocate(id, to: folder)
+            $0.touch(id)
+        }
+        if removed.folder != folder {
+            canvases[id]?.move(to: folder, takingAreas: true)
+            saidDenied.remove(id)
+            forgetReadings(of: id)
+        }
+        return list.workspace(id)
     }
 
     /// `nil` when no other fits in the list.

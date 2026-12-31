@@ -1727,6 +1727,42 @@ struct WorkspaceScreensTests {
         for view in covered { #expect(reaches(dialog, scene, scene.center(try #require(view)))) }
     }
 
+    // MARK: One that was taken away
+
+    /// macOS may ask the person about a folder as soon as something in it is read, and they did not choose the one of the link.
+    @Test(arguments: [false, true])
+    func `a link brings back only the project it was of, in its real folder, and nothing opens the link`(
+        isRedirected: Bool
+    ) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app")), link = disk.base + "/atalho"
+        let blog = try await disk.repository("blog"), other = try await disk.repository("outro")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: blog.folder)
+        let project = makeProject(link, commit: blog.commit), scene = makeScene(projects: [app, project])
+        await scene.controller.start()
+        scene.controller.openSidebar()
+        try #require(scene.canvas.sidebar).model.actions.remove(project.id)
+        let question = try #require(scene.canvas.dialog)
+        scene.window.layoutIfNeeded()
+        scene.click(question.confirmButton)
+        try #require(scene.controller.list.workspaces.map(\.id) == [app.id])
+        if isRedirected {
+            try FileManager.default.removeItem(atPath: link)
+            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: other.folder)
+        }
+
+        let chosen = isRedirected ? other.folder : blog.folder
+        scene.picker.answers = [chosen]
+        await scene.controller.chooseFolder()
+        try #require(await waitUntil { scene.controller.document.id != app.id && !scene.canvas.emptyCanvasView.isHidden })
+        let opened = try #require(scene.controller.list.workspace(scene.controller.document.id))
+        #expect(opened.folder == chosen && (opened.id == project.id) == !isRedirected)
+        #expect(scene.controller.list.workspaces.count == 2)
+        #expect(disk.checks(of: link).allSatisfy { $0 == .presence })
+        try await scene.open(at: 460, 283)
+        #expect(scene.service.shells.last?.folder == chosen)
+    }
+
     // MARK: The pointer over a card
 
     enum Cover: CaseIterable { case panel, panelOverEnlarged, reading }
@@ -1761,8 +1797,11 @@ struct WorkspaceScreensTests {
         let card = try #require(scene.canvas.workspacePanel ?? scene.canvas.openingView)
         let shared = scene.canvas.convert(screen.bounds, from: screen).intersection(card.frame)
         try #require(!shared.isEmpty)
-        for y in [0.3, 0.5, 0.7] {
-            let point = CGPoint(x: shared.midX, y: shared.minY + shared.height * y)
+        // The last one is on the card, between the project and what is below it.
+        let parts: [CGFloat] = [0.3, 0.5, 0.7], onCard: [CGFloat] = cover == .reading ? [] : [206]
+        for y in parts.map({ shared.minY + shared.height * $0 }) + onCard {
+            let point = CGPoint(x: shared.midX, y: y)
+            try #require(shared.contains(point))
             // Where the design has the only project of the panel and, one below the other, "Novo espaço…" and "Abrir outra pasta…".
             let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<305).contains(point.y))
             let expected = isOnButton ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)

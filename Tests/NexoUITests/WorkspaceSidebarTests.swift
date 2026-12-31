@@ -240,16 +240,26 @@ struct WorkspaceSidebarTests {
         #expect(tab.name.text == "Pedidos" && tab.mark == WorkspaceMark(symbol: .icon(.chart), accent: .lagoon))
     }
 
-    /// The service always answers with the folder as it is on the disk, and the list may have it through a link.
-    @Test(arguments: [false, true])
-    func `removing one takes it from the list, and its folder brings it back as it was`(isLinked: Bool) async throws {
+    /// How the list has the folder. The service always answers with it as it is on the disk.
+    enum Way: CaseIterable { case real, underLink, linkOfAnotherName }
+
+    @Test(arguments: Way.allCases)
+    func `removing one takes it from the list, and its folder brings it back as it was`(way: Way) async throws {
         let look = WorkspaceLook(displayName: "Diário", symbol: .emoji("🌿"), accentColor: .grass)
         let app = try project("app"), folder = try project("blog").folder
         let resolved = try #require(realpath(folder, nil))
         defer { free(resolved) }
-        let real = String(cString: resolved), link = base.path + "/link"
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: base.path)
-        var blog = Workspace(id: UUID(), folder: isLinked ? link + "/blog" : real)
+        let real = String(cString: resolved), link = base.path + "/atalho"
+        if way != .real {
+            let destination = way == .underLink ? base.path : real
+            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: destination)
+        }
+        let listed = switch way {
+        case .real: real
+        case .underLink: link + "/blog"
+        case .linkOfAnotherName: link
+        }
+        var blog = Workspace(id: UUID(), folder: listed)
         blog.look = look
         let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
         // The one on the screen has nowhere to go.
@@ -273,7 +283,7 @@ struct WorkspaceSidebarTests {
         scene.picker.answers = [real]
         await scene.controller.chooseFolder()
         #expect(await waitUntil { scene.controller.document.id == blog.id })
-        #expect(scene.controller.list.workspace(blog.id)?.look == look)
+        #expect(scene.controller.list.workspace(blog.id)?.look == look && scene.controller.list.workspace(blog.id)?.folder == real)
         #expect(Set(scene.controller.list.workspaces.map(\.id)) == [app.id, blog.id])
     }
 
