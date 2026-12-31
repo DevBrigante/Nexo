@@ -113,7 +113,7 @@ import Testing
         try await waitForUse(of: other.near, by: service)
         #expect(try await PeerCheck(expected: hash, limit: .seconds(Self.patience)).confirmAsWindow(other.near) == .sameBuild)
         // The service waits for this.
-        shutdown(other.near, SHUT_WR)
+        #expect(shutdown(other.near, SHUT_WR) == 0)
         #expect(try await exitCode(service) == 0)
         #expect(recv(other.near, &byte, 1, MSG_DONTWAIT) == 0)
     }

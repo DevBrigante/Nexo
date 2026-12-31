@@ -4,7 +4,9 @@ import AppKit
 /// let the background through. All of it scales with the icon, the thickness too.
 enum DeskIcon: String, CaseIterable, Sendable {
     /// In two tones.
-    case terminal, note, wire, worktree, find, map
+    case terminal, note, wire, worktree, find, map, home
+    /// The ones a project may have, in two tones too.
+    case box, chart, book, graduation, leaf, fullFolder, star, globe, gear, bolt, heart
     /// Of a single line.
     case plus, minus, down, back, folder, branch, fit
     /// Of the notes: the bell of an option is in two tones, and the others are of a single line.
@@ -17,9 +19,12 @@ enum DeskIcon: String, CaseIterable, Sendable {
         /// `nil` when the inside is painted.
         var thickness: CGFloat?
         var opacity: CGFloat = 1
+
+        /// `faintness` is how much of the difference between the two tones stays.
+        func opacity(_ faintness: CGFloat) -> CGFloat { 1 - (1 - opacity) * faintness }
     }
 
-    private static let box: CGFloat = 24
+    static let side: CGFloat = 24
 
     var parts: [Part] {
         switch self {
@@ -68,6 +73,18 @@ enum DeskIcon: String, CaseIterable, Sendable {
                 Part(path: Self.card(6, 7.5, 7, 5.5, radius: 1.6)),
                 Part(path: Self.card(14.5, 14, 3.8, 3, radius: 1), opacity: 0.75),
             ]
+        case .home: Self.homeParts
+        case .box: Self.boxParts
+        case .chart: Self.chartParts
+        case .book: Self.bookParts
+        case .graduation: Self.graduationParts
+        case .leaf: Self.leafParts
+        case .fullFolder: Self.fullFolderParts
+        case .star: Self.starParts
+        case .globe: Self.globeParts
+        case .gear: Self.gearParts
+        case .bolt: Self.boltParts
+        case .heart: Self.heartParts
         case .plus: [Part(path: Self.lines([(12, 5), (12, 19)], [(5, 12), (19, 12)]), thickness: 2)]
         case .minus: [Part(path: Self.lines([(6, 12), (18, 12)]), thickness: 1.6)]
         case .down: [Part(path: Self.lines([(7, 10), (12, 15), (17, 10)]), thickness: 1.6)]
@@ -126,16 +143,18 @@ enum DeskIcon: String, CaseIterable, Sendable {
 
     /// In a context with y pointing down, as the ones of the flipped views.
     @MainActor
-    func draw(in rect: CGRect, color: NSColor, context: CGContext? = NSGraphicsContext.current?.cgContext) {
+    func draw(
+        in rect: CGRect, color: NSColor, faintness: CGFloat = 1, context: CGContext? = NSGraphicsContext.current?.cgContext
+    ) {
         guard let context else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: rect.minX, y: rect.minY)
-        context.scaleBy(x: rect.width / Self.box, y: rect.height / Self.box)
+        context.scaleBy(x: rect.width / Self.side, y: rect.height / Self.side)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         for part in parts {
-            let paint = color.withAlphaComponent(color.alphaComponent * part.opacity).cgColor
+            let paint = color.withAlphaComponent(color.alphaComponent * part.opacity(faintness)).cgColor
             context.addPath(part.path)
             if let thickness = part.thickness {
                 context.setLineWidth(thickness)
@@ -150,19 +169,19 @@ enum DeskIcon: String, CaseIterable, Sendable {
 
     // MARK: Pieces
 
-    private static func path(_ draw: (CGMutablePath) -> Void) -> CGPath {
+    static func path(_ draw: (CGMutablePath) -> Void) -> CGPath {
         let path = CGMutablePath()
         draw(path)
         return path
     }
 
-    private static func card(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, radius: CGFloat) -> CGPath {
+    static func card(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, radius: CGFloat) -> CGPath {
         CGPath(
             roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerWidth: radius, cornerHeight: radius, transform: nil
         )
     }
 
-    private static func circles(_ radius: CGFloat, _ centers: (CGFloat, CGFloat)...) -> CGPath {
+    static func circles(_ radius: CGFloat, _ centers: (CGFloat, CGFloat)...) -> CGPath {
         path { drawing in
             for (x, y) in centers {
                 drawing.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
@@ -170,7 +189,7 @@ enum DeskIcon: String, CaseIterable, Sendable {
         }
     }
 
-    private static func lines(_ lines: [(CGFloat, CGFloat)]...) -> CGPath {
+    static func lines(_ lines: [(CGFloat, CGFloat)]...) -> CGPath {
         path { drawing in
             for line in lines { drawing.addLines(between: line.map { CGPoint(x: $0.0, y: $0.1) }) }
         }

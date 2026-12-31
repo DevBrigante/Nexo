@@ -24,7 +24,7 @@ final class MarkdownListView: WorktreeCardView {
 
     let folder: TextLabel
     let list: MarkdownRows
-    let emptyIcon: IconImage
+    let emptyIcon: DeskIconView
     /// In the place of the rows, when there are none.
     let empty: TextLabel
     let emptyDetail: TextLabel
@@ -36,7 +36,7 @@ final class MarkdownListView: WorktreeCardView {
         let tokens = Tokens.of(theme)
         folder = TextLabel(name, font: Fonts.body, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         list = MarkdownRows(theme: theme)
-        emptyIcon = IconImage(.note, theme: theme)
+        emptyIcon = DeskIconView(.note, color: Tokens.of(theme).secondary.ns)
         empty = TextLabel(font: Fonts.pieceTitle, color: tokens.text.ns)
         emptyDetail = TextLabel(font: Fonts.body, color: tokens.secondary.ns)
         problem = TextLabel(font: Fonts.secondaryText, color: tokens.error.ns)
@@ -77,7 +77,7 @@ final class MarkdownListView: WorktreeCardView {
         super.apply(theme)
         folder.color = tokens.secondary.ns
         list.apply(theme)
-        emptyIcon.apply(theme)
+        emptyIcon.color = Tokens.of(theme).secondary.ns
         empty.color = tokens.text.ns
         emptyDetail.color = tokens.secondary.ns
         problem.color = (isError ? tokens.error : tokens.secondary).ns
@@ -255,29 +255,4 @@ final class MarkdownRowView: Clickable {
             color: tokens.secondary.ns
         )
     }
-}
-
-/// An icon that does nothing.
-final class IconImage: NSView {
-    private let icon: DeskIcon
-    private var tokens: Tokens
-
-    init(_ icon: DeskIcon, theme: Theme) {
-        self.icon = icon
-        tokens = .of(theme)
-        super.init(frame: .zero)
-        setAccessibilityElement(false)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        needsDisplay = true
-    }
-
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { icon.draw(in: bounds, color: tokens.secondary.ns) }
 }

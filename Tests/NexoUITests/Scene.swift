@@ -472,6 +472,7 @@ final class Scene {
         }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
+        window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         window.opener = controller.opener
         controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
@@ -778,6 +779,21 @@ extension Surface {
             let painted = color.over(background)
             return overlay?.over(painted) ?? painted
         }
+    }
+
+    /// The background at a point of a piece without a round gradient, with the light at its start and away from its edges.
+    func color(at point: CGPoint, in rect: CGRect) -> ColorValue? {
+        var color: ColorValue
+        switch fill {
+        case .solid(let plain): color = plain.color
+        case .linear(let gradient): color = gradient.color(at: point, in: rect).color
+        case .radial: return nil
+        }
+        if let spot {
+            let x = (point.x - rect.minX - spot.x) / spot.radius.width, y = (point.y - rect.midY) / spot.radius.height
+            color = AlphaColor(color: spot.color.color, alpha: spot.color.alpha * max(0, 1 - hypot(x, y))).over(color)
+        }
+        return overlay?.over(color) ?? color
     }
 
     private static func steps(_ stops: [SurfaceGradient.Stop]) -> [AlphaColor] {

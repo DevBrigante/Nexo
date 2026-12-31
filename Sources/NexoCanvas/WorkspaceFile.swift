@@ -113,8 +113,16 @@ public struct WorkspaceFile: Sendable {
         switch header.version {
         case 1:
             struct Version1: Decodable { var workspaces: [Workspace] }
+            struct Removed: Decodable { var removed: [Entry] }
+            /// One by one, so that a wrong one takes only itself.
+            struct Entry: Decodable {
+                let workspace: Workspace?
+                init(from decoder: any Decoder) { workspace = try? Workspace(from: decoder) }
+            }
             guard let body = try? decoder.decode(Version1.self, from: data) else { return .damaged }
-            let list = WorkspaceList(body.workspaces)
+            // The list is good without them.
+            let removed = (try? decoder.decode(Removed.self, from: data))?.removed.compactMap(\.workspace) ?? []
+            let list = WorkspaceList(body.workspaces, removed: removed)
             return list.isValid ? .valid(list, data) : .damaged
         default: return .damaged
         }

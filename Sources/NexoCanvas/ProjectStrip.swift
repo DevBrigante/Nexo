@@ -10,7 +10,12 @@ public enum ProjectStrip {
         if let open, !chosen.contains(where: { $0.id == open }), let project = list.first(where: { $0.id == open }) {
             chosen[chosen.count - 1] = project
         }
-        return chosen.sorted { first, second in
+        return byName(chosen)
+    }
+
+    /// Always in the same order, whichever was used last.
+    public static func byName(_ projects: [Workspace]) -> [Workspace] {
+        projects.sorted { first, second in
             switch first.name.localizedStandardCompare(second.name) {
             case .orderedAscending: true
             case .orderedDescending: false

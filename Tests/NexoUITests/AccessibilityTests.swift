@@ -100,12 +100,15 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openPanel()
         let wsPanel = try #require(scene.canvas.workspacePanel)
         let wsChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildren == [wsPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton])
+        let bars = [
+            scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.spacesButton, scene.canvas.searchButton,
+        ] as [NSView]
+        #expect(wsChildren == [wsPanel] + bars)
 
         scene.canvas.show(notice: .reconnecting)
         let notice = try #require(scene.canvas.notice)
         let wsChildrenWithNotice = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
+        #expect(wsChildrenWithNotice == [wsPanel] + bars + [notice])
 
         // Frame buttons refuse accessibility presses while covered by the panel.
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
@@ -117,7 +120,7 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openWorktreePanel()
         let wtPanel = try #require(scene.canvas.worktreePanel)
         let wtChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wtChildren == [wtPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
+        #expect(wtChildren == [wtPanel] + bars + [notice])
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
         #expect(!frameView.closeButton.accessibilityPerformPress())
         #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
@@ -137,8 +140,7 @@ struct VoiceOverAccessibilityTests {
         let mapPanel = try #require(scene.canvas.mapPanel)
         #expect(scene.canvas.toolbar.mapButton.isAccessibilityExpanded())
         let mapChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(mapChildren == [
-            mapPanel, scene.canvas.workspaceStrip, scene.canvas.worktreeBar, scene.canvas.searchButton,
+        #expect(mapChildren == [mapPanel] + bars + [
             scene.canvas.zoomControls, scene.canvas.toolbar, scene.canvas.createButton, notice,
         ])
         scene.controller.closeMapPanel()
@@ -662,6 +664,11 @@ struct KeyboardAccessibilityTests {
         scene.key("\t", code: 48)
         await settle(scene)
         #expect(model.focus == .list && scene.window.firstResponder === panel)
+        // The menu of the row and the form of a new one are tested with the rest of the looks of a project.
+        for focus in [WorkspacePanelModel.Focus.options, .newWorkspace] {
+            scene.key("\t", code: 48)
+            #expect(model.focus == focus && scene.window.firstResponder === panel)
+        }
         for (button, other) in [(openFolder, close), (close, openFolder)] {
             scene.key("\t", code: 48)
             await settle(scene)
@@ -673,11 +680,13 @@ struct KeyboardAccessibilityTests {
             await settle(scene)
             #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
         }
-        #expect(spoken == ["alfa", "Abrir outra pasta…, botão", "Fechar, botão"])
+        #expect(spoken == [
+            "alfa", "Opções de alfa, botão", "Novo espaço…, botão", "Abrir outra pasta…, botão", "Fechar, botão",
+        ])
 
         // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
         scene.key("\t", code: 48)
-        for (stops, letter) in [(1, "b"), (2, "e"), (3, "t")] {
+        for (stops, letter) in [(1, "b"), (4, "e"), (5, "t")] {
             for _ in 0..<stops { scene.key("\t", code: 48) }
             await settle(scene)
             try #require(scene.window.firstResponder === panel)
@@ -1032,7 +1041,7 @@ struct KeyboardAccessibilityTests {
         } while !panel.isOnField() && spoken.count < 5
         #expect(spoken == (kind == .search
             ? ["Limpar busca, botão", "Fechar, botão"]
-            : ["Limpar filtro, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
+            : ["Limpar filtro, botão", "Novo espaço…, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
     }
 
     @Test(arguments: Panel.allCases)

@@ -35,7 +35,10 @@ final class EmptyCanvasView: NSView {
     init(theme: Theme) {
         tokens = .of(theme)
         title = TextLabel(font: Fonts.emptyTitle, color: tokens.text.ns, centered: true)
-        path = TextLabel(font: Fonts.projectPath, color: tokens.secondary.ns, centered: true)
+        // The end of a path is the name of the folder.
+        path = TextLabel(
+            font: Fonts.projectPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
+        )
         hint = TextLabel(
             "Aperte + e desenhe onde o terminal vai ficar.", font: Fonts.emptyHint, color: tokens.text.ns, centered: true
         )
