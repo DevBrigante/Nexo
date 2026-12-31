@@ -43,7 +43,11 @@ where_it_was() {
 watch_for_hang() {
     local last=-1 still=0 size tests pid looking second started
     while sleep 10 > /dev/null 2>&1; do
+        # Only the ones of this run: `$$` is still the script.
         tests=$(pgrep -f "$PWD/.build/.*NexoPackageTests" || true)
+        tests=$(below $$ | awk -v found="$(echo $tests)" '
+            BEGIN { n = split(found, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
+            $1 in wanted { print $1 }' || true)
         size=$(wc -c < "$output")
         if [ -z "$tests" ] || [ "$size" -ne "$last" ]; then
             last=$size
@@ -62,11 +66,13 @@ watch_for_hang() {
                 kill -0 "$looking" 2>/dev/null || break
                 sleep 1
             done
-            kill -KILL "$looking" 2>/dev/null || true
-            wait "$looking" 2>/dev/null || true
-            # What it had started may hold the output open, and then `swift test` would never seem over.
             # shellcheck disable=SC2046
-            kill -KILL "$pid" $(printf '%s\n' "$started" | awk '{ print $1 }') 2>/dev/null || true
+            kill -KILL "$looking" $(below "$looking" | awk '{ print $1 }') 2>/dev/null || true
+            wait "$looking" 2>/dev/null || true
+            # Looks again, because a number may belong to another process by now. What it had started goes too: it may hold
+            # the output open, and then `swift test` would never seem over.
+            # shellcheck disable=SC2046
+            kill -KILL $(below $$ | awk -v pid="$pid" '$1 == pid { print pid }') $(below "$pid" | awk '{ print $1 }') 2>/dev/null || true
         done
         last=-1
         still=0
