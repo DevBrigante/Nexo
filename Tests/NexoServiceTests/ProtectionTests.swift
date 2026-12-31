@@ -12,10 +12,24 @@ import Testing
     private let folder = TestFolder.new("protection")
     private var built: URL { folder.appending(path: "built", directoryHint: .isDirectory) }
     private var dist: URL { folder.appending(path: "dist/Nexo.app", directoryHint: .isDirectory) }
+    private var sparkleDir: URL { folder.appending(path: "sparkle-fake", directoryHint: .isDirectory) }
     private var stranger: URL { folder.appending(path: "scripts/probes/stranger.c") }
     /// One line for each time `swift` runs.
     private var swiftRuns: URL { folder.appending(path: "swift-runs") }
     private var signals: URL { folder.appending(path: "scripts/check-signals.sh") }
+    private var sparklePrepared = false
+
+    private static let fakeSparkleLicense = "fake-sparkle-license\n"
+    private static let fakeSparkleLicenseSHA = "2e43de1880b37a26f7d7693c4c018c0107c6e26e2e225eb1e8615457411e8ef6"
+    private static let realSparkleLicenseSHA = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
+    private static let updaterStub = """
+    #include <sysexits.h>
+    int main(int c, char *v[]) {
+        (void)v;
+        if (c > 1) return EX_USAGE;
+        return EX_NOPERM;
+    }
+    """
 
     /// Loads its resources and confirms the service. With the stranger of `init`, nothing but the libraries is left to prove.
     private static let window = """
@@ -55,7 +69,7 @@ import Testing
         let files = FileManager.default
         for path in [
             "built", "bin", "dist/Nexo.app", "Vendor/SwiftTerm",
-            "Sources/NexoUI/Resources/Fonts", "Sources/NexoUI/Resources/Icons", "Resources",
+            "Sources/NexoUI/Resources/Fonts", "Sources/NexoUI/Resources/Icons", "Sources/NexoUpdater", "Resources",
         ] {
             try files.createDirectory(at: folder.appending(path: path), withIntermediateDirectories: true)
         }
@@ -64,6 +78,10 @@ import Testing
             at: Self.repository.appending(path: "Resources/AppIcon"),
             to: folder.appending(path: "Resources/AppIcon")
         )
+        try Self.updaterStub.write(
+            to: folder.appending(path: "Sources/NexoUpdater/NexoUpdater.m"), atomically: true, encoding: .utf8
+        )
+        try replace(Self.realSparkleLicenseSHA, with: Self.fakeSparkleLicenseSHA)
         // The small service listens to nothing. The tests of the signals put the real script back.
         try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
         // This folder is no clone.
@@ -160,23 +178,96 @@ import Testing
         """.write(to: folder.appending(path: "scripts/probes/injected.c"), atomically: true, encoding: .utf8)
     }
 
+    /// Builds a minimal synthetic Sparkle.framework with real Mach-O binaries so `build-app.sh` and `check-protection.sh`
+    /// exercise real `codesign`, `otool -L`, and entitlement rules offline.
+    private func prepareFakeSparkle() async throws {
+        guard !sparklePrepared else { return }
+        let files = FileManager.default
+        let fw = sparkleDir.appending(path: "Sparkle.framework")
+        let versionB = fw.appending(path: "Versions/B")
+        let updaterApp = versionB.appending(path: "Updater.app/Contents")
+        for dir in [
+            versionB.appending(path: "Resources"),
+            updaterApp.appending(path: "MacOS"),
+        ] {
+            try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Self.fakeSparkleLicense.write(to: sparkleDir.appending(path: "LICENSE"), atomically: true, encoding: .utf8)
+
+        let fwPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>org.sparkle-project.Sparkle</string>
+        <key>CFBundleName</key><string>Sparkle</string>
+        <key>CFBundleExecutable</key><string>Sparkle</string>
+        <key>CFBundlePackageType</key><string>FMWK</string>
+        <key>CFBundleVersion</key><string>2.11.2</string>
+        </dict></plist>
+        """
+        try fwPlist.write(to: versionB.appending(path: "Resources/Info.plist"), atomically: true, encoding: .utf8)
+
+        let updaterPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>org.sparkle-project.Sparkle.Updater</string>
+        <key>CFBundleName</key><string>Updater</string>
+        <key>CFBundleExecutable</key><string>Updater</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleVersion</key><string>2.11.2</string>
+        <key>LSUIElement</key><true/>
+        </dict></plist>
+        """
+        try updaterPlist.write(to: updaterApp.appending(path: "Info.plist"), atomically: true, encoding: .utf8)
+
+        let libSource = folder.appending(path: "fake-sparkle-lib.c")
+        try "int sparkle_stub_symbol(void) { return 0; }\n".write(to: libSource, atomically: true, encoding: .utf8)
+        let binSource = folder.appending(path: "fake-sparkle-bin.c")
+        try "int main(void) { return 0; }\n".write(to: binSource, atomically: true, encoding: .utf8)
+
+        let libResult = try await run("/usr/bin/xcrun", [
+            "clang", "-dynamiclib", "-install_name", "@rpath/Sparkle.framework/Versions/B/Sparkle",
+            "-o", versionB.appending(path: "Sparkle").path, libSource.path,
+        ])
+        try #require(libResult.code == 0, "\(libResult.output)")
+        for out in [versionB.appending(path: "Autoupdate"), updaterApp.appending(path: "MacOS/Updater")] {
+            let res = try await run("/usr/bin/xcrun", ["clang", "-o", out.path, binSource.path])
+            try #require(res.code == 0, "\(res.output)")
+        }
+
+        try files.createSymbolicLink(atPath: fw.appending(path: "Versions/Current").path, withDestinationPath: "B")
+        try files.createSymbolicLink(atPath: fw.appending(path: "Sparkle").path, withDestinationPath: "Versions/Current/Sparkle")
+        try files.createSymbolicLink(atPath: fw.appending(path: "Resources").path, withDestinationPath: "Versions/Current/Resources")
+        sparklePrepared = true
+    }
+
     /// The previous app is only a folder with one file.
     ///
     /// `loading` says in which programs the library counts as loaded. All of them carry it, so whether this Mac also lets it in from
     /// outside, as one with SIP off does, changes nothing. With nil, the library is the real one, and this Mac decides.
     private func build(
         window: String = ProtectionTests.window, service: String = ProtectionTests.service, helper: String = ProtectionTests.helper(),
-        command: String = ProtectionTests.service, accepting option: String = "", loading: Set<String>? = [], environment: [String: String] = [:], channels: [String] = ["production"]
+        command: String = ProtectionTests.service, accepting option: String = "", loading: Set<String>? = [], environment: [String: String] = [:], channels: [String] = ["production"],
+        updaterSource: String? = nil
     ) async throws -> (code: Int32, output: String) {
+        try await prepareFakeSparkle()
+        if let updaterSource {
+            try updaterSource.write(
+                to: folder.appending(path: "Sources/NexoUpdater/NexoUpdater.m"), atomically: true, encoding: .utf8
+            )
+        }
         if let loading { try replaceLibrary(loading: loading) }
         try await compile(window, "Nexo", accepting: "", carrying: loading != nil)
         try await compile(service, "nexo-service", accepting: option, carrying: loading != nil)
         try await compile(helper, "nexo-mcp", accepting: "", carrying: loading != nil)
         try await compile(command, "nexo-cli", accepting: "", carrying: loading != nil)
         let path = "\(folder.path)/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let env = environment
+            .merging(["PATH": path, "NEXO_SPARKLE_DIR": sparkleDir.path]) { _, new in new }
         return try await run(
             "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path] + channels,
-            environment: environment.merging(["PATH": path]) { $1 }
+            environment: env
         )
     }
 
@@ -218,6 +309,104 @@ import Testing
             result = try await check()
             #expect(result.code != 0 && result.output.contains("\(name): has entitlements"), "\(result.output)")
             try await sign(path, runtime)
+        }
+
+        // Core binaries must also reject disable-library-validation.
+        let libValEntitlement = folder.appending(path: "libval.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.cs.disable-library-validation": true], format: .xml, options: 0
+        ).write(to: libValEntitlement)
+        try await sign("", runtime + ["--entitlements", libValEntitlement.path])
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Nexo: has entitlements"), "\(result.output)")
+        try await sign("", runtime)
+    }
+
+    @Test func `updater helper entitlements, Sparkle isolation, and XPC removal are strictly enforced`() async throws {
+        let built = try await build()
+        #expect(built.code == 0, "\(built.output)")
+
+        let runtime = ["--options", "runtime"]
+        let updaterRel = "Contents/Helpers/NexoUpdater.app"
+        let updaterEntitlements = folder.appending(path: "scripts/updater-entitlements.plist")
+
+        // 1. Updater without its single allowed entitlement is rejected.
+        try await sign(updaterRel, runtime)
+        try await sign("", runtime)
+        var result = try await check()
+        #expect(result.code != 0 && result.output.contains("NexoUpdater: missing required entitlement"), "\(result.output)")
+
+        // 2. Updater with any extra entitlement is rejected.
+        let extraEntitlements = folder.appending(path: "extra-entitlements.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: [
+                "com.apple.security.cs.disable-library-validation": true,
+                "com.apple.security.cs.allow-dyld-environment-variables": true,
+            ],
+            format: .xml,
+            options: 0
+        ).write(to: extraEntitlements)
+        try await sign(updaterRel, runtime + ["--entitlements", extraEntitlements.path])
+        try await sign("", runtime)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("NexoUpdater: unexpected entitlements"), "\(result.output)")
+
+        // Restore valid updater signature.
+        try await sign(updaterRel, runtime + ["--entitlements", updaterEntitlements.path])
+        try await sign("", runtime)
+
+        // 3. Sparkle Autoupdate with any entitlement is rejected.
+        let autoupdateRel = "\(updaterRel)/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
+        try await sign(autoupdateRel, runtime + ["--entitlements", updaterEntitlements.path])
+        try await sign("\(updaterRel)/Contents/Frameworks/Sparkle.framework", runtime)
+        try await sign(updaterRel, runtime + ["--entitlements", updaterEntitlements.path])
+        try await sign("", runtime)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Sparkle Autoupdate: has entitlements"), "\(result.output)")
+
+        // Restore clean Autoupdate signature.
+        try await sign(autoupdateRel, runtime)
+        try await sign("\(updaterRel)/Contents/Frameworks/Sparkle.framework", runtime)
+        try await sign(updaterRel, runtime + ["--entitlements", updaterEntitlements.path])
+        try await sign("", runtime)
+
+        // 4. XPCServices inside Sparkle.framework is rejected.
+        let xpcDir = dist.appending(path: "\(updaterRel)/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices")
+        try FileManager.default.createDirectory(at: xpcDir, withIntermediateDirectories: true)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Sparkle.framework: contains XPCServices"), "\(result.output)")
+        try FileManager.default.removeItem(at: xpcDir)
+
+        // 5. Core binary linking Sparkle is rejected.
+        let linkedWindow = folder.appending(path: "nexo-links-sparkle.c")
+        try """
+        extern int sparkle_stub_symbol(void);
+        int main(void) { return sparkle_stub_symbol(); }
+        """.write(to: linkedWindow, atomically: true, encoding: .utf8)
+        let compileLinked = try await run("/usr/bin/xcrun", [
+            "clang", "-F", sparkleDir.path, "-framework", "Sparkle",
+            "-o", dist.appending(path: "Contents/MacOS/Nexo").path, linkedWindow.path,
+        ])
+        try #require(compileLinked.code == 0, "\(compileLinked.output)")
+        try await sign("", runtime)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Nexo: links Sparkle"), "\(result.output)")
+    }
+
+    @Test func `an updater helper that accepts arguments is not installed`() async throws {
+        let result = try await build(updaterSource: "int main(void) { return 0; }\n")
+        #expect(result.code != 0 && result.output.contains("NexoUpdater: takes an option"), "\(result.output)")
+        try expectPreviousApp()
+    }
+
+    @Test func `staging and debug bundles never carry the updater helper or Sparkle`() async throws {
+        try replaceCsrutil(answer: Self.enabled)
+        let result = try await build(channels: ["staging", "debug"])
+        #expect(result.code == 0, "\(result.output)")
+        let apps = dist.deletingLastPathComponent()
+        for name in ["Nexo Homologação.app", "Nexo Debug.app"] {
+            let helperPath = apps.appending(path: "\(name)/Contents/Helpers/NexoUpdater.app").path
+            #expect(!FileManager.default.fileExists(atPath: helperPath))
         }
     }
 

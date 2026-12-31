@@ -66,6 +66,12 @@ enum Resources {
 
         if isInsideApp {
             failures += checkAppIcon()
+            if AppChannel.current == .production {
+                let sparkleLicense = Bundle.main.resourceURL?.appending(path: "Sparkle-LICENSE.txt")
+                if sparkleLicense.flatMap({ try? Data(contentsOf: $0) })?.isEmpty != false {
+                    failures.append("Sparkle-LICENSE.txt")
+                }
+            }
         }
         return failures
     }

@@ -8,8 +8,10 @@ private let scripts = URL(filePath: #filePath)
 
 /// What the scripts write in the bundle of each channel.
 @Suite struct InfoPlistTests {
-    private func info(_ arguments: String...) async throws -> [String: Any] {
-        let result = try await run("/bin/bash", [scripts.appending(path: "info-plist.sh").path] + arguments)
+    private func info(_ arguments: String..., environment: [String: String] = [:]) async throws -> [String: Any] {
+        let result = try await run(
+            "/bin/bash", [scripts.appending(path: "info-plist.sh").path] + arguments, environment: environment
+        )
         try #require(result.code == 0, "\(result.output)")
         return try read(Data(result.output.utf8))
     }
@@ -48,6 +50,52 @@ private let scripts = URL(filePath: #filePath)
     @Test(arguments: [["beta", "1"], ["", "1"], ["production"], ["production", ""], ["production", "0"], ["production", "1.2"], []])
     func `an unknown channel or a bad number has no file`(arguments: [String]) async throws {
         let result = try await run("/bin/bash", [scripts.appending(path: "info-plist.sh").path] + arguments)
+        #expect(result.code != 0)
+        #expect(!result.output.contains("<plist"))
+    }
+
+    @Test func `only production writes Sparkle security keys and keeps key and feed optional`() async throws {
+        let prod = try await info("production", "42")
+        #expect(prod["SURequireSignedFeed"] as? Bool == true)
+        #expect(prod["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
+        #expect(prod["SURequireFeedBundleIdentifier"] as? Bool == true)
+        #expect(prod["SUSignedFeedFailureExpirationInterval"] as? Int == 0)
+        #expect(prod["SUAllowsKeyRotationBeforeExtraction"] as? Bool == false)
+        #expect(prod["SUAllowsPackageUpdates"] as? Bool == false)
+        #expect(prod["SUAllowsAutomaticUpdates"] as? Bool == false)
+        #expect(prod["SUEnableAutomaticChecks"] as? Bool == false)
+        #expect(prod["SUEnableSystemProfiling"] as? Bool == false)
+        #expect(prod["SUPublicEDKey"] == nil)
+        #expect(prod["SUFeedURL"] == nil)
+
+        let validKey = Data(repeating: 0x11, count: 32).base64EncodedString()
+        let feed = "https://updates.example.invalid/nexo/appcast.xml"
+        let configured = try await info("production", "42", environment: [
+            "NEXO_UPDATE_PUBLIC_KEY": validKey,
+            "NEXO_UPDATE_FEED_URL": feed,
+        ])
+        #expect(configured["SUPublicEDKey"] as? String == validKey)
+        #expect(configured["SUFeedURL"] as? String == feed)
+
+        for other in [AppChannel.staging, .debug] {
+            let otherInfo = try await info(other.rawValue, "42", environment: [
+                "NEXO_UPDATE_PUBLIC_KEY": validKey,
+                "NEXO_UPDATE_FEED_URL": feed,
+            ])
+            #expect(!otherInfo.keys.contains { $0.hasPrefix("SU") })
+        }
+    }
+
+    @Test(arguments: [
+        ["NEXO_UPDATE_PUBLIC_KEY": Data(repeating: 0x11, count: 32).base64EncodedString()],
+        ["NEXO_UPDATE_FEED_URL": "https://updates.example.invalid/appcast.xml"],
+        ["NEXO_UPDATE_PUBLIC_KEY": "not-a-valid-key", "NEXO_UPDATE_FEED_URL": "https://updates.example.invalid/appcast.xml"],
+        ["NEXO_UPDATE_PUBLIC_KEY": Data(repeating: 0x11, count: 32).base64EncodedString(), "NEXO_UPDATE_FEED_URL": "http://updates.example.invalid/appcast.xml"],
+    ] as [[String: String]])
+    func `production rejects partial or invalid update configuration`(environment: [String: String]) async throws {
+        let result = try await run(
+            "/bin/bash", [scripts.appending(path: "info-plist.sh").path, "production", "42"], environment: environment
+        )
         #expect(result.code != 0)
         #expect(!result.output.contains("<plist"))
     }
