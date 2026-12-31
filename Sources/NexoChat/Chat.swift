@@ -335,25 +335,39 @@ public struct ChatAttachment: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A reference anchored to the sequence visible at send time. The service checks authorization before reading it.
+/// What the person mentioned in a message that was sent. The service checks authorization before reading a chat.
 public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
+    /// Another chat, up to the sequence visible at send time.
+    public struct Chat: Codable, Equatable, Sendable {
+        public let targetChatID: UUID
+        public let targetWorkspaceID: UUID
+        public let throughSequence: UInt64
+        public let snapshotTitle: String
+
+        public init(targetChatID: UUID, targetWorkspaceID: UUID, throughSequence: UInt64, snapshotTitle: String) {
+            self.targetChatID = targetChatID
+            self.targetWorkspaceID = targetWorkspaceID
+            self.throughSequence = throughSequence
+            self.snapshotTitle = snapshotTitle
+        }
+    }
+
+    public enum Target: Equatable, Sendable {
+        case chat(Chat)
+        /// Inside the worktree of the chat that has the message.
+        case path(ChatPath)
+    }
+
     public let id: UUID
-    public let targetChatID: UUID
-    public let targetWorkspaceID: UUID
-    public let throughSequence: UInt64
-    public let snapshotTitle: String
+    public let target: Target
     public let utf16Offset: Int
 
-    public init(
-        id: UUID = UUID(), targetChatID: UUID, targetWorkspaceID: UUID,
-        throughSequence: UInt64, snapshotTitle: String, utf16Offset: Int
-    ) throws(ChatError) {
+    private enum CodingKeys: String, CodingKey { case id, utf16Offset }
+
+    public init(id: UUID = UUID(), target: Target, utf16Offset: Int) throws(ChatError) {
         guard utf16Offset >= 0 else { throw .invalidMention }
         self.id = id
-        self.targetChatID = targetChatID
-        self.targetWorkspaceID = targetWorkspaceID
-        self.throughSequence = throughSequence
-        self.snapshotTitle = snapshotTitle
+        self.target = target
         self.utf16Offset = utf16Offset
     }
 
@@ -361,12 +375,28 @@ public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             id: fields.decode(UUID.self, forKey: .id),
-            targetChatID: fields.decode(UUID.self, forKey: .targetChatID),
-            targetWorkspaceID: fields.decode(UUID.self, forKey: .targetWorkspaceID),
-            throughSequence: fields.decode(UInt64.self, forKey: .throughSequence),
-            snapshotTitle: fields.decode(String.self, forKey: .snapshotTitle),
+            target: ChatPath.inMention(decoder).map(Target.path) ?? .chat(Chat(from: decoder)),
             utf16Offset: fields.decode(Int.self, forKey: .utf16Offset)
         )
+    }
+
+    /// The target goes next to the other fields, where a chat always was.
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(utf16Offset, forKey: .utf16Offset)
+        switch target {
+        case .chat(let chat): try chat.encode(to: encoder)
+        case .path(let path): try path.encode(to: encoder)
+        }
+    }
+
+    /// What the store takes, and gives back.
+    var isStorable: Bool {
+        switch target {
+        case .chat(let chat): chat.snapshotTitle.utf8.count <= ChatLimits.titleBytes && chat.throughSequence <= ChatLimits.lastNumber
+        case .path: true
+        }
     }
 
     /// A chip can be placed only between characters of the containing message.

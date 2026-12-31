@@ -362,7 +362,8 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
 
 @Suite struct ChatDraftTests {
     private func mention(_ offset: Int) -> ChatDraft.Mention {
-        ChatDraft.Mention(targetChatID: UUID(), targetWorkspaceID: sampleWorkspace, snapshotTitle: "Other", utf16Offset: offset)
+        let target = ChatDraft.Mention.Chat(targetChatID: UUID(), targetWorkspaceID: sampleWorkspace, snapshotTitle: "Other")
+        return ChatDraft.Mention(target: .chat(target), utf16Offset: offset)
     }
 
     @Test func aDraftIsApartFromTheConversation() throws {
@@ -441,5 +442,74 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(f.store.readDraft(of: chat) == .newerVersion)
         #expect(throws: ChatStorageError.newerVersion) { try f.store.save(draft, of: chat) }
         #expect(!f.store.removeDraft(of: chat))
+    }
+
+    private func pathMention(_ path: String, kind: ChatPath.Kind = .file) throws -> ChatDraft.Mention {
+        ChatDraft.Mention(target: .path(try ChatPath(path, kind: kind)), utf16Offset: 0)
+    }
+
+    @Test func aMentionedPathStaysInTheDraftAndInTheMessage() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        let mentions = [try pathMention("Notes/cafe\u{301}.txt"), mention(4), try pathMention("Sources", kind: .folder)]
+        let draft = ChatDraft(chatID: chat.id, text: "See ", mentions: mentions, updatedAt: at(1))
+        try f.store.save(draft, of: chat)
+        #expect(f.store.readDraft(of: chat) == .current(draft))
+        let sent = ChatDraft(id: draft.id, chatID: chat.id, text: "See ", mentions: [mentions[0], mentions[2]], updatedAt: at(1))
+        _ = try chat.send(sent, at: at(2), point: { _ in nil }, kind: \.kind)
+        try f.store.save(&chat)
+        #expect(f.load(chat.id)?.chat == chat)
+        #expect(chat.point?.sequence == 1)
+        #expect(f.store.readDraft(of: chat) == .missing)
+    }
+
+    /// Of a file changed by hand: the draft loses that mention alone, and a message that was sent is not made up.
+    @Test func aTamperedPathNeverLeavesTheWorktree() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        let good = try pathMention("Sources", kind: .folder), bad = try pathMention("README")
+        let draft = ChatDraft(chatID: chat.id, text: "See ", mentions: [good, bad], updatedAt: at(1))
+        try f.store.save(draft, of: chat)
+        for path in ["/etc/hosts", "../other", "a\nb", String(repeating: "x", count: ChatLimits.pathBytes + 1)] {
+            try edit(f.folder(chat.id).appending(path: "draft.json")) { content in
+                var mentions = content["mentions"] as? [[String: Any]] ?? []
+                mentions[1]["path"] = path
+                content["mentions"] = mentions
+            }
+            guard case .partial(let read) = f.store.readDraft(of: chat) else { return #expect(Bool(false)) }
+            #expect(read.text == "See " && read.mentions == [good])
+        }
+        let turn = try chat.send(draft, at: at(2), point: { _ in nil }, kind: \.kind)
+        try f.store.save(&chat)
+        for file in [f.turnFile(turn.id, of: chat.id), URL(filePath: f.turnFile(turn.id, of: chat.id).path + ".previous")]
+        where FileManager.default.fileExists(atPath: file.path) {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(text.contains(#""README""#))
+            try Data(text.replacingOccurrences(of: #""README""#, with: #""../README""#).utf8).write(to: file)
+        }
+        let loaded = try #require(f.load(chat.id))
+        #expect(loaded.chat.turns.isEmpty && loaded.recovery.lostTurns == [turn.id])
+    }
+
+    @Test func aDraftFromBeforePathsIsRead() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        let chat = try f.newChat(), id = UUID(), mentionID = UUID(), other = UUID()
+        let file = f.folder(chat.id).appending(path: "draft.json")
+        try Data("""
+        {"content":{"attachments":[],"chatID":"\(chat.id)","id":"\(id)","mentions":[{"id":"\(mentionID)","snapshotTitle":"Other",\
+        "targetChatID":"\(other)","targetWorkspaceID":"\(sampleWorkspace)","utf16Offset":4}],"text":"See ","updatedAt":0},"version":1}
+        """.utf8).write(to: file)
+        let target = ChatDraft.Mention.Chat(targetChatID: other, targetWorkspaceID: sampleWorkspace, snapshotTitle: "Other")
+        let draft = ChatDraft(
+            id: id, chatID: chat.id, text: "See ", mentions: [ChatDraft.Mention(id: mentionID, target: .chat(target), utf16Offset: 4)],
+            updatedAt: Date(timeIntervalSinceReferenceDate: 0)
+        )
+        #expect(f.store.readDraft(of: chat) == .current(draft))
+        let before = try Data(contentsOf: file)
+        try f.store.save(draft, of: chat)
+        #expect(try Data(contentsOf: file) == before)
     }
 }

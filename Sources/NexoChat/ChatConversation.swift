@@ -139,21 +139,32 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     }
 
     /// Starts a turn with the message of the person. `point` finds each mentioned chat as it is now, and the mention goes that
-    /// far. Without one of them nothing is sent: the person has to know before.
+    /// far. `kind` tells what the disk has now at each mentioned path of the worktree, and is `nil` when nothing is there, when the
+    /// path itself or any folder on the way is a link, and for what Nexo does not offer, such as a secret. Without one of them
+    /// nothing is sent: the person has to know before.
     public mutating func send(
-        _ draft: ChatDraft, turnID: UUID = UUID(), at date: Date, point: (ChatDraft.Mention) -> ChatPoint?
+        _ draft: ChatDraft, turnID: UUID = UUID(), at date: Date, point: (ChatDraft.Mention.Chat) -> ChatPoint?,
+        kind: (ChatPath) -> ChatPath.Kind? = { _ in nil }
     ) throws(ChatError) -> ChatTurn {
         guard draft.chatID == id, draft.isValid, !draft.text.isEmpty || !draft.attachments.isEmpty, !draft.text.utf8.contains(0),
               activeTurn == nil, !hasMessage(draft.id), !turns.contains(where: { $0.id == turnID }) else { throw .invalidAction }
         guard draft.text.utf8.count <= ChatLimits.messageBytes, turns.count < ChatLimits.turnsPerChat else { throw .limitExceeded }
         var mentions: [ChatMention] = []
         for mention in draft.mentions {
-            guard mention.targetChatID != id, let point = point(mention), point.chatID == mention.targetChatID,
-                  point.workspaceID == mention.targetWorkspaceID else { throw .invalidMention }
-            mentions.append(try ChatMention(
-                id: mention.id, targetChatID: point.chatID, targetWorkspaceID: point.workspaceID, throughSequence: point.sequence,
-                snapshotTitle: point.title, utf16Offset: mention.utf16Offset
-            ))
+            let target: ChatMention.Target
+            switch mention.target {
+            case .chat(let chat):
+                guard chat.targetChatID != id, let point = point(chat), point.chatID == chat.targetChatID,
+                      point.workspaceID == chat.targetWorkspaceID else { throw .invalidMention }
+                target = .chat(ChatMention.Chat(
+                    targetChatID: point.chatID, targetWorkspaceID: point.workspaceID, throughSequence: point.sequence,
+                    snapshotTitle: point.title
+                ))
+            case .path(let path):
+                guard kind(path) == path.kind else { throw .invalidMention }
+                target = .path(path)
+            }
+            mentions.append(try ChatMention(id: mention.id, target: target, utf16Offset: mention.utf16Offset))
         }
         let message = ChatMessage(
             id: draft.id, turnID: turnID, role: .user, text: draft.text, attachments: draft.attachments, mentions: mentions
@@ -436,10 +447,7 @@ extension ChatConversation.Turn: Codable {
                       message.role != .delegator || message.parentActivityID != nil,
                       message.attachments.count <= ChatLimits.attachmentsPerMessage,
                       message.attachments.allSatisfy(\.isValid), message.mentions.count <= ChatLimits.mentionsPerMessage,
-                      message.mentions.allSatisfy({
-                          $0.isValid(in: message.text) && $0.snapshotTitle.utf8.count <= ChatLimits.titleBytes
-                              && $0.throughSequence <= ChatLimits.lastNumber
-                      })
+                      message.mentions.allSatisfy({ $0.isStorable && $0.isValid(in: message.text) })
                 else { return false }
             }
         }

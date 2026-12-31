@@ -18,6 +18,8 @@ public enum ChatLimits {
     public static let chatsPerWorkspace = 5_000
     public static let attachmentsPerMessage = 32
     public static let mentionsPerMessage = 32
+    /// Of the path of a mentioned file, inside the worktree.
+    public static let pathBytes = 1024
     public static let titleBytes = 200
     public static let fileNameBytes = 255
 

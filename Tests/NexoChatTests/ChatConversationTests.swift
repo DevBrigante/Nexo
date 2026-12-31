@@ -15,6 +15,11 @@ private func draft(_ text: String = "Hello", in chat: UUID = sampleChat, mention
     ChatDraft(chatID: chat, text: text, mentions: mentions, updatedAt: at(1))
 }
 
+private func chatMention(_ chat: UUID, title: String, at offset: Int) -> ChatDraft.Mention {
+    let target = ChatDraft.Mention.Chat(targetChatID: chat, targetWorkspaceID: workspace, snapshotTitle: title)
+    return ChatDraft.Mention(target: .chat(target), utf16Offset: offset)
+}
+
 extension ChatConversation {
     /// One whole turn, as an adapter tells it.
     fileprivate mutating func exchange(_ question: String, _ answer: String) throws {
@@ -58,7 +63,7 @@ extension ChatConversation {
     @Test func aMentionGoesAsFarAsTheOtherChatWasWhenSending() throws {
         var other = conversation(UUID(), title: "Other sample")
         try other.exchange("One", "Two")
-        let mention = ChatDraft.Mention(targetChatID: other.id, targetWorkspaceID: workspace, snapshotTitle: "Old title", utf16Offset: 3)
+        let mention = chatMention(other.id, title: "Old title", at: 3)
         let pending = draft("See ", mentions: [mention])
         // It went on after the person wrote the mention, and before they sent it.
         try other.exchange("Three", "Four")
@@ -71,7 +76,7 @@ extension ChatConversation {
 
         guard case .message(let message) = try #require(chat.entries().first).item else { return #expect(Bool(false)) }
         #expect(message.id == pending.id && message.id == turn.userMessageID)
-        let sent = try #require(message.mentions.first)
+        guard case .chat(let sent) = try #require(message.mentions.first).target else { return #expect(Bool(false)) }
         #expect(sent.throughSequence == 4)
         #expect(sent.snapshotTitle == "Other sample")
         #expect(other.texts(through: sent.throughSequence) == ["One", "Two", "Three", "Four"])
@@ -98,10 +103,10 @@ extension ChatConversation {
     }
 
     @Test func aMentionNeverGoesPastTheLastNumber() throws {
-        let gone = ChatDraft.Mention(targetChatID: UUID(), targetWorkspaceID: workspace, snapshotTitle: "Other", utf16Offset: 0)
+        let target = UUID(), gone = chatMention(target, title: "Other", at: 0)
         for (last, isValid) in [(ChatLimits.lastNumber, true), (ChatLimits.lastNumber + 1, false), (.max, false)] {
             let other = ChatConversation(
-                record: conversation(gone.targetChatID).record, turns: [], lastSequence: last, origin: .saved(UUID())
+                record: conversation(target).record, turns: [], lastSequence: last, origin: .saved(UUID())
             )
             var chat = conversation()
             _ = try chat.send(draft(mentions: [gone]), at: at(1)) { _ in other.point }
@@ -118,8 +123,8 @@ extension ChatConversation {
 
     @Test func refusesToSendWithoutLosingAnything() throws {
         var chat = conversation()
-        let gone = ChatDraft.Mention(targetChatID: UUID(), targetWorkspaceID: workspace, snapshotTitle: "Gone", utf16Offset: 0)
-        let own = ChatDraft.Mention(targetChatID: chat.id, targetWorkspaceID: workspace, snapshotTitle: "Own", utf16Offset: 0)
+        let gone = chatMention(UUID(), title: "Gone", at: 0)
+        let own = chatMention(chat.id, title: "Own", at: 0)
         chat.save()
         let before = chat, point = chat.point
         #expect(throws: ChatError.invalidMention) { try chat.send(draft(mentions: [gone]), at: at(1)) { _ in nil } }
