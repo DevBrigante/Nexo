@@ -80,7 +80,7 @@ unanswered() {
 go_on_unanswered() {
     [ -e "$no_answer" ] || return 0
     say "ATENÇÃO: o $(unanswered). Continuei mesmo assim."
-    rm -f "$no_answer"
+    rm -f "$no_answer" || true
 }
 
 work=
@@ -174,6 +174,9 @@ clean_up() {
         printf '\n' >&2
     fi
     for one in ${problems[@]+"${problems[@]}"}; do printf '\nATENÇÃO: %s\n' "$one" >&2; done
+    if [ "$status" -gt 128 ] && [ "$has_explained" = no ] && [ "${#problems[@]}" -ne 0 ]; then
+        printf '\nDepois de seguir os avisos acima, se houver algo a seguir, pode rodar o mesmo comando de novo.\n' >&2
+    fi
     [ "${#problems[@]}" -eq 0 ] || [ "$status" -ne 0 ] || status=1
     exit "$status"
 }
@@ -508,8 +511,8 @@ prepare_tools() {
         stop "faltam as ferramentas de desenvolvedor da Apple." "abra o Xcode uma vez, ou rode: xcode-select --install"
     mkdir "$work/sparkle"
     said=$(bash "$1/scripts/fetch-sparkle.sh" --with-tools "$work/sparkle" 2>&1) || case "$said" in
-        *"failed to download"*) stop "não consegui baixar o Sparkle." "confira a internet e rode de novo." ;;
-        *mismatch*) stop "o Sparkle que chegou não é o arquivo esperado. Apaguei sem usar." "não rode de novo. Avise o líder do Nexo: alguém pode ter trocado o arquivo, ou a sua rede responde no lugar do GitHub." ;;
+        *"failed to download"*) stop "não consegui baixar o Sparkle." "confira a internet e rode de novo. Se repetir, avise o líder do Nexo." ;;
+        *mismatch*) stop "o Sparkle que chegou não é o arquivo esperado. Não usei." "não rode de novo. Avise o líder do Nexo: alguém pode ter trocado o arquivo, ou a sua rede responde no lugar do GitHub." ;;
         *) stop "não consegui preparar o Sparkle: $said" "avise o líder do Nexo." ;;
     esac
     xcrun swiftc -swift-version 6 -suppress-warnings -module-cache-path "$work/modules" "$1/scripts/release/helper.swift" \
