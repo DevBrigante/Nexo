@@ -493,6 +493,36 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(loaded.chat.turns.isEmpty && loaded.recovery.lostTurns == [turn.id])
     }
 
+    /// The turn goes back to how it was one write before, with the same message, and the conversation says so.
+    @Test func aTamperedPathInAMessageBringsBackTheTurnOfBefore() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        let draft = ChatDraft(chatID: chat.id, text: "See ", mentions: [try pathMention("README")], updatedAt: at(1))
+        var turn = try chat.send(draft, at: at(2), point: { _ in nil }, kind: \.kind)
+        try f.store.save(&chat)
+        let before = chat.turns
+        try turn.transition(to: .failed)
+        try chat.apply(.turnChanged(turn), at: at(3))
+        try f.store.save(&chat)
+        let file = f.turnFile(turn.id, of: chat.id)
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let tampered = Data(text.replacingOccurrences(of: #""README""#, with: #""../README""#).utf8)
+        try tampered.write(to: file)
+
+        var loaded = try #require(f.load(chat.id))
+        #expect(loaded.chat.turns == before && loaded.chat.activeTurn?.state == .submitted)
+        #expect(loaded.recovery.usedPrevious && loaded.recovery.lostTurns.isEmpty && loaded.recovery.missingTurns == 0)
+        #expect(try Data(contentsOf: file) == tampered)
+        // The next write of that turn puts the bad file aside, and does not lose it.
+        var again = try #require(loaded.chat.activeTurn)
+        try again.transition(to: .unknown)
+        try loaded.chat.apply(.turnChanged(again), at: at(4))
+        try f.store.save(&loaded.chat)
+        #expect(try Data(contentsOf: URL(filePath: file.path + ".corrupted")) == tampered)
+        #expect(f.load(chat.id)?.chat.turns.first?.turn.state == .unknown)
+    }
+
     @Test func aDraftFromBeforePathsIsRead() throws {
         let f = ChatFixture()
         defer { f.cleanUp() }
