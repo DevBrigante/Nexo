@@ -83,7 +83,7 @@ final class UpdateFlow {
     var isChoosingRestore: () -> Bool = { false }
     var now: () -> ContinuousClock.Instant = { .now }
     var installClock: any Clock<Duration> = ContinuousClock()
-    let installLimit: Duration = .seconds(5)
+    let installLimit: Duration = .seconds(30)
     private var lastEdit: ContinuousClock.Instant?
     private var task: Task<Void, Never>?
     private enum Search { case manual, automatic }
