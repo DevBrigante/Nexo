@@ -18,6 +18,10 @@ enum PrivateText {
     /// With these before `key`, and nothing else besides whose it is, `ABC` or `ABC-1` names a place in Jira or Confluence.
     private static let placeKeys: Set<String> = ["project", "space", "issue"]
     private static let placeOwners: Set<String> = ["jira", "confluence", "atlassian", "default"]
+    /// With these before `key`, a program takes the path of a file. With any other, as in `--openai-key`, it takes the key itself.
+    private static let fileKeys: Set<String> = [
+        "ssh", "private", "tls", "ssl", "client", "server", "host", "identity", "cert", "certificate", "ca", "deploy",
+    ]
     /// They tell that there is nothing, whatever the name.
     private static let emptyValues: Set<String> = ["", "null", "none", "true", "false"]
     /// They tell how to sign in, and not with what, but only in `auth`. In a password they are the password.
@@ -73,7 +77,16 @@ enum PrivateText {
         if words.last == "key", words.count > 1, placeKeys.contains(words[words.count - 2]),
            words.dropLast(2).allSatisfy(placeOwners.contains),
            value.wholeMatch(of: /[A-Z][A-Z0-9]{1,9}(-[0-9]{1,9})?/) != nil { return false }
-        return !(["key", "credential", "credentials"].contains(words.last) && isKeyFile(value))
+        return !(isFileName(words) && isKeyFile(value))
+    }
+
+    private static func isFileName(_ words: [String]) -> Bool {
+        switch words.last {
+        case "key": words.count > 1 && fileKeys.contains(words[words.count - 2])
+        case "credential", "credentials":
+            !words.contains { word in word.hasPrefix("api") || ["secret", "token", "password"].contains(where: word.contains) }
+        default: false
+        }
     }
 
     /// By a folder and how the name of the file ends. Either one alone tells nothing: base64 has `/` too, and a password may

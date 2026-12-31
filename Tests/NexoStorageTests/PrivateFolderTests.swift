@@ -164,9 +164,22 @@ private func mode(_ url: URL) -> mode_t {
         #expect(f.folder.subfolder("old").names().count == 2)
         #expect(f.folder.removeSubfolder("old"))
         #expect(Set(f.folder.names()) == ["file", "link"])
-        try f.folder.subfolder(".removed-1").write("a", Data())
+        try f.folder.subfolder(".removed-\(UUID().uuidString)").write("a", Data())
         f.folder.removeRemovedSubfolders()
         #expect(Set(f.folder.names()) == ["file", "link"])
+    }
+
+    @Test func `only what a removal left is cleaned, and nothing with a name like it`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let left = ".removed-\(UUID().uuidString)", others = [".removed-manual", ".removed-", left + "-copy"]
+        for name in [left] + others { try f.folder.subfolder(name).write("a", Data("fake text".utf8)) }
+        #expect(f.folder.removeRemovedSubfolders())
+        #expect(Set(f.folder.names()) == Set(others))
+        for name in others { #expect(f.folder.subfolder(name).names() == ["a"]) }
+        try f.folder.subfolder("b").write("a", Data())
+        #expect(f.folder.eraseSubfolder("b"))
+        #expect(Set(f.folder.names()) == Set(others))
     }
 
     @Test func `a folder for a program is closed to others and never a link`() throws {

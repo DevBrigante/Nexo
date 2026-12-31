@@ -283,8 +283,14 @@ public struct PrivateFolder: Sendable {
     @discardableResult
     public func removeRemovedSubfolders() -> Bool {
         guard let names = readNames() else { return false }
-        for name in names where name.hasPrefix(Self.removedPrefix) { try? FileManager.default.removeItem(atPath: path(name)) }
-        return readNames()?.contains { $0.hasPrefix(Self.removedPrefix) } == false
+        for name in names where Self.isRemoved(name) { try? FileManager.default.removeItem(atPath: path(name)) }
+        return readNames()?.contains(where: Self.isRemoved) == false
+    }
+
+    /// Exactly what `removeSubfolder` makes. Anything else with that start is of somebody else.
+    private static func isRemoved(_ name: String) -> Bool {
+        let id = String(name.dropFirst(removedPrefix.count))
+        return name.hasPrefix(removedPrefix) && UUID(uuidString: id)?.uuidString == id
     }
 
     /// `removeSubfolder` for what cannot stay on the disk even without its name. False when something of it is there, or of

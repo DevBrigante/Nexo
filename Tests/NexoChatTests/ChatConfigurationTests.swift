@@ -169,6 +169,8 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         ["--use-token", "short"], ["--with-api-key", "short"], ["--project-key", "short"], ["PROJECT_KEY=ABCDEFGHIJKL"],
         ["--openai-key", "/ab+cd/ef0123=="], ["--openai-key=/abcd/ef0123"], ["--private-key", "ab/cd/ef0123"], ["--ssh-key", "~/abcd"],
         ["--\(keyName)=abc123.key"], ["--credentials=abc123.json"], ["--ssh-key", "id_rsa"], ["--ssh-key", "dev.pem"],
+        ["--\(keyName)=account/abc123.key"], ["--openai-key=account/abc123.json"], ["--signing-key", "/etc/example/abc123.pem"],
+        ["--api-credentials", "/opt/sa.json"], ["ACCESS_TOKEN_CREDENTIALS=/opt/sa.json"],
         ["--signing-project-key=ABC-1"], ["--secret-space-key", "DOC"], ["API_PROJECT_KEY=ABC"],
         ["--\(passwordName)=browser"], ["--token", "browser"], ["--openai-key", "browser"], ["--\(passwordName)=oauth2"],
         ["--\(passwordName)", "token"], ["--\(passwordName)=basic"], ["--token", "bearer"], ["--\(passwordName)", "yes"],
