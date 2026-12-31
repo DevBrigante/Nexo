@@ -2446,18 +2446,37 @@ final class CanvasController {
         guard !terminals.isEmpty || !markdowns.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            for terminal in terminals {
-                guard isOnScreen, !canvasView.isCovered, !questions.isLeaving,
-                      model.selection.contains(terminal.elementID),
-                      canvasView.frameView(terminal.id) === terminal else { return }
-                await close(terminal.id, evenIfRunning: false)
-            }
+            await closeSelection(terminals)
             for markdown in markdowns {
                 guard isOnScreen, !canvasView.isCovered, !questions.isLeaving,
                       model.selection.contains(markdown.elementID),
                       canvasView.elementView(markdown.elementID) === markdown else { return }
                 markdown.onAction?(.takeOff)
             }
+        }
+    }
+
+    /// Closes every idle terminal in the selection first, then asks about the first one that still has a running program.
+    private func closeSelection(_ terminals: [TerminalFrameView]) async {
+        var busy: (id: TerminalID, program: String?, folder: String)?
+        for terminal in terminals {
+            guard isOnScreen, !canvasView.isCovered, !questions.isLeaving,
+                  model.selection.contains(terminal.elementID),
+                  canvasView.frameView(terminal.id) === terminal,
+                  let client = connection.client else { break }
+            do {
+                switch try await client.request(.close(terminal.id, evenIfRunning: false), as: CloseResult.self) {
+                case .closed: removeTerminal(terminal.id)
+                case .busy(let program, let folder):
+                    if busy == nil { busy = (terminal.id, program, folder) }
+                }
+            } catch NexoError.unknownTerminal {
+                removeTerminal(terminal.id)
+            } catch {}
+        }
+        if let busy, isOnScreen, !canvasView.isCovered, !questions.isLeaving,
+           model.selection.contains(busy.id.value), canvasView.frameView(busy.id) != nil {
+            ask(busy.id, busy.program, busy.folder)
         }
     }
 
