@@ -166,6 +166,7 @@ struct EnlargedTests {
         #expect(scene.canvas.workspaceStrip.isHidden)
         #expect(!scene.canvas.exitButton.isHidden)
         let button = scene.canvas.exitButton
+        scene.window.layoutIfNeeded()
         #expect(button.frame.origin == CGPoint(x: 112, y: 17) && button.frame.height == 34)
         // 14 before the arrow, 16 of it, 9 to the text and 14 after.
         #expect(button.label.frame.minX == 39 && button.label.frame.width == button.label.naturalWidth)
