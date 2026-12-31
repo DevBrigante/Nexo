@@ -8,6 +8,7 @@ final class WorkspaceStrip: NSView {
     private struct Item: Equatable {
         let id: UUID
         let name: String
+        let mark: WorkspaceMark?
         let isOpen: Bool
     }
 
@@ -46,14 +47,14 @@ final class WorkspaceStrip: NSView {
 
     func show(_ list: [Workspace], open: UUID?) {
         let items = ProjectStrip.projects(of: list, open: open).map {
-            Item(id: $0.id, name: CleanName.clean($0.name), isOpen: $0.id == open)
+            Item(id: $0.id, name: CleanName.clean($0.name), mark: WorkspaceMark(of: $0.look), isOpen: $0.id == open)
         }
         guard items != self.items else { return }
         self.items = items
         let earlier = tabs
         tabs = items.map { item in
             let tab = earlier.first { $0.id == item.id } ?? add(item.id)
-            tab.show(item.name, isOpen: item.isOpen)
+            tab.show(item.name, mark: item.mark, isOpen: item.isOpen)
             return tab
         }
         for tab in earlier where !tabs.contains(tab) { tab.removeFromSuperview() }
@@ -126,7 +127,13 @@ final class WorkspaceTab: Clickable {
     private(set) var isOpen = false
     /// With the whole name, up to a limit.
     var width: CGFloat {
-        min(name.naturalWidth, Metrics.WorkspaceStrip.nameWidth) + Metrics.WorkspaceStrip.itemPadding + afterName
+        min(name.naturalWidth, Metrics.WorkspaceStrip.nameWidth) + beforeName + afterName
+    }
+    /// `nil` for a project without a symbol or a color, which has only its name.
+    private(set) var mark: WorkspaceMark?
+    private var beforeName: CGFloat {
+        typealias M = Metrics.StripSymbol
+        return mark == nil ? Metrics.WorkspaceStrip.itemPadding : M.leading + M.size + M.gap
     }
     /// Under the button of the list, which draws the arrow after the name and answers for the pointer.
     fileprivate var sharesPlace = false { didSet { if sharesPlace != oldValue { needsLayout = true } } }
@@ -137,6 +144,7 @@ final class WorkspaceTab: Clickable {
     }
     private var theme: Theme
     private let face: SurfaceView
+    private lazy var symbol = FaceView { [unowned self] in drawSymbol() }
     private lazy var bright = FaceView { [unowned self] in drawBright() }
 
     init(_ id: UUID, theme: Theme) {
@@ -149,12 +157,13 @@ final class WorkspaceTab: Clickable {
         setAccessibilitySubrole(NSAccessibility.Subrole(rawValue: "AXTabButton"))
         setAccessibilityValue(false)
         name.setAccessibilityElement(false)
-        for view in [face, name, bright] { addSubview(view) }
+        for view in [face, symbol, name, bright] { addSubview(view) }
         showLook()
     }
 
-    func show(_ text: String, isOpen: Bool) {
+    func show(_ text: String, mark: WorkspaceMark? = nil, isOpen: Bool) {
         self.isOpen = isOpen
+        self.mark = mark
         name.text = text
         name.font = isOpen ? Fonts.openWorkspaceTab : Fonts.workspaceTab
         setAccessibilityLabel(text)
@@ -181,6 +190,8 @@ final class WorkspaceTab: Clickable {
         name.color = (isOpen || look != .normal ? tokens.text : tokens.secondary).ns
         bright.isHidden = !isOpen
         bright.needsDisplay = true
+        symbol.isHidden = mark == nil
+        symbol.needsDisplay = true
         needsDisplay = true
     }
 
@@ -188,7 +199,9 @@ final class WorkspaceTab: Clickable {
         super.layout()
         typealias S = Metrics.WorkspaceStrip
         face.frame = bounds.insetBy(dx: 0, dy: S.padding)
-        name.place(x: S.itemPadding, midY: bounds.midY, width: max(0, bounds.width - S.itemPadding - afterName))
+        name.place(x: beforeName, midY: bounds.midY, width: max(0, bounds.width - beforeName - afterName))
+        // All of the start of the tab: behind an emoji there may be a disc, which is larger.
+        symbol.frame = CGRect(x: 0, y: 0, width: beforeName, height: bounds.height)
         bright.frame = name.frame
         bright.needsDisplay = true
     }
@@ -198,6 +211,12 @@ final class WorkspaceTab: Clickable {
         context.addPath(Surface.path(bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding), radius: Metrics.WorkspaceStrip.itemRadius))
         context.setFillColor(color.ns.cgColor)
         context.fillPath()
+    }
+
+    private func drawSymbol() {
+        typealias M = Metrics.StripSymbol
+        let tokens = Tokens.of(theme), place = CGRect(x: M.leading, y: bounds.midY - M.size / 2, width: M.size, height: M.size)
+        mark?.draw(in: place, color: isOpen ? tokens.blue : look != .normal ? tokens.text : tokens.secondary, theme: theme)
     }
 
     private func drawBright() {

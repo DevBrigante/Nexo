@@ -469,6 +469,7 @@ final class Scene {
         }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
+        window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
         controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }

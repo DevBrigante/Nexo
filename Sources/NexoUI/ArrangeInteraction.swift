@@ -66,7 +66,7 @@ final class ArrangeInteraction {
         typealias B = Metrics.SelectionBar
         let map = canvas.mapPanel?.frame(fitting: canvas.bounds)
         bar.place(
-            in: canvas.desk, bottomInset: canvas.isNarrow ? B.narrowBottomInset : B.bottomInset,
+            in: canvas.openDesk, bottomInset: canvas.isNarrow ? B.narrowBottomInset : B.bottomInset,
             endingBefore: map.map { $0.minX - B.mapGap }
         )
     }

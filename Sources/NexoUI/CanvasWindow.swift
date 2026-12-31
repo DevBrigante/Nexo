@@ -9,6 +9,7 @@ class CanvasWindow: NSWindow {
     var onCloseTerminal: (() -> Void)?
     /// ⌘O
     var onOpenFolder: (() -> Void)?
+    var onNewWorkspace: (() -> Void)?
     /// ⇧⌘O
     var onSwitchProject: (() -> Void)?
     var onOpenMarkdown: (() -> Void)?
@@ -321,7 +322,7 @@ class CanvasWindow: NSWindow {
             return noteHistory?.canUndo ?? (controller?.canUndoLayout == true)
         case #selector(redoLayout):
             return noteHistory?.canRedo ?? (controller?.canRedoLayout == true)
-        case #selector(openFolder):
+        case #selector(openFolder), #selector(newWorkspace):
             return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading == nil
                 && attachedSheet == nil && canvasView.openingView == nil
         case #selector(switchProject):
@@ -426,6 +427,11 @@ class CanvasWindow: NSWindow {
     @objc func openFolder(_ sender: Any?) {
         canvasView.shortcutUsed()
         onOpenFolder?()
+    }
+
+    @objc func newWorkspace(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onNewWorkspace?()
     }
 
     @objc func switchProject(_ sender: Any?) {

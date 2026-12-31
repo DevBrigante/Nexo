@@ -312,14 +312,15 @@ final class CanvasController {
         reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }
     }
 
-    /// Keeps Git metadata from `WorkspaceController` in sync with this canvas.
+    /// Keeps Git metadata and the look from `WorkspaceController` in sync with this canvas.
     func syncWorkspace(_ updated: Workspace) {
         guard updated.id == workspace.id else { return }
         let changed = workspace.usesGit != updated.usesGit || workspace.branch != updated.branch
-            || workspace.firstCommit != updated.firstCommit
+            || workspace.firstCommit != updated.firstCommit || workspace.look != updated.look
         workspace.usesGit = updated.usesGit
         workspace.branch = updated.branch
         workspace.firstCommit = updated.firstCommit
+        workspace.look = updated.look
         if updated.usesGit == false {
             lastKnownProjectBranch = nil
         } else if let branch = updated.branch, !branch.isEmpty {

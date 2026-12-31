@@ -744,8 +744,8 @@ struct SearchAndMapTests {
         try await scene.settleWorktrees()
         scene.window.layoutIfNeeded()
 
-        // The magnifying glass is the second button of the rail.
-        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
+        // The magnifying glass is the third button of the rail, after the house.
+        #expect(scene.canvas.searchButton.frame == CGRect(x: 22, y: 224, width: 52, height: 52))
 
         // The search card is 640 wide, in the middle, and starts at y=126. Its rows start 14 from its side.
         scene.click(scene.canvas.searchButton)

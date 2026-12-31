@@ -106,6 +106,8 @@ final class WorkspaceController {
     private var lastFailures: [UUID: Int] = [:]
     /// Not `nil` while the panel is open. What one was finding out ends when it leaves, or when another takes its place.
     private var panelReading: PanelReading? { didSet { oldValue?.cancel() } }
+    /// The same, of the sidebar.
+    private var sidebarReading: PanelReading? { didSet { oldValue?.cancel() } }
     /// Not `nil` while a folder is being read and the person waits for it.
     private var openingTask: Task<Void, Never>?
     /// Ends the wait for what was asked of the service because of the last choice.
@@ -124,6 +126,8 @@ final class WorkspaceController {
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onChooseProject = { [weak self] in self?.choose(project: $0) }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
+        canvasView.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
+        canvasView.onDismissSidebar = { [weak self] in self?.closeSidebar() }
         canvasView.onToggleWorktreePanel = { [weak self] in self?.toggleWorktreePanel() }
         canvasView.onDismissWorktreePanel = { [weak self] in self?.closeWorktreePanel() }
         canvasView.onToggleSearch = { [weak self] in self?.toggleSearchPanel() }
@@ -440,6 +444,7 @@ final class WorkspaceController {
             closeSearchPanel()
             closeMapPanel()
             closeAgentConnectionPanel()
+            closeSidebar()
             active.worktrees.leave()
             connection.close()
             questions.answer(nil)
@@ -451,6 +456,7 @@ final class WorkspaceController {
         closeSearchPanel()
         closeMapPanel()
         closeAgentConnectionPanel()
+        closeSidebar()
         active.restoreGrid()
         // Without the service nobody knows yet whether the files may change, and `quit` already saved what it could.
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
@@ -519,6 +525,7 @@ final class WorkspaceController {
         change { $0.touch(id) }
         refreshGit(of: id, readAfter: reading)
         syncWorkspaceUI(syncPanels: false)
+        refreshSidebar()
         saveList()
         handoffs.resume()
         resumeUpdates()
@@ -596,6 +603,12 @@ final class WorkspaceController {
     func openPanel() -> Bool {
         guard canvasView.canSwitchProject else { return false }
         if canvasView.dialog?.allowsProjectSwitch == true { questions.answer(nil) }
+        // The same list is already there.
+        if let sidebar = canvasView.sidebar, canvasView.isSidebarShown {
+            closeAllPanels()
+            sidebar.focusFilter()
+            return true
+        }
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
@@ -623,10 +636,7 @@ final class WorkspaceController {
                 self?.active.choose(worktree)
             }
         )
-        model.onEdit = { [weak questions] in questions?.edited() }
-        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
-        for id in deniedProjects { model.folderBadges[id] = .denied }
-        model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
+        connect(model)
         let reading = PanelReading(model)
         panelReading = reading
         syncPanelState()
@@ -635,7 +645,30 @@ final class WorkspaceController {
         canvasView.show(panel: panel)
 
         if isShowingProject { active.worktrees.refresh() }
-        let workspaces = list.workspaces
+        look(atFoldersFor: reading)
+        return true
+    }
+
+    /// What the panel and the sidebar have in common. A form or a question takes the place of the panel, and the keyboard.
+    private func connect(_ model: WorkspacePanelModel) {
+        model.onEdit = { [weak questions] in questions?.edited() }
+        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.onNewWorkspace = { [weak self] in self?.newWorkspace() }
+        model.actions = WorkspacePanelModel.Actions(
+            edit: { [weak self] in self?.editWorkspace($0) },
+            reveal: { [weak self] id in
+                guard let self, let folder = list.workspace(id)?.folder else { return }
+                environment.revealFolder(folder)
+            },
+            remove: { [weak self] in self?.askRemoval(of: $0) },
+            whyStays: { [weak self] in self?.whyStays($0) }
+        )
+        for id in deniedProjects { model.folderBadges[id] = .denied }
+        model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
+    }
+
+    private func look(atFoldersFor reading: PanelReading) {
+        let model = reading.model, workspaces = list.workspaces
         let activeID = activeWorkspaceID
         reading.run { [weak self] in
             guard let self else { return }
@@ -658,11 +691,65 @@ final class WorkspaceController {
                 }
             }
         }
-        return true
+    }
+
+    /// Of the panel and of the sidebar, what is on the screen.
+    private var readings: [PanelReading] { [panelReading, sidebarReading].compactMap(\.self) }
+    private func isWanted(_ reading: PanelReading) -> Bool { readings.contains { $0 === reading } }
+
+    // MARK: Sidebar
+
+    func toggleSidebar() {
+        if canvasView.sidebar != nil { closeSidebar() } else { openSidebar() }
+    }
+
+    /// The projects beside the desk, until the person closes it. A narrow window has the panel in its place.
+    func openSidebar() {
+        guard isShowingProject, canvasView.canSwitchProject, !canvasView.isNarrow, canvasView.sidebar == nil else { return }
+        if canvasView.dialog?.allowsProjectSwitch == true { questions.answer(nil) }
+        closeAllPanels()
+        let model = WorkspacePanelModel(
+            theme: canvasView.theme, list: list, activeID: activeWorkspaceID, home: environment.home,
+            onSelect: { [weak self] id in
+                self?.canvasView.leaveSidebar()
+                self?.choose(project: id)
+            },
+            onOpenFolder: {}, onClose: { [weak self] in self?.closeSidebar() }, style: .sidebar
+        )
+        connect(model)
+        let reading = PanelReading(model)
+        sidebarReading = reading
+        syncPanelState()
+        let sidebar = WorkspaceSidebarHostView(model: model)
+        sidebar.clipboard = environment.clipboard
+        canvasView.show(sidebar: sidebar)
+        sidebar.focusFilter()
+        look(atFoldersFor: reading)
+    }
+
+    func closeSidebar() {
+        sidebarReading = nil
+        canvasView.show(sidebar: nil)
+    }
+
+    /// The folders may be others since it opened: another disk is there, or the person gave access to one.
+    private func refreshSidebar() {
+        guard let model = sidebarReading?.model else { return }
+        let reading = PanelReading(model)
+        sidebarReading = reading
+        look(atFoldersFor: reading)
+    }
+
+    private func closeAllPanels() {
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
+        closeAgentConnectionPanel()
     }
 
     private func glance(at workspace: Workspace, for reading: PanelReading) async {
-        guard let report = await inspect(workspace, .presence), panelReading === reading else { return }
+        guard let report = await inspect(workspace, .presence), isWanted(reading) else { return }
         show(report, of: workspace.id, in: reading.model)
     }
 
@@ -672,7 +759,7 @@ final class WorkspaceController {
         defer { reading.confirming.remove(id) }
         while true {
             let before = lastReading
-            guard let report = await readGit(of: id), panelReading === reading else { return }
+            guard let report = await readGit(of: id), isWanted(reading) else { return }
             show(report, of: id, in: reading.model)
             guard case .ready = report, lastFailures[id, default: 0] > before else { return }
         }
@@ -694,9 +781,10 @@ final class WorkspaceController {
         failedShells = failed
         for id in projectsWithoutShell(among: new) {
             lastFailures[id] = lastReading
-            guard let reading = panelReading else { continue }
-            reading.model.unconfirmed.insert(id)
-            if reading.hasAsked { reading.run { [weak self] in await self?.confirm(id, for: reading) } }
+            for reading in readings {
+                reading.model.unconfirmed.insert(id)
+                if reading.hasAsked { reading.run { [weak self] in await self?.confirm(id, for: reading) } }
+            }
         }
         syncWorkspaceUI(syncPanels: false)
     }
@@ -1039,7 +1127,11 @@ final class WorkspaceController {
     }
 
     private func syncPanelState() {
-        guard let panelModel = panelReading?.model else { return }
+        for reading in readings { sync(reading.model) }
+        if panelReading != nil { canvasView.placePanelAndNotice() }
+    }
+
+    private func sync(_ panelModel: WorkspacePanelModel) {
         panelModel.list = list
         panelModel.activeID = activeWorkspaceID
         var counts: [UUID: Int] = [:]
@@ -1059,7 +1151,6 @@ final class WorkspaceController {
         }
         panelModel.activeAreaLabel = isShowingProject ? active.activeWorktreeLabel : nil
         panelModel.onCanvasFolders = isShowingProject ? active.onCanvasAreaFolders : []
-        canvasView.placePanelAndNotice()
     }
 
     // MARK: Folders
@@ -1068,6 +1159,13 @@ final class WorkspaceController {
     func chooseFolder() async {
         guard dataAccess != nil, !questions.isClosed else { return }
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
+        await open(folder) { await $0.chooseFolder() }
+    }
+
+    /// `look` is for a project that is not in the list yet. `again` is for when the person wants another folder.
+    private func open(
+        _ folder: String, look: WorkspaceLook? = nil, again: @escaping @MainActor (WorkspaceController) async -> Void
+    ) async {
         guard dataAccess != nil, !questions.isClosed else { return }
         let choice = startChoice(changingWorkspace: true), asked = notices.offers
         defer { finishWorkspaceChange(of: choice) }
@@ -1075,7 +1173,7 @@ final class WorkspaceController {
         readListAgain()
         let earlier = lastReading, reading = nextReading()
         let answer = await read(folder, .git(knownCommit: nil), reading, choice) {
-            $0.ask(.cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
+            $0.ask(.cannotOpen, project: "", folder: folder, then: again)
         }
         guard let report = answer else { return }
         guard dataAccess != nil, !questions.isClosed else {
@@ -1084,7 +1182,7 @@ final class WorkspaceController {
         }
         func refuse(_ report: FolderReport) {
             stopOpeningIndicator(of: choice)
-            ask(report == .denied ? .denied : .cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
+            ask(report == .denied ? .denied : .cannotOpen, project: "", folder: folder, then: again)
         }
         guard case .ready(let path, _) = report else { return refuse(report) }
         let client = connection.client, known = await wait { await self.project(in: path, choice) }
@@ -1098,6 +1196,8 @@ final class WorkspaceController {
         guard dataAccess != nil, !questions.isClosed, choice == self.choice, let client, connection.client === client
         else { return }
         guard let workspace = known ?? add(path) else { return notices.notify(.listFull, asked: asked) }
+        // One that the person took away from the list keeps the look it had, unless they gave it another now.
+        if known == nil, let look, !look.isPlain(for: workspace) { change { $0.setLook(look, of: workspace.id) } }
         // Something else may have looked at the folder of this project later, and then that is what counts.
         let current = know(report, from: reading, of: workspace.id)
         guard case .ready = current else { return refuse(current) }
@@ -1106,6 +1206,108 @@ final class WorkspaceController {
               choice == self.choice, connection.client != nil
         else { return }
         show(workspace.id, readAfter: earlier)
+    }
+
+    // MARK: The look of a project
+
+    /// The person makes a project: its folder, its name and what tells it from the others.
+    func newWorkspace(_ draft: WorkspaceDialog.Draft = WorkspaceDialog.Draft()) {
+        guard canShowForm else { return }
+        let dialog = form(.new, draft) { [weak self] draft in
+            guard let self, let folder = draft.folder else { return }
+            await open(folder, look: draft.look) { $0.newWorkspace(draft) }
+        }
+        dialog.chooseFolder = { [weak self] in await self?.pickForForm() }
+        dialog.checkFolder = { [weak self] in await self?.problem(ofNew: $0) }
+        questions.show(dialog) {}
+    }
+
+    func editWorkspace(_ id: UUID) {
+        guard canShowForm, let workspace = list.workspace(id) else { return }
+        var look = workspace.look
+        look.displayName = CleanName.clean(workspace.name)
+        let draft = WorkspaceDialog.Draft(folder: workspace.folder, look: look)
+        questions.show(form(.edit, draft) { [weak self] in self?.setLook($0.look, of: id) }) {}
+    }
+
+    private var canShowForm: Bool {
+        dataAccess != nil && questions.canAsk && !isPicking && canvasView.modal == nil && canvasView.loading == nil
+            && canvasView.openingView == nil && canvasView.window?.attachedSheet == nil
+    }
+
+    private func form(
+        _ kind: WorkspaceDialog.Kind, _ draft: WorkspaceDialog.Draft,
+        onConfirm: @escaping @MainActor (WorkspaceDialog.Draft) async -> Void
+    ) -> WorkspaceDialog {
+        weak var shown: WorkspaceDialog?
+        let home = environment.home
+        let form = WorkspaceDialog(
+            kind, draft: draft, clipboard: environment.clipboard, theme: canvasView.theme,
+            describe: { CleanName.withoutControls(TerminalFrameView.abbreviate($0, home: home)) }
+        ) { [weak self] answer in
+            self?.questions.answer(0, from: shown)
+            if let answer { Task.immediate { await onConfirm(answer) } }
+        }
+        form.announce = { [weak self] in self?.environment.announce($0) }
+        shown = form
+        return form
+    }
+
+    /// As `pick`, over the form.
+    private func pickForForm() async -> String? {
+        guard !isPicking else { return nil }
+        isPicking = true
+        defer {
+            isPicking = false
+            active.tellFailureLater()
+        }
+        return await environment.folderPicker.pick(message: "Escolha a pasta do espaço.", prompt: "Escolher")
+    }
+
+    /// Only a quick look, so that the person knows before they go on. `open` reads the folder all the way.
+    private func problem(ofNew folder: String) async -> String? {
+        func isKnown(_ path: String) -> String? {
+            list.workspace(at: path).map { "Esta pasta já é do espaço “\(CleanName.clean($0.name))”." }
+        }
+        // The folder may come with a slash at the end.
+        if let known = isKnown(URL(filePath: folder).path) { return known }
+        let answer: FolderReport?? = await ServiceConnection.race(environment.silenceLimit, environment.silenceClock) {
+            [weak self] in await self?.inspect(folder, .presence)
+        }
+        // Whatever is wrong with the service shows when the person goes on.
+        guard case let report?? = answer else { return nil }
+        switch report {
+        case .ready(let path, _): return isKnown(path)
+        case .denied: return "O macOS não permitiu ler esta pasta."
+        case .missing, .volumeMissing, .notResponding: return "A pasta mudou de lugar ou está indisponível."
+        }
+    }
+
+    private func setLook(_ look: WorkspaceLook, of id: UUID) {
+        change { $0.setLook(look, of: id) }
+        if let workspace = list.workspace(id) { canvases[id]?.syncWorkspace(workspace) }
+        syncWorkspaceUI()
+        saveList()
+    }
+
+    /// The one on the screen has nowhere to go, and nobody would see the terminals of another.
+    private func whyStays(_ id: UUID) -> String? {
+        if id == activeWorkspaceID { return "Este espaço está aberto. Vá para outro antes de remover." }
+        let isBusy = canvases[id].map { $0.isOpeningTerminal || $0.creator.isMaking || $0.remover.isRemoving } ?? false
+        guard isBusy || connection.terminals.contains(where: { $0.project == id }) else { return nil }
+        return "Este espaço tem terminais. Encerre-os antes de remover."
+    }
+
+    private func askRemoval(of id: UUID) {
+        guard canShowForm, whyStays(id) == nil, let workspace = list.workspace(id) else { return }
+        questions.show(.workspaceRemoval(CleanName.clean(workspace.name))) { [weak self] answer in
+            // Something may have opened in it meanwhile.
+            guard answer == 1, let self, whyStays(id) == nil else { return }
+            _ = canvases[id]?.saveBeforeLeaving()
+            change { $0.remove(id) }
+            syncWorkspaceUI()
+            saveList()
+        }
     }
 
     /// The person gave up on the folder being read. Its answer changes nothing.
@@ -1384,7 +1586,7 @@ final class WorkspaceController {
     private func project(in path: String, _ choice: Int) async -> Workspace? {
         if let exact = list.workspace(at: path) { return exact }
         let name = Workspace.name(of: path)
-        for candidate in list.workspaces where candidate.name.caseInsensitiveCompare(name) == .orderedSame {
+        for candidate in list.workspaces where candidate.folderName.caseInsensitiveCompare(name) == .orderedSame {
             let report = await inspect(candidate, .git(knownCommit: candidate.firstCommit))
             guard choice == self.choice else { return nil }
             if case .ready(path, _) = report { return candidate }

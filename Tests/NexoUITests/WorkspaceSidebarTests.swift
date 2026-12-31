@@ -1,0 +1,334 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+import NexoTestSupport
+@testable import NexoUI
+import Testing
+
+/// The projects beside the desk, the button that opens them, and what can be done with each one.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct WorkspaceSidebarTests {
+    private let base = TestFolder.new()
+
+    /// A project with its folder on the disk.
+    private func project(_ name: String, _ look: WorkspaceLook = .init()) throws -> Workspace {
+        let folder = base.appending(path: name, directoryHint: .isDirectory).path
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        var project = Workspace(id: UUID(), folder: folder)
+        project.look = look
+        return project
+    }
+
+    private func start(_ projects: [Workspace], size: CGSize = Metrics.window) async -> Scene {
+        let scene = Scene(projects: projects)
+        scene.window.setContentSize(size)
+        await scene.controller.start()
+        scene.window.layoutIfNeeded()
+        return scene
+    }
+
+    private func openSidebar(_ scene: Scene) async throws -> WorkspaceSidebarHostView {
+        scene.click(scene.canvas.spacesButton)
+        let sidebar = try #require(scene.canvas.sidebar)
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return sidebar.filterField?.currentEditor() != nil
+        })
+        return sidebar
+    }
+
+    /// What SwiftUI does about a change comes in a later turn.
+    private func settle(_ scene: Scene) async {
+        for _ in 0..<5 {
+            scene.window.layoutIfNeeded()
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        }
+        scene.window.layoutIfNeeded()
+    }
+
+    /// Runs nothing of AppKit, which would hold the test until the menu closes.
+    private func menu(of id: UUID, in list: WorkspaceListHostView, _ scene: Scene) async throws -> NSMenu {
+        func button() -> WorkspaceMenuButton? { list.firstInside(WorkspaceMenuButton.self, where: { $0.workspace.id == id }) }
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return button() != nil
+        })
+        var opened: NSMenu?
+        list.showMenu = { menu, _, _ in opened = menu }
+        try #require(button()?.accessibilityPerformPress() == true)
+        return try #require(opened)
+    }
+
+    private func choose(_ title: String, in menu: NSMenu) throws {
+        let index = menu.indexOfItem(withTitle: title)
+        try #require(index >= 0)
+        menu.performActionForItem(at: index)
+    }
+
+    // MARK: Opening and closing
+
+    @Test func `the house opens it over the desk, the names at the top leave, and nothing on the desk moves`() async throws {
+        let scene = await start([try project("app"), try project("blog")]), canvas = scene.canvas
+        let frameView = try await scene.open(at: 460, 283)
+        let before = (frame: frameView.frame, camera: canvas.camera, desk: canvas.desk)
+        #expect(canvas.spacesButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
+        #expect(canvas.spacesButton.accessibilityLabel() == "Espaços" && !canvas.spacesButton.isAccessibilityExpanded())
+
+        let sidebar = try await openSidebar(scene)
+        #expect(sidebar.frame == CGRect(x: 96, y: 72, width: 332, height: 692))
+        #expect(canvas.workspaceStrip.isHidden && !canvas.worktreeBar.isHidden)
+        #expect(canvas.spacesButton.isOpen && canvas.spacesButton.isAccessibilityExpanded())
+        #expect((canvas.accessibilityChildren() ?? []).contains { $0 as? NSView === sidebar })
+        #expect(frameView.frame == before.frame && canvas.camera == before.camera && canvas.desk == before.desk)
+        // What is over the desk goes to where the desk still shows.
+        #expect(canvas.openDesk.minX > sidebar.frame.maxX && canvas.openDesk.maxX == canvas.desk.maxX)
+        canvas.show(notice: .layoutNotSaved)
+        scene.window.layoutIfNeeded()
+        #expect(try !#require(canvas.notice).frame.intersects(sidebar.frame))
+
+        // The person goes on working with it open.
+        scene.click(frameView.surface)
+        #expect(frameView.isFocused && canvas.sidebar === sidebar && !sidebar.hasKeyboard)
+
+        scene.click(canvas.spacesButton)
+        #expect(canvas.sidebar == nil && !canvas.workspaceStrip.isHidden)
+        #expect(!canvas.spacesButton.isOpen && !canvas.spacesButton.isAccessibilityExpanded())
+        #expect(frameView.frame == before.frame && canvas.camera == before.camera && frameView.isFocused)
+    }
+
+    @Test func `a click or a scroll on it does not get to the desk`() async throws {
+        let scene = await start([try project("app")]), canvas = scene.canvas
+        try await scene.open(at: 460, 283)
+        let sidebar = try await openSidebar(scene), camera = canvas.camera
+        let empty = CGPoint(x: sidebar.frame.midX, y: sidebar.frame.midY)
+        scene.scroll(0, -120, at: empty)
+        #expect(canvas.camera == camera && canvas.card(at: empty) === sidebar)
+        // The desk to the side of it still moves.
+        scene.scroll(0, -120, at: CGPoint(x: 700, y: 700))
+        #expect(canvas.camera != camera)
+    }
+
+    @Test func `a narrow window has the list at the top in its place, and the sidebar comes back with the width`() async throws {
+        let scene = await start([try project("app"), try project("blog")]), canvas = scene.canvas
+        let sidebar = try await openSidebar(scene)
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(canvas.isNarrow && !canvas.isSidebarShown && !canvas.workspaceStrip.isHidden && canvas.spacesButton.isHidden)
+        #expect(!sidebar.hasKeyboard && canvas.openDesk == canvas.desk)
+
+        scene.click(canvas.workspaceBar)
+        let panel = try #require(canvas.workspacePanel)
+        scene.window.layoutIfNeeded()
+        #expect(canvas.bounds.contains(panel.frame) && panel.model.focusOrder.contains(.newWorkspace))
+        scene.esc()
+        #expect(canvas.workspacePanel == nil)
+
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        #expect(canvas.isSidebarShown && canvas.sidebar === sidebar && canvas.workspaceStrip.isHidden)
+
+        scene.controller.closeSidebar()
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.controller.openSidebar()
+        #expect(canvas.sidebar == nil)
+    }
+
+    @Test(arguments: Theme.allCases, [false, true])
+    func `it has the surface of a menu in both themes, also without transparency`(theme: Theme, isOpaque: Bool) async throws {
+        let scene = await start([try project("app")])
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let options = DisplayOptions.override
+        defer { DisplayOptions.override = options }
+        DisplayOptions.override = DisplayOptions(reducesTransparency: isOpaque, increasesContrast: isOpaque)
+        let sidebar = try await openSidebar(scene)
+        await settle(scene)
+        #expect(sidebar.model.theme == theme)
+        // Below its only row, away from the edges.
+        let color = try scene.screenshot().color(262, 492)
+        #expect(Surface.of(.menu, theme).paints(color, over: Tokens.of(theme).canvas))
+        // Nothing behind it is blurred.
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        #expect(!all(sidebar).contains { $0 is NSVisualEffectView })
+    }
+
+    // MARK: The list
+
+    @Test func `typing filters by name or by folder, and the keys go to a project`() async throws {
+        let app = try project("app"), blog = try project("blog", .init(displayName: "Diário")), vendas = try project("vendas")
+        let scene = await start([app, blog, vendas]), sidebar = try await openSidebar(scene), model = sidebar.model
+        #expect(sidebar.filterField?.accessibilityLabel() == "Buscar" && sidebar.filterField?.placeholderAttributedString?.string == "Buscar")
+        #expect(model.results.map(\.name) == ["app", "Diário", "vendas"] && model.selectedID == app.id)
+        for letter in "diario" { scene.key(String(letter)) }
+        await settle(scene)
+        #expect(model.query == "diario" && model.results.map(\.id) == [blog.id])
+        model.query = "/blog"
+        #expect(model.results.map(\.id) == [blog.id])
+        model.query = "zzz"
+        #expect(model.results.isEmpty && model.focusOrder == [.filter, .clearFilter, .newWorkspace])
+        model.query = ""
+        await settle(scene)
+
+        // The arrows, and Return. It stays open, and the order is the same.
+        scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125)
+        #expect(model.selectedID == blog.id)
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { scene.controller.document.id == blog.id })
+        #expect(scene.canvas.sidebar === sidebar && model.activeID == blog.id && !sidebar.hasKeyboard)
+        #expect(model.results.map(\.name) == ["app", "Diário", "vendas"])
+
+        // Without the keyboard Esc is not for it. With it, it closes.
+        scene.esc()
+        #expect(scene.canvas.sidebar === sidebar)
+        sidebar.focusFilter()
+        scene.esc()
+        #expect(scene.canvas.sidebar == nil && !scene.canvas.workspaceStrip.isHidden)
+    }
+
+    @Test func `a row says the folder and the terminals, or what is wrong with the folder`() async throws {
+        let app = try project("app"), gone = Workspace(id: UUID(), folder: base.path + "/sumiu")
+        let scene = await start([app, gone]), model = try await openSidebar(scene).model
+        try await scene.open(at: 460, 283)
+        #expect(await waitUntil { model.subtitleParts(of: app).count == "1 terminal" })
+        #expect(model.subtitleParts(of: app).descriptor?.hasSuffix("/app") == true)
+        #expect(await waitUntil { model.folderBadges[gone.id] == .moved })
+        #expect(model.subtitle(of: gone) == "Pasta movida  ·  Vazio")
+    }
+
+    @Test func `Tab goes from the filter to the row, its menu and the new one, and a click hides the ring`() async throws {
+        let scene = await start([try project("app")]), sidebar = try await openSidebar(scene), model = sidebar.model
+        #expect(model.focusOrder == [.filter, .list, .options, .newWorkspace] && !model.showsFocusRing)
+        for focus in [WorkspacePanelModel.Focus.list, .options, .newWorkspace, .filter] {
+            scene.key("\t", code: 48)
+            await settle(scene)
+            #expect(model.focus == focus && model.showsFocusRing && sidebar.hasKeyboard)
+        }
+        scene.key("\t", .shift, code: 48)
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.modal is WorkspaceDialog)
+    }
+
+    // MARK: What can be done with one
+
+    @Test func `the menu of a row edits it, and the new look shows everywhere`() async throws {
+        let app = try project("app"), blog = try project("blog")
+        let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
+        let menu = try await menu(of: app.id, in: sidebar, scene)
+        #expect(menu.items.map(\.title) == ["Editar espaço…", "Mostrar no Finder", "", "Remover da lista"])
+        try choose("Mostrar no Finder", in: menu)
+        #expect(scene.revealedFolders == [app.folder])
+
+        try choose("Editar espaço…", in: menu)
+        let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
+        scene.window.layoutIfNeeded()
+        #expect(dialog.name.text == "app" && dialog.folder.value.text.hasSuffix("/app"))
+        dialog.name.text = "Pedidos\u{202E}"
+        scene.click(dialog.pages.cells[1])
+        scene.click(dialog.icons.cells[1])
+        scene.click(dialog.swatches.cells[1])
+        scene.click(dialog.confirmButton)
+        let look = WorkspaceLook(displayName: "Pedidos", symbol: .icon(.chart), accentColor: .lagoon)
+        #expect(scene.canvas.modal == nil && scene.controller.list.workspace(app.id)?.look == look)
+        #expect(sidebar.model.results.map(\.name) == ["blog", "Pedidos"])
+        #expect(await waitUntil {
+            if case .current(let list) = scene.listFile.read() { list.workspace(app.id)?.look == look } else { false }
+        })
+        scene.controller.closeSidebar()
+        let tab = try #require(scene.canvas.workspaceStrip.openTab)
+        #expect(tab.name.text == "Pedidos" && tab.mark == WorkspaceMark(symbol: .icon(.chart), accent: .lagoon))
+    }
+
+    @Test func `removing one takes it from the list, and its folder brings it back as it was`() async throws {
+        let look = WorkspaceLook(displayName: "Diário", symbol: .emoji("🌿"), accentColor: .grass)
+        let app = try project("app"), blog = try project("blog", look)
+        let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
+        // The one on the screen has nowhere to go.
+        let own = try await menu(of: app.id, in: sidebar, scene).item(withTitle: "Remover da lista")
+        #expect(own?.isEnabled == false && own?.toolTip?.isEmpty == false)
+
+        try choose("Remover da lista", in: try await menu(of: blog.id, in: sidebar, scene))
+        var question = try #require(scene.canvas.dialog)
+        scene.window.layoutIfNeeded()
+        #expect(question.titles == ["Cancelar", "Remover da lista"])
+        scene.click(question.cancelButton)
+        #expect(scene.canvas.dialog == nil && scene.controller.list.workspaces.count == 2)
+
+        try choose("Remover da lista", in: try await menu(of: blog.id, in: sidebar, scene))
+        question = try #require(scene.canvas.dialog)
+        scene.window.layoutIfNeeded()
+        scene.click(question.confirmButton)
+        #expect(scene.controller.list.workspaces.map(\.id) == [app.id] && sidebar.model.results.map(\.id) == [app.id])
+        #expect(FileManager.default.fileExists(atPath: blog.folder))
+
+        scene.picker.answers = [blog.folder]
+        await scene.controller.chooseFolder()
+        #expect(await waitUntil { scene.controller.document.id == blog.id })
+        #expect(scene.controller.list.workspace(blog.id)?.look == look)
+    }
+
+    @Test func `one with terminals is not removed`() async throws {
+        let app = try project("app"), blog = try project("blog"), scene = await start([app, blog])
+        try await scene.open(at: 460, 283)
+        let sidebar = try await openSidebar(scene)
+        sidebar.model.onSelect(blog.id)
+        try #require(await waitUntil { scene.controller.document.id == blog.id })
+        let removal = try #require(try await menu(of: app.id, in: sidebar, scene).item(withTitle: "Remover da lista"))
+        #expect(!removal.isEnabled && removal.toolTip == "Este espaço tem terminais. Encerre-os antes de remover.")
+        sidebar.model.actions.remove(app.id)
+        #expect(scene.canvas.dialog == nil && scene.controller.list.workspaces.count == 2)
+    }
+
+    // MARK: A new one
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `a new one comes to the screen with the look it was given`(size: CGSize) async throws {
+        let app = try project("app"), loja = try project("loja"), scene = await start([app], size: size)
+        let item = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Novo espaço…"))
+        #expect(scene.window.validateMenuItem(item))
+        scene.window.newWorkspace(nil)
+        let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
+        scene.window.layoutIfNeeded()
+        #expect(!scene.window.validateMenuItem(item) && !dialog.confirmButton.isEnabled)
+
+        // The folder of a project that is already in the list.
+        scene.picker.answers = [app.folder]
+        scene.click(dialog.folder)
+        try #require(await waitUntil { !dialog.folderProblem.text.isEmpty })
+        #expect(dialog.folderProblem.text == "Esta pasta já é do espaço “app”." && !dialog.confirmButton.isEnabled)
+
+        scene.picker.answers = [loja.folder]
+        try #require(await waitUntil {
+            if scene.picker.questions.count == 1 { dialog.folder.onClick?() }
+            return dialog.confirmButton.isEnabled
+        })
+        #expect(dialog.name.text == "loja" && scene.canvas.modal === dialog)
+        scene.window.layoutIfNeeded()
+        scene.click(dialog.emojis.cells[1])
+        scene.click(dialog.swatches.cells[3])
+        scene.click(dialog.confirmButton)
+        #expect(await waitUntil { scene.controller.list.workspaces.count == 2 && scene.controller.document.id != app.id })
+        let made = try #require(scene.controller.list.workspace(scene.controller.document.id))
+        #expect(made.look == WorkspaceLook(symbol: .emoji("🛒"), accentColor: .sun) && made.name == "loja")
+        #expect(scene.canvas.workspaceStrip.openTab?.mark == WorkspaceMark(symbol: .emoji("🛒"), accent: .sun))
+    }
+
+    // MARK: The names at the top
+
+    @Test func `a name at the top has its symbol before it, and one without a symbol stays as it was`() {
+        Fonts.register()
+        let canvas = CanvasView(theme: .light), strip = canvas.workspaceStrip
+        canvas.setFrameSize(Metrics.window)
+        var list = ["app", "blog", "casa"].map { Workspace(id: UUID(), folder: "/projects/" + $0) }
+        list[1].look.symbol = .emoji("🚀")
+        list[2].look.accentColor = .violet
+        strip.show(list, open: list[0].id)
+        canvas.layoutSubtreeIfNeeded()
+        #expect(strip.tabs.map(\.mark) == [
+            nil, WorkspaceMark(symbol: .emoji("🚀"), accent: nil), WorkspaceMark(symbol: .icon(.folder), accent: .violet),
+        ])
+        for (tab, start) in zip(strip.tabs, [16, 41, 41] as [CGFloat]) {
+            #expect(tab.width == tab.name.naturalWidth + start + 16 && tab.name.frame.minX == start)
+            #expect(tab.accessibilityLabel() == tab.name.text)
+        }
+    }
+}

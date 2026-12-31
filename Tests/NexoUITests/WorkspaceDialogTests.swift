@@ -1,0 +1,206 @@
+import AppKit
+import NexoCanvas
+import NexoProtocol
+import NexoTestSupport
+@testable import NexoUI
+import Testing
+
+/// The form that makes a project, or changes how one looks.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct WorkspaceDialogTests {
+    private let scene = Scene()
+
+    @MainActor private final class Answers {
+        var all: [WorkspaceDialog.Draft?] = []
+    }
+
+    private func show(
+        _ kind: WorkspaceDialog.Kind = .new, _ draft: WorkspaceDialog.Draft = .init(), theme: Theme = .light,
+        answers: Answers = Answers()
+    ) -> WorkspaceDialog {
+        let dialog = WorkspaceDialog(kind, draft: draft, clipboard: scene.clipboard, theme: theme) { answers.all.append($0) }
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+        return dialog
+    }
+
+    private func arrow(_ key: Int) { scene.key(String(UnicodeScalar(key)!), [.function, .numericPad]) }
+
+    // MARK: Its look
+
+    @Test(arguments: Theme.allCases)
+    func `the card has the measures of the design`(theme: Theme) {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let dialog = show(theme: theme)
+        #expect(dialog.card.frame.size == CGSize(width: 800, height: 400))
+        #expect(dialog.title.text == "Novo espaço" && dialog.closeButton.isHidden)
+        #expect(dialog.backButton.label.text == "Cancelar" && dialog.confirmButton.label.text == "Criar espaço")
+        #expect(dialog.pages.cells.compactMap { $0.accessibilityLabel() } == ["Emoji", "Ícones"])
+        #expect(dialog.folder.value.text == "Escolha uma pasta…" && dialog.folder.action.text == "Trocar")
+        for grid in [dialog.emojis, dialog.icons] {
+            #expect(grid.cells.count == 12 && grid.frame.size == CGSize(width: 294, height: 94))
+            #expect(grid.cells.allSatisfy { $0.frame.size == CGSize(width: 44, height: 44) })
+            #expect(grid.cells[1].frame.minX == 50 && grid.cells[6].frame.origin == CGPoint(x: 0, y: 50))
+        }
+        #expect(dialog.swatches.cells.count == 7 && dialog.swatches.cells.allSatisfy { $0.frame.width == 32 })
+        #expect(dialog.swatches.cells[1].frame.minX == 43)
+        #expect(dialog.emojis.cells.compactMap { ($0 as? SymbolCell)?.symbol } == WorkspaceSymbol.emojis.map(WorkspaceSymbol.emoji))
+    }
+
+    @Test(arguments: Theme.allCases, [Metrics.window, Metrics.minWindow])
+    func `all of it fits in the window, and nothing covers anything`(theme: Theme, size: CGSize) {
+        scene.window.setContentSize(size)
+        let dialog = show(theme: theme)
+        dialog.tell("Esta pasta já é do espaço “um nome comprido que ocupa mais de uma linha do cartão”.")
+        scene.window.layoutIfNeeded()
+        let card = dialog.card
+        #expect(dialog.bounds.contains(card.frame))
+        if card.frame.minX < 78 { #expect(card.frame.minY >= 48 && card.frame.height <= 420) }
+        let parts: [NSView] = [
+            dialog.title, dialog.pages, dialog.emojis, dialog.swatches, dialog.name, dialog.folder, dialog.folderProblem,
+            dialog.backButton, dialog.confirmButton,
+        ]
+        for (index, part) in parts.enumerated() {
+            #expect(card.bounds.contains(part.frame) && !part.frame.isEmpty, "\(index)")
+            for other in parts[(index + 1)...] { #expect(!part.frame.intersects(other.frame), "\(index)") }
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the colors are the ones of the design, and an icon in any of them can be seen`(theme: Theme) {
+        #expect(WorkspaceAccent.allCases.map(\.swatch) == [
+            0x3781FC, 0x22B8A6, 0x5BC46A, 0xF2B233, 0xF07A4B, 0xE5569B, 0x9166F2,
+        ].map { ColorValue($0) })
+        let places: [Surface.Kind] = [.menu, .raised, .well]
+        for accent in WorkspaceAccent.allCases {
+            for place in places {
+                #expect(Contrast.ratio(accent.mark(theme), Surface.solid(place, theme)) >= 3, "\(accent) \(place)")
+            }
+        }
+    }
+
+    // MARK: What is chosen
+
+    @Test func `a symbol and a color are chosen with a click, and left with another`() throws {
+        let dialog = show()
+        #expect(dialog.draft.look == WorkspaceLook() && dialog.emojis.chosen == nil && dialog.icons.isHidden)
+        scene.click(dialog.emojis.cells[2])
+        #expect(dialog.draft.look.symbol == .emoji("🚀") && dialog.emojis.cells[2].isChosen)
+        scene.click(dialog.pages.cells[1])
+        #expect(dialog.emojis.isHidden && !dialog.icons.isHidden)
+        // It is still the one of the other page until there is another.
+        #expect(dialog.draft.look.symbol == .emoji("🚀"))
+        scene.click(dialog.icons.cells[0])
+        #expect(dialog.draft.look.symbol == .icon(.box) && dialog.emojis.chosen == nil)
+        scene.click(dialog.swatches.cells[4])
+        #expect(dialog.draft.look.accentColor == .clay)
+        #expect(dialog.icons.cells.allSatisfy { ($0 as? SymbolCell)?.accent == .clay })
+        // The page that is on the screen stays.
+        scene.click(dialog.pages.cells[1])
+        #expect(!dialog.icons.isHidden && dialog.pages.chosen == 1)
+        scene.click(dialog.icons.cells[0])
+        scene.click(dialog.swatches.cells[4])
+        #expect(dialog.draft.look == WorkspaceLook())
+    }
+
+    @Test func `the arrows go through a grid, and Tab goes from one to the next`() throws {
+        let dialog = show()
+        var spoken: [String] = []
+        dialog.announce = { spoken.append($0) }
+        #expect(dialog.hasKeyboard(dialog.name.field))
+        // The folder, "Cancelar" and the pages. Without a folder "Criar espaço" is off.
+        for _ in 0..<4 { scene.key("\t", code: 48) }
+        try #require(dialog.hasKeyboard(dialog.emojis))
+        #expect(dialog.emojis.cells[0].hasRing && dialog.emojis.chosen == nil)
+        arrow(NSRightArrowFunctionKey)
+        arrow(NSDownArrowFunctionKey)
+        #expect(dialog.emojis.chosen == 7 && dialog.draft.look.symbol == .emoji("🎓") && spoken == ["Carrinho de compras", "Capelo"])
+        // There is nothing below.
+        arrow(NSDownArrowFunctionKey)
+        #expect(dialog.emojis.chosen == 7)
+        scene.key(" ", code: 49)
+        #expect(dialog.emojis.chosen == nil && dialog.draft.look.symbol == nil)
+        scene.key("\t", code: 48)
+        #expect(dialog.hasKeyboard(dialog.swatches) && !dialog.emojis.cells[7].hasRing)
+        arrow(NSRightArrowFunctionKey)
+        #expect(dialog.draft.look.accentColor == .lagoon)
+    }
+
+    @Test func `the symbols say to VoiceOver what they are and which one is chosen`() {
+        let look = WorkspaceLook(displayName: "Loja", symbol: .icon(.leaf), accentColor: .sun)
+        let dialog = show(.edit, .init(folder: "/tmp/loja", look: look))
+        #expect(dialog.icons.accessibilityRole() == .radioGroup && dialog.swatches.accessibilityLabel() == "Cor")
+        let chosen = (dialog.icons.cells + dialog.swatches.cells).filter { $0.accessibilityValue() as? Bool == true }
+        #expect(chosen.compactMap { $0.accessibilityLabel() } == ["Folha", "Amarelo"])
+        for grid in [dialog.pages, dialog.emojis, dialog.icons, dialog.swatches] {
+            let names = grid.cells.compactMap { $0.accessibilityLabel() }
+            #expect(Set(names).count == grid.cells.count && names.allSatisfy { !$0.isEmpty })
+            #expect(grid.cells.allSatisfy { $0.accessibilityRole() == .radioButton })
+        }
+    }
+
+    // MARK: The folder and the name
+
+    @Test func `without a folder that may be used nothing is made`() async throws {
+        let answers = Answers(), dialog = show(answers: answers)
+        var folders: [String?] = [nil, "/tmp/loja", "/tmp/outra"]
+        dialog.chooseFolder = { folders.removeFirst() }
+        dialog.checkFolder = { $0 == "/tmp/loja" ? "Esta pasta já é do espaço “loja”." : nil }
+        #expect(!dialog.confirmButton.isEnabled)
+        dialog.confirmButton.onClick?()
+        scene.key("\r", code: 36)
+        #expect(answers.all.isEmpty)
+
+        // The person gave up on choosing.
+        scene.click(dialog.folder)
+        try #require(await waitUntil { folders.count == 2 })
+        #expect(dialog.draft.folder == nil && dialog.folder.value.text == "Escolha uma pasta…")
+        // One that is already a project.
+        try #require(await waitUntil {
+            if folders.count == 2 { dialog.folder.onClick?() }
+            return folders.count < 2
+        })
+        try #require(await waitUntil { !dialog.folderProblem.text.isEmpty })
+        #expect(dialog.folder.isWrong && !dialog.confirmButton.isEnabled && dialog.name.text == "loja")
+        try #require(await waitUntil {
+            if !folders.isEmpty { dialog.folder.onClick?() }
+            return folders.isEmpty
+        })
+        try #require(await waitUntil { dialog.confirmButton.isEnabled })
+        #expect(!dialog.folder.isWrong && dialog.folderProblem.text.isEmpty && dialog.name.text == "outra")
+        scene.click(dialog.confirmButton)
+        dialog.confirmButton.onClick?()
+        #expect(answers.all == [WorkspaceDialog.Draft(folder: "/tmp/outra", look: WorkspaceLook(displayName: "outra"))])
+    }
+
+    @Test func `a name the person wrote stays when the folder changes`() async throws {
+        let dialog = show()
+        dialog.chooseFolder = { "/tmp/loja" }
+        dialog.name.text = "Minha loja"
+        scene.click(dialog.folder)
+        try #require(await waitUntil { dialog.confirmButton.isEnabled })
+        #expect(dialog.name.text == "Minha loja" && dialog.folder.value.text == "/tmp/loja")
+    }
+
+    @Test func `editing keeps the folder, and an empty name is the one of the folder`() throws {
+        let answers = Answers(), look = WorkspaceLook(displayName: "Loja", symbol: .emoji("🦊"), accentColor: .rose)
+        let dialog = show(.edit, .init(folder: "/tmp/loja", look: look), answers: answers)
+        #expect(dialog.title.text == "Editar espaço" && dialog.confirmButton.label.text == "Salvar" && dialog.confirmButton.isEnabled)
+        #expect(dialog.folder.action.isHidden && !dialog.folder.isEnabled && dialog.name.text == "Loja")
+        // One that is not among the ones to choose from is still there to be seen.
+        #expect(dialog.emojis.chosen == 11 && dialog.emojis.cells.count == 12)
+        dialog.name.text = "  "
+        scene.click(dialog.confirmButton)
+        #expect(answers.all == [WorkspaceDialog.Draft(folder: "/tmp/loja", look: WorkspaceLook(symbol: .emoji("🦊"), accentColor: .rose))])
+    }
+
+    @Test func `Esc and Cancelar change nothing`() {
+        for byEsc in [true, false] {
+            let answers = Answers(), dialog = show(.edit, .init(folder: "/tmp/loja"), answers: answers)
+            scene.click(dialog.swatches.cells[0])
+            if byEsc { scene.esc() } else { scene.click(dialog.backButton) }
+            #expect(answers.all == [nil])
+        }
+    }
+}

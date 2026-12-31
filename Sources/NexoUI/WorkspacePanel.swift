@@ -42,7 +42,8 @@ enum FolderBadge: Equatable, Sendable {
     }
 }
 
-/// Shared state between `WorkspaceController` and the SwiftUI workspace switcher panel.
+/// Shared state between `WorkspaceController` and the list of the projects: the panel, or the sidebar, which stays while the
+/// person goes from one to another.
 @Observable
 @MainActor
 final class WorkspacePanelModel {
@@ -55,10 +56,25 @@ final class WorkspacePanelModel {
         case filter
         case clearFilter
         case list
+        /// The menu of the project that is selected.
+        case options
+        case newWorkspace
         case openFolder
         case close
     }
 
+    enum Style { case panel, sidebar }
+
+    /// What the menu of a project does.
+    struct Actions {
+        var edit: (UUID) -> Void = { _ in }
+        var reveal: (UUID) -> Void = { _ in }
+        var remove: (UUID) -> Void = { _ in }
+        /// Why it cannot leave the list. `nil` when it can.
+        var whyStays: (UUID) -> String? = { _ in nil }
+    }
+
+    let style: Style
     var theme: Theme
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
@@ -115,6 +131,12 @@ final class WorkspacePanelModel {
     @ObservationIgnored var onFocusFilter: () -> Void = {}
     /// The rows are not the same any more, and the panel is as tall as they are.
     @ObservationIgnored var onRowsChange: () -> Void = {}
+    @ObservationIgnored var onNewWorkspace: () -> Void = {}
+    @ObservationIgnored var actions = Actions()
+    /// Opens the menu of this project below its button.
+    @ObservationIgnored var onOpenMenu: (UUID) -> Void = { _ in }
+    /// Whose menu is open.
+    var menuID: UUID?
     /// Of the last key. The Esc that came with one takes only it away, and the panel stays.
     @ObservationIgnored var pendingAccent: PendingAccent?
 
@@ -126,8 +148,9 @@ final class WorkspacePanelModel {
     init(
         theme: Theme, list: WorkspaceList, activeID: UUID?, home: String,
         onSelect: @escaping (UUID) -> Void, onOpenFolder: @escaping () -> Void, onClose: @escaping () -> Void,
-        onSelectWorktree: @escaping (Worktree) -> Void = { _ in }
+        onSelectWorktree: @escaping (Worktree) -> Void = { _ in }, style: Style = .panel
     ) {
+        self.style = style
         self.theme = theme
         self.list = list
         self.activeID = activeID
@@ -141,11 +164,15 @@ final class WorkspacePanelModel {
 
     var isFiltering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    var results: [Workspace] { list.matching(query) }
+    /// The panel starts with the ones used last. In the sidebar no row moves when the person goes to another.
+    var results: [Workspace] {
+        let found = list.matching(query)
+        return style == .sidebar ? ProjectStrip.byName(found) : found
+    }
 
     /// Projects with live terminals hidden by the active filter.
     var backgroundProjects: [Workspace] {
-        guard isFiltering else { return [] }
+        guard isFiltering, style == .panel else { return [] }
         let shown = Set(results.map(\.id))
         return list.workspaces.filter { !shown.contains($0.id) && terminalCount(of: $0.id) > 0 }
     }
@@ -153,7 +180,7 @@ final class WorkspacePanelModel {
     var visibleProjects: [Workspace] { results + backgroundProjects }
 
     /// "Neste workspace" only shows without a filter, and when there is something besides the main worktree.
-    var showsWorktrees: Bool { !isFiltering && !worktrees.isEmpty }
+    var showsWorktrees: Bool { style == .panel && !isFiltering && !worktrees.isEmpty }
 
     func isWorktreeEnabled(_ worktree: Worktree) -> Bool {
         WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)
@@ -209,7 +236,7 @@ final class WorkspacePanelModel {
         let count = terminalCount(of: workspace.id)
         let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
         if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
-        if isFiltering || isDuplicateName(workspace) {
+        if style == .sidebar || isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
         guard !unconfirmed.contains(workspace.id) else { return (nil, countText) }
@@ -284,10 +311,15 @@ final class WorkspacePanelModel {
         var stops: [Focus] = [.filter]
         if results.isEmpty { stops.append(.clearFilter) }
         if !navigableItems.isEmpty { stops.append(.list) }
-        stops.append(.openFolder)
-        stops.append(.close)
+        if let id = selectedID, visibleProjects.contains(where: { $0.id == id }) { stops.append(.options) }
+        stops.append(.newWorkspace)
+        // The button that opens the sidebar is always there, and closes it.
+        if style == .panel { stops += [.openFolder, .close] }
         return stops
     }
+
+    static func optionsTitle(of workspace: Workspace) -> String { "Opções de \(CleanName.clean(workspace.name))" }
+    static let newWorkspaceTitle = "Novo espaço…"
 
     static let closeTitle = "Fechar"
     static let clearTitle = "Limpar filtro"
@@ -302,6 +334,11 @@ final class WorkspacePanelModel {
         // The keyboard is with the panel, and VoiceOver would not say which button has the ring, or which row is selected.
         switch focus {
         case .clearFilter: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
+        case .options:
+            if let workspace = selectedID.flatMap(list.workspace) {
+                onAnnounce(SwiftUIButton.spokenName(Self.optionsTitle(of: workspace)))
+            }
+        case .newWorkspace: onAnnounce(SwiftUIButton.spokenName(Self.newWorkspaceTitle))
         case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
         case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
         case .list:
@@ -336,45 +373,66 @@ final class WorkspacePanelModel {
     }
 }
 
-/// AppKit container for the SwiftUI workspace switcher panel. The keyboard works here as in `SearchPanelHostView`.
-final class WorkspacePanelHostView: NSView {
+/// What a list in SwiftUI tells the view that has it.
+struct WorkspaceListLinks {
+    let onFieldReady: (NSTextField) -> Void
+    let onClearFocus: () -> Void
+    let onTab: (Int) -> Void
+}
+
+/// AppKit container for a list of the projects. The keyboard works here as in `SearchPanelHostView`.
+class WorkspaceListHostView: NSView {
     let model: WorkspacePanelModel
-    private let hosting: NSHostingView<WorkspacePanelView>
     private(set) weak var filterField: NSTextField?
     var clipboard: any Clipboard = SystemClipboard()
+    /// A menu keeps the main thread until it closes, and no test can wait for that.
+    var showMenu: (NSMenu, CGPoint, NSView) -> Void = { menu, point, view in
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+    /// The last one that opened. Its items do not keep it.
+    private var openedMenu: WorkspaceMenu?
     private var pendingFocus = false
+    private var content: NSView?
+    /// From the edge of the card to the box around the field.
+    var fieldInset: CGFloat { model.look.padding }
 
     init(model: WorkspacePanelModel) {
         self.model = model
-        hosting = NSHostingView(
-            rootView: WorkspacePanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}, onTab: { _ in })
-        )
         super.init(frame: .zero)
-        hosting.rootView = WorkspacePanelView(
-            model: model,
-            onFieldReady: { [weak self] field in
-                guard let self else { return }
-                self.filterField = field
-                if self.pendingFocus {
-                    self.pendingFocus = false
-                    self.window?.makeFirstResponder(field)
-                }
-            },
-            onClearFocus: { [weak self] in
-                self?.focusFilter()
-            },
-            onTab: { [weak self] step in
-                self?.moveFocus(step: step)
-            }
-        )
-        hosting.autoresizingMask = [.width, .height]
-        addSubview(hosting)
         model.onFocusFilter = { [weak self] in self?.focusFilter() }
         model.onRowsChange = { [weak self] in self?.placeAgain() }
+        model.onOpenMenu = { [weak self] in self?.openMenu(of: $0) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    final var links: WorkspaceListLinks {
+        WorkspaceListLinks(
+            onFieldReady: { [weak self] in self?.fieldIsReady($0) }, onClearFocus: { [weak self] in self?.focusFilter() },
+            onTab: { [weak self] in self?.moveFocus(step: $0) }
+        )
+    }
+
+    final func host(_ view: NSView) {
+        content = view
+        addSubview(view)
+    }
+
+    private func fieldIsReady(_ field: NSTextField) {
+        filterField = field
+        guard pendingFocus else { return }
+        pendingFocus = false
+        window?.makeFirstResponder(field)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        content?.frame = bounds
+    }
+
+    /// Whether what is typed comes here.
+    var hasKeyboard: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }
 
     func apply(_ theme: Theme) {
         model.theme = theme
@@ -403,8 +461,10 @@ final class WorkspacePanelHostView: NSView {
             // The person went on before the field came.
             pendingFocus = false
             model.isFilterFocused = false
-            window?.makeFirstResponder(self)
+            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         }
+        // The one that lost the keyboard may have put the ring away.
+        model.showsFocusRing = true
     }
 
     func activateFocused() {
@@ -414,11 +474,49 @@ final class WorkspacePanelHostView: NSView {
         case .clearFilter:
             model.clearFilter()
             focusFilter()
+        case .options:
+            if let id = model.selectedID { model.onOpenMenu(id) }
+        case .newWorkspace:
+            model.onNewWorkspace()
         case .openFolder:
             model.onOpenFolder()
         case .close:
             model.onClose()
         }
+    }
+
+    // MARK: The menu of a project
+
+    private func openMenu(of id: UUID) {
+        guard let button = firstInside(WorkspaceMenuButton.self, where: { $0.workspace.id == id }) else { return }
+        openMenu(of: id, at: CGPoint(x: 0, y: button.bounds.maxY), in: button)
+    }
+
+    /// Where the person clicked, in window points. Returns whether there is a project there.
+    func openMenu(at point: CGPoint) -> Bool {
+        // What scrolled out of the list does not count.
+        guard let row = firstInside(WorkspaceRowArea.self, where: {
+            $0.bounds.intersection($0.visibleRect).contains($0.convert(point, from: nil))
+        }) else { return false }
+        openMenu(of: row.id, at: row.convert(point, from: nil), in: row)
+        return true
+    }
+
+    /// Always straight from the event, as the menu of a worktree.
+    private func openMenu(of id: UUID, at point: CGPoint, in view: NSView) {
+        guard let workspace = model.list.workspace(id) else { return }
+        let opened = WorkspaceMenu(of: workspace, in: model) { [weak self] in self?.window != nil }
+        openedMenu = opened
+        model.menuID = id
+        showMenu(opened.menu, point, view)
+        model.menuID = nil
+        firstInside(WorkspaceMenuButton.self, where: { $0.workspace.id == id })?.findPointer()
+    }
+
+    /// The menu has nothing to act on without the list.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { openedMenu?.menu.cancelTracking() }
     }
 
     /// A press in the card, in points of the window. The ring goes away, and then no button may keep the keyboard: Return would
@@ -438,7 +536,7 @@ final class WorkspacePanelHostView: NSView {
     }
 
     private func box(of field: NSTextField) -> CGRect {
-        let text = convert(field.bounds, from: field), height = Metrics.Field.height, side = model.look.padding
+        let text = convert(field.bounds, from: field), height = Metrics.Field.height, side = fieldInset
         return CGRect(x: side, y: text.midY - height / 2, width: bounds.width - side * 2, height: height)
     }
 
@@ -461,6 +559,18 @@ final class WorkspacePanelHostView: NSView {
         return true
     }
 
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+}
+
+/// The list of the projects that opens at the top of the window.
+final class WorkspacePanelHostView: WorkspaceListHostView {
+    override init(model: WorkspacePanelModel) {
+        super.init(model: model)
+        host(NSHostingView(rootView: WorkspacePanelView(model: model, links: links)))
+    }
+
     /// As tall as its rows. Without room for all of them the list scrolls.
     func frame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.WorkspacePanel
@@ -474,12 +584,7 @@ final class WorkspacePanelHostView: NSView {
         let look = Metrics.WorkspacePanel.Look.of(area)
         if model.look != look { model.look = look }
         frame = frame(fitting: area)
-        hosting.frame = bounds
     }
-
-    override var isFlipped: Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
 }
 
 extension NSView {
@@ -489,14 +594,20 @@ extension NSView {
         while let current = view, !(current is CanvasView) { view = current.superview }
         view?.needsLayout = true
     }
+
+    func firstInside<Found: NSView>(_ type: Found.Type, where matches: (Found) -> Bool) -> Found? {
+        for view in subviews {
+            if let found = view as? Found, matches(found) { return found }
+            if let found = view.firstInside(type, where: matches) { return found }
+        }
+        return nil
+    }
 }
 
 private struct WorkspacePanelView: View {
     private typealias P = Metrics.WorkspacePanel
     @Bindable var model: WorkspacePanelModel
-    let onFieldReady: (NSTextField) -> Void
-    let onClearFocus: () -> Void
-    let onTab: (Int) -> Void
+    let links: WorkspaceListLinks
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var look: P.Look { model.look }
@@ -534,34 +645,8 @@ private struct WorkspacePanelView: View {
     }
 
     private var filterSection: some View {
-        HStack(spacing: P.searchIconGap) {
-            SwiftUIIcon(icon: .find, size: P.searchIcon, color: tokens.secondary)
-            FilterField(
-                text: $model.query,
-                theme: model.theme,
-                onMove: { model.moveSelection(delta: $0) },
-                onConfirm: { model.confirmSelection() },
-                onCancel: { editor in
-                    guard let accent = model.pendingAccent else { return model.onClose() }
-                    model.pendingAccent = nil
-                    accent.remove(from: editor)
-                },
-                onTab: onTab,
-                onClick: { model.hideFocusRing() },
-                onFocusChange: { isFocused in
-                    model.isFilterFocused = isFocused
-                    if isFocused { model.focus = .filter }
-                },
-                onReady: onFieldReady
-            )
-        }
-        .padding(.horizontal, Metrics.Field.padding)
-        .frame(height: Metrics.Field.height)
-        .surface(.field, theme: model.theme)
-        .focusOutline(
-            model.showsFocusRing && model.focus == .filter && model.isFilterFocused, radius: Metrics.Field.height / 2, tokens: tokens
-        )
-        .padding(.bottom, look.fieldGap)
+        WorkspaceFilter(name: "Filtrar projetos", model: model, links: links)
+            .padding(.bottom, look.fieldGap)
     }
 
     private static let listTop = "top"
@@ -637,25 +722,7 @@ private struct WorkspacePanelView: View {
     }
 
     private var emptyResults: some View {
-        VStack(alignment: .leading, spacing: P.messageGap) {
-            Text("Nenhum projeto encontrado.")
-                .font(Fonts.strongControl.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .frame(height: P.messageLine)
-            CapsuleButton(title: WorkspacePanelModel.clearTitle, height: Metrics.Button.smallHeight, tokens: tokens) {
-                model.clearFilter()
-                onClearFocus()
-            }
-            .focusOutline(
-                model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Button.smallHeight / 2,
-                gap: Metrics.Button.ringGap, tokens: tokens
-            )
-        }
-        // Otherwise the list, with nothing as wide as itself, puts it in the middle.
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, look.row.padding)
-        .padding(.top, P.messageTop)
-        .padding(.bottom, P.messageBottom)
+        NoWorkspaceFound(leading: look.row.padding, model: model, links: links)
     }
 
     private func workspaceRow(_ workspace: Workspace) -> some View {
@@ -663,7 +730,9 @@ private struct WorkspacePanelView: View {
         let isRunning = model.hasRunning(workspace.id)
         let title = model.displayName(of: workspace)
         let subtitle = model.subtitle(of: workspace), parts = model.subtitleParts(of: workspace)
-        return FolderRow(title: title, isSelected: isSelected, look: look.row, tokens: tokens) {
+        return FolderRow(
+            title: title, isSelected: isSelected, mark: WorkspaceMark(of: workspace.look), look: look.row, tokens: tokens
+        ) {
             model.onSelect(workspace.id)
         } detail: {
             HStack(spacing: 0) {
@@ -680,15 +749,29 @@ private struct WorkspacePanelView: View {
                 RunningDot(tokens: tokens)
                     .padding(.leading, Metrics.ListRow.dotGap)
             }
+            WorkspaceMenuRoom()
         }
         .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .withMenu(of: workspace, isSelected: isSelected, trailing: look.row.padding, model: model)
         .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
     }
 
     private var footer: some View {
+        VStack(spacing: 0) {
+            FooterRow(icon: .plus, title: WorkspacePanelModel.newWorkspaceTitle, tokens: tokens, action: model.onNewWorkspace)
+                .focusOutline(
+                    model.showsFocusRing && model.focus == .newWorkspace, radius: Metrics.Menu.row / 2, tokens: tokens
+                )
+            lastRow
+        }
+    }
+
+    private var lastRow: some View {
         HStack(spacing: 0) {
-            FooterRow(tokens: tokens, action: model.onOpenFolder)
+            FooterRow(
+                icon: .fullFolder, title: WorkspacePanelModel.openFolderTitle, tokens: tokens, action: model.onOpenFolder
+            )
                 .focusOutline(
                     model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Menu.row / 2, tokens: tokens
                 )
@@ -710,16 +793,18 @@ private struct WorkspacePanelView: View {
     }
 }
 
-/// "Abrir outra pasta…", as an item of a menu.
-private struct FooterRow: View {
+/// What makes a project, as an item of a menu.
+struct FooterRow: View {
+    let icon: DeskIcon
+    let title: String
     let tokens: Tokens
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: Metrics.Menu.iconGap) {
-                FolderIcon(size: Metrics.Menu.icon, color: tokens.secondary)
-                Text(WorkspacePanelModel.openFolderTitle)
+                DeskIconView(icon: icon, size: Metrics.Menu.icon, color: tokens.secondary)
+                Text(title)
                     .font(Fonts.control.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
                     .lineLimit(1)
@@ -729,6 +814,78 @@ private struct FooterRow: View {
             .frame(height: Metrics.Menu.row)
         }
         .buttonStyle(SurfaceButtonStyle(kind: nil, theme: tokens.theme))
+    }
+}
+
+/// The field at the top of a list of the projects.
+struct WorkspaceFilter: View {
+    private typealias P = Metrics.WorkspacePanel
+    /// What it shows while it is empty, and what VoiceOver calls it.
+    let name: String
+    @Bindable var model: WorkspacePanelModel
+    let links: WorkspaceListLinks
+
+    var body: some View {
+        let tokens = Tokens.of(model.theme)
+        HStack(spacing: P.searchIconGap) {
+            SwiftUIIcon(icon: .find, size: P.searchIcon, color: tokens.secondary)
+            FilterField(
+                name: name,
+                text: $model.query,
+                theme: model.theme,
+                onMove: { model.moveSelection(delta: $0) },
+                onConfirm: { model.confirmSelection() },
+                onCancel: { editor in
+                    guard let accent = model.pendingAccent else { return model.onClose() }
+                    model.pendingAccent = nil
+                    accent.remove(from: editor)
+                },
+                onTab: links.onTab,
+                onClick: { model.hideFocusRing() },
+                onFocusChange: { isFocused in
+                    model.isFilterFocused = isFocused
+                    if isFocused { model.focus = .filter }
+                },
+                onReady: links.onFieldReady
+            )
+        }
+        .padding(.horizontal, Metrics.Field.padding)
+        .frame(height: Metrics.Field.height)
+        .surface(.field, theme: model.theme)
+        .focusOutline(
+            model.showsFocusRing && model.focus == .filter && model.isFilterFocused, radius: Metrics.Field.height / 2, tokens: tokens
+        )
+    }
+}
+
+/// In the place of the rows when the filter finds none.
+struct NoWorkspaceFound: View {
+    private typealias P = Metrics.WorkspacePanel
+    let leading: CGFloat
+    let model: WorkspacePanelModel
+    let links: WorkspaceListLinks
+
+    var body: some View {
+        let tokens = Tokens.of(model.theme)
+        VStack(alignment: .leading, spacing: P.messageGap) {
+            Text("Nenhum projeto encontrado.")
+                .font(Fonts.strongControl.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .frame(height: P.messageLine)
+            CapsuleButton(title: WorkspacePanelModel.clearTitle, height: Metrics.Button.smallHeight, tokens: tokens) {
+                model.clearFilter()
+                links.onClearFocus()
+            }
+            .focusOutline(
+                model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Button.smallHeight / 2,
+                gap: Metrics.Button.ringGap, tokens: tokens
+            )
+        }
+        // Otherwise the list, with nothing as wide as itself, puts it in the middle.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, leading)
+        .padding(.top, P.messageTop)
+        .padding(.bottom, P.messageBottom)
     }
 }
 
@@ -747,6 +904,7 @@ extension View {
 
 /// AppKit text field wrapped for SwiftUI so focus and ↑/↓/Return/Esc work reliably, including in headless windows.
 private struct FilterField: NSViewRepresentable {
+    let name: String
     @Binding var text: String
     let theme: Theme
     let onMove: (Int) -> Void
@@ -756,8 +914,6 @@ private struct FilterField: NSViewRepresentable {
     let onClick: () -> Void
     let onFocusChange: (Bool) -> Void
     let onReady: (NSTextField) -> Void
-
-    private static let name = "Filtrar projetos"
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -778,7 +934,7 @@ private struct FilterField: NSViewRepresentable {
         field.onFocusChange = { [weak coordinator = context.coordinator] isFocused in
             coordinator?.parent.onFocusChange(isFocused)
         }
-        field.setAccessibilityLabel(Self.name)
+        field.setAccessibilityLabel(name)
         applyTheme(to: field)
         onReady(field)
         return field
@@ -795,7 +951,7 @@ private struct FilterField: NSViewRepresentable {
         let tokens = Tokens.of(theme)
         field.textColor = tokens.text.ns
         field.placeholderAttributedString = NSAttributedString(
-            string: Self.name,
+            string: name,
             attributes: [.font: Fonts.body, .foregroundColor: tokens.secondary.ns]
         )
     }
