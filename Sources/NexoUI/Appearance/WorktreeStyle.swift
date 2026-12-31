@@ -150,15 +150,12 @@ struct SmallWorktreeButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(Fonts.smallControl.swiftUI)
-                .foregroundStyle(tokens.buttonText.swiftUI)
-                .lineLimit(1)
+            TextButtonLabel(title: title, font: Fonts.smallControl, color: tokens.buttonText, theme: tokens.theme)
                 .fixedSize()
                 .padding(.horizontal, Metrics.Button.smallPadding)
                 .frame(height: Metrics.Button.smallHeight)
         }
-        .buttonStyle(SurfaceButtonStyle(kind: .subtle, theme: tokens.theme))
+        .buttonStyle(SurfaceButtonStyle(kind: .subtle, theme: tokens.theme, isTextButton: true))
     }
 }
 

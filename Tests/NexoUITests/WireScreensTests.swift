@@ -976,9 +976,7 @@ struct WireScreensTests {
         try pair.open()
         #expect(pair.form?.canConnect == false && pair.canvas.wirePanel?.frame.height == 636)
         let shot = try pair.scene.screenshot(), cardAfter = shot.color(660, 657)
-        let subtle = try #require(Surface.of(.subtle, .light, options: .current).colors(over: cardAfter).first)
-        let faded = AlphaColor(color: subtle, alpha: Surface.disabledOpacity).over(cardAfter)
-        #expect(shot.color(910, 657).isNear(faded))
+        #expect(shot.color(910, 657).isNear(Surface.solid(.window, .light)))
         // "Remover cabo", beside it.
         #expect(Surface.of(.subtle, .light, options: .current).paints(shot.color(758, 657), over: cardAfter))
     }

@@ -89,7 +89,7 @@ struct Surface: Sendable, Equatable {
         case field, key
         /// Behind an icon, and the button of the rail.
         case disc, railButton
-        case primary, secondary, subtle, destructive
+        case primary, secondary, subtle, destructive, disabledTextButton
         /// The round one that opens the menu of what can be created.
         case create
         case switchOn, switchOff
@@ -98,7 +98,7 @@ struct Surface: Sendable, Equatable {
         case note
     }
 
-    /// What the pointer does to a piece. One that is off is the same, with `Surface.disabledOpacity`.
+    /// What the pointer does to a piece.
     enum State: Sendable, CaseIterable { case normal, hovered, pressed }
 
     enum Fill: Sendable, Equatable {
@@ -145,7 +145,8 @@ struct Surface: Sendable, Equatable {
     static func of(
         _ kind: Kind, _ theme: Theme, state: State = .normal, options: DisplayOptions = DisplayOptions()
     ) -> Surface {
-        var surface = base(kind, theme)
+        var surface = base(kind, theme, options: options)
+        if kind == .disabledTextButton { return surface }
         surface.overlay = overlay(kind, theme, state)
         if options.reducesTransparency {
             surface.fill = .solid(AlphaColor(color: solid(kind, theme), alpha: 1))
@@ -190,7 +191,7 @@ struct Surface: Sendable, Equatable {
     static func solid(_ kind: Kind, _ theme: Theme) -> ColorValue {
         func color(_ light: UInt32, _ dark: UInt32) -> ColorValue { ColorValue(theme == .light ? light : dark) }
         switch kind {
-        case .window: return color(0xF4F6FA, 0x1F2024)
+        case .window, .disabledTextButton: return color(0xF4F6FA, 0x1F2024)
         case .well: return color(0xE3E6EE, 0x101013)
         case .frame, .focusedFrame: return color(0xFBFCFE, 0x1B1C21)
         case .menu: return color(0xFAFBFE, 0x25262B)
@@ -223,7 +224,7 @@ struct Surface: Sendable, Equatable {
         case .primary, .create, .switchOn: tokens.primaryButtonText
         case .destructive: tokens.destructiveButtonText
         case .status(let status): ColorValue(colors(of: status, theme).text)
-        case .railButton: tokens.secondary
+        case .railButton, .disabledTextButton: tokens.secondary
         case .note: tokens.noteText
         default: tokens.text
         }
@@ -246,7 +247,7 @@ struct Surface: Sendable, Equatable {
         }
     }
 
-    private static func base(_ kind: Kind, _ theme: Theme) -> Surface {
+    private static func base(_ kind: Kind, _ theme: Theme, options: DisplayOptions) -> Surface {
         let isLight = theme == .light
         func down(_ light: (UInt32, UInt32), _ dark: (UInt32, UInt32)) -> Fill {
             let (first, last) = isLight ? light : dark
@@ -269,6 +270,9 @@ struct Surface: Sendable, Equatable {
         switch kind {
         case .window:
             return Surface(fill: down((0xFBFCFE, 0xECEEF4), (0x26272C, 0x1B1C20)), edge: line(0.09, 0.05), inner: [topLight(0.16)])
+        case .disabledTextButton:
+            let border = Tokens.of(theme, strong: options.increasesContrast).dialogBorder
+            return Surface(fill: .solid(plain), edge: Edge(gradient: SurfaceGradient(180, border, border), width: 1))
         case .well:
             return Surface(
                 fill: down((0xDFE3EC, 0xE6E9F1), (0x0E0E11, 0x121216)),

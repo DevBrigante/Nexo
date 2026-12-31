@@ -1231,6 +1231,7 @@ struct WorktreeFormTests {
         form.layoutSubtreeIfNeeded()
         #expect(!form.filesDetail.isHidden)
         #expect(!form.filesBox.isEnabled && form.filesButton.label.color == tokens.secondary.ns)
+        #expect(form.filesButton.label.alphaValue == Surface.disabledOpacity)
         #expect(form.hasKeyboard(form.base))
     }
 

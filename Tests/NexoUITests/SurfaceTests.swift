@@ -343,6 +343,46 @@ struct SurfacePaintingTests {
         }
     }
 
+    @Test(arguments: Theme.allCases)
+    func `disabled text buttons use an opaque neutral face with readable text`(theme: Theme) throws {
+        let kind = Surface.Kind.disabledTextButton
+        let surface = Surface.of(kind, theme, state: .hovered)
+        let tokens = Tokens.of(theme, strong: false)
+        guard case .solid(let fill) = surface.fill else {
+            Issue.record("Expected a solid disabled button fill")
+            return
+        }
+        #expect(fill == AlphaColor(color: Surface.solid(.window, theme), alpha: 1))
+        #expect(surface.edge?.width == 1 && surface.edge?.gradient.stops.allSatisfy {
+            $0.color == AlphaColor(color: tokens.dialogBorder, alpha: 1)
+        } == true)
+        #expect(surface.spot == nil && surface.inner.isEmpty && surface.shadow == nil)
+        #expect(surface.glow == nil && surface.hoverGlow == nil && surface.overlay == nil)
+        #expect(Contrast.ratio(tokens.secondary, fill.color) >= 4.5)
+        #expect(Contrast.ratio(Surface.textColor(on: kind, theme), fill.color) >= 4.5)
+
+        for style: ActionButton.Style in [.normal, .primary, .secondary, .destructive, .canvas, .link] {
+            let button = ActionButton("Criar", icon: .find, style: style, theme: theme)
+            let width = button.smallWidth
+            let face = try #require(button.subviews.compactMap { $0 as? SurfaceView }.first)
+            button.isEnabled = false
+            #expect(!face.isHidden && face.kind == kind && face.alphaValue == 1)
+            #expect(button.label.color == Tokens.of(theme).secondary.ns && button.label.alphaValue == 1)
+            #expect(button.label.drawingFont == Fonts.inter(button.label.font.pointSize, weight: 500))
+            #expect(button.smallWidth == width)
+            button.isEnabled = true
+            #expect(button.label.drawingFont == button.label.font && button.smallWidth == width)
+            #expect(face.isHidden == style.isInLine)
+        }
+    }
+
+    @Test func `disabling a SwiftUI text button preserves its size`() {
+        let button = CapsuleButton(title: "Criar", kind: .primary, tokens: .of(.light)) {}
+        let enabled = NSHostingView(rootView: button.disabled(false)).fittingSize
+        let disabled = NSHostingView(rootView: button.disabled(true)).fittingSize
+        #expect(enabled == disabled)
+    }
+
     @Test func `a button that is pressed looks so, and goes back`() throws {
         let scene = Scene(), button = ActionButton("Criar", style: .normal, theme: .light)
         button.frame = CGRect(x: 300, y: 300, width: 100, height: 32)
@@ -357,7 +397,7 @@ struct SurfacePaintingTests {
         button.mouseUp(with: event)
         #expect(button.look != .pressed)
         button.isEnabled = false
-        #expect(button.look == .normal && button.label.alphaValue == Surface.disabledOpacity)
+        #expect(button.look == .normal && button.label.alphaValue == 1)
         button.mouseDown(with: event)
         #expect(button.look == .normal)
     }
