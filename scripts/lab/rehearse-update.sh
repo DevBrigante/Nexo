@@ -58,6 +58,13 @@ CNF
     /usr/bin/security unlock-keychain -p "$kc_pass" "$keychain"
     /usr/bin/security import "$work/signing-both.tmp" -f pkcs12 -k "$keychain" -P "$p12_pass" -T /usr/bin/codesign >/dev/null
     /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
+    # On the runner codesign finds no identity outside the search list, even with --keychain.
+    local listed=() line
+    while IFS= read -r line; do
+        line=${line#*\"}
+        listed+=("${line%\"*}")
+    done < <(/usr/bin/security list-keychains -d user)
+    /usr/bin/security list-keychains -d user -s "$keychain" ${listed[@]+"${listed[@]}"}
     rm -f "$work"/signing*.tmp
     identity=$(/usr/bin/security find-identity -p codesigning "$keychain" | awk -v name="$authority" 'index($0, name) { print $2; exit }')
     [ -n "$identity" ] || fail "the disposable certificate is not in its keychain"
