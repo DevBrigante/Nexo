@@ -1,11 +1,14 @@
-# Shared by setup-keys.sh and make-appcast.sh, which source it. It never runs by itself. Works with the bash 3.2 of macOS.
+# Shared by the scripts of this folder, which source it. It never runs by itself. Works with the bash 3.2 of macOS.
 #
 # How secrets are kept:
-# - They are only in variables that are not exported, and go to other programs through pipes made by `printf`, which is part of
-#   bash. So they are never arguments (`ps`), environment or files. No here-strings either: bash writes them to a file.
+# - They are only in the variables of `secrets`, which are never exported, and go to other programs through pipes made by
+#   `printf`, which is part of bash. So they are never arguments (`ps`), environment or files. No here-strings either: bash writes
+#   them to a file.
 # - `security` takes passwords from arguments only, so its commands go through the standard input of `security -i`.
-# - The keychain is open only while something is read from it or written to it.
+# - The keychain is open only while something is read from it or signed with it.
 # - What the programs say when they fail is not repeated, because it may have the secret in it.
+#
+# A function called by `if`, `&&` or `||` runs without the protection of `set -e`, so each step in them has its own `|| return`.
 set +x +a
 set -euo pipefail
 export LC_ALL=C
@@ -17,16 +20,20 @@ keychain="$HOME/Library/Keychains/nexo-release.keychain-db"
 certificate_name="Nexo Self-Signed Release"
 seed_service=nexo.eddsa.seed
 seed_account=local.nexo.desktop
+state="$HOME/Library/Application Support/Nexo Release Setup"
+feed_address=https://github.com/DevBrigante/Nexo/releases/latest/download/appcast.xml
 
-# One that came exported from the shell of the person would stay exported.
-secrets=(keychain_phrase backup_phrase typed signing_pem transport_phrase test_phrase seed payload quoted command_line
-    restored_seed restored_phrase restored_p12)
+# Every variable that ever has a secret, even for a moment or a part of it. One that came exported from the shell of the person
+# would stay exported, also when a function makes it local, so all of them are unset before anything else.
+secrets=(keychain_phrase backup_phrase typed first signing_pem transport_phrase test_phrase seed payload content line word letter
+    quoted command_line restored_seed restored_phrase restored_p12)
 drop_secrets() { unset "${secrets[@]}"; }
 drop_secrets
 
 say() { printf '%s\n' "$@"; }
 
 # stop <what happened> <what to do>
+has_explained=no
 stop() {
     has_explained=yes
     printf '\nPAREI: %s\n' "$1" >&2
@@ -34,49 +41,91 @@ stop() {
     exit 1
 }
 
-has_explained=no
+# same <text> <text>: equal, and not two failures that gave nothing.
+same() { [ -n "$1" ] && [ "$1" = "$2" ]; }
+
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# digest <file> [<algorithm>]: prints its SHA-256, or fails.
+digest() {
+    local sum
+    sum=$(shasum -a "${2:-256}" <"$1" 2>/dev/null) || return 1
+    sum=${sum%% *}
+    [ "${#sum}" -ge 40 ] || return 1
+    printf '%s\n' "$sum"
+}
+
 work=
 terminal_settings=
 temporary_keychains=()
 known_list=
 known_default=
+problems=()
 
-# clean_up_more is what each script has to undo besides this.
+# clean_up_more is what each script has to undo besides this, first of all.
 clean_up_more() { :; }
 clean_up() {
-    local status=$? one
+    local status=$? one is_locked=no
     trap - EXIT
     trap '' INT TERM HUP
     set +e
     drop_secrets
-    [ ! -e "$keychain" ] || security lock-keychain "$keychain" >/dev/null 2>&1
     clean_up_more
+    if [ -e "$keychain" ]; then
+        if lock_keychain "$keychain"; then
+            is_locked=yes
+        else
+            problems+=("o chaveiro do Nexo pode estar ABERTO. Rode: security lock-keychain \"$keychain\"")
+        fi
+    fi
     for one in ${temporary_keychains[@]+"${temporary_keychains[@]}"}; do
         [ ! -e "$one" ] || security delete-keychain "$one" >/dev/null 2>&1
     done
-    keep_search_list
-    if [ -n "$work" ]; then
-        rm -rf "$work"
-        [ ! -e "$work" ] || printf '\nATENÇÃO: não consegui apagar a pasta temporária %s. Apague-a.\n' "$work" >&2
+    if keep_search_list; then
+        rm -f "$state/search-list"
+    else
+        problems+=("a lista de chaveiros do macOS não voltou a ser como era. Rode este script de novo, que ele conserta.")
     fi
-    [ -z "$terminal_settings" ] || stty "$terminal_settings" 2>/dev/null
+    rm -rf "$work"
+    ! exists "$work" || problems+=("não consegui apagar a pasta temporária. Rode: rm -rf \"$work\"")
+    stty "$terminal_settings" 2>/dev/null
     if [ "$status" -gt 128 ]; then
         printf '\nInterrompido.\n' >&2
     elif [ "$status" -ne 0 ] && [ "$has_explained" = no ]; then
         printf '\nPAREI: um comando do macOS falhou sem explicação.\nO que fazer: rode de novo. Se repetir, avise o líder do Nexo.\n' >&2
     fi
     if [ "$status" -ne 0 ]; then
-        printf '\nO chaveiro ficou trancado e os arquivos temporários foram apagados. Pode rodar o mesmo comando de novo.\n' >&2
+        printf '\n' >&2
+        [ "$is_locked" = no ] || printf 'O chaveiro do Nexo está trancado. ' >&2
+        [ "${#problems[@]}" -ne 0 ] || printf 'Os arquivos temporários foram apagados. Pode rodar o mesmo comando de novo.\n' >&2
     fi
+    for one in ${problems[@]+"${problems[@]}"}; do printf '\nATENÇÃO: %s\n' "$one" >&2; done
+    [ "${#problems[@]}" -eq 0 ] || [ "$status" -ne 0 ] || status=1
     exit "$status"
 }
 
-# start <name>: checks the terminal, and from here on every way out goes through clean_up.
+# start <name>: checks the terminal, lets only one of these scripts run at a time, and from here on every way out goes through
+# clean_up.
 start() {
     [ "$(uname -s)" = Darwin ] || stop "este script só funciona no macOS." "rode no seu Mac."
     [ "$(id -u)" -ne 0 ] || stop "o script está rodando como administrador." "rode sem sudo."
     [ -t 0 ] && [ -t 1 ] || stop "o script precisa de uma janela do Terminal." "rode direto no Terminal, sem redirecionar."
+    mkdir -p "$HOME/Library/Keychains" "$state"
+    [ -d "$state" ] && [ ! -L "$state" ] && [ -O "$state" ] ||
+        stop "$state não é uma pasta comum sua." "avise o líder do Nexo."
+    chmod 0700 "$state"
+    # macOS itself lets go of this lock when the last process that has it ends, however it ends, so none is ever left behind. The
+    # programs started here have it too: after a `kill -9`, it is still taken while one of them runs. The file means nothing.
+    exec 9>>"$state/lock"
+    perl -e 'use Fcntl ":flock"; open(my $lock, ">>&=", 9) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)' ||
+        stop "outro script de chaves ou de versão do Nexo ainda está rodando." \
+            "termine ou feche a outra janela, espere um minuto e rode de novo. Esta janela não mexeu em nada."
+    known_list=$(security list-keychains -d user 2>/dev/null) ||
+        stop "o macOS não disse quais são os seus chaveiros." "reinicie o Mac e rode de novo. Nada foi mudado."
+    # There may be none, and then nothing here can give one back.
+    known_default=$(security default-keychain -d user 2>/dev/null) || known_default=
     terminal_settings=$(stty -g)
+    work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-$1.XXXXXX")
     trap clean_up EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -85,29 +134,73 @@ start() {
     trap '' TSTP
     # Nothing typed shows, not even what is typed too early. `ask` turns it on for answers that are not secret.
     stty -echo
-    known_list=$(security list-keychains -d user 2>/dev/null) || known_list=
-    known_default=$(security default-keychain -d user 2>/dev/null) || known_default=
-    work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-$1.XXXXXX")
     work=$(cd "$work" && pwd -P)
     # sign_update reads the key from a file named "-" when the current folder has one.
     cd "$work"
+    recover_search_list
+}
+
+list_entry() { printf '    "%s"' "$1"; }
+
+# set_search_list <list as macOS prints it>. An empty one is a list too.
+set_search_list() {
+    local entry paths=()
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        entry=${entry#*\"}
+        paths+=("${entry%\"*}")
+    done < <(printf '%s\n' "$1")
+    security list-keychains -d user -s ${paths[@]+"${paths[@]}"} >/dev/null 2>&1
+}
+
+# The search list is written down for as long as a script runs. When one was cut by force, this takes out of the list what it left
+# there, and only that: the person may have changed the list since then.
+recover_search_list() {
+    local saved entry kept=
+    if [ -f "$state/search-list" ]; then
+        saved=$(cat "$state/search-list")
+        while IFS= read -r entry; do
+            case "$entry" in
+                *"\"$keychain\""* | */nexo-release-keys.*/* | */nexo-build-release.*/*)
+                    case "$saved" in *"$entry"*) ;; *) continue ;; esac
+                    ;;
+            esac
+            kept="$kept${kept:+$'\n'}$entry"
+        done < <(printf '%s\n' "$known_list")
+        if [ "$kept" != "$known_list" ]; then
+            known_list=$kept
+            keep_search_list || stop "a última execução foi cortada e não consegui arrumar a lista de chaveiros do macOS." "avise o líder do Nexo."
+            say "A última execução foi cortada. Arrumei a lista de chaveiros do macOS, que tinha ficado com o do Nexo."
+        fi
+    fi
+    printf '%s\n' "$known_list" >"$work/search-list"
+    mv -f "$work/search-list" "$state/search-list"
+}
+
+# codesign only finds a certificate whose keychain is in the search list. borrow_search_list <keychain> puts it there until
+# keep_search_list, which every way out calls.
+borrow_search_list() {
+    local entry
+    entry=$(list_entry "$1")
+    case "$known_list" in *"$entry"*) return 0 ;; esac
+    set_search_list "$entry"$'\n'"$known_list" || return 1
+    case "$(security list-keychains -d user 2>/dev/null)" in *"$entry"*) ;; *) return 1 ;; esac
 }
 
 # The search list and the default keychain belong to the person. Creating a keychain may change both.
 keep_search_list() {
-    local now line paths=()
-    now=$(security list-keychains -d user 2>/dev/null) || return 0
-    if [ -n "$known_list" ] && [ "$now" != "$known_list" ]; then
-        while IFS= read -r line; do
-            line=${line#*\"}
-            paths+=("${line%\"*}")
-        done < <(printf '%s\n' "$known_list")
-        security list-keychains -d user -s "${paths[@]}"
+    local now
+    now=$(security list-keychains -d user 2>/dev/null) || return 1
+    if [ "$now" != "$known_list" ]; then
+        set_search_list "$known_list" || return 1
+        now=$(security list-keychains -d user 2>/dev/null) || return 1
+        [ "$now" = "$known_list" ] || return 1
     fi
-    now=$(security default-keychain -d user 2>/dev/null) || return 0
-    if [ -n "$known_default" ] && [ "$now" != "$known_default" ]; then
-        line=${known_default#*\"}
-        security default-keychain -d user -s "${line%\"*}"
+    [ -n "$known_default" ] || return 0
+    now=$(security default-keychain -d user 2>/dev/null) || now=
+    if [ "$now" != "$known_default" ]; then
+        now=${known_default#*\"}
+        security default-keychain -d user -s "${now%\"*}" >/dev/null 2>&1 || return 1
     fi
 }
 
@@ -144,27 +237,47 @@ security_command() {
 }
 
 # open_keychain <path> <phrase>. An open keychain accepts any phrase, so it is locked first.
+wrong_phrase=51
 open_keychain() {
-    security lock-keychain "$1" >/dev/null 2>&1 && security_command unlock-keychain -p "$2" "$1"
+    security lock-keychain "$1" >/dev/null 2>&1 || return 1
+    security_command unlock-keychain -p "$2" "$1"
+}
+
+# lock_keychain <path>: locks it and looks at it again. No keychain is opened before there is a helper to look with.
+lock_keychain() {
+    security lock-keychain "$1" >/dev/null 2>&1 || return 1
+    [ ! -x "$work/helper" ] || "$work/helper" is-locked "$1" 2>/dev/null
+}
+
+# scan-dmg.py opens the disk image in a temporary folder, which is inside ours when TMPDIR is. Cut in the middle, it stays open.
+close_scanned_images() {
+    local one
+    for one in "$work"/nexo-dmg-scan-*; do
+        [ ! -d "$one" ] || hdiutil detach -force "$one" >/dev/null 2>&1
+    done
 }
 
 close_keychain() {
-    security lock-keychain "$1" >/dev/null 2>&1 || stop "não consegui trancar o chaveiro $1." "feche o Terminal e avise o líder do Nexo."
+    lock_keychain "$1" || stop "não consegui trancar o chaveiro." "rode: security lock-keychain \"$1\" e avise o líder do Nexo."
 }
 
 # Asks for the phrase of the dedicated keychain until it opens, and leaves it in `keychain_phrase`, with the keychain open.
 unlock_release_keychain() {
-    local attempt
+    local attempt status
     for attempt in 1 2 3; do
         ask_secret "Senha do chaveiro do Nexo"
-        if open_keychain "$keychain" "$typed"; then
+        status=0
+        open_keychain "$keychain" "$typed" || status=$?
+        if [ "$status" -eq 0 ]; then
             keychain_phrase=$typed
             typed=
             return 0
         fi
-        say "Essa senha não abre o chaveiro."
+        [ "$status" -eq "$wrong_phrase" ] ||
+            stop "o macOS não conseguiu abrir o chaveiro do Nexo (código $status). Não é a senha." "o arquivo $keychain pode estar estragado. Não apague nada e avise o líder do Nexo."
+        say "Senha errada: ela não abre o chaveiro."
     done
-    stop "a senha do chaveiro não conferiu 3 vezes." "procure no gerenciador de senhas a senha do chaveiro do Nexo e rode de novo."
+    stop "a senha do chaveiro estava errada 3 vezes." "procure no gerenciador de senhas a senha do chaveiro do Nexo e rode de novo."
 }
 
 # identity_in <keychain>: the SHA-1 of the certificate, or nothing unless there is exactly one with its private key.
@@ -179,14 +292,25 @@ read_seed() {
     seed=$(security find-generic-password -a "$seed_account" -s "$seed_service" -w "$keychain" 2>/dev/null) || seed=
 }
 
-is_seed() { [[ $1 =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; }
+# Both halves of the key of the updates have 32 bytes.
+is_key() { [[ $1 =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; }
+
+public_key_of() { printf '%s\n' "$1" | "$work/helper" public 2>/dev/null; }
 
 # sign <seed> <file>: prints the signature of a file, or writes it inside a feed.
 sign() {
     printf '%s\n' "$1" | "$work/sparkle/bin/sign_update" --ed-key-file - -p "$2" 2>/dev/null
 }
 
-public_key_of() { printf '%s\n' "$1" | "$work/ed25519" public 2>/dev/null; }
+# signer_of <app or program>: the SHA-1 of the certificate that signed it. Fails when it is ad hoc.
+signer_of() {
+    local sum
+    rm -f "$work"/signer[0-9]*
+    codesign -d --extract-certificates="$work/signer" "$1" >/dev/null 2>&1 || return 1
+    [ -f "${work}/signer0" ] || return 1
+    sum=$(digest "${work}/signer0" 1) || return 1
+    printf '%s\n' "$sum" | tr '[:lower:]' '[:upper:]'
+}
 
 # prepare_tools <root of the repository>
 prepare_tools() {
@@ -196,6 +320,7 @@ prepare_tools() {
     mkdir "$work/sparkle"
     bash "$1/scripts/fetch-sparkle.sh" --with-tools "$work/sparkle" ||
         stop "não consegui baixar e conferir o Sparkle." "confira a internet e rode de novo."
-    xcrun swiftc -swift-version 6 -module-cache-path "$work/modules" "$1/scripts/release/ed25519.swift" -o "$work/ed25519" ||
+    xcrun swiftc -swift-version 6 -suppress-warnings -module-cache-path "$work/modules" "$1/scripts/release/helper.swift" \
+        -o "$work/helper" ||
         stop "não consegui preparar o conferidor de assinaturas." "abra o Xcode, aceite a licença se ele pedir, e rode de novo."
 }

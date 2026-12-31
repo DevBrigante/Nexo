@@ -1,14 +1,16 @@
-// The Ed25519 key of the updates, for the release scripts. The private half only ever comes and goes through pipes.
+// What the release scripts need and macOS has no command for. A private key only ever comes and goes through pipes.
 //
-//   ed25519 generate                                   prints a new private seed, in the format of Sparkle's sign_update
-//   ed25519 public                                     reads a seed from standard input and prints its public key
-//   ed25519 verify <public key> <signature> <file>     checks the signature of a file
-//   ed25519 verify-feed <public key> <feed>            checks the signature that Sparkle writes at the end of a feed
+//   helper generate                                   prints a new private seed, in the format of Sparkle's sign_update
+//   helper public                                     reads a seed from standard input and prints its public key
+//   helper verify <public key> <signature> <file>     checks the signature of a file
+//   helper verify-feed <public key> <feed>            checks the signature that Sparkle writes at the end of a feed
+//   helper is-locked <keychain>                       is it locked? Never asks for anything
 import CryptoKit
 import Foundation
+import Security
 
 func stop(_ why: String, _ status: Int32 = 1) -> Never {
-    FileHandle.standardError.write(Data("ed25519: \(why)\n".utf8))
+    FileHandle.standardError.write(Data("helper: \(why)\n".utf8))
     exit(status)
 }
 
@@ -43,6 +45,12 @@ case ("verify-feed", 4):
     else { stop("the signature of the feed is not in the known format") }
     guard isSigned(Data(feed[..<start]), by: arguments[2], with: String(lines[1].dropFirst("edSignature: ".count)))
     else { stop("wrong signature") }
+case ("is-locked", 3):
+    var keychain: SecKeychain?
+    var status = SecKeychainStatus()
+    guard SecKeychainOpen(arguments[2], &keychain) == errSecSuccess, let keychain,
+          SecKeychainGetStatus(keychain, &status) == errSecSuccess else { stop("could not read the keychain", 2) }
+    exit(status & kSecUnlockStateStatus == 0 ? 0 : 1)
 default:
     stop("unknown command", 64)
 }
