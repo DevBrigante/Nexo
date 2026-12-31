@@ -42,7 +42,8 @@ import Foundation
 /// and `wireQuestion` tell of it and of what goes by, and `TerminalState` has `wireRole`. In the socket of the agents there is how to ask, to answer and to be asked.
 /// 30: `formGroup`, `joinGroup`, `leaveGroup`, `dissolveGroup`, `continueGroup` and `eraseGroup` are of a group of terminals, and
 /// `group`, `groupEnded`, `groupErased` and `groupQuestion` tell of it. `cancelQuestion` is also of a question in a group.
-public let protocolVersion = 30
+/// 32: local branch overview, checkout, deletion and undo. Worktree comparison and integration accept an unattached source.
+public let protocolVersion = 32
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

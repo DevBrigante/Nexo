@@ -73,23 +73,36 @@ struct IntegrationPlaces {
         case unknown
     }
 
+    struct Obstructions {
+        var paths: Set<Data> = []
+        var unsafe = false
+    }
+
     /// Whether something would be lost, or two of the new files would be the same one.
     func areTaken() throws(GitCommand.Failure) -> Bool {
-        // Of the folders that are there, and lead nowhere else.
-        var folders: Set<Data> = [], left = Self.entryLimit
-        if try haveRepository() { return true }
+        let found = try obstructions(firstOnly: true)
+        return found.unsafe || !found.paths.isEmpty
+    }
+
+    /// The existing entries that would lose their place. Includes files below a directory that becomes a file.
+    func obstructions(firstOnly: Bool = false, includingEmptyFolders: Bool = false) throws(GitCommand.Failure) -> Obstructions {
+        var folders: Set<Data> = [], visited: Set<Data> = [], left = Self.entryLimit
+        var found = Obstructions()
+        if try haveRepository() || haveTwins() { return Obstructions(unsafe: true) }
         for path in coming {
             try goOn()
-            guard let isBehind = isWayFree(to: path, &folders) else { return true }
-            if isBehind { continue }
-            switch look(path) {
-            case .nothing: continue
-            case .folder: if try !isEmptied(path, &left) { return true }
-            case .other(let info): if !isLeaving(path, info) { return true }
-            case .unknown: return true
+            let above = try way(to: path, &folders, &found)
+            if !above {
+                switch look(path) {
+                case .nothing: break
+                case .folder: try scan(path, &left, &visited, &found, firstOnly: firstOnly, includingEmptyFolders: includingEmptyFolders)
+                case .other(let info): if !isLeaving(path, info) { found.paths.insert(path) }
+                case .unknown: found.unsafe = true
+                }
             }
+            if found.unsafe || firstOnly && !found.paths.isEmpty { break }
         }
-        return haveTwins()
+        return found
     }
 
     /// Whether Git may write in every folder that has something to change. It would only find out halfway.
@@ -123,43 +136,66 @@ struct IntegrationPlaces {
         return false
     }
 
-    /// `true` when nothing of the person can be at the end of the way: part of it is still to be made, or Git takes it away.
-    /// `nil` when something else is in the way.
-    private func isWayFree(to path: Data, _ folders: inout Set<Data>) -> Bool? {
+    /// True when an ancestor is absent or already accounts for what is in the way.
+    private func way(to path: Data, _ folders: inout Set<Data>, _ found: inout Obstructions) throws(GitCommand.Failure) -> Bool {
         for above in Self.above(path) where !folders.contains(above) {
+            try goOn()
             switch look(above) {
             case .nothing: return true
             case .folder: folders.insert(above)
-            case .other(let info): return isLeaving(above, info) ? true : nil
-            case .unknown: return nil
+            case .other(let info):
+                if !isLeaving(above, info) { found.paths.insert(above) }
+                return true
+            case .unknown:
+                found.unsafe = true
+                return true
             }
         }
         return false
     }
 
-    /// Whether Git takes away everything in a folder that has to give its place to a file. An empty one has nothing to lose.
-    private func isEmptied(_ path: Data, _ left: inout Int) throws(GitCommand.Failure) -> Bool {
+    private func scan(
+        _ path: Data, _ left: inout Int, _ visited: inout Set<Data>, _ found: inout Obstructions,
+        firstOnly: Bool, includingEmptyFolders: Bool
+    ) throws(GitCommand.Failure) {
         var folders = [path]
         while let folder = folders.popLast() {
-            guard let list = opendir(full(folder)) else { return false }
+            guard visited.insert(folder).inserted else { continue }
+            let descriptor = withPath(folder) { open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC) }
+            guard descriptor >= 0 else { found.unsafe = true; return }
+            guard let list = fdopendir(descriptor) else { close(descriptor); found.unsafe = true; return }
             defer { closedir(list) }
-            while let entry = readdir(list) {
+            var isEmpty = true
+            while true {
                 try goOn()
+                errno = 0
+                guard let entry = readdir(list) else {
+                    if errno != 0 { found.unsafe = true }
+                    break
+                }
                 let start = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
                 let name = Data(bytes: start, count: strlen(start.assumingMemoryBound(to: CChar.self)))
                 guard ![Data(".".utf8), Data("..".utf8)].contains(name) else { continue }
+                isEmpty = false
                 left -= 1
                 guard left > 0 else { throw .tooMuch }
                 let inside = folder + Data("/".utf8) + name
                 switch look(inside) {
                 case .nothing: continue
                 case .folder: folders.append(inside)
-                case .other(let info): if !isLeaving(inside, info) { return false }
-                case .unknown: return false
+                case .other(let info):
+                    if !isLeaving(inside, info) {
+                        found.paths.insert(inside)
+                        if firstOnly { return }
+                    }
+                case .unknown: found.unsafe = true; return
                 }
             }
+            if includingEmptyFolders, isEmpty {
+                found.paths.insert(folder + Data("/".utf8))
+                if firstOnly { return }
+            }
         }
-        return true
     }
 
     /// Whether what is there is a file of Git that goes away.
@@ -201,10 +237,14 @@ struct IntegrationPlaces {
 
     private func look(_ path: Data) -> Found {
         var info = stat()
-        let bytes = Array(folder.utf8) + [UInt8(ascii: "/")] + Array(path) + [0]
-        guard bytes.withUnsafeBufferPointer({ $0.withMemoryRebound(to: CChar.self) { lstat($0.baseAddress!, &info) } }) == 0
+        guard withPath(path, { lstat($0, &info) }) == 0
         else { return errno == ENOENT ? .nothing : .unknown }
         return info.st_mode & S_IFMT == S_IFDIR ? .folder : .other(info)
+    }
+
+    private func withPath<Value>(_ path: Data, _ use: (UnsafePointer<CChar>) -> Value) -> Value {
+        let bytes = Array(folder.utf8) + [UInt8(ascii: "/")] + Array(path) + [0]
+        return bytes.withUnsafeBufferPointer { $0.withMemoryRebound(to: CChar.self) { use($0.baseAddress!) } }
     }
 
     /// The folders on the way, from the first one.

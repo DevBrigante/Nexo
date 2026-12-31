@@ -130,10 +130,7 @@ struct WorktreeRemoval: GitWorker {
     }
 
     /// Of a worktree that is in the middle of something.
-    private static let operations: Set = [
-        "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer",
-        "NOTES_MERGE_REF", "NOTES_MERGE_PARTIAL",
-    ]
+    private static let operations = GitWorktreeActivity.markers
     /// What Git leaves there with nothing underway. The last ones stay after a rebase or a conflict that is over.
     private static let usual: Set = [
         "HEAD", "index", "gitdir", "commondir", "logs", "refs", "reftable", "config.worktree", "info", "modules", "ORIG_HEAD",

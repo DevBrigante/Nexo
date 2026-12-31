@@ -354,14 +354,31 @@ struct GitCommand: Sendable {
         _ branch: String, from old: String, to new: String, note: String, _ before: [String], in folder: String,
         until deadline: Deadline, _ options: Options
     ) throws(Failure) -> Held {
+        try prepareRefs("update refs/heads/\(branch) \(new) \(old)\n", note: note, before, in: folder, until: deadline, options)
+    }
+
+    /// Read-only locks, from an isolated Git directory so that Git leaves the real HEAD alone.
+    func holdChecking(
+        _ heads: [BranchHead], record: String, in folder: String, until deadline: Deadline, _ options: Options
+    ) throws(Failure) -> Held {
+        let commands = heads.compactMap { head in
+            head.branch.map { "option no-deref\nverify refs/heads/\($0) \(head.commit)\n" }
+        }
+        return try prepareRefs(commands.joined(), note: nil, ["--git-dir", record], in: folder, until: deadline, options)
+    }
+
+    private func prepareRefs(
+        _ commands: String, note: String?, _ before: [String], in folder: String, until deadline: Deadline, _ options: Options
+    ) throws(Failure) -> Held {
         if options.stop?.isAsked == true { throw .stopped }
         guard deadline.remaining() > 0 else { throw .late }
         let input = try Self.pipeToGit(isBlocking: true)
-        let child = try Child(self, before + ["update-ref", "-m", note, "--stdin"], in: folder, options, input: input)
+        let message = note.map { ["-m", $0] } ?? []
+        let child = try Child(self, before + ["update-ref"] + message + ["--stdin"], in: folder, options, input: input)
         let change = BranchChange(child, input.fileHandleForWriting)
         do throws(Failure) {
             let refusal = try change.ask(
-                "start\nupdate refs/heads/\(branch) \(new) \(old)\nprepare\n", for: ["start", "prepare"], until: deadline, options.stop
+                "start\n\(commands)prepare\n", for: ["start", "prepare"], until: deadline, options.stop
             )
             return refusal.map(Held.refused) ?? .ready(change)
         } catch {

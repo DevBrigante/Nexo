@@ -123,8 +123,10 @@ struct WorktreeIntegration {
         // Only a commit made here would need one.
         guard ends.isAhead || !ends.target.rules.signsCommits else { throw .problem(.signatureRequired) }
         try confirmPrograms(ends)
-        guard try showsEverything(ends.source, until: deadline), try changedFiles(of: ends.source, until: deadline) == []
-        else { throw .problem(.sourceDirty) }
+        if ends.source.folder != nil {
+            guard try showsEverything(ends.source, until: deadline), try changedFiles(of: ends.source, until: deadline) == []
+            else { throw .problem(.sourceDirty) }
+        }
         try confirmTarget(ends.target, repository, until: deadline)
         return ends
     }
@@ -140,8 +142,21 @@ struct WorktreeIntegration {
         guard sourceCommit == plan.expectedSourceCommit else { throw .sourceChanged(sourceCommit) }
         guard targetCommit == plan.expectedTargetCommit else { throw .headChanged(targetCommit) }
 
-        guard GitCommand.isPath(plan.sourcePath), let folder = GitCommand.resolved(plan.sourcePath) else {
-            throw .problem(.sourceMissing)
+        let folder: String?
+        if plan.sourceIsUnattached {
+            let listed = try run(
+                ["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20, .init(stop: stop)
+            )
+            guard listed.code == 0, listed.data.suffix(2).elementsEqual([0, 0]),
+                  !GitCommand.hasWorktree(of: plan.sourceBranch, in: listed.data),
+                  !GitWorktreeActivity.reserves(plan.sourceBranch, in: repository.records.common)
+            else { throw .problem(.sourceMissing) }
+            folder = nil
+        } else {
+            guard GitCommand.isPath(plan.sourcePath), let resolved = GitCommand.resolved(plan.sourcePath) else {
+                throw .problem(.sourceMissing)
+            }
+            folder = resolved
         }
         try confirmPlaces(repository.records.common)
         let source = try end(sourceCommit, folder, repository, missing: .sourceMissing, until: deadline)
@@ -156,7 +171,7 @@ struct WorktreeIntegration {
                 keeping: name, until: deadline
             ).data.elementsEqual(Data("\(commit)\n".utf8)) else { throw .problem(.failed) }
         }
-        try confirmHead(source, is: plan.sourceBranch, or: .detachedHead, until: deadline)
+        if folder != nil { try confirmHead(source, is: plan.sourceBranch, or: .detachedHead, until: deadline) }
 
         let base = try ask(["merge-base", "--", targetCommit, sourceCommit], at: target, until: deadline)
         if base.code == 1 { throw .problem(.unrelatedHistories) }
@@ -174,7 +189,7 @@ struct WorktreeIntegration {
     }
 
     /// The settings of the folder, already sure that their programs can be turned off.
-    private func end(
+    func end(
         _ commit: String, _ folder: String?, _ repository: WorktreeCreation.Repository, missing: IntegrationProblem,
         until deadline: GitCommand.Deadline
     ) throws(Refusal) -> End {
@@ -189,7 +204,7 @@ struct WorktreeIntegration {
             }
             guard let found = WorktreeRecords.record(of: folder) else { throw .problem(missing) }
             record = found
-        } else if Self.isThere(record + "/config.worktree") {
+        } else {
             guard let found = lone.path(in: record, at: commit) else { throw .problem(.failed) }
             record = found
         }
@@ -262,7 +277,7 @@ struct WorktreeIntegration {
     private func confirmTarget(
         _ target: End, _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws(Refusal) {
-        guard !isUnderway(in: repository.records.common) else { throw .problem(.targetBusy) }
+        guard !GitWorktreeActivity.reserves(plan.targetBranch, in: repository.records.common) else { throw .problem(.targetBusy) }
         guard let folder = target.folder else { return }
         // There one lock is for all the branches, and Git would not get to write where the folder was.
         guard target.rules.keepsBranchesInFiles else { throw .problem(.unsupportedStorage) }
@@ -272,8 +287,7 @@ struct WorktreeIntegration {
         }
         // Git writes there where the folder was, and one that is another name for a branch would take that branch along.
         guard try ask(["symbolic-ref", "--quiet", "ORIG_HEAD"], at: target, until: deadline).code == 1 else { throw .problem(.failed) }
-        let steps = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
-        guard !steps.contains(where: { Self.isThere(target.record + "/" + $0) }) else { throw .problem(.targetBusy) }
+        guard !GitWorktreeActivity.isOngoing(in: target.record) else { throw .problem(.targetBusy) }
         try confirmHead(target, is: plan.targetBranch, or: .targetBusy, until: deadline)
 
         guard !target.rules.isSparse, try showsEverything(target, until: deadline) else { throw .problem(.targetPartial) }
@@ -283,7 +297,7 @@ struct WorktreeIntegration {
 
     /// That everything Git writes in its own folder stays in it, also the new objects and what it adds to a file. A file with
     /// more than one name would change in the other places too.
-    private func confirmPlaces(_ common: String) throws(Refusal) {
+    func confirmPlaces(_ common: String) throws(Refusal) {
         let digits = Array("0123456789abcdef"), objects = digits.flatMap { one in digits.map { "objects/\(one)\($0)" } }
         let folders = ["objects/pack", "objects/info", "reftable"] + objects
         let files = ["HEAD", "ORIG_HEAD", "index", "packed-refs", "logs/HEAD", "logs/refs/heads/" + plan.targetBranch]
@@ -292,7 +306,7 @@ struct WorktreeIntegration {
     }
 
     /// Whether the file is not there, or is one with a single name and no link on the way.
-    private static func isOwn(_ path: String, in folder: String) -> Bool {
+    static func isOwn(_ path: String, in folder: String) -> Bool {
         guard !WorktreeCreation.hasLink(in: folder, to: path) else { return false }
         // An empty folder may be left from another branch, and Git takes it away.
         return WorktreeCreation.links(ofFile: folder + "/" + path) <= 1
@@ -300,7 +314,7 @@ struct WorktreeIntegration {
 
     /// Whether Git looks at every file. A small letter is of one that it was told to take as unchanged, and an `S` of one that
     /// it does not look at.
-    private func showsEverything(_ end: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
+    func showsEverything(_ end: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
         let files = try demand(["ls-files", "-v", "-z"], at: end, until: deadline, limit: Self.metadataLimit).data
         let capitals = UInt8(ascii: "A")...UInt8(ascii: "Z")
         return files.split(separator: 0).allSatisfy { capitals.contains($0[$0.startIndex]) && $0[$0.startIndex] != UInt8(ascii: "S") }
@@ -311,22 +325,6 @@ struct WorktreeIntegration {
         var info = statfs()
         guard statfs(folder, &info) == 0 else { return false }
         return withUnsafeBytes(of: info.f_fstypename) { ["apfs", "hfs"].contains(String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)) }
-    }
-
-    /// Whether a rebase or a bisect of any worktree goes back to the target when it ends. Meanwhile the list does not show it
-    /// there.
-    private func isUnderway(in common: String) -> Bool {
-        let target = plan.targetBranch.lowercased(), names = [target, "refs/heads/" + target]
-        let linked = (try? FileManager.default.contentsOfDirectory(atPath: common + "/worktrees")) ?? []
-        return ([common] + linked.map { common + "/worktrees/" + $0 }).contains { record in
-            ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs", "BISECT_START"].contains {
-                let file = record + "/" + $0
-                guard Self.isThere(file) else { return false }
-                // One that cannot be read may be of any branch.
-                guard let text = LocalGit.content(of: file)?.lowercased() else { return true }
-                return text.split(separator: "\n").contains { names.contains(String($0)) }
-            }
-        }
     }
 
     /// Another worktree may be inside the folder of the target, and what runs there is not in it.
@@ -571,7 +569,7 @@ struct WorktreeIntegration {
     }
 
     /// The files of a commit that these patterns choose, by its own attributes.
-    private func files(
+    func files(
         _ patterns: [String], of tree: String, _ empty: Empty, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> Set<Data> {
         try demand(["read-tree", tree], at: empty.end, index: empty.index, until: deadline)
@@ -862,7 +860,7 @@ struct WorktreeIntegration {
     }
 
     /// As in `WorktreeCreation`: an accent gets to Git the way it is written.
-    private static func keeping(_ branch: String) -> [(name: String, value: String)] {
+    static func keeping(_ branch: String) -> [(name: String, value: String)] {
         guard !branch.utf8.allSatisfy({ $0 < 0x80 }) else { return [] }
         let isComposed = branch.utf8.elementsEqual(branch.precomposedStringWithCanonicalMapping.utf8)
         return [("core.precomposeUnicode", isComposed ? "true" : "false")]

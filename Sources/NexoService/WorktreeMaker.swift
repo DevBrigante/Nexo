@@ -112,6 +112,7 @@ final class WorktreeMaker: Sendable {
     private let uses: FreshReadings<String, Bool?>
     /// Without it, nothing is removed.
     private let journal: RemovalJournal?
+    private let initialBranches: InitialBranches
     private let moves: FolderMoves
     private let programs: @Sendable () -> Set<String>?
     private let inspections = LocalInspections()
@@ -133,12 +134,13 @@ final class WorktreeMaker: Sendable {
     /// in no terminal.
     init(
         git: GitCommand?, limits: WorktreeCreation.Limits = WorktreeCreation.Limits(), journal: PrivateFolder? = nil,
-        moves: FolderMoves = FolderMoves(), writes: LocalWrites = LocalWrites(),
+        moves: FolderMoves = FolderMoves(), writes: LocalWrites = LocalWrites(), branchStore: PrivateFolder? = nil,
         programs: @escaping @Sendable () -> Set<String>? = RunningPrograms.folders
     ) {
         self.git = git
         self.limits = limits
         self.journal = journal.map(RemovalJournal.init)
+        initialBranches = InitialBranches(folder: branchStore)
         self.moves = moves
         self.programs = programs
         self.writes = writes
@@ -250,6 +252,85 @@ final class WorktreeMaker: Sendable {
         }
     }
 
+    // MARK: Local branches
+
+    func rememberInitialBranch(of project: String, from report: WorktreeReport) async {
+        guard case .repository(let worktrees, _) = report,
+              let current = worktrees.first(where: { $0.isCurrent && $0.folder == .ready }) else { return }
+        await perform { [initialBranches] _ in
+            guard let repository = WorktreeCreation.Repository(project: project),
+                  GitCommand.resolved(current.path) == repository.top,
+                  let head = LocalGit.content(of: repository.records.own + "/HEAD"),
+                  head.utf8.elementsEqual((current.branch.map { "ref: refs/heads/" + $0 } ?? current.commit).utf8)
+            else { return }
+            initialBranches.remember(current.branch, in: repository.records.common)
+        }
+    }
+
+    func branchOverview(_ project: String) async -> BranchOverview? {
+        guard let git else { return nil }
+        return await perform { [self] _ in
+            guard let repository = WorktreeCreation.Repository(project: project) else { return nil }
+            return branchHistory(git).overview(repository, until: .init(awakeFor: limits.check))
+        }
+    }
+
+    func changeBranch(
+        _ plan: BranchChangePlan, writing: Bool, allowRunningProgram: Bool = false,
+        runningPrograms: @escaping @Sendable () -> [BranchCheckout.RunningProgram]
+    ) async -> BranchChangeOutcome {
+        guard let git else { return .problem(.git(.other)) }
+        return await perform { [self] _ in
+            guard let repository = WorktreeCreation.Repository(project: plan.worktree.project) else { return .problem(.notRepository) }
+            let work = BranchCheckout(git: git, stop: end, history: branchHistory(git), plan: plan) {
+                runningPrograms() + (self.programs() ?? []).map { BranchCheckout.RunningProgram(folder: $0, name: nil) }
+            }
+            let key = repository.records.common
+            return holding(key) {
+                work.run(in: repository, writing: writing, allowRunningProgram: allowRunningProgram) { startWriting(in: key) }
+            } ?? .problem(.git(.gitBusy))
+        }
+    }
+
+    typealias BranchInspection = Result<(BranchDeletion.Snapshot, [BranchCommit]), BranchProblem>
+
+    func inspectBranchDeletion(_ request: BranchDeletionRequest) async -> BranchInspection {
+        guard let git else { return .failure(.git(.other)) }
+        return await perform { [self] _ in
+            do { return .success(try branchDeletion(git).inspect(request)) }
+            catch let error as BranchProblem { return .failure(error) }
+            catch { return .failure(.git(.other)) }
+        }
+    }
+
+    func deleteBranch(_ seen: BranchDeletion.Snapshot, allowUnintegrated: Bool) async -> BranchDeletion.Result {
+        guard let git else { return .problem(.git(.other)) }
+        return await perform { [self] _ in
+            guard let key = WorktreeCreation.Repository(project: seen.request.project)?.records.common else { return .problem(.notRepository) }
+            return holding(key) {
+                branchDeletion(git).remove(seen, allowUnintegrated: allowUnintegrated, afterRemovingWorktree: false) { startWriting(in: key) }
+            } ?? .problem(.git(.gitBusy))
+        }
+    }
+
+    func undoBranchDeletion(_ seen: BranchDeletion.Snapshot) async -> BranchChangeOutcome {
+        guard let git else { return .problem(.git(.other)) }
+        return await perform { [self] _ in
+            guard let key = WorktreeCreation.Repository(project: seen.request.project)?.records.common else { return .problem(.notRepository) }
+            return holding(key) {
+                branchDeletion(git).undo(seen) { startWriting(in: key) }
+            } ?? .problem(.git(.gitBusy))
+        }
+    }
+
+    private func branchHistory(_ git: GitCommand) -> BranchHistory {
+        BranchHistory(git: git, stop: end, initial: initialBranches)
+    }
+
+    private func branchDeletion(_ git: GitCommand) -> BranchDeletion {
+        BranchDeletion(git: git, stop: end, history: branchHistory(git))
+    }
+
     // MARK: Removing
 
     func inspect(_ folder: String, _ claim: WorktreeClaim, _ terminals: @escaping Occupation) async -> WorktreeRemoval.Look {
@@ -260,13 +341,15 @@ final class WorktreeMaker: Sendable {
 
     enum Removal: Sendable {
         case ended(RemovalOutcome)
+        case withBranch(RemovalOutcome, BranchDeletion.Result)
         /// Nothing was removed, and this is how it is now.
         case changed(WorktreeRemoval.Look)
     }
 
     /// Only what the person confirmed.
     func remove(
-        _ confirmed: WorktreeRemoval.Found, _ folder: String, _ claim: WorktreeClaim, _ terminals: @escaping Occupation
+        _ confirmed: WorktreeRemoval.Found, _ folder: String, _ claim: WorktreeClaim, _ terminals: @escaping Occupation,
+        deleting branch: BranchDeletion.Snapshot? = nil
     ) async -> Removal {
         guard let git, let journal else { return .changed(.blocked(.git(.other), branch: nil)) }
         let late = Removal.changed(.blocked(.git(.tooSlow), branch: confirmed.branch))
@@ -279,12 +362,27 @@ final class WorktreeMaker: Sendable {
             defer { state.withLock { $0.letGo(id, of: key) } }
             let look = removal.look()
             guard case .found(let found) = look, found.isSame(as: confirmed) else { return .changed(look) }
+            if let branch {
+                do throws(BranchProblem) {
+                    try branchDeletion(git).confirmBeforeRemoval(
+                        branch, folder: folder, branch: found.branch, commit: found.commit, project: claim.project
+                    )
+                } catch {
+                    return .withBranch(.refused, .problem(error))
+                }
+            }
             // From here on the answer is what happened, however long it takes.
             guard reply.hold() else { return late }
             guard startWriting(in: key) else { return .changed(.blocked(.git(.interrupted), branch: confirmed.branch)) }
             switch removal.remove(found, as: id, journal, moves) {
-            case .trashed(isWhole: true): return .ended(.removed(branch: found.branch))
-            case .trashed(isWhole: false): return .ended(.trashed(branch: found.branch))
+            case .trashed(isWhole: true):
+                let outcome = RemovalOutcome.removed(branch: found.branch)
+                guard let branch else { return .ended(outcome) }
+                let deletion = branchDeletion(git).remove(branch, allowUnintegrated: false, afterRemovingWorktree: true) { true }
+                return .withBranch(outcome, deletion)
+            case .trashed(isWhole: false):
+                let outcome = RemovalOutcome.trashed(branch: found.branch)
+                return branch == nil ? .ended(outcome) : .withBranch(outcome, .problem(.worktreeChanged))
             case .changed: return .changed(removal.look())
             case .refused: return .ended(.refused)
             case .stranded(let folder):

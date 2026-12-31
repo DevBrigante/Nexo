@@ -28,6 +28,13 @@ public enum Request: Equatable, Sendable {
     case worktrees(folder: String)
     /// The branches of the repository of this folder. The answer is a `BranchReport`, and may take as long as `worktrees`.
     case branches(folder: String)
+    case removeWorktreeAndBranch(removal: UUID, deletion: UUID)
+    case undoBranchDeletion(ticket: UUID)
+    case deleteBranch(ticket: UUID, allowUnintegrated: Bool)
+    case inspectBranchDeletion(request: BranchDeletionRequest)
+    case changeBranch(plan: BranchChangePlan, allowRunningProgram: Bool)
+    case inspectBranchChange(plan: BranchChangePlan)
+    case branchOverview(project: String)
     /// Whether this worktree can be made. Changes nothing. The answer is a `WorktreeCheck`.
     case checkWorktree(WorktreePlan)
     /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
@@ -207,6 +214,44 @@ extension Request: Codable {
                 try payload.decode(String.self, forKey: Key("folder")),
                 try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
+        case "branchOverview":
+            let payload = try payload()
+            self = .branchOverview(
+                project: try payload.decode(String.self, forKey: Key("project"))
+            )
+        case "inspectBranchChange":
+            let payload = try payload()
+            self = .inspectBranchChange(
+                plan: try payload.decode(BranchChangePlan.self, forKey: Key("plan"))
+            )
+        case "changeBranch":
+            let payload = try payload()
+            self = .changeBranch(
+                plan: try payload.decode(BranchChangePlan.self, forKey: Key("plan")),
+                allowRunningProgram: try payload.decode(Bool.self, forKey: Key("allowRunningProgram"))
+            )
+        case "inspectBranchDeletion":
+            let payload = try payload()
+            self = .inspectBranchDeletion(
+                request: try payload.decode(BranchDeletionRequest.self, forKey: Key("request"))
+            )
+        case "deleteBranch":
+            let payload = try payload()
+            self = .deleteBranch(
+                ticket: try payload.decode(UUID.self, forKey: Key("ticket")),
+                allowUnintegrated: try payload.decode(Bool.self, forKey: Key("allowUnintegrated"))
+            )
+        case "undoBranchDeletion":
+            let payload = try payload()
+            self = .undoBranchDeletion(
+                ticket: try payload.decode(UUID.self, forKey: Key("ticket"))
+            )
+        case "removeWorktreeAndBranch":
+            let payload = try payload()
+            self = .removeWorktreeAndBranch(
+                removal: try payload.decode(UUID.self, forKey: Key("removal")),
+                deletion: try payload.decode(UUID.self, forKey: Key("deletion"))
+            )
         case "worktrees":
             self = .worktrees(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "branches":
@@ -359,6 +404,30 @@ extension Request: Codable {
             var payload = payload("inspectFolder")
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(check, forKey: Key("check"))
+        case .branchOverview(let project):
+            var payload = payload("branchOverview")
+            try payload.encode(project, forKey: Key("project"))
+        case .inspectBranchChange(let plan):
+            var payload = payload("inspectBranchChange")
+            try payload.encode(plan, forKey: Key("plan"))
+        case .changeBranch(let plan, let allowRunningProgram):
+            var payload = payload("changeBranch")
+            try payload.encode(plan, forKey: Key("plan"))
+            try payload.encode(allowRunningProgram, forKey: Key("allowRunningProgram"))
+        case .inspectBranchDeletion(let request):
+            var payload = payload("inspectBranchDeletion")
+            try payload.encode(request, forKey: Key("request"))
+        case .deleteBranch(let ticket, let allowUnintegrated):
+            var payload = payload("deleteBranch")
+            try payload.encode(ticket, forKey: Key("ticket"))
+            try payload.encode(allowUnintegrated, forKey: Key("allowUnintegrated"))
+        case .undoBranchDeletion(let ticket):
+            var payload = payload("undoBranchDeletion")
+            try payload.encode(ticket, forKey: Key("ticket"))
+        case .removeWorktreeAndBranch(let removal, let deletion):
+            var payload = payload("removeWorktreeAndBranch")
+            try payload.encode(removal, forKey: Key("removal"))
+            try payload.encode(deletion, forKey: Key("deletion"))
         case .worktrees(let folder):
             var payload = payload("worktrees")
             try payload.encode(folder, forKey: Key("folder"))
