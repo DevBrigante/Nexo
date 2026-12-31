@@ -278,6 +278,61 @@ struct WorkspaceSidebarTests {
         #expect(scene.canvas.dialog == nil && scene.controller.list.workspaces.count == 2)
     }
 
+    /// The list of terminals is empty then, also for a project that has some.
+    @Test func `while the service is away none is removed, and it comes back knowing which ones have terminals`() async throws {
+        let app = try project("app"), blog = try project("blog"), empty = try project("vazio"), service = RestartingService()
+        let scene = Scene(projects: [app, blog, empty], connect: service.connect), controller = scene.controller
+        await controller.start()
+        scene.window.layoutIfNeeded()
+        scene.drawArea(CGRect(x: 460, y: 283, width: 540, height: 342))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let sidebar = try await openSidebar(scene)
+        sidebar.model.onSelect(blog.id)
+        try #require(await waitUntil { controller.document.id == blog.id })
+        func removal(_ id: UUID) async throws -> NSMenuItem {
+            try #require(try await menu(of: id, in: sidebar, scene).item(withTitle: "Remover da lista"))
+        }
+        let withTerminals = "Este espaço tem terminais. Encerre-os antes de remover."
+        #expect(try await removal(app.id).toolTip == withTerminals)
+
+        // Answering a question from before removes nothing.
+        let before = try await menu(of: empty.id, in: sidebar, scene)
+        try choose("Remover da lista", in: before)
+        let question = try #require(scene.canvas.dialog)
+        service.isDown = true
+        service.crash()
+        _ = try await scene.notice("Reconectando…")
+        try #require(controller.connection.client == nil && controller.connection.terminals.isEmpty)
+        try #require(scene.canvas.dialog === question)
+        scene.click(question.confirmButton)
+        #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
+        // Nor does the menu that was already open.
+        try choose("Remover da lista", in: before)
+        #expect(scene.canvas.dialog == nil)
+        for id in [app.id, empty.id] {
+            let item = try await removal(id)
+            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este espaço.")
+            sidebar.model.actions.remove(id)
+            #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
+        }
+
+        service.isDown = false
+        try #require(await waitUntil { controller.connection.terminals.contains { $0.project == app.id } })
+        let still = try await removal(app.id)
+        #expect(!still.isEnabled && still.toolTip == withTerminals)
+        let free = try await removal(empty.id)
+        #expect(free.isEnabled && free.toolTip == nil)
+        // The canvas may still be coming back.
+        try #require(await waitUntil {
+            if scene.canvas.dialog == nil { sidebar.model.actions.remove(empty.id) }
+            return scene.canvas.dialog != nil
+        })
+        let again = try #require(scene.canvas.dialog)
+        scene.window.layoutIfNeeded()
+        scene.click(again.confirmButton)
+        #expect(Set(controller.list.workspaces.map(\.id)) == [app.id, blog.id])
+    }
+
     // MARK: A new one
 
     @Test(arguments: [Metrics.window, Metrics.minWindow])

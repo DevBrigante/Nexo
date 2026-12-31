@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// One of the things to choose from in a `ChoiceGrid`.
 class ChoiceCell: Clickable {
@@ -28,6 +29,19 @@ class ChoiceCell: Clickable {
     }
 
     func showLook() {}
+
+    /// Only for who asked for more contrast. The chosen one has the edge of its surface, or a ring.
+    fileprivate var strongEdge: ColorValue? { DisplayOptions.increasesContrast && !isChosen ? tokens.secondary : nil }
+
+    /// All of it inside, where nothing cuts it.
+    fileprivate func drawEdge(_ color: ColorValue, radius: CGFloat) {
+        let half = Metrics.border / 2, corner = radius - half
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: half, dy: half), xRadius: corner, yRadius: corner)
+        path.lineWidth = Metrics.border
+        color.ns.setStroke()
+        path.stroke()
+    }
+
     override func hoverChanged() { showLook() }
     override func pressChanged() { showLook() }
     override func isAccessibilityFocused() -> Bool { hasRing }
@@ -174,6 +188,9 @@ final class SegmentCell: ChoiceCell {
     let name: TextLabel
     private let outline: FocusOutline
     private let face: SurfaceView
+    private lazy var edge = FaceView { [unowned self] in
+        if let strongEdge { drawEdge(strongEdge, radius: bounds.height / 2) }
+    }
 
     init(_ title: String, theme: Theme) {
         let tokens = Tokens.of(theme)
@@ -182,7 +199,7 @@ final class SegmentCell: ChoiceCell {
         face = SurfaceView(.raised, theme: theme)
         super.init(label: title, theme: theme)
         name.setAccessibilityElement(false)
-        for view in [outline, face, name] { addSubview(view) }
+        for view in [outline, face, edge, name] { addSubview(view) }
         showLook()
     }
 
@@ -201,6 +218,8 @@ final class SegmentCell: ChoiceCell {
         // The ring needs something that covers its middle.
         face.isHidden = !isChosen && !hasRing
         outline.isHidden = !hasRing
+        edge.isHidden = !face.isHidden
+        edge.needsDisplay = true
         name.color = (isChosen || look != .normal ? tokens.text : tokens.secondary).ns
     }
 
@@ -208,6 +227,7 @@ final class SegmentCell: ChoiceCell {
         super.layout()
         outline.surround(bounds)
         face.frame = bounds
+        edge.frame = bounds
         name.place(x: 0, midY: bounds.midY, width: bounds.width)
     }
 }
@@ -262,6 +282,7 @@ final class SymbolCell: ChoiceCell {
             highlight.ns.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: F.cellRadius, yRadius: F.cellRadius).fill()
         }
+        if let strongEdge { drawEdge(strongEdge, radius: F.cellRadius) }
         let place = CGRect(x: bounds.midX - F.symbol / 2, y: bounds.midY - F.symbol / 2, width: F.symbol, height: F.symbol)
         // An emoji is already a drawing in color, and its disc would hide what chosen looks like.
         let isIcon = if case .icon = symbol { true } else { false }
@@ -315,6 +336,8 @@ final class SwatchCell: ChoiceCell {
             highlight.ns.setFill()
             circle.fill()
         }
+        // The color itself may be too close to the one of the card.
+        drawEdge(strongEdge ?? accent.mark(tokens.theme), radius: bounds.width / 2)
     }
 }
 

@@ -227,19 +227,23 @@ extension WorkspaceAccent {
         }
     }
 
-    /// Of an icon. It is as close to the other as the 3:1 of a mark lets, over everything an icon may be on.
+    /// Of an icon, and of the edge of the one to choose. It is as close to the other as the 3:1 of a mark lets, over everything
+    /// an icon may be on, also in the parts that let the background through.
     func mark(_ theme: Theme) -> ColorValue {
         switch (self, theme) {
-        case (.sky, .light): ColorValue(0x357CF2)
-        case (.sky, .dark): ColorValue(0x3B84FC)
-        case (.lagoon, .light): ColorValue(0x1B9081)
-        case (.grass, .light): ColorValue(0x428F4D)
-        case (.sun, .light): ColorValue(0xA27722)
-        case (.clay, .light): ColorValue(0xC5643D)
-        case (.rose, .light): ColorValue(0xD34F8F)
-        case (.violet, .light): ColorValue(0x9065F0)
-        case (.violet, .dark): ColorValue(0x986FF3)
-        default: swatch
+        case (.sky, .light): ColorValue(0x2A62C0)
+        case (.sky, .dark): ColorValue(0x79ABFD)
+        case (.lagoon, .light): ColorValue(0x157267)
+        case (.lagoon, .dark): ColorValue(0x35BEAE)
+        case (.grass, .light): ColorValue(0x34713D)
+        case (.sun, .light): ColorValue(0x805E1B)
+        case (.clay, .light): ColorValue(0x9E5131)
+        case (.clay, .dark): ColorValue(0xF3926B)
+        case (.rose, .light): ColorValue(0xAC4074)
+        case (.rose, .dark): ColorValue(0xED8DBC)
+        case (.violet, .light): ColorValue(0x7150BD)
+        case (.violet, .dark): ColorValue(0xB79BF6)
+        case (.grass, .dark), (.sun, .dark): swatch
         }
     }
 
@@ -264,6 +268,8 @@ struct WorkspaceMark: Equatable, Sendable {
         self.init(symbol: look.symbol, accent: look.accentColor)
     }
 
+    /// The parts behind are half as faint as in the other icons: the color of a project may be close to the background.
+    static let faintness: CGFloat = 0.5
     /// The letters of an emoji are smaller than its drawing.
     private static let emojiShare: CGFloat = 0.86
     /// How much of the side the disc goes past it.
@@ -278,7 +284,8 @@ struct WorkspaceMark: Equatable, Sendable {
     @MainActor
     func draw(in rect: CGRect, color: ColorValue, theme: Theme) {
         switch symbol {
-        case .icon(let icon): icon.drawing.draw(in: rect, color: (accent?.mark(theme) ?? color).ns)
+        case .icon(let icon):
+            icon.drawing.draw(in: rect, color: (accent?.mark(theme) ?? color).ns, faintness: Self.faintness)
         case .emoji(let text):
             if let accent {
                 accent.disc(theme).ns.setFill()
@@ -299,7 +306,10 @@ struct WorkspaceMarkView: View {
     var body: some View {
         Group {
             switch mark.symbol {
-            case .icon(let icon): DeskIconView(icon: icon.drawing, size: size, color: mark.accent?.mark(theme) ?? color)
+            case .icon(let icon):
+                DeskIconView(
+                    icon: icon.drawing, size: size, color: mark.accent?.mark(theme) ?? color, faintness: WorkspaceMark.faintness
+                )
             case .emoji(let text): Text(text).font(WorkspaceMark.emojiFont(in: size).swiftUI).fixedSize()
             }
         }
@@ -319,6 +329,7 @@ struct DeskIconView: View {
     let icon: DeskIcon
     let size: CGFloat
     let color: ColorValue
+    var faintness: CGFloat = 1
 
     var body: some View {
         let scale = size / DeskIcon.side, parts = icon.parts
@@ -328,9 +339,9 @@ struct DeskIconView: View {
                 if let thickness = part.thickness {
                     path
                         .stroke(color.swiftUI, style: StrokeStyle(lineWidth: thickness * scale, lineCap: .round, lineJoin: .round))
-                        .opacity(part.opacity)
+                        .opacity(part.opacity(faintness))
                 } else {
-                    path.fill(color.swiftUI).opacity(part.opacity)
+                    path.fill(color.swiftUI).opacity(part.opacity(faintness))
                 }
             }
         }

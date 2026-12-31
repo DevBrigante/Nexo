@@ -93,6 +93,30 @@ struct WorkspaceLookTests {
         #expect(list.workspaces.map(\.folder) == ["/tmp/a"] && list.removed == nil)
     }
 
+    @Test(arguments: [
+        #"{"id":"x","folder":"/tmp/x"}"#, #"{"id":"\#(id)"}"#, #"{"id":"\#(id)","folder":7}"#, #"{"id":"\#(id)","folder":"tmp"}"#,
+        "{}", "[]", "7", #""x""#, "null",
+    ])
+    func `a wrong one among the ones taken away takes only itself`(wrong: String) throws {
+        let base = TestFolder.new(), file = WorkspaceFile(base: base)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let first = #"{"id":"\#(UUID())","folder":"/tmp/b","displayName":"Diário","symbol":{"emoji":"🌿"},"accentColor":"grass"}"#
+        let last = #"{"id":"\#(UUID())","folder":"/tmp/c"}"#
+        for removed in [[wrong, first, last], [first, wrong, last], [first, last, wrong], [wrong, first, wrong, last]] {
+            let entries = removed.joined(separator: ",")
+            let text = #"{"version":1,"workspaces":[{"id":"\#(UUID())","folder":"/tmp/a"}],"removed":[\#(entries)]}"#
+            try Data(text.utf8).write(to: base.appending(path: "workspaces.json"))
+            guard case .current(let list) = file.read() else {
+                Issue.record("the list was refused")
+                return
+            }
+            #expect(list.workspaces.map(\.folder) == ["/tmp/a"] && list.removed?.map(\.folder) == ["/tmp/b", "/tmp/c"])
+            let look = WorkspaceLook(displayName: "Diário", symbol: .emoji("🌿"), accentColor: .grass)
+            #expect(list.removed?.first?.look == look && list.removed?.last?.look == WorkspaceLook())
+        }
+    }
+
     // MARK: The name
 
     @Test(arguments: [

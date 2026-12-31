@@ -1293,6 +1293,8 @@ final class WorkspaceController {
     /// The one on the screen has nowhere to go, and nobody would see the terminals of another.
     private func whyStays(_ id: UUID) -> String? {
         if id == activeWorkspaceID { return "Este espaço está aberto. Vá para outro antes de remover." }
+        // Without the service the list of terminals is empty, and not because there are none.
+        guard connection.client != nil else { return "Espere o serviço do Nexo voltar para remover este espaço." }
         let isBusy = canvases[id].map { $0.isOpeningTerminal || $0.creator.isMaking || $0.remover.isRemoving } ?? false
         guard isBusy || connection.terminals.contains(where: { $0.project == id }) else { return nil }
         return "Este espaço tem terminais. Encerre-os antes de remover."

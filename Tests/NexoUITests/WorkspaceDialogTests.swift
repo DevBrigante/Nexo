@@ -72,11 +72,95 @@ struct WorkspaceDialogTests {
         #expect(WorkspaceAccent.allCases.map(\.swatch) == [
             0x3781FC, 0x22B8A6, 0x5BC46A, 0xF2B233, 0xF07A4B, 0xE5569B, 0x9166F2,
         ].map { ColorValue($0) })
-        let places: [Surface.Kind] = [.menu, .raised, .well]
-        for accent in WorkspaceAccent.allCases {
-            for place in places {
-                #expect(Contrast.ratio(accent.mark(theme), Surface.solid(place, theme)) >= 3, "\(accent) \(place)")
+        // As they are painted: the parts behind let the background through.
+        let opacities = Set(WorkspaceIcon.allCases.flatMap { $0.drawing.parts.map { $0.opacity(WorkspaceMark.faintness) } })
+        #expect(opacities.count > 1 && opacities.contains(1))
+        func isSeen(_ color: ColorValue, on grounds: [ColorValue]) -> Bool {
+            opacities.allSatisfy { opacity in
+                grounds.allSatisfy { Contrast.ratio(AlphaColor(color: color, alpha: opacity).over($0), $0) >= 3 }
             }
+        }
+        let tokens = Tokens.of(theme), all = grounds([.menu, .raised, .activeItem, .well], theme) + [tokens.selectedRowBackground]
+        for accent in WorkspaceAccent.allCases { #expect(isSeen(accent.mark(theme), on: all), "\(accent)") }
+        #expect(isSeen(tokens.blue, on: all) && isSeen(tokens.secondary, on: grounds([.menu, .well], theme)))
+    }
+
+    /// All the colors of these, also under the pointer.
+    private func grounds(_ kinds: [Surface.Kind], _ theme: Theme) -> [ColorValue] {
+        kinds.flatMap { kind in
+            [Surface.State.normal, .hovered].flatMap { state in
+                [DisplayOptions(), DisplayOptions(reducesTransparency: true)].flatMap { options in
+                    Surface.of(kind, theme, state: state, options: options).colors(over: Tokens.of(theme).canvas)
+                }
+            }
+        }
+    }
+
+    /// What is painted just inside the left edge of a cell, or this far from there. The pictures have 2 pixels per point.
+    private func edge(of cell: NSView, _ image: NSBitmapImageRep, movedBy distance: CGFloat = 0) -> ColorValue {
+        let frame = scene.canvas.convert(cell.bounds, from: cell)
+        return image.color(Int((frame.minX + distance) * 2) + 1, Int(frame.midY * 2))
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `a color to choose has an edge that shows on the card`(theme: Theme) throws {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let dialog = show(theme: theme), image = try scene.screenshot(pixelsPerPoint: 2), card = grounds([.menu], theme)
+        for case let cell as SwatchCell in dialog.swatches.cells {
+            let line = edge(of: cell, image)
+            #expect(line.isNear(cell.accent.mark(theme)), "\(cell.accent)")
+            #expect(card.allSatisfy { Contrast.ratio(line, $0) >= 3 }, "\(cell.accent)")
+            // Inside it is still the one of the design.
+            #expect(edge(of: cell, image, movedBy: 8).isNear(cell.accent.swatch), "\(cell.accent)")
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `an icon is painted with the parts behind as strong as they have to be`(theme: Theme) throws {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        // A single color behind them.
+        DisplayOptions.override = DisplayOptions(reducesTransparency: true)
+        defer { DisplayOptions.override = DisplayOptions() }
+        let dialog = show(.edit, .init(folder: "/tmp/loja", look: .init(symbol: .icon(.box), accentColor: .sun)), theme: theme)
+        let cell = dialog.icons.cells[0], image = try scene.screenshot(pixelsPerPoint: 2)
+        let area = scene.canvas.convert(cell.bounds, from: cell).applying(CGAffineTransform(scaleX: 2, y: 2))
+        let ground = Surface.solid(.raised, theme), color = WorkspaceAccent.sun.mark(theme)
+        for part in WorkspaceIcon.box.drawing.parts {
+            let painted = AlphaColor(color: color, alpha: part.opacity(WorkspaceMark.faintness)).over(ground)
+            let isThere = (Int(area.minY)..<Int(area.maxY)).contains { y in
+                (Int(area.minX)..<Int(area.maxX)).contains { image.color($0, y).isNear(painted, 2) }
+            }
+            #expect(isThere, "\(part.opacity)")
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `with more contrast each thing to choose has an edge, and the chosen one keeps its ring`(theme: Theme) throws {
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        defer { DisplayOptions.override = DisplayOptions() }
+        let dialog = show(theme: theme)
+        dialog.emojis.cells[2].onClick?()
+        dialog.swatches.cells[1].onClick?()
+        let usual = try scene.screenshot(pixelsPerPoint: 2), line = Tokens.of(theme, strong: true).secondary
+        for cell in dialog.emojis.cells + dialog.pages.cells { #expect(!edge(of: cell, usual).isNear(line)) }
+
+        // As when the person turns it on with the form open.
+        DisplayOptions.override = DisplayOptions(increasesContrast: true)
+        scene.canvas.apply(theme)
+        let tokens = Tokens.of(theme)
+        #expect(tokens.secondary == line && grounds([.menu, .well], theme).allSatisfy { Contrast.ratio(line, $0) >= 4.5 })
+        var image = try scene.screenshot(pixelsPerPoint: 2)
+        for cell in dialog.pages.cells + dialog.emojis.cells + dialog.swatches.cells where !cell.isChosen {
+            #expect(edge(of: cell, image).isNear(line), "\(cell.accessibilityLabel() ?? "")")
+        }
+        #expect(edge(of: dialog.emojis.cells[2], image, movedBy: -1).isNear(tokens.accent))
+        let ring = -Metrics.WorkspaceForm.swatchRing - 1.5
+        #expect(edge(of: dialog.swatches.cells[1], image, movedBy: ring).isNear(tokens.accent))
+
+        dialog.pages.cells[1].onClick?()
+        image = try scene.screenshot(pixelsPerPoint: 2)
+        for cell in dialog.icons.cells + [dialog.pages.cells[0]] {
+            #expect(edge(of: cell, image).isNear(line), "\(cell.accessibilityLabel() ?? "")")
         }
     }
 

@@ -19,6 +19,9 @@ enum DeskIcon: String, CaseIterable, Sendable {
         /// `nil` when the inside is painted.
         var thickness: CGFloat?
         var opacity: CGFloat = 1
+
+        /// `faintness` is how much of the difference between the two tones stays.
+        func opacity(_ faintness: CGFloat) -> CGFloat { 1 - (1 - opacity) * faintness }
     }
 
     static let side: CGFloat = 24
@@ -140,7 +143,9 @@ enum DeskIcon: String, CaseIterable, Sendable {
 
     /// In a context with y pointing down, as the ones of the flipped views.
     @MainActor
-    func draw(in rect: CGRect, color: NSColor, context: CGContext? = NSGraphicsContext.current?.cgContext) {
+    func draw(
+        in rect: CGRect, color: NSColor, faintness: CGFloat = 1, context: CGContext? = NSGraphicsContext.current?.cgContext
+    ) {
         guard let context else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -149,7 +154,7 @@ enum DeskIcon: String, CaseIterable, Sendable {
         context.setLineCap(.round)
         context.setLineJoin(.round)
         for part in parts {
-            let paint = color.withAlphaComponent(color.alphaComponent * part.opacity).cgColor
+            let paint = color.withAlphaComponent(color.alphaComponent * part.opacity(faintness)).cgColor
             context.addPath(part.path)
             if let thickness = part.thickness {
                 context.setLineWidth(thickness)

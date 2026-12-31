@@ -624,7 +624,7 @@ private struct WorkspacePanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .surface(.menu, radius: look.radius, theme: model.theme)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Workspaces")
+        .accessibilityLabel("Espaços")
     }
 
     private var divider: some View {
