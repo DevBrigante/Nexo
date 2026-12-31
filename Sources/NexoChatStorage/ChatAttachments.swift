@@ -33,7 +33,7 @@ public enum ChatAttachmentError: Error, Equatable, Sendable {
 }
 
 /// Copies of what the person attached, one file for each, with a name made from the id. The name they had is only text.
-extension ChatStore {
+extension ChatFiles {
     func attachmentsFolder(_ chat: UUID, in workspace: UUID) -> PrivateFolder {
         chatFolder(chat, in: workspace).subfolder("attachments")
     }
@@ -46,9 +46,7 @@ extension ChatStore {
         return name(attachment.id) + (isPlain ? "." + ending : "")
     }
 
-    /// Copies the file at `path`, which the person chose. What is there later does not change the attachment. Save it in the
-    /// draft next: what no draft or message refers to goes away the next time the service starts.
-    public func attach(path: String, mediaType: String, to record: ChatRecord) throws(ChatAttachmentError) -> ChatAttachment {
+    func attach(path: String, mediaType: String, to record: ChatRecord) throws(ChatAttachmentError) -> ChatAttachment {
         let parts = path.split(separator: "/")
         guard path.hasPrefix("/"), !path.hasSuffix("/"), path.utf8.count <= 4096, !path.utf8.contains(0),
               !parts.contains(".."), !parts.contains("."), let name = parts.last.flatMap({ ChatAttachment.cleanName(String($0)) }),
@@ -78,24 +76,22 @@ extension ChatStore {
         return ChatAttachment(id: id, name: name, mediaType: mediaType, sizeBytes: size, kind: kind)
     }
 
-    /// The file of the attachment, for the CLI to open. `nil` when it is gone, or is not what was copied.
-    public func location(of attachment: ChatAttachment, in record: ChatRecord) -> URL? {
+    func location(of attachment: ChatAttachment, in record: ChatRecord) -> URL? {
         let folder = attachmentsFolder(record.id, in: record.workspaceID), name = Self.fileName(of: attachment)
         guard folder.readSize(of: name) == attachment.sizeBytes else { return nil }
         return folder.location(of: name)
     }
 
-    @discardableResult
-    func remove(_ attachment: ChatAttachment, of record: ChatRecord) -> Bool {
-        attachmentsFolder(record.id, in: record.workspaceID).remove(Self.fileName(of: attachment))
-    }
-
-    /// Counts what is on the disk, so that a copy nobody refers to also counts.
+    /// Counts what is on the disk, so that a copy nobody refers to also counts. Another chat that cannot be read counts as
+    /// empty: it does not stop this one.
     private func room(for record: ChatRecord) throws(ChatAttachmentError) -> UInt64 {
         guard let chats = Self.ids(in: workspaceFolder(record.workspaceID)) else { throw .noPermissionOrSpace }
         var inChat: UInt64 = 0, inWorkspace: UInt64 = 0
         for chat in chats {
-            guard let sizes = attachmentsFolder(chat, in: record.workspaceID).readSizes() else { throw .noPermissionOrSpace }
+            guard let sizes = attachmentsFolder(chat, in: record.workspaceID).readSizes() else {
+                if chat == record.id { throw .noPermissionOrSpace }
+                continue
+            }
             let total = sizes.values.reduce(0, +)
             inWorkspace += total
             guard chat == record.id else { continue }
@@ -106,17 +102,27 @@ extension ChatStore {
         return min(limits.chatBytes - inChat, limits.workspaceBytes - inWorkspace)
     }
 
-    /// Only when all that could refer to one was read: a damaged turn or draft may be the one that has it.
-    func removeOrphans(of chat: UUID, in workspace: UUID) {
-        let folder = attachmentsFolder(chat, in: workspace), names = folder.names()
-        guard !names.isEmpty, case .loaded(let conversation, let recovery) = read(chat, in: workspace), recovery.isComplete else { return }
+    /// The names that a message or the draft has. `nil` when something that could have another was damaged, is gone or was not
+    /// read: then no attachment of the chat may go away.
+    func usedFiles(of chat: UUID, in workspace: UUID) -> Set<String>? {
+        let folder = chatFolder(chat, in: workspace)
+        for folder in [folder, folder.subfolder(ChatPlace.turns)] {
+            guard let names = folder.readNames(), !names.contains(where: { $0.contains(Self.aside) }) else { return nil }
+        }
+        guard case .loaded(let conversation, let recovery) = read(chat, in: workspace), recovery.isComplete,
+              !conversation.mayLackTurns else { return nil }
         var used = conversation.attachments
         switch draft(of: chat, in: workspace).read() {
         case .missing: break
         case .current(let body): used += body.draft.attachments
-        case .partial, .recovered, .damaged, .unreadable, .newerVersion: return
+        case .partial, .recovered, .damaged, .unreadable, .newerVersion: return nil
         }
-        let usedNames = Set(used.map(Self.fileName))
-        for name in names where !usedNames.contains(name) && UUID(uuidString: String(name.prefix(36))) != nil { folder.remove(name) }
+        return Set(used.map(Self.fileName))
+    }
+
+    func removeOrphans(of chat: UUID, in workspace: UUID) {
+        let folder = attachmentsFolder(chat, in: workspace), names = folder.names()
+        guard !names.isEmpty, let used = usedFiles(of: chat, in: workspace) else { return }
+        for name in names where !used.contains(name) && UUID(uuidString: String(name.prefix(36))) != nil { folder.remove(name) }
     }
 }

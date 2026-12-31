@@ -19,7 +19,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public var nativeSessionID: String?
     public var providerVersion: String?
     public var permissionMode: ChatPermissionMode
-    /// An opaque reference into the service's account store.
+    /// An opaque reference into the service's account store. Without one, the person has to choose before anything is sent.
     public private(set) var providerAccountId: String?
     public var modelId: String?
     public var reasoningEffort: String?
@@ -37,7 +37,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         self.worktreePath = worktreePath
         self.provider = provider
         self.createdAt = createdAt
-        self.title = title
+        self.title = Self.clean(title)
         self.updatedAt = createdAt
         self.nativeSessionID = nativeSessionID
         self.providerVersion = providerVersion
@@ -89,6 +89,12 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public mutating func use(account: String?) {
         guard account != providerAccountId else { return }
         providerAccountId = account
+        permissionMode = .ask
+    }
+
+    /// For what comes from an older copy: the person may have taken back since then what it allows, or left that account.
+    package mutating func removeGrants() {
+        providerAccountId = nil
         permissionMode = .ask
     }
 

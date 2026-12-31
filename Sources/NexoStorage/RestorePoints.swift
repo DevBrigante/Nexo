@@ -22,6 +22,9 @@ struct RestorePoints {
     private static let receipt = "receipt.json"
     private static let data = "data"
     private static let limit = 8 << 20
+    private static let stagePrefix = ".restore-"
+    /// The sign-ins of the accounts are of now, and never of a point: a copy would outlive the account that the person removed.
+    fileprivate static let accounts = "service/" + ChatPlace.accounts
 
     func capture(_ previous: DataStore.Version, includingEmpty: Bool = false) throws -> String? {
         var info = stat()
@@ -36,7 +39,8 @@ struct RestorePoints {
         let prefix = "\(previous.writtenBy)-v\(previous.version)-"
         // A crash after publication but before committing the marker leaves a complete point. Reuse it only
         // after comparing every saved byte again, so a retry cannot evict a different earlier version.
-        if let latest = verifiedPoints(prefix: prefix).first, try source.inventory(original: true) == latest.contents {
+        if let latest = verifiedPoints(prefix: prefix).first,
+           try source.inventory(original: true, withAccounts: false) == latest.contents {
             try finish(latest.name)
             return latest.name
         }
@@ -48,7 +52,7 @@ struct RestorePoints {
         var published = false
         defer { if !published { try? FileManager.default.removeItem(at: stage) } }
         let copy = try Directory(Self.data, in: staging, create: true)
-        let contents = try source.inventory(copyingTo: copy, disk: disk, original: true)
+        let contents = try source.inventory(copyingTo: copy, disk: disk, original: true, withAccounts: false)
         try Task.checkCancellation()
         let receipt = Receipt(name: name, source: base.lastPathComponent, inode: try staging.inode(),
                               created: disk.now(), contents: contents)
@@ -96,18 +100,25 @@ struct RestorePoints {
         try checkRoot()
         let point = root.appending(path: name, directoryHint: .isDirectory)
         let receipt = try verified(point, named: name)
+        if (try? Directory(base)) != nil { returnAccounts() }
         let hasCurrent = try capture(current, includingEmpty: true) != nil
-        let stage = root.appending(path: ".restore-\(UUID())", directoryHint: .isDirectory)
+        let stage = root.appending(path: Self.stagePrefix + UUID().uuidString, directoryHint: .isDirectory)
         let copy = try Directory(stage, create: true)
         var installed = false
         defer {
             // Even after a reported error the stage could hold the former data. Only discard our own copy.
-            if !installed, copy.isStillAt(stage) { try? FileManager.default.removeItem(at: stage) }
+            // The accounts go back first, and one that does not keeps the stage, for `returnAccounts`.
+            if !installed, copy.isStillAt(stage), (try? moveAccounts(from: stage, to: base)) != nil {
+                try? FileManager.default.removeItem(at: stage)
+            }
         }
+        // A point of an older Nexo may have the accounts.
+        let contents = receipt.contents.filter { $0.key != Self.accounts && !$0.key.hasPrefix(Self.accounts + "/") }
         let original = try Directory(Self.data, in: Directory(point))
-        guard try original.inventory(copyingTo: copy, disk: disk) == receipt.contents,
-              try copy.inventory() == receipt.contents else { throw Problem.other }
-        if receipt.contents["service/"] != nil {
+        guard try original.inventory(copyingTo: copy, disk: disk, withAccounts: false) == contents,
+              try copy.inventory() == contents else { throw Problem.other }
+        if hasCurrent { try moveAccounts(from: base, to: stage) }
+        if (try? Directory("service", in: copy)) != nil {
             try exclude(stage.appending(path: "service", directoryHint: .isDirectory))
         }
         if hasCurrent {
@@ -116,6 +127,32 @@ struct RestorePoints {
             guard renamex_np(stage.path, base.path, UInt32(RENAME_EXCL)) == 0 else { throw Problem.system() }
         }
         installed = true
+    }
+
+    // MARK: Accounts
+
+    /// The accounts that a restore took from their place and did not deliver, because it was interrupted. Only while no service
+    /// runs. What cannot come back now stays where it is, for the next time.
+    func returnAccounts() {
+        guard (try? checkRoot()) != nil else { return }
+        for name in PrivateFolder(root).names() where name.hasPrefix(Self.stagePrefix) {
+            guard UUID(uuidString: String(name.dropFirst(Self.stagePrefix.count))) != nil else { continue }
+            try? moveAccounts(from: root.appending(path: name, directoryHint: .isDirectory), to: base)
+        }
+    }
+
+    /// One at a time, and never over one that is already there.
+    private func moveAccounts(from: URL, to: URL) throws {
+        func folder(_ url: URL) -> PrivateFolder { PrivateFolder(url).subfolder("service").subfolder(ChatPlace.accounts) }
+        guard let names = folder(from).readNames() else { throw Problem.noAccess }
+        guard !names.isEmpty else { return }
+        do { try folder(to).prepare() } catch { throw Problem.system(error.reason) }
+        var problem: Problem?
+        for name in names {
+            let paths = [from, to].map { $0.appending(path: Self.accounts + "/" + name).path }
+            if renamex_np(paths[0], paths[1], UInt32(RENAME_EXCL)) != 0 { problem = .system() }
+        }
+        if let problem { throw problem }
     }
 
     private static func isPointName(_ name: String) -> Bool {
@@ -234,7 +271,7 @@ private final class Directory {
             if kind == S_IFSOCK || kind == S_IFIFO { continue }
             if name != "service" || kind != S_IFDIR { return true }
             let service = try Directory(name, in: self)
-            for child in try service.names() where child != "lock" {
+            for child in try service.names() where child != "lock" && child != ChatPlace.accounts {
                 let kind = try service.info(child).st_mode & S_IFMT
                 if kind != S_IFSOCK && kind != S_IFIFO { return true }
             }
@@ -249,13 +286,15 @@ private final class Directory {
     }
 
     func inventory(
-        copyingTo copy: Directory? = nil, disk: PrivateFolder.Disk = .init(), original: Bool = false, prefix: String = ""
+        copyingTo copy: Directory? = nil, disk: PrivateFolder.Disk = .init(), original: Bool = false, withAccounts: Bool = true,
+        prefix: String = ""
     ) throws -> [String: String] {
         var contents: [String: String] = [:]
         guard prefix.utf8.count < 4096 else { throw Problem.other }
         if !original { _ = try inode() }
         for name in try names() {
             let path = prefix + name
+            if !withAccounts, path == RestorePoints.accounts { continue }
             try Task.checkCancellation()
             let info = try info(name)
             // PrivateFolder's unfinished root writes are discarded at startup, including a pending marker.
@@ -269,7 +308,9 @@ private final class Directory {
                 let from = try Directory(name, in: self)
                 let to = try copy.map { try Directory(name, in: $0, create: true) }
                 contents[path + "/"] = ""
-                let nested = try from.inventory(copyingTo: to, disk: disk, original: original, prefix: path + "/")
+                let nested = try from.inventory(
+                    copyingTo: to, disk: disk, original: original, withAccounts: withAccounts, prefix: path + "/"
+                )
                 contents.merge(nested) { _, _ in "" }
             case S_IFREG:
                 if !original, info.st_mode & 0o7777 != 0o600 || info.st_nlink != 1 { throw Problem.noAccess }

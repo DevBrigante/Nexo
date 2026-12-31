@@ -19,6 +19,8 @@ package enum ChatPlace {
     package static let turns = "turns"
     package static let settings = "chat-settings.json"
     package static let servers = "chat-servers.json"
+    /// Where the CLIs keep the sign-ins of the isolated accounts. No restore point has it.
+    package static let accounts = "accounts"
     /// Of a turn, which is the largest of these files, with room for the text as JSON has it.
     package static let readLimit = 32 << 20
 }

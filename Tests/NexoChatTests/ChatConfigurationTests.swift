@@ -15,6 +15,8 @@ private let gitHost = "git" + "@" + "example.com"
 private let keyName = "api" + "_key"
 private let fakeHeader = "X-Api-Key" + ": " + "short"
 private let fakeKeyOption = keyName + "=" + "short"
+private let variable = "GITHUB" + "_TOKEN"
+private let jsonName = "api" + "Key"
 
 private func server(
     _ program: String = "npx", _ arguments: [String] = [], name: String = "sample", scope: ChatMCPServer.Scope = .everywhere,
@@ -104,6 +106,19 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         ("npx", ["mcp-remote", "https://example.com/mcp", "--header", "Authorization: Bearer ${EXAMPLE_TOKEN}"]),
         ("uvx", ["--from", "git+ssh://\(gitHost)/tools", "tool", "--\(keyName)=${EXAMPLE_KEY}"]),
         ("bash", ["/opt/example/start.sh", "-c"]),
+        ("bash", ["-o", "pipefail", "/opt/example/start.sh", "-c", "/etc/example.conf"]),
+        ("env", ["-u", "sh", "MODE=fast", "example", "-S", "-c"]),
+        ("env", ["-i", "node", "server.js"]),
+        ("pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "/opt/example/start.ps1", "-c"]),
+        ("fish", ["--no-config", "/opt/example/start.fish"]),
+        ("docker", ["run", "-v", "/opt/server.key:/etc/server.key", "--env=\(variable)", "-e", "\(variable)=${EXAMPLE_TOKEN}", "example"]),
+        ("example", ["--header=X-Api-Key: ${EXAMPLE_KEY}", "--header=Authorization: Token ${EXAMPLE_TOKEN}"]),
+        ("example", ["--header=Accept: application/json", "--author=me", "--design=blue", "--monkey=1", "--keyboard", "us"]),
+        ("example", ["--no-auth", "serve", "--auth=oauth", "--sort-key", "name", "--public-key=abc", "--max-tokens=100"]),
+        ("example", ["--tls-key", "/etc/example/server.key", "--tls-key=/etc/example/server.key"]),
+        ("example", [#"{"\#(jsonName)":"${EXAMPLE_KEY}","maxTokens":100,"auth":null,"signature":""}"#]),
+        ("npm", ["run", "auth:login"]),
+        ("npx", ["mcp-remote", "https://example.com/mcp?author=me&auth=none&size=2"]),
     ])
     func acceptsAProgramAndItsArguments(_ program: String, _ arguments: [String]) throws {
         let server = try server(program, arguments, environment: ["EXAMPLE_TOKEN"])
@@ -120,7 +135,13 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
 
     @Test(arguments: [
         ("sh", ["-c", "example"]), ("/bin/zsh", ["-lc", "example"]), ("/usr/bin/env", ["bash", "-e", "-c", "example"]),
-        ("fish", ["--command=example"]),
+        ("fish", ["--command=example"]), ("fish", ["-C", "example"]), ("fish", ["--init-command", "example"]),
+        ("bash", ["-o", "pipefail", "-c", "example"]), ("bash", ["-O", "extglob", "-c", "example"]),
+        ("bash", ["+O", "extglob", "-eo", "pipefail", "-c", "example"]), ("bash", ["--rcfile", "/etc/example", "-c", "example"]),
+        ("/bin/BASH", ["-c", "example"]), ("env", ["-u", "sh", "bash", "-c", "example"]), ("env", ["MODE=fast", "bash", "-c", "example"]),
+        ("env", ["-S", "bash -c example"]), ("/usr/bin/env", ["-iS", "example"]), ("env", ["-u", "MODE", "--split-string=example"]),
+        ("env", ["-Sexample"]), ("pwsh", ["-Command", "example"]), ("pwsh", ["-NoProfile", "-c", "example"]),
+        ("powershell", ["-ExecutionPolicy", "Bypass", "-EncodedCommand", "example"]),
     ])
     func refusesAShellThatReadsText(_ program: String, _ arguments: [String]) {
         #expect(throws: Problem.shellCommand) { try server(program, arguments) }
@@ -130,9 +151,17 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         [fakeKey], ["--key", fakeToken], ["--token", "short"], ["--" + fakeKeyOption], [fakeKeyOption.uppercased()], ["--header", fakeHeader],
         ["--header", "Authorization: Bearer short"], ["--password=${EXAMPLE}more"], ["--token=${EXAMPLE:-short}"], [fakeMixed],
         ["postgres://\(fakeLogin)@example.com/db"], ["--user", fakeEmail],
+        ["--header=" + fakeHeader], ["--header=Authorization: Token short"], ["--env=\(variable)=short"], ["-e", "OPENAI_KEY=short"],
+        ["--openai-key", "short"], ["--auth=short"], ["--auth", "short"], ["--header=X-Auth: short"], ["--signature=short"],
+        [#"{"\#(jsonName)":"short"}"#], [#"{"env": {"\#(variable)" : "short"}}"#], [#"{"a":"${EXAMPLE}","\#(jsonName)":"short"}"#],
+        [#"{\"\#(jsonName)\":\"short\"}"#], ["--config=" + #"{"auth":"short"}"#],
+        ["mcp-remote", "https://example.com/mcp?auth=short"], ["mcp-remote", "https://example.com/mcp?size=2&sig=short"],
+        ["--password=,short"], ["--password=\"short"],
     ])
     func refusesSecretsInArguments(_ arguments: [String]) {
-        #expect(throws: Problem.privateData) { try server("npx", arguments) }
+        let error = #expect(throws: Problem.self) { try server("npx", arguments) }
+        #expect(error == .privateData)
+        #expect(error.map { !String(reflecting: $0).contains("short") } == true)
     }
 
     @Test func theEnvironmentHasOnlyNames() throws {
@@ -147,14 +176,42 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
     @Test func refusesAddressesWithSecretsOrOfAnotherKind() throws {
         _ = try remote("https://example.com/mcp?project=sample")
         _ = try remote("http://localhost:3000/sse")
+        _ = try remote("https://example.com/mcp?auth=none&author=me&design=blue&sort-key=name")
         for url in ["", "example.com", "ftp://example.com", "file:///etc/hosts", "https://", "https://example.com/a b",
                     "https://example.com/#part", "https://example.com/${EXAMPLE}", "javascript:alert(1)"] {
             #expect(throws: Problem.invalidURL) { try remote(url) }
         }
         for url in ["https://\(fakeLogin)@example.com", "https://\(gitHost)", "https://example.com/?" + fakeKeyOption,
-                    "https://example.com/?key=short", "https://example.com/?a=" + fakeKey, "https://example.com/s/\(fakeMixed)/mcp"] {
+                    "https://example.com/?key=short", "https://example.com/?auth=short", "https://example.com/?a=1&sig=short",
+                    "https://example.com/?X-Signature=short", "https://example.com/?openai-key=short", "https://example.com/?a=" + fakeKey, "https://example.com/s/\(fakeMixed)/mcp"] {
             #expect(throws: Problem.privateData) { try remote(url) }
         }
+    }
+
+    @Test func aHeaderOnlyTellsWhereItsValueIs() throws {
+        typealias Header = ChatMCPServer.Header
+        let bearer = try Header(name: "Authorization", value: "Bearer ${EXAMPLE_TOKEN}")
+        let key = try Header(name: "X-Api-Key", value: "${EXAMPLE_KEY}")
+        #expect(bearer.variable == "EXAMPLE_TOKEN" && key.variable == "EXAMPLE_KEY")
+        for value in ["short", "Bearer short", "", "${A}${B}", "${A} short", "Bearer ${A:-short}", "$A", "${A}\nX: ${B}", fakeMixed] {
+            #expect(throws: Problem.invalidHeader) { try Header(name: "Authorization", value: value) }
+            // Also when the name says nothing.
+            #expect(throws: Problem.invalidHeader) { try Header(name: "X-Region", value: value) }
+        }
+        #expect(throws: Problem.privateData) { try Header(name: "Authorization", value: "${\(fakeToken)}") }
+        for name in ["", "Two Words", "A:", "É", "A\n"] { #expect(throws: Problem.invalidHeader) { try Header(name: name, value: "${A}") } }
+
+        func remote(_ url: String, _ headers: [Header]) throws -> ChatMCPServer {
+            try ChatMCPServer(
+                name: "remote", scope: .everywhere, transport: .http(url: url, headers: headers), environment: ["OTHER"], providers: []
+            )
+        }
+        let server = try remote("https://example.com/mcp", [bearer, key])
+        #expect(server.variables == ["OTHER", "EXAMPLE_TOKEN", "EXAMPLE_KEY"])
+        #expect(try JSONDecoder().decode(ChatMCPServer.self, from: JSONEncoder().encode(server)) == server)
+        _ = try remote("http://localhost:3000/mcp", [bearer])
+        #expect(throws: Problem.invalidURL) { try remote("http://example.com/mcp", [bearer]) }
+        #expect(throws: Problem.invalidHeader) { try remote("https://example.com", [key, Header(name: "x-api-key", value: "${B}")]) }
     }
 
     @Test func namesAreUniqueWhereTheyMeet() throws {

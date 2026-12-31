@@ -39,7 +39,7 @@ struct DraftBody: Codable, Sendable {
 }
 
 /// The draft of each chat, in a file of its own: writing it never touches the conversation.
-extension ChatStore {
+extension ChatFiles {
     func draft(of chat: UUID, in workspace: UUID) -> SavedFile<DraftBody> {
         // Without the copy of before: text that the person deleted, or already sent, must not come back.
         SavedFile(
@@ -47,9 +47,7 @@ extension ChatStore {
         ) { $0.draft.chatID == chat && $0.draft.isValid ? ($0.isPartial ? .partial : .good) : .bad }
     }
 
-    /// A draft that is already a message of `conversation` was left by a service that ended between the two writes, and is not
-    /// told.
-    public func readDraft(of conversation: ChatConversation) -> ChatFileResult<ChatDraft> {
+    func readDraft(of conversation: ChatConversation) -> ChatFileResult<ChatDraft> {
         switch draft(of: conversation.id, in: conversation.record.workspaceID).read() {
         case .current(let body), .partial(let body), .recovered(let body):
             if conversation.hasMessage(body.draft.id) { return .missing }
@@ -61,8 +59,7 @@ extension ChatStore {
         }
     }
 
-    /// The chat has to be saved before. The attachments that left the draft go away with this.
-    public func save(_ draft: ChatDraft, of conversation: ChatConversation) throws(ChatStorageError) {
+    func save(_ draft: ChatDraft, of conversation: ChatConversation) throws(ChatStorageError) {
         let record = conversation.record, file = self.draft(of: record.id, in: record.workspaceID)
         guard draft.chatID == record.id, draft.isValid else { throw .invalid }
         // With this id it would be taken for the message, and lost.
@@ -71,23 +68,24 @@ extension ChatStore {
         guard draft.attachments.allSatisfy({ location(of: $0, in: record) != nil }) else { throw .invalid }
         let old = file.read().value?.draft
         try file.write(DraftBody(draft))
-        removeAttachments(old, besides: draft.attachments, conversation)
+        removeAttachments(of: old, conversation)
     }
 
-    /// The person sent it or does not want it. After sending, call it only once the conversation is saved. False when the draft
-    /// may still come back.
-    @discardableResult
-    public func removeDraft(of conversation: ChatConversation) -> Bool {
+    func removeDraft(of conversation: ChatConversation) -> Bool {
         let record = conversation.record, file = draft(of: record.id, in: record.workspaceID)
         let old = file.read().value?.draft
         guard file.remove() else { return false }
-        removeAttachments(old, besides: [], conversation)
+        removeAttachments(of: old, conversation)
         return true
     }
 
-    private func removeAttachments(_ old: ChatDraft?, besides kept: [ChatAttachment], _ conversation: ChatConversation) {
-        let used = Set((kept + conversation.attachments).map(\.id))
-        for attachment in old?.attachments ?? [] where !used.contains(attachment.id) { remove(attachment, of: conversation.record) }
+    /// Once the draft is no longer that one. The conversation may be older than what is on the disk, or have what is not there yet.
+    private func removeAttachments(of old: ChatDraft?, _ conversation: ChatConversation) {
+        let sent = Set(conversation.attachments.map(\.id)), record = conversation.record
+        let dropped = (old?.attachments ?? []).filter { !sent.contains($0.id) }.map(Self.fileName)
+        guard !dropped.isEmpty, let used = usedFiles(of: record.id, in: record.workspaceID) else { return }
+        let folder = attachmentsFolder(record.id, in: record.workspaceID)
+        for name in dropped where !used.contains(name) { folder.remove(name) }
     }
 
     /// Nothing is written for a chat that is gone: it would leave a folder behind.

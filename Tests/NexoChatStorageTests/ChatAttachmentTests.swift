@@ -163,6 +163,116 @@ import Testing
         #expect(store.location(of: sent, in: chat.record) != nil && store.location(of: kept, in: chat.record) != nil)
     }
 
+    @Test(arguments: ["notes.tmp", "UPPER.TMP", ".tmp"]) func anAttachmentThatEndsLikeALeftoverStays(_ name: String) throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let chat = try f.chats.newChat(), store = f.chats.store
+        let attachment = try store.attach(path: f.file(name), mediaType: "text/plain", to: chat.record)
+        try store.save(ChatDraft(chatID: chat.id, text: "", attachments: [attachment], updatedAt: at(1)), of: chat)
+        let leftover = f.chats.folder(chat.id).appending(path: "attachments/.\(UUID().uuidString).tmp")
+        try Data("part".utf8).write(to: leftover)
+        store.removeLeftovers()
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+    }
+
+    /// A chat with one message, which has the only mention of the attachment.
+    private func sent(_ f: Fixture) throws -> (chat: ChatConversation, draft: ChatDraft, attachment: ChatAttachment, turn: URL) {
+        var chat = try f.chats.newChat()
+        let attachment = try f.chats.store.attach(path: f.file("sent.txt"), mediaType: "text/plain", to: chat.record)
+        let draft = ChatDraft(chatID: chat.id, text: "Look", attachments: [attachment], updatedAt: at(1))
+        try f.chats.store.save(draft, of: chat)
+        let turn = try chat.send(draft, at: at(2)) { _ in nil }
+        try f.chats.store.save(&chat)
+        return (chat, draft, attachment, f.chats.turnFile(turn.id, of: chat.id))
+    }
+
+    @Test func anOldConversationDoesNotTakeWhatWasSentSince() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let store = f.chats.store
+        var chat = try f.chats.newChat()
+        let old = chat
+        let attachment = try store.attach(path: f.file("sent.txt"), mediaType: "text/plain", to: chat.record)
+        let draft = ChatDraft(chatID: chat.id, text: "Look", attachments: [attachment], updatedAt: at(1))
+        try store.save(draft, of: chat)
+        _ = try chat.send(draft, at: at(2)) { _ in nil }
+        try store.save(&chat)
+        try store.save(ChatDraft(chatID: chat.id, text: "Next", updatedAt: at(3)), of: old)
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+        try store.save(draft, of: old)
+        #expect(store.removeDraft(of: old))
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+    }
+
+    enum Damage: CaseIterable { case cut, gone, aside }
+
+    @Test(arguments: Damage.allCases) func aTurnThatCannotBeReadKeepsItsAttachments(_ damage: Damage) throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let store = f.chats.store, (chat, _, attachment, turn) = try sent(f)
+        switch damage {
+        case .cut: try Data("{".utf8).write(to: turn)
+        case .gone: try FileManager.default.removeItem(at: turn)
+        case .aside: try FileManager.default.moveItem(at: turn, to: URL(filePath: turn.path + ".corrupted"))
+        }
+        var loaded = try #require(f.chats.load(chat.id))
+        #expect(!loaded.recovery.isComplete)
+        #expect(store.removeDraft(of: loaded.chat))
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+        store.removeLeftovers()
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+        // Nor once the conversation goes on without that turn.
+        try f.chats.exchange("One", "Two", in: &loaded.chat)
+        store.removeLeftovers()
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+    }
+
+    @Test func aDraftSetAsideKeepsItsAttachments() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let chat = try f.chats.newChat(), store = f.chats.store
+        let attachment = try store.attach(path: f.file("a.txt"), mediaType: "text/plain", to: chat.record)
+        try store.save(ChatDraft(chatID: chat.id, text: "Look", attachments: [attachment], updatedAt: at(1)), of: chat)
+        let file = f.chats.folder(chat.id).appending(path: "draft.json")
+        try Data(contentsOf: file).dropLast(3).write(to: file)
+        try store.save(ChatDraft(chatID: chat.id, text: "Next", updatedAt: at(2)), of: chat)
+        store.removeLeftovers()
+        #expect(store.location(of: attachment, in: chat.record) != nil)
+        #expect(FileManager.default.fileExists(atPath: file.path + ".corrupted"))
+    }
+
+    @Test func whatIsWrongInOneChatDoesNotStopTheOthers() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let chat = try f.chats.newChat(), other = try f.chats.newChat(), path = try f.file("a.txt")
+        let folder = f.chats.folder(chat.id).deletingLastPathComponent()
+        try Data().write(to: folder.appending(path: UUID().uuidString.lowercased()))
+        try FileManager.default.createSymbolicLink(
+            at: folder.appending(path: UUID().uuidString.lowercased()), withDestinationURL: f.source
+        )
+        try FileManager.default.createSymbolicLink(
+            at: f.chats.folder(other.id).appending(path: "attachments"), withDestinationURL: f.source
+        )
+        _ = try f.chats.store.attach(path: path, mediaType: "text/plain", to: chat.record)
+        #expect(throws: ChatAttachmentError.noPermissionOrSpace) {
+            try f.chats.store.attach(path: path, mediaType: "text/plain", to: other.record)
+        }
+    }
+
+    @Test func filesThatComeTogetherShareTheRoom() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let path = try f.file("a.txt"), store = ChatStore(service: f.chats.service, limits: ChatAttachmentLimits(chatBytes: 12))
+        for _ in 0..<10 {
+            let chat = try f.chats.newChat()
+            DispatchQueue.concurrentPerform(iterations: 16) { _ in
+                _ = try? store.attach(path: path, mediaType: "text/plain", to: chat.record)
+            }
+            #expect(f.names(chat.id).count == 3)
+        }
+    }
+
     @Test func deletingAChatLeavesWhatALinkPointsTo() throws {
         let f = try Fixture()
         defer { f.cleanUp() }

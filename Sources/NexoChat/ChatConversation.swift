@@ -1,6 +1,8 @@
 import Foundation
 
-/// How far a conversation goes at some moment. Its sequence is what a mention made then can read up to.
+/// How far a conversation goes on the disk at some moment. Its sequence is what a mention made then can read up to. Only
+/// `ChatConversation.point` makes one: a number that was not saved is used again after a crash, for something the person never
+/// mentioned.
 public struct ChatPoint: Equatable, Sendable {
     public let chatID: UUID
     public let workspaceID: UUID
@@ -36,8 +38,19 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     /// Only grows, also when what had the last one is lost.
     public private(set) var lastSequence: UInt64
 
-    /// The number of the last write that this conversation knows of. Zero for one that was never saved.
-    package var revision: UInt64
+    /// What this conversation knows of the disk. Every write has a mark of its own, and only who has the last one may write.
+    package enum Origin: Equatable, Sendable {
+        case new
+        case saved(UUID)
+        /// The file was damaged or gone, and this is from the copy of before, which has this mark.
+        case recovered(UUID)
+    }
+
+    package var origin = Origin.new
+    /// How far the disk goes.
+    package var savedSequence: UInt64 = 0
+    /// Some turn is gone, or may be. It never becomes false again, because what that turn had was never seen.
+    package let mayLackTurns: Bool
     /// The turns with something the disk does not have.
     package var unsavedTurns: Set<UUID> = []
 
@@ -47,22 +60,26 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
         self.record = record
         turns = []
         lastSequence = 0
-        revision = 0
+        mayLackTurns = false
     }
 
     /// From the disk. The turns come in the order they started.
-    package init(record: ChatRecord, turns: [Turn], lastSequence: UInt64, revision: UInt64) {
+    package init(record: ChatRecord, turns: [Turn], lastSequence: UInt64, origin: Origin, mayLackTurns: Bool = false) {
         self.record = record
         self.turns = turns.sorted { ($0.entries.first?.sequence ?? 0, $0.startedAt) < ($1.entries.first?.sequence ?? 0, $1.startedAt) }
         self.lastSequence = max(lastSequence, turns.flatMap(\.entries).map(\.changedAt).max() ?? 0)
-        self.revision = revision
+        self.origin = origin
+        self.mayLackTurns = mayLackTurns
+        savedSequence = self.lastSequence
     }
 
     // MARK: Reading
 
-    /// What is visible right now, for whoever mentions this chat.
-    public var point: ChatPoint {
-        ChatPoint(chatID: id, workspaceID: record.workspaceID, title: record.title, sequence: lastSequence)
+    /// For whoever mentions this chat now: what is on the disk, and not yet what came after the last save. `nil` for a chat that
+    /// was never saved.
+    public var point: ChatPoint? {
+        guard origin != .new else { return nil }
+        return ChatPoint(chatID: id, workspaceID: record.workspaceID, title: record.title, sequence: savedSequence)
     }
 
     public var activeTurn: ChatTurn? { turns.last { $0.turn.state.isActive }?.turn }
@@ -257,7 +274,10 @@ extension ChatConversation.Turn: Codable {
             case .message(let message):
                 guard message.turnID == id, message.attachments.count <= ChatLimits.attachmentsPerMessage,
                       message.attachments.allSatisfy(\.isValid), message.mentions.count <= ChatLimits.mentionsPerMessage,
-                      message.mentions.allSatisfy({ $0.isValid(in: message.text) && $0.snapshotTitle.utf8.count <= ChatLimits.titleBytes })
+                      message.mentions.allSatisfy({
+                          $0.isValid(in: message.text) && $0.snapshotTitle.utf8.count <= ChatLimits.titleBytes
+                              && $0.throughSequence <= ChatLimits.lastNumber
+                      })
                 else { return false }
             }
         }

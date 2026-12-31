@@ -26,6 +26,12 @@ extension ChatConversation {
         try apply(.turnChanged(turn), at: at(5))
     }
 
+    /// As the store does once everything is on the disk.
+    fileprivate mutating func save() {
+        origin = .saved(UUID())
+        savedSequence = lastSequence
+    }
+
     fileprivate var texts: [String] { texts(through: .max) }
     fileprivate func texts(through sequence: UInt64) -> [String] {
         entries(through: sequence).compactMap { if case .message(let message) = $0.item { message.text } else { nil } }
@@ -42,11 +48,11 @@ extension ChatConversation {
         #expect(chat.texts == ["One", "Two", "Three", "Four"])
         #expect(chat.record.updatedAt == at(5))
         // A lost turn takes its numbers along.
-        let loaded = ChatConversation(record: chat.record, turns: Array(chat.turns.prefix(1)), lastSequence: 4, revision: 1)
+        let loaded = ChatConversation(record: chat.record, turns: Array(chat.turns.prefix(1)), lastSequence: 4, origin: .saved(UUID()))
         #expect(loaded.lastSequence == 4)
         // The turns say more than a chat file that was left behind.
-        #expect(ChatConversation(record: chat.record, turns: chat.turns.reversed(), lastSequence: 1, revision: 1).lastSequence == 4)
-        #expect(ChatConversation(record: chat.record, turns: chat.turns.reversed(), lastSequence: 1, revision: 1).turns == chat.turns)
+        #expect(ChatConversation(record: chat.record, turns: chat.turns.reversed(), lastSequence: 1, origin: .saved(UUID())).lastSequence == 4)
+        #expect(ChatConversation(record: chat.record, turns: chat.turns.reversed(), lastSequence: 1, origin: .saved(UUID())).turns == chat.turns)
     }
 
     @Test func aMentionGoesAsFarAsTheOtherChatWasWhenSending() throws {
@@ -56,6 +62,9 @@ extension ChatConversation {
         let pending = draft("See ", mentions: [mention])
         // It went on after the person wrote the mention, and before they sent it.
         try other.exchange("Three", "Four")
+        other.save()
+        // What is not on the disk yet may be lost, and its numbers used again.
+        try other.exchange("Not saved", "Not saved")
         var chat = conversation()
         let turn = try chat.send(pending, at: at(6)) { $0.targetChatID == other.id ? other.point : nil }
         try other.exchange("Five", "Six")
@@ -66,7 +75,9 @@ extension ChatConversation {
         #expect(sent.throughSequence == 4)
         #expect(sent.snapshotTitle == "Other sample")
         #expect(other.texts(through: sent.throughSequence) == ["One", "Two", "Three", "Four"])
-        #expect(other.entries().last?.sequence == 6)
+        #expect(other.entries().last?.sequence == 8)
+        #expect(other.point?.sequence == 4)
+        #expect(conversation(UUID()).point == nil)
     }
 
     @Test func aMentionDoesNotShowHowLaterWorkEnded() throws {
@@ -74,7 +85,8 @@ extension ChatConversation {
         let turn = try chat.send(draft(), at: at(1)) { _ in nil }
         let running = ChatActivity(turnID: turn.id, kind: .command, state: .running)
         try chat.apply(.activityUpdated(running), at: at(2))
-        let point = chat.point
+        chat.save()
+        let point = try #require(chat.point)
         let ended = ChatActivity(id: running.id, turnID: turn.id, kind: .command, state: .failed)
         #expect(try chat.apply(.activityUpdated(ended), at: at(3)))
         #expect(chat.lastSequence == point.sequence + 1)
@@ -85,10 +97,30 @@ extension ChatConversation {
         #expect(try !chat.apply(.activityUpdated(running), at: at(4)))
     }
 
+    @Test func aMentionNeverGoesPastTheLastNumber() throws {
+        let gone = ChatDraft.Mention(targetChatID: UUID(), targetWorkspaceID: workspace, snapshotTitle: "Other", utf16Offset: 0)
+        for (last, isValid) in [(ChatLimits.lastNumber, true), (ChatLimits.lastNumber + 1, false), (.max, false)] {
+            let other = ChatConversation(
+                record: conversation(gone.targetChatID).record, turns: [], lastSequence: last, origin: .saved(UUID())
+            )
+            var chat = conversation()
+            _ = try chat.send(draft(mentions: [gone]), at: at(1)) { _ in other.point }
+            #expect(chat.turns[0].isValid(in: chat.id) == isValid)
+        }
+    }
+
+    @Test func aTitleIsCleanFromTheStart() {
+        let long = String(repeating: "x", count: 199) + "é"
+        #expect(conversation(title: long).record.title == String(repeating: "x", count: 199))
+        #expect(conversation(title: " Two\nlines\u{202E} ").record.title == "Two lines")
+        #expect(conversation(title: long).record.isValid)
+    }
+
     @Test func refusesToSendWithoutLosingAnything() throws {
         var chat = conversation()
         let gone = ChatDraft.Mention(targetChatID: UUID(), targetWorkspaceID: workspace, snapshotTitle: "Gone", utf16Offset: 0)
         let own = ChatDraft.Mention(targetChatID: chat.id, targetWorkspaceID: workspace, snapshotTitle: "Own", utf16Offset: 0)
+        chat.save()
         let before = chat, point = chat.point
         #expect(throws: ChatError.invalidMention) { try chat.send(draft(mentions: [gone]), at: at(1)) { _ in nil } }
         #expect(throws: ChatError.invalidMention) { try chat.send(draft(mentions: [gone]), at: at(1)) { _ in point } }

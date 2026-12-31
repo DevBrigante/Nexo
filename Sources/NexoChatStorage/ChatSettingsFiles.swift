@@ -3,7 +3,9 @@ import NexoChat
 import NexoStorage
 
 /// `chat-settings.json`: accounts, favorites and the permission of new chats. A bad entry takes only itself away.
-public struct ChatSettingsFile: Sendable {
+///
+/// Nobody writes a copy they had: `update` always starts from the disk, and calls wait for each other. The service has only one.
+public final class ChatSettingsFile: Sendable {
     private struct Body: Codable, Sendable {
         var settings: ChatSettings
         var isPartial = false
@@ -35,6 +37,7 @@ public struct ChatSettingsFile: Sendable {
     }
 
     private let folder: PrivateFolder
+    private let turnstile = Turnstile("nexo.chat-settings")
 
     public init(service: URL) { folder = PrivateFolder(service) }
 
@@ -43,15 +46,25 @@ public struct ChatSettingsFile: Sendable {
     }
 
     /// Changes nothing on the disk. Without a value, `ChatSettings()` asks for everything.
-    public func read() -> ChatFileResult<ChatSettings> {
-        file.read().map(\.settings) { $0.removeGrants() }
-    }
+    public func read() -> ChatFileResult<ChatSettings> { turnstile.run(readNow) }
 
-    public func write(_ settings: ChatSettings) throws(ChatStorageError) { try file.write(Body(settings)) }
+    private func readNow() -> ChatFileResult<ChatSettings> { file.read().map(\.settings) { $0.removeGrants() } }
+
+    /// Changes what is on the disk now, and tells how it stayed. When `change` throws, nothing is written.
+    @discardableResult
+    public func update(_ change: (inout ChatSettings) throws -> Void) throws -> ChatSettings {
+        try turnstile.run { () throws -> ChatSettings in
+            var settings = try readNow().toChange(orNew: ChatSettings())
+            try change(&settings)
+            try file.write(Body(settings))
+            return settings
+        }
+    }
 }
 
-/// `chat-servers.json`: the MCP servers of the chats. Nexo never reads the ones of a project or of a CLI into it.
-public struct ChatMCPServersFile: Sendable {
+/// `chat-servers.json`: the MCP servers of the chats. Nexo never reads the ones of a project or of a CLI into it. It changes like
+/// `ChatSettingsFile`.
+public final class ChatMCPServersFile: Sendable {
     private struct Body: Codable, Sendable {
         var servers: ChatMCPServers
         var isPartial = false
@@ -75,6 +88,7 @@ public struct ChatMCPServersFile: Sendable {
     }
 
     private let folder: PrivateFolder
+    private let turnstile = Turnstile("nexo.chat-servers")
 
     public init(service: URL) { folder = PrivateFolder(service) }
 
@@ -83,11 +97,20 @@ public struct ChatMCPServersFile: Sendable {
     }
 
     /// Changes nothing on the disk.
-    public func read() -> ChatFileResult<ChatMCPServers> {
-        file.read().map(\.servers) { $0.turnOff() }
-    }
+    public func read() -> ChatFileResult<ChatMCPServers> { turnstile.run(readNow) }
 
-    public func write(_ servers: ChatMCPServers) throws(ChatStorageError) { try file.write(Body(servers)) }
+    private func readNow() -> ChatFileResult<ChatMCPServers> { file.read().map(\.servers) { $0.turnOff() } }
+
+    /// Changes what is on the disk now, and tells how it stayed. When `change` throws, nothing is written.
+    @discardableResult
+    public func update(_ change: (inout ChatMCPServers) throws -> Void) throws -> ChatMCPServers {
+        try turnstile.run { () throws -> ChatMCPServers in
+            var servers = try readNow().toChange(orNew: ChatMCPServers())
+            try change(&servers)
+            try file.write(Body(servers))
+            return servers
+        }
+    }
 }
 
 /// The folder of each isolated account, where its CLI keeps the sign-in and the conversations. Nexo only makes it and, when the
@@ -95,7 +118,7 @@ public struct ChatMCPServersFile: Sendable {
 public struct ChatAccountFolders: Sendable {
     private let folder: PrivateFolder
 
-    public init(service: URL) { folder = PrivateFolder(service).subfolder("accounts") }
+    public init(service: URL) { folder = PrivateFolder(service).subfolder(ChatPlace.accounts) }
 
     /// Call it before each use: it checks that the folder is of this user, closed to others and not a link.
     public func claim(_ account: ChatAccount) throws(ChatStorageError) -> URL {
@@ -116,6 +139,16 @@ public struct ChatAccountFolders: Sendable {
 }
 
 extension ChatFileResult {
+    /// What is damaged stays next to the new file, and does not stop the person.
+    fileprivate func toChange(orNew new: Value) throws(ChatStorageError) -> Value {
+        switch self {
+        case .current(let value), .partial(let value), .recovered(let value): return value
+        case .missing, .damaged: return new
+        case .unreadable: throw .noPermissionOrSpace
+        case .newerVersion: throw .newerVersion
+        }
+    }
+
     /// `reduce` takes away from an older copy what the person may not allow any more.
     func map<Other: Sendable>(_ change: (Value) -> Other, recovered reduce: (inout Other) -> Void) -> ChatFileResult<Other> {
         switch self {

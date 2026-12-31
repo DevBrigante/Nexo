@@ -12,6 +12,16 @@ enum PrivateText {
         "token", "secret", "password", "passwd", "passphrase", "pwd", "credential", "credentials", "authorization", "bearer",
         "apikey", "api-key", "access-key", "secret-key", "private-key", "auth-key", "cookie",
     ]
+    /// The same, but these and `-key` also say other things, as in `auth:login` or `--tls-key /etc/server.key`.
+    private static let looseNames = ["auth", "sig", "signature"]
+    private static let openKeys: Set<String> = ["public", "primary", "foreign", "sort", "partition", "cache"]
+    /// They tell how to sign in, and not with what.
+    private static let plainValues: Set<String> = [
+        "", "null", "none", "true", "false", "yes", "no", "basic", "bearer", "token", "oauth", "oauth2",
+    ]
+    /// How an option that takes no value starts, as in `--no-auth`.
+    private static let switches: Set<String> = ["no", "skip", "disable", "enable", "require", "allow", "use", "with"]
+    private static let reference = "\u{FFFC}"
 
     static func hasEmail(_ text: String) -> Bool { text.contains(/[^\s@]@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/) }
 
@@ -27,30 +37,63 @@ enum PrivateText {
     static func hasSecret(arguments: [String]) -> Bool {
         for (index, argument) in arguments.enumerated() {
             // `git@` is how an address of a repository starts, for everybody.
-            if hasSecret(argument) || hasEmail(argument.replacing("git@", with: "")) { return true }
-            if let separator = argument.firstIndex(where: { $0 == "=" || $0 == ":" }) {
-                let value = argument[argument.index(after: separator)...]
-                if isSecretName(argument[..<separator]), !isReference(String(value)) { return true }
-            } else if argument.hasPrefix("-"), isSecretName(argument[...]), index + 1 < arguments.count {
-                let value = arguments[index + 1]
-                if !value.hasPrefix("-"), !isReference(value) { return true }
-            }
+            if hasSecret(argument) || hasEmail(argument.replacing("git@", with: "")) || hasSecretPair(argument) { return true }
+            guard argument.hasPrefix("-"), !argument.contains(where: isSeparator), index + 1 < arguments.count else { continue }
+            let value = arguments[index + 1], isSwitch = words(of: argument).first.map(switches.contains) ?? false
+            if !isSwitch, !value.hasPrefix("-"), isSecret(value, of: argument) { return true }
         }
         return false
     }
 
-    static func isSecretName(_ name: some StringProtocol) -> Bool {
-        let name = name.lowercased().replacing("_", with: "-").trimming(while: { $0 == "-" || $0.isWhitespace })
+    /// A name and its value anywhere in the text: `--header=X-Api-Key: …`, `-e NAME=…`, the query of an address or JSON.
+    static func hasSecretPair(_ text: String) -> Bool {
+        let text = withoutReferences(text, by: reference)
+        func isQuote(_ character: Character) -> Bool { "\"'\\".contains(character) || character.isWhitespace }
+        return text.indices.contains { separator in
+            guard isSeparator(text[separator]) else { return false }
+            let name = String(text[..<separator].reversed().drop(while: isQuote).prefix(while: isTokenCharacter).reversed())
+            guard !name.isEmpty, isSecretName(name) else { return false }
+            let rest = text[text.index(after: separator)...]
+            if text[separator] == ":", !isStrictName(name), !(rest.first.map(isQuote) ?? false) { return false }
+            let value = rest.drop { isQuote($0) || $0 == "&" || $0 == "}" }.prefix { !"\"'&}".contains($0) && !$0.isNewline }
+            return isSecret(String(value), of: name)
+        }
+    }
+
+    /// Whether this is the value itself, and not where it is.
+    static func isSecret(_ value: String, of name: String) -> Bool {
+        let value = withoutReferences(value).replacing(reference, with: "").trimming { $0.isWhitespace || ",;\\".contains($0) }
+        guard isSecretName(name), !plainValues.contains(value.lowercased()) else { return false }
+        return isStrictName(name) || words(of: name).last != "key" || !(value.hasPrefix("/") || value.hasPrefix("~/"))
+    }
+
+    private static func isSecretName(_ name: String) -> Bool {
+        let words = words(of: name)
+        if words.last == "key", words.count > 1, !openKeys.contains(words[words.count - 2]) { return true }
+        return isStrictName(name) || words.last.map(looseNames.contains) ?? false
+    }
+
+    private static func isStrictName(_ name: String) -> Bool {
+        let name = words(of: name).joined(separator: "-")
         return secretNames.contains { name == $0 || name.hasSuffix("-" + $0) || ($0.count > 5 && name.hasSuffix($0)) }
     }
 
-    /// Nothing besides references, and the word that comes before one in a header.
-    private static func isReference(_ value: String) -> Bool {
-        withoutReferences(value).replacing(/(?i)^\s*(bearer|basic|token)\s/, with: "").allSatisfy(\.isWhitespace)
+    /// `--api-key`, `API_KEY` and `apiKey` are the same.
+    private static func words(of name: String) -> [String] {
+        var words = [""], wasUpper = true
+        for character in name {
+            let isBetween = "-_.".contains(character) || character.isWhitespace
+            if isBetween || (character.isUppercase && !wasUpper) { words.append("") }
+            if !isBetween { words[words.count - 1] += character.lowercased() }
+            wasUpper = isBetween || character.isUppercase
+        }
+        return words.filter { !$0.isEmpty }
     }
 
-    private static func withoutReferences(_ text: String) -> String {
-        text.replacing(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/, with: "")
+    private static func isSeparator(_ character: Character) -> Bool { character == "=" || character == ":" }
+
+    private static func withoutReferences(_ text: String, by mark: String = "") -> String {
+        text.replacing(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/, with: mark)
     }
 
     private static func isTokenCharacter(_ character: Character) -> Bool {

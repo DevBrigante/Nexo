@@ -87,8 +87,10 @@ private func mode(_ url: URL) -> mode_t {
         defer { f.cleanUp() }
         try f.folder.write("a.txt", Data())
         try Data("fake text".utf8).write(to: f.file(".\(UUID().uuidString).tmp"))
+        // Only the ending is the same.
+        for name in ["notes.tmp", ".hidden", "a.tmp.txt"] { try f.folder.write(name, Data()) }
         f.folder.removeLeftovers()
-        #expect(f.folder.names() == ["a.txt"])
+        #expect(Set(f.folder.names()) == ["a.txt", "notes.tmp", ".hidden", "a.tmp.txt"])
     }
 
     @Test func `removing tells whether the file is gone, and one that is not there is`() throws {

@@ -43,7 +43,8 @@ public struct PrivateFolder: Sendable {
 
     var disk = Disk()
 
-    private static let temporarySuffix = ".tmp"
+    /// Only what has both is left over from a write: a file of the person may have the same ending.
+    private static let temporaryPrefix = ".", temporarySuffix = ".tmp"
 
     private let url: URL
     /// The folders above this one that are ours too, from the outside in, and this one.
@@ -184,7 +185,7 @@ public struct PrivateFolder: Sendable {
 
     private func write(_ name: String, _ body: (FileHandle) throws -> Void) throws(WriteError) {
         try prepare()
-        let temporary = path(".\(UUID().uuidString)\(Self.temporarySuffix)")
+        let temporary = path(Self.temporaryPrefix + UUID().uuidString + Self.temporarySuffix)
         let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw WriteError() }
         // After the rename the temporary file is gone, and the unlink does nothing.
@@ -275,7 +276,7 @@ public struct PrivateFolder: Sendable {
 
     /// What an interrupted write left behind, which may have terminal text. Only while nobody else is writing here.
     public func removeLeftovers() {
-        for name in names() where name.hasSuffix(Self.temporarySuffix) { remove(name) }
+        for name in names() where name.hasPrefix(Self.temporaryPrefix) && name.hasSuffix(Self.temporarySuffix) { remove(name) }
     }
 
     /// The same, for what `removeSubfolder` did not finish.

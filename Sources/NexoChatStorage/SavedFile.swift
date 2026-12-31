@@ -39,6 +39,17 @@ public enum ChatStorageError: Error, Equatable, Sendable {
     case noPermissionOrSpace
 }
 
+/// One thing at a time, like `TerminalStore`. Nothing inside may ask for the same turn again.
+struct Turnstile: Sendable {
+    private let queue: DispatchQueue
+
+    init(_ label: String) { queue = DispatchQueue(label: label) }
+
+    func run<Value, Failure: Error>(_ body: () throws(Failure) -> Value) throws(Failure) -> Value {
+        try queue.sync { Result(catching: body) }.get()
+    }
+}
+
 /// One JSON file with its version and, unless it says otherwise, the copy of before the last write.
 struct SavedFile<Body: Codable> {
     enum Check { case good, partial, bad }
@@ -163,7 +174,7 @@ struct SavedFile<Body: Codable> {
 
     // MARK: Aside
 
-    private static var aside: String { ".corrupted" }
+    private static var aside: String { ChatFiles.aside }
 
     /// Nothing that was already there loses its place.
     private func freeName(for name: String) throws(ChatStorageError) -> String {

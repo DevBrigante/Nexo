@@ -13,8 +13,35 @@ public struct ChatMCPServer: Equatable, Identifiable, Sendable {
     public enum Transport: Equatable, Sendable {
         /// The program and each of its arguments apart. No shell ever reads them.
         case stdio(program: String, arguments: [String])
-        case http(url: String)
-        case sse(url: String)
+        case http(url: String, headers: [Header] = [])
+        case sse(url: String, headers: [Header] = [])
+    }
+
+    /// What goes with each request to a remote server. Its value is always in a variable of the person: none is ever saved.
+    public struct Header: Codable, Equatable, Sendable {
+        public let name: String
+        /// `${NAME}`, alone or after how to sign in, as in `Bearer ${NAME}`.
+        public let value: String
+
+        public init(name: String, value: String) throws(ChatConfigurationError) {
+            guard name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]{0,127}/) != nil, value.utf8.count <= 256,
+                  let variable = Self.variable(in: value) else { throw .invalidHeader }
+            guard !PrivateText.hasSecret(name), !PrivateText.hasSecret(variable) else { throw .privateData }
+            self.name = name
+            self.value = value
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(name: fields.decode(String.self, forKey: .name), value: fields.decode(String.self, forKey: .value))
+        }
+
+        /// The name of the variable. Without one, `init` takes no value.
+        public var variable: String { Self.variable(in: value) ?? "" }
+
+        private static func variable(in value: String) -> String? {
+            value.wholeMatch(of: /(?:(?:Bearer|Basic|Token) )?\$\{([A-Za-z_][A-Za-z0-9_]*)\}/).map { String($0.1) }
+        }
     }
 
     public let id: UUID
@@ -24,6 +51,13 @@ public struct ChatMCPServer: Equatable, Identifiable, Sendable {
     public let transport: Transport
     /// Names of variables that the server needs. Their values stay in the environment of the person.
     public let environment: [String]
+    /// All that have to be there for the server to start, also the ones of its headers.
+    public var variables: Set<String> {
+        switch transport {
+        case .stdio: Set(environment)
+        case .http(_, let headers), .sse(_, let headers): Set(environment + headers.map(\.variable))
+        }
+    }
     public var providers: Set<ChatProvider>
     public var isEnabled: Bool
 
@@ -51,13 +85,11 @@ public struct ChatMCPServer: Equatable, Identifiable, Sendable {
     private static func check(_ transport: Transport) throws(ChatConfigurationError) {
         switch transport {
         case .stdio(let program, let arguments): try check(program, arguments)
-        case .http(let url), .sse(let url): try check(url)
+        case .http(let url, let headers), .sse(let url, let headers): try check(url, headers)
         }
     }
 
     // MARK: Program
-
-    private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]
 
     private static func check(_ program: String, _ arguments: [String]) throws(ChatConfigurationError) {
         // A path from the root, or a name to look for in the `PATH`. Anything else depends on where the chat runs.
@@ -75,44 +107,98 @@ public struct ChatMCPServer: Equatable, Identifiable, Sendable {
         try checkShell([program] + arguments)
     }
 
-    /// Also a shell that another program starts, as in `env bash -c`.
+    // MARK: Shell
+
+    private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]
+
+    /// For who pastes a whole command line without thinking, also with a shell that another program starts, as in
+    /// `env bash -c`. It is not a barrier: any program of the person can start a shell by itself.
     private static func checkShell(_ words: [String]) throws(ChatConfigurationError) {
-        guard let shell = words.firstIndex(where: { shells.contains($0.split(separator: "/").last.map(String.init) ?? "") }) else { return }
-        for word in words[(shell + 1)...] {
-            guard word.hasPrefix("-") || word.hasPrefix("+") else { return }
-            if word == "--command" || word.hasPrefix("--command=") || (!word.hasPrefix("--") && word.contains("c")) { throw .shellCommand }
+        for (index, word) in words.enumerated() {
+            // The disk of a Mac takes `BASH` for `bash`.
+            let name = word.split(separator: "/").last?.lowercased() ?? "", rest = words[(index + 1)...]
+            let readsText = switch name {
+            case "env":
+                options(rest, withValue: { ["-u", "-C", "-P", "--unset", "--chdir"].contains($0) }).contains {
+                    $0.hasPrefix("--s") || (!$0.hasPrefix("--") && $0.contains("S"))
+                }
+            case "pwsh", "powershell": powerShellReadsText(rest)
+            case _ where shells.contains(name):
+                options(rest, withValue: {
+                    ["--rcfile", "--init-file"].contains($0) || $0.wholeMatch(of: /[-+][A-Za-z]*[oO]/) != nil
+                }).contains {
+                    $0.hasPrefix("--") ? $0.hasPrefix("--command") || $0.hasPrefix("--init-command")
+                        : $0.contains("c") || (name == "fish" && $0.contains("C"))
+                }
+            default: false
+            }
+            guard !readsText else { throw .shellCommand }
         }
+    }
+
+    /// The ones before the file or the program, which has its own.
+    private static func options(_ words: ArraySlice<String>, withValue: (String) -> Bool) -> [String] {
+        var options: [String] = [], isValue = false
+        for word in words {
+            guard !isValue else { isValue = false; continue }
+            guard word.hasPrefix("-") || word.hasPrefix("+") else { break }
+            options.append(word)
+            isValue = withValue(word)
+        }
+        return options
+    }
+
+    /// Its options are whole words, or how they start.
+    private static func powerShellReadsText(_ words: ArraySlice<String>) -> Bool {
+        for word in words.map({ $0.lowercased() }) {
+            guard word.hasPrefix("-"), word.count > 1 else {
+                if word.hasSuffix(".ps1") { return false }
+                continue
+            }
+            let option = word.dropFirst()
+            if "file".hasPrefix(option) { return false }
+            if "command".hasPrefix(option) || "encodedcommand".hasPrefix(option) || option == "ec" { return true }
+        }
+        return false
     }
 
     // MARK: Address
 
-    private static func check(_ url: String) throws(ChatConfigurationError) {
+    private static func check(_ url: String, _ headers: [Header]) throws(ChatConfigurationError) {
         guard url.utf8.count <= 2048, url.utf8.allSatisfy({ (33...126).contains($0) }), !url.contains(/[$\\"<>`{}]/),
               let parts = URLComponents(string: url), ["https", "http"].contains(parts.scheme?.lowercased()),
               let host = parts.host, !host.isEmpty, parts.fragment == nil
         else { throw .invalidURL }
         let decoded = parts.path.removingPercentEncoding ?? parts.path
         guard parts.user == nil, parts.password == nil, !PrivateText.hasSecret(url), !PrivateText.hasSecret(decoded),
-              !(parts.queryItems ?? []).contains(where: { PrivateText.isSecretName($0.name) || $0.name.lowercased() == "key"
-                  || PrivateText.hasSecret($0.value ?? "") })
+              !(parts.queryItems ?? []).contains(where: {
+                  let value = $0.value ?? ""
+                  return $0.name.lowercased() == "key" || PrivateText.isSecret(value, of: $0.name) || PrivateText.hasSecret(value)
+                      || PrivateText.hasSecretPair(value)
+              })
         else { throw .privateData }
+        guard headers.count <= 32, Set(headers.map { $0.name.lowercased() }).count == headers.count else { throw .invalidHeader }
+        // Their values would be open to the whole network on the way.
+        let isLocal = ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host.lowercased())
+        guard headers.isEmpty || isLocal || parts.scheme?.lowercased() == "https" else { throw .invalidURL }
     }
 }
 
 extension ChatMCPServer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, workspaceID, transport, program, arguments, url, environment, providers, isEnabled
+        case id, name, workspaceID, transport, program, arguments, url, headers, environment, providers, isEnabled
     }
 
     private enum TransportName: String, Codable { case stdio, http, sse }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let headers = try fields.decodeIfPresent([Header].self, forKey: .headers) ?? []
         let transport: Transport = switch try fields.decode(TransportName.self, forKey: .transport) {
         case .stdio:
             .stdio(program: try fields.decode(String.self, forKey: .program), arguments: try fields.decode([String].self, forKey: .arguments))
-        case .http: .http(url: try fields.decode(String.self, forKey: .url))
-        case .sse: .sse(url: try fields.decode(String.self, forKey: .url))
+        case .http: .http(url: try fields.decode(String.self, forKey: .url), headers: headers)
+        case .sse: .sse(url: try fields.decode(String.self, forKey: .url), headers: headers)
         }
         // One that lost where it belongs, or for which agents it is, does not reach more than the person chose.
         try self.init(
@@ -134,12 +220,14 @@ extension ChatMCPServer: Codable {
             try fields.encode(TransportName.stdio, forKey: .transport)
             try fields.encode(program, forKey: .program)
             try fields.encode(arguments, forKey: .arguments)
-        case .http(let url):
+        case .http(let url, let headers):
             try fields.encode(TransportName.http, forKey: .transport)
             try fields.encode(url, forKey: .url)
-        case .sse(let url):
+            try fields.encode(headers, forKey: .headers)
+        case .sse(let url, let headers):
             try fields.encode(TransportName.sse, forKey: .transport)
             try fields.encode(url, forKey: .url)
+            try fields.encode(headers, forKey: .headers)
         }
         try fields.encode(environment, forKey: .environment)
         try fields.encode(providers.map(\.rawValue).sorted(), forKey: .providers)

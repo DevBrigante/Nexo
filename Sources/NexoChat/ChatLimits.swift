@@ -15,7 +15,7 @@ public enum ChatLimits {
     public static let titleBytes = 200
     public static let fileNameBytes = 255
 
-    /// Of a sequence or a revision. Far from the end of `UInt64`, so that one from a tampered file never overflows.
+    /// Of a sequence. Far from the end of `UInt64`, so that one from a tampered file never overflows.
     package static let lastNumber: UInt64 = 1 << 53
 
     static func isName(_ text: String) -> Bool {

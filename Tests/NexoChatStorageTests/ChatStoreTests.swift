@@ -3,6 +3,7 @@ import NexoChat
 import NexoChatStorage
 import NexoStorage
 import NexoTestSupport
+import Synchronization
 import Testing
 
 private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
@@ -108,7 +109,7 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         var loaded = try #require(f.load(chat.id))
         #expect(loaded.recovery.lostTurns == [last])
         #expect(loaded.chat.turns.map(\.id) == [first])
-        #expect(loaded.chat.point.sequence == 4)
+        #expect(loaded.chat.point?.sequence == 4)
         try f.exchange("Five", "Six", in: &loaded.chat)
         // A mention made before still ends where it did.
         #expect(f.load(chat.id)?.chat.entries(through: 4).map(\.sequence) == [1, 2])
@@ -204,6 +205,67 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(f.files().isEmpty)
     }
 
+    @Test func anOldCopyDoesNotWinWhenTheChatIsDamaged() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        var old = try #require(f.load(chat.id)).chat
+        chat.update { $0.rename("Mine") }
+        try f.store.save(&chat)
+        try Data("{".utf8).write(to: f.chatFile(chat.id))
+        let files = f.files()
+        old.update { $0.suggest(title: "Late") }
+        #expect(throws: ChatStorageError.outdated) { try f.store.save(&old) }
+        #expect(f.files() == files)
+        // Whoever reads what was left goes on from there.
+        var recovered = try #require(f.load(chat.id)).chat
+        try f.store.save(&recovered)
+        #expect(try #require(f.load(chat.id)).recovery.isComplete)
+    }
+
+    @Test func anOldCopyDoesNotBringBackFullAccess() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        chat.update { $0.permissionMode = .fullAccess }
+        try f.store.save(&chat)
+        try Data("{".utf8).write(to: f.chatFile(chat.id))
+        var recovered = try #require(f.load(chat.id)).chat, second = recovered
+        try f.store.save(&recovered)
+        #expect(throws: ChatStorageError.outdated) { try f.store.save(&chat) }
+        #expect(throws: ChatStorageError.outdated) { try f.store.save(&second) }
+        #expect(f.load(chat.id)?.chat.record.permissionMode == .ask)
+    }
+
+    @Test func aChatFromTheOlderCopyHasNoAccount() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        for account in ["account-1", "account-2"] {
+            chat.update { $0.use(account: account) }
+            try f.store.save(&chat)
+        }
+        try Data("{".utf8).write(to: f.chatFile(chat.id))
+        #expect(try #require(f.load(chat.id)).chat.record.providerAccountId == nil)
+        #expect(f.store.index(of: sampleWorkspace)?.records.map(\.providerAccountId) == [nil])
+    }
+
+    @Test func onlyOneOfTheCopiesSavedTogetherWins() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        let chat = try f.newChat(), store = f.store, wins = Mutex(0)
+        for round in 0..<20 {
+            let copy = try #require(f.load(chat.id)).chat
+            DispatchQueue.concurrentPerform(iterations: 8) { number in
+                var mine = copy
+                mine.update { $0.rename("\(round) \(number)") }
+                if (try? store.save(&mine)) != nil { wins.withLock { $0 += 1 } }
+            }
+        }
+        #expect(wins.withLock { $0 } == 20)
+        #expect(try #require(f.load(chat.id)).recovery.isComplete)
+    }
+
     @Test func aFailedWriteCanBeTriedAgain() throws {
         let f = ChatFixture()
         defer { f.cleanUp() }
@@ -216,6 +278,26 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         chmod(turns.path, 0o700)
         try f.store.save(&chat)
         #expect(f.load(chat.id)?.chat == chat)
+    }
+
+    @Test func aMentionGoesOnlyAsFarAsTheDisk() throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        #expect(ChatConversation(record: try f.newChat().record).point == nil)
+        var chat = try f.newChat()
+        try f.exchange("One", "Two", in: &chat)
+        let turns = f.folder(chat.id).appending(path: "turns")
+        chmod(turns.path, 0o500)
+        #expect(throws: ChatStorageError.noPermissionOrSpace) { try f.exchange("Three", "Four", in: &chat) }
+        chmod(turns.path, 0o700)
+        #expect(chat.lastSequence == 4 && chat.point?.sequence == 2)
+        // The service ends here. What comes next has other numbers.
+        var loaded = try #require(f.load(chat.id))
+        #expect(loaded.recovery.missingTurns == 1)
+        try f.exchange("Five", "Six", in: &loaded.chat)
+        #expect(loaded.chat.entries().map(\.sequence) == [1, 2, 5, 6])
+        #expect(loaded.chat.point?.sequence == 6)
+        #expect(throws: ChatStorageError.outdated) { try f.store.save(&chat) }
     }
 
     @Test func theIndexIsOfEachProject() throws {

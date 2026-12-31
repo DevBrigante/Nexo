@@ -2,7 +2,7 @@ import Foundation
 
 /// Why a choice of the person cannot be kept. It never has what they wrote.
 public enum ChatConfigurationError: Error, Equatable, Sendable {
-    case invalidName, privateData, invalidProgram, shellCommand, invalidArgument, invalidURL, invalidVariable
+    case invalidName, privateData, invalidProgram, shellCommand, invalidArgument, invalidURL, invalidHeader, invalidVariable
     case duplicate, unknownAccount, unsupported, confirmationRequired, limitExceeded
 }
 
@@ -123,13 +123,16 @@ public struct ChatSettings: Equatable, Sendable {
         defaultPermissionMode = mode
     }
 
-    /// For what comes from an older copy: the person may have taken back since then what it allows.
+    /// For what comes from an older copy: the person may have taken back since then what it allows, or turned an account off.
     package mutating func removeGrants() {
         defaultPermissionMode = .ask
-        for index in accounts.indices { accounts[index].withdrawStatusLine() }
+        for index in accounts.indices { accounts[index].removeGrants() }
     }
 }
 
 extension ChatAccount {
-    fileprivate mutating func withdrawStatusLine() { allowsStatusLine = false }
+    fileprivate mutating func removeGrants() {
+        isEnabled = false
+        allowsStatusLine = false
+    }
 }

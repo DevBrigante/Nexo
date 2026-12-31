@@ -24,7 +24,7 @@ import Testing
         defer { fixture.cleanUp() }
         #expect(file.read() == .missing)
         let settings = try sample()
-        try file.write(settings)
+        try file.update { $0 = settings }
         #expect(file.read() == .current(settings))
         #expect(mode(url).permissions == 0o600 && mode(fixture.service).permissions == 0o700)
         // Only what the person chose, and no path: that one comes from the id.
@@ -38,7 +38,7 @@ import Testing
 
     @Test(arguments: ["unknown", nil]) func aDefaultThatSaysNothingAsks(_ value: String?) throws {
         defer { fixture.cleanUp() }
-        try file.write(sample())
+        try file.update { $0 = try sample() }
         try edit(url) { $0["defaultPermissionMode"] = value }
         guard case .partial(let settings) = file.read() else { return #expect(Bool(false)) }
         #expect(settings.defaultPermissionMode == .ask)
@@ -48,15 +48,15 @@ import Testing
     @Test func damageNeverBringsBackWhatThePersonHadAllowed() throws {
         defer { fixture.cleanUp() }
         var settings = try sample()
-        try file.write(settings)
+        try file.update { $0 = settings }
         try settings.setDefaultPermissionMode(.ask)
-        try file.write(settings)
+        try file.update { $0 = settings }
         try Data("{".utf8).write(to: url)
         guard case .recovered(let recovered) = file.read() else { return #expect(Bool(false)) }
         #expect(recovered.defaultPermissionMode == .ask)
         #expect(recovered.accounts.map(\.name) == ["Work", "Home"])
-        #expect(recovered.accounts.allSatisfy { !$0.allowsStatusLine })
-        try file.write(recovered)
+        #expect(recovered.accounts.allSatisfy { !$0.allowsStatusLine && !$0.isEnabled })
+        try file.update { $0 = recovered }
         #expect(file.read() == .current(recovered))
         #expect(try Data(contentsOf: URL(filePath: url.path + ".corrupted")) == Data("{".utf8))
         for name in ["", ".previous"] { try Data([0xff]).write(to: URL(filePath: url.path + name)) }
@@ -65,7 +65,7 @@ import Testing
 
     @Test func aBadEntryTakesOnlyItselfAway() throws {
         defer { fixture.cleanUp() }
-        try file.write(sample())
+        try file.update { $0 = try sample() }
         try edit(url) { content in
             var accounts = content["accounts"] as? [[String: Any]] ?? []
             accounts[1]["id"] = "../../elsewhere"
@@ -74,24 +74,44 @@ import Testing
         let damaged = try Data(contentsOf: url)
         guard case .partial(let settings) = file.read() else { return #expect(Bool(false)) }
         #expect(settings.accounts.map(\.name) == ["Work"] && settings.favorites.count == 1)
-        try file.write(settings)
+        try file.update { $0 = settings }
         #expect(file.read() == .current(settings))
         #expect(try Data(contentsOf: URL(filePath: url.path + ".corrupted")) == damaged)
     }
 
+    @Test func aChangeAlwaysStartsFromTheDisk() throws {
+        defer { fixture.cleanUp() }
+        let file = file, account = try ChatAccount(provider: .codex, kind: .isolated, name: "Work")
+        try file.update { try $0.add(account) }
+        DispatchQueue.concurrentPerform(iterations: 40) { number in
+            _ = try? file.update { try $0.add(ChatFavorite(accountId: account.id, modelId: "model-\(number)")) }
+        }
+        #expect(file.read().value?.favorites.count == 40)
+        // Nothing is written when the change is refused.
+        let before = try Data(contentsOf: url)
+        #expect(throws: ChatConfigurationError.duplicate) {
+            try file.update {
+                $0.removeAccount(account.id)
+                try $0.add(account)
+                try $0.add(account)
+            }
+        }
+        #expect(try Data(contentsOf: url) == before)
+    }
+
     @Test func aLinkOrANewerFileStays() throws {
         defer { fixture.cleanUp() }
-        try file.write(sample())
+        try file.update { $0 = try sample() }
         let newer = Data(#"{"version":2}"#.utf8)
         try newer.write(to: url)
         #expect(file.read() == .newerVersion)
-        #expect(throws: ChatStorageError.newerVersion) { try file.write(ChatSettings()) }
+        #expect(throws: ChatStorageError.newerVersion) { try file.update { $0 = ChatSettings() } }
         #expect(try Data(contentsOf: url) == newer)
         let outside = fixture.service.deletingLastPathComponent().appending(path: "outside")
         try FileManager.default.moveItem(at: url, to: outside)
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: outside)
         #expect(file.read() == .damaged)
-        try file.write(ChatSettings())
+        try file.update { $0 = ChatSettings() }
         #expect(file.read() == .current(ChatSettings()))
         #expect(try Data(contentsOf: outside) == newer)
     }
@@ -136,20 +156,25 @@ import Testing
             name: "remote", scope: .workspace(sampleWorkspace), transport: .sse(url: "https://example.com/sse"),
             providers: [.claudeCode, .antigravity], isEnabled: true
         ))
+        try servers.add(ChatMCPServer(
+            name: "signed", scope: .everywhere, transport: .http(url: "https://example.com/mcp", headers: [
+                .init(name: "Authorization", value: "Bearer ${EXAMPLE_TOKEN}"), .init(name: "X-Api-Key", value: "${EXAMPLE_KEY}"),
+            ]), providers: [.codex]
+        ))
         return servers
     }
 
     @Test func savesAndReadsBackClosedToOthers() throws {
         defer { fixture.cleanUp() }
         let servers = try sample()
-        try file.write(servers)
+        try file.update { $0 = servers }
         #expect(file.read() == .current(servers))
         #expect(mode(url).permissions == 0o600)
     }
 
     @Test func aServerWithASecretOrAShellDoesNotComeIn() throws {
         defer { fixture.cleanUp() }
-        try file.write(sample())
+        try file.update { $0 = try sample() }
         for arguments in [["--token", "short"], ["sh", "-c", "example"]] {
             try edit(url) { content in
                 var servers = content["servers"] as? [[String: Any]] ?? []
@@ -157,17 +182,42 @@ import Testing
                 content["servers"] = servers
             }
             guard case .partial(let servers) = file.read() else { return #expect(Bool(false)) }
-            #expect(servers.servers.map(\.name) == ["remote"])
+            #expect(servers.servers.map(\.name) == ["remote", "signed"])
         }
+    }
+
+    @Test func aHeaderWithItsValueInTheFileDoesNotComeIn() throws {
+        defer { fixture.cleanUp() }
+        try file.update { $0 = try sample() }
+        try edit(url) { content in
+            var servers = content["servers"] as? [[String: Any]] ?? []
+            servers[2]["headers"] = [["name": "Authorization", "value": "Bearer short"]]
+            content["servers"] = servers
+        }
+        guard case .partial(let servers) = file.read() else { return #expect(Bool(false)) }
+        #expect(servers.servers.map(\.name) == ["tools", "remote"])
+    }
+
+    @Test func serversAddedTogetherAllStay() throws {
+        defer { fixture.cleanUp() }
+        let file = file
+        DispatchQueue.concurrentPerform(iterations: 20) { number in
+            _ = try? file.update {
+                try $0.add(ChatMCPServer(
+                    name: "tool-\(number)", scope: .everywhere, transport: .stdio(program: "example", arguments: []), providers: [.codex]
+                ))
+            }
+        }
+        #expect(file.read().value?.servers.count == 20)
     }
 
     @Test func aServerFromAnOlderCopyIsOff() throws {
         defer { fixture.cleanUp() }
-        try file.write(sample())
-        try file.write(ChatMCPServers())
+        try file.update { $0 = try sample() }
+        try file.update { $0 = ChatMCPServers() }
         try Data("{".utf8).write(to: url)
         guard case .recovered(let servers) = file.read() else { return #expect(Bool(false)) }
-        #expect(servers.servers.count == 2)
+        #expect(servers.servers.count == 3)
         #expect(servers.servers.allSatisfy { !$0.isEnabled })
     }
 

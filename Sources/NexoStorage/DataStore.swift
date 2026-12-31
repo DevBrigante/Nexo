@@ -78,11 +78,9 @@ public struct DataStore: Sendable {
             let existing = try readVersion()
             let existingLock = try serviceLock(create: false)
             try advance(from: existing)
-            if let existingLock {
-                try prepareServiceFolder()
-                return existingLock
-            }
-            guard let service = try serviceLock(create: true) else { throw Problem.unreadable }
+            if existingLock != nil { try prepareServiceFolder() }
+            guard let service = try existingLock ?? serviceLock(create: true) else { throw Problem.unreadable }
+            RestorePoints(base: base, disk: disk).returnAccounts()
             return service
         }
     }
