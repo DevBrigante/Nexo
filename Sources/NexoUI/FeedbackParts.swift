@@ -1,5 +1,6 @@
 import AppKit
 import NexoFeedback
+import NexoProtocol
 
 /// Counts from the top, as everything else.
 final class FlippedView: NSView {
@@ -421,13 +422,15 @@ final class FeedbackInfoView: NSView {
         guard let texts else { return }
         let isCompact = look == .compact, font = Fonts.feedbackInfo(look)
         let care = FeedbackTexts.care(hasPrint: texts.hasPrint, isSending: texts.isSending, isCompact: isCompact)
-        first.runs = [
-            .init(text: FeedbackTexts.sentLead, font: Fonts.feedbackInfo(look, isStrong: true), color: tokens.text),
-            .init(
+        var runs: [RunsLabel.Run] = [
+            RunsLabel.Run(text: FeedbackTexts.sentLead, font: Fonts.feedbackInfo(look, isStrong: true), color: tokens.text),
+            RunsLabel.Run(
                 text: " " + FeedbackTexts.sent(texts.origin, hasPrint: texts.hasPrint, isCompact: isCompact), font: font, color: tokens.text
             ),
-        ] + (isCompact ? [.init(text: " " + care, font: font, color: tokens.secondary)] : [])
-        second.runs = isCompact ? [] : [.init(text: care, font: font, color: tokens.secondary)]
+        ]
+        if isCompact { runs.append(RunsLabel.Run(text: " " + care, font: font, color: tokens.secondary)) }
+        first.runs = runs
+        second.runs = isCompact ? [] : [RunsLabel.Run(text: care, font: font, color: tokens.secondary)]
         second.isHidden = isCompact
         for label in [first, second] { label.pitch = look.infoPitch }
         face.radius = look.infoRadius

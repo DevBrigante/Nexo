@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 
 extension Metrics {
     /// Of the form that sends a feedback. A window without room for the regular one has the compact one, where the fields
