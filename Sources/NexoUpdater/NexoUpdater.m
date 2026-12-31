@@ -14,8 +14,11 @@
 //   `SUPublicEDKey` (via `O_NOFOLLOW`, regular file, exact length matching the signed enclosure) BEFORE
 //   the window shuts down nexo-service or terminals.
 // - Emits `handoff` only inside `showReadyToInstallAndRelaunch:` after Sparkle finishes preparing the
-//   update, then waits for the window to exit, re-verifies atomic swap support and absence of any newly
-//   launched Nexo instance before authorizing replacement, and gives up if Nexo opens again.
+//   update, then waits for the window to exit. From then on Autoupdate replaces the app by itself: when Nexo has
+//   opened again the helper asks it to stop, which may come too late.
+// - `discard` before `handoff` refuses the update while the window is there. When the window itself is lost after
+//   `install`, Autoupdate may finish the replacement. That is on purpose: the person asked for it, the terminals have
+//   ended with their text saved, and stopping Autoupdate halfway could leave less than a whole app.
 // - Enforces a single installer via flock + live Sparkle Autoupdate/Updater process checks, and cleans
 //   up discarded downloads and stale leftovers when no installer is active.
 
@@ -943,6 +946,8 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     _Atomic BOOL _authorizedInstall;
     _Atomic BOOL _handoffSent;
     _Atomic BOOL _cancelledBeforeHandoff;
+    /// Only of the I/O queue: after a cancellation nothing else is read, since the descriptor is about to be closed.
+    BOOL _stoppedReading;
     BOOL _enteredInstalling;
 
     void (^_pendingInstallReply)(SPUUserUpdateChoice);
@@ -1092,7 +1097,7 @@ typedef NS_ENUM(NSInteger, HelperMode) {
                 NSData *lineData = [NSData dataWithBytes:bytes length:lineLen];
                 [buffer replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
                 [self handleCommandData:lineData];
-                if (self->_handoffSent) {
+                if (self->_handoffSent || self->_stoppedReading) {
                     return;
                 }
             }
@@ -1105,13 +1110,25 @@ typedef NS_ENUM(NSInteger, HelperMode) {
         return;
     }
     if (_authorizedInstall) {
-        // Window disconnected/cancelled while Sparkle was extracting, before handoff.
-        // Prevent replacement when showReadyToInstallAndRelaunch: arrives.
-        _cancelledBeforeHandoff = YES;
-        [self closeControlFD];
+        [self cancelAuthorizedInstall];
         return;
     }
     [self abortInertWithCode:0];
+}
+
+/// Window disconnected/cancelled while Sparkle was extracting, before handoff: showReadyToInstallAndRelaunch: refuses.
+/// Sparkle does not call that method once the window has exited, and then the replacement goes on.
+/// Decided on the main queue, as the handoff is, so that only one of the two happens. After a handoff, a window that
+/// stays open makes the update be refused when the wait for its exit ends.
+- (void)cancelAuthorizedInstall {
+    _stoppedReading = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_handoffSent) {
+            return;
+        }
+        self->_cancelledBeforeHandoff = YES;
+        [self closeControlFD];
+    });
 }
 
 - (void)handleCommandData:(NSData *)lineData {
@@ -1135,8 +1152,7 @@ typedef NS_ENUM(NSInteger, HelperMode) {
     if ([op isEqualToString:@"discard"]) {
         if (!_handoffSent) {
             if (_authorizedInstall) {
-                _cancelledBeforeHandoff = YES;
-                [self closeControlFD];
+                [self cancelAuthorizedInstall];
             } else {
                 [self abortInertWithCode:0];
             }
@@ -1555,10 +1571,9 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
             strongSelf->_pendingInstallReply = nil;
             [strongSelf stopPidPollTimer];
 
-            // Replace only while Nexo is closed; give up if Nexo opened again or swap support disappeared.
-            // Residual Sparkle limits: a concurrent user relaunch in the brief window between this check and
-            // Autoupdate's swap, or a late cancellation after the window already exited and Sparkle entered
-            // `showInstallingUpdateWithApplicationTerminated:`, cannot be intercepted outside Sparkle itself.
+            // Ask for a cancellation if Nexo opened again or swap support disappeared. It is not a guarantee: Autoupdate
+            // also sees the window exit and starts to replace the app without waiting for this answer, so a Nexo opened
+            // meanwhile may be of the old version.
             if (anotherWindowInstanceIsRunning(strongSelf->_windowExecPath, strongSelf->_windowPid) ||
                 !supportsAtomicSwap(strongSelf->_appBundlePath)) {
                 savedReply(SPUUserUpdateChoiceSkip);
