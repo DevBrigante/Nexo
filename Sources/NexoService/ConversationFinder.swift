@@ -187,7 +187,7 @@ struct ConversationFinder: Sendable {
                 conversation.id, in: conversation.folder, home: home, isOver: isOver
             )
             case .antigravity: return try AntigravitySession.conversation(conversation.id, home: home)
-            case .codex: break
+            case .codex, .openCode: break
             }
         } catch {
             throw AgentFailure(.conversationUnreadable, agent: conversation.agent)

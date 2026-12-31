@@ -11,13 +11,46 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     public var usesGit: Bool?
     /// The last one seen.
     public var branch: String?
+    /// The three of `WorkspaceLook`, as the person chose them.
+    public private(set) var displayName: String?
+    public private(set) var symbol: WorkspaceSymbol?
+    public private(set) var accentColor: WorkspaceAccent?
 
     public init(id: UUID, folder: String) {
         self.id = id
         self.folder = folder
     }
 
-    public var name: String { Self.name(of: folder) }
+    /// What is wrong in the look, as in a file that someone edited, counts as not chosen. The rest has to be right.
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        folder = try fields.decode(String.self, forKey: .folder)
+        firstCommit = try fields.decodeIfPresent(String.self, forKey: .firstCommit)
+        usesGit = try fields.decodeIfPresent(Bool.self, forKey: .usesGit)
+        branch = try fields.decodeIfPresent(String.self, forKey: .branch)
+        look = WorkspaceLook(
+            displayName: try? fields.decodeIfPresent(String.self, forKey: .displayName),
+            symbol: try? fields.decodeIfPresent(WorkspaceSymbol.self, forKey: .symbol),
+            accentColor: try? fields.decodeIfPresent(WorkspaceAccent.self, forKey: .accentColor)
+        )
+    }
+
+    public var look: WorkspaceLook {
+        get { WorkspaceLook(displayName: displayName, symbol: symbol, accentColor: accentColor) }
+        set {
+            let name = newValue.displayName.flatMap(WorkspaceLook.cleanName)
+            // The name of the folder goes on changing with it.
+            displayName = name == folderName ? nil : name
+            symbol = newValue.symbol.flatMap { $0.isValid ? $0 : nil }
+            accentColor = newValue.accentColor
+        }
+    }
+
+    /// The one the person gave it or, without one, the one of the folder.
+    public var name: String { displayName ?? folderName }
+    /// Tells nothing of what the person calls it. To compare folders.
+    public var folderName: String { Self.name(of: folder) }
 
     public static func name(of folder: String) -> String { URL(filePath: folder).lastPathComponent }
 }
@@ -29,9 +62,21 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
 
     private(set) var version = currentVersion
     public private(set) var workspaces: [Workspace]
+    /// The ones the person took away from the list, the last one first. What is on their canvas stays on the disk, and their
+    /// folder brings it back, unless another project is there now. `nil` without any, as in the files from before there was
+    /// this.
+    public private(set) var removed: [Workspace]?
 
     public init(_ workspaces: [Workspace] = []) {
         self.workspaces = workspaces
+    }
+
+    /// As a file has it. A removed one that is wrong, or that is also in the list, is only forgotten.
+    init(_ workspaces: [Workspace], removed: [Workspace]) {
+        self.workspaces = workspaces
+        var ids = Set(workspaces.map(\.id))
+        let kept = removed.filter { Self.isValid($0) && ids.insert($0.id).inserted }
+        self.removed = kept.isEmpty ? nil : Array(kept.prefix(Self.limit))
     }
 
     /// No other project may be opened.
@@ -52,17 +97,29 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     public func workspace(at folder: String) -> Workspace? {
         workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
     }
+    /// The ones that the person took away from the list. One may have come after another in the same folder.
+    public func removedWorkspaces(at folder: String) -> [Workspace] {
+        (removed ?? []).filter { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+    }
 
     /// See `adopt`.
     private static func withoutExtraSlashes(_ folder: String) -> String { "/" + folder.drop { $0 == "/" } }
 
-    /// The project of this folder, or a new one. It goes to the top.
+    /// The project of this folder, or a new one. It goes to the top. One that was taken away only comes back with `bringBack`,
+    /// because the folder alone does not tell that it is the same project.
     @discardableResult
     public mutating func open(folder: String) -> Workspace {
         let workspace = workspace(at: folder) ?? Workspace(id: UUID(), folder: folder)
         if self.workspace(workspace.id) == nil { workspaces.append(workspace) }
         touch(workspace.id)
         return workspace
+    }
+
+    /// One that was taken away, as it was, now in this folder. It goes to the top.
+    public mutating func bringBack(_ id: UUID, in folder: String) {
+        adopt(id, folder: folder)
+        relocate(id, to: folder)
+        touch(id)
     }
 
     /// The same project, now in this folder.
@@ -80,6 +137,23 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         }
     }
 
+    public mutating func setLook(_ look: WorkspaceLook, of id: UUID) {
+        edit(id) { $0.look = look }
+    }
+
+    /// Takes it away from the list, and only from there.
+    public mutating func remove(_ id: UUID) {
+        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        let gone = workspaces.remove(at: i)
+        removed = Array(([gone] + (removed ?? []).filter { $0.id != gone.id }).prefix(Self.limit))
+    }
+
+    private mutating func forgetRemoved(where isBack: (Workspace) -> Bool) {
+        guard let removed else { return }
+        let kept = removed.filter { !isBack($0) }
+        self.removed = kept.isEmpty ? nil : kept
+    }
+
     private mutating func edit(_ id: UUID, _ change: (inout Workspace) -> Void) {
         if let i = workspaces.firstIndex(where: { $0.id == id }) { change(&workspaces[i]) }
     }
@@ -93,7 +167,11 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     /// Adds, at the end, a project that has terminals or a layout and is not in the list.
     public mutating func adopt(_ id: UUID, folder: String) {
         guard workspace(id) == nil else { return }
-        workspaces.append(Workspace(id: id, folder: free(folder, for: id)))
+        let earlier = removed?.first { $0.id == id }
+        var workspace = earlier ?? Workspace(id: id, folder: folder)
+        workspace.folder = free(earlier?.folder ?? folder, for: id)
+        workspaces.append(workspace)
+        forgetRemoved { $0.id == id }
     }
 
     /// Two projects never have the same folder in the list, and none can be left out: nobody would see its terminals. One
@@ -119,10 +197,11 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         version == Self.currentVersion && workspaces.count <= Self.limit
             && Set(workspaces.map(\.id)).count == workspaces.count
             && Set(workspaces.map(\.folder)).count == workspaces.count
-            && workspaces.allSatisfy { workspace in
-                workspace.folder.hasPrefix("/") && !workspace.folder.utf8.contains(0)
-                    && workspace.firstCommit.map(Self.isCommit) != false
-            }
+            && workspaces.allSatisfy(Self.isValid)
+    }
+
+    private static func isValid(_ workspace: Workspace) -> Bool {
+        workspace.folder.hasPrefix("/") && !workspace.folder.utf8.contains(0) && workspace.firstCommit.map(isCommit) != false
     }
 
     private static func isCommit(_ text: String) -> Bool {

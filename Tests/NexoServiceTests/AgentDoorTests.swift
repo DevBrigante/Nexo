@@ -1136,7 +1136,7 @@ private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(coun
         let (_, inbox) = try await house.open()
         try await house.runAntigravity(inbox)
         for id in ["../../../../etc/passwd", "one", Self.one + "/..", "", "\\n" + Self.one.dropFirst(), "0x" + Self.one.dropFirst(2)] {
-            let body = #"{"version":30,"conversation":{"id":"\#(id)","hasStarted":true}}"#
+            let body = #"{"version":31,"conversation":{"id":"\#(id)","hasStarted":true}}"#
             #expect(try await house.send(Frame(kind: .control, body: Data(body.utf8))) == .refused(.invalidRequest))
         }
         let told = AgentRequest.conversation(id: try #require(UUID(uuidString: Self.one)), hasStarted: true)

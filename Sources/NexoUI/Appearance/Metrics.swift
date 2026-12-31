@@ -45,6 +45,7 @@ enum Metrics {
         static let smallHeight: CGFloat = 34
         static let smallPadding: CGFloat = 14
         static let icon: CGFloat = 18
+        static let smallIcon: CGFloat = 16
         static let iconGap: CGFloat = 9
         /// Of a round one, only with an icon: on the rail, to create, to send, and in the header of a frame.
         static let rail: CGFloat = 52
@@ -146,7 +147,7 @@ enum Metrics {
         static let topWithoutRail = CanvasMetrics.header
     }
 
-    /// The round buttons beside the desk: to create and to search at the top, and the map at the bottom.
+    /// The round buttons beside the desk: to create, the projects and to search at the top, and the map at the bottom.
     enum Rail {
         static let x: CGFloat = 12
         static let width: CGFloat = 72
@@ -154,7 +155,8 @@ enum Metrics {
         /// Over the desk, in a window without the rail.
         static let narrowCreate = CGPoint(x: 18, y: 68)
         static let createIcon: CGFloat = 25
-        static let search = CGPoint(x: 22, y: 164)
+        static let spaces = CGPoint(x: 22, y: 164)
+        static let search = CGPoint(x: 22, y: 224)
         /// From the last button to the end of the rail.
         static let bottomInset: CGFloat = 10
     }
@@ -255,9 +257,9 @@ enum Metrics {
     enum Enlarged {
         /// To the edges of the desk.
         static let margin: CGFloat = 16
-        static let exit = CGRect(x: 112, y: 17, width: 150, height: 34)
+        static let exit = CGPoint(x: 112, y: 17)
         /// In a narrow window, in the place of the project. There the terminal takes all of the desk.
-        static let narrowExit = CGRect(x: 88, y: 13, width: 150, height: 34)
+        static let narrowExit = CGPoint(x: 88, y: 13)
         /// Of the name of its area.
         static let labelY: CGFloat = 22.5
         static let narrowLabelY: CGFloat = 18.5
@@ -534,7 +536,9 @@ enum Metrics {
 
             var divider: CGFloat { dividerGap * 2 + border }
             /// Everything but the list.
-            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row }
+            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row * footerRows }
+            /// To make a project, and to open a folder or close.
+            private var footerRows: CGFloat { 2 }
             /// Of a row about a worktree.
             var worktree: CGFloat { self == .compact ? WorktreePanel.compactRowHeight : WorktreePanel.rowHeight }
             var messageHeight: CGFloat { messageTop + messageLine + messageGap + Button.smallHeight + messageBottom }
@@ -796,6 +800,7 @@ enum Metrics {
         static let compactHeadingTop: CGFloat = 8
         static let listTop: CGFloat = 10
         static let compactListTop: CGFloat = 6
+        /// At the most. A shorter list is only as tall as its names.
         static let listHeight: CGFloat = 126
         /// Where a long branch or folder takes the room in a small window.
         static let minListHeight: CGFloat = 56

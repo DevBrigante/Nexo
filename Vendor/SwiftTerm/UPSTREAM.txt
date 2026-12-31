@@ -16,11 +16,14 @@ A new width also moved the cursor to another line. The library counted all the l
 those above the cursor. What the program wrote next went over other text, and a narrower width could lose the last line of
 the screen. The position saved with ESC 7 had the same problem.
 
+A new width only reached the rows the buffer counts. Others stay in the ring, and a full row printed into one that kept a
+narrower width ended the process. Version 1.99.7 has the fix, and also the ones of items 9 and 10.
+
 Cleaning the text before calling the library does not reach the normal screen while a program uses the alternate one.
 
 WHAT IS DIFFERENT FROM THE ORIGINAL
 
-- nexo.patch, in Buffer.swift, BufferLine.swift and Terminal.swift. Each change has a comment that starts with "// Nexo:".
+- nexo.patch, in Buffer.swift, BufferLine.swift, CircularList.swift and Terminal.swift. Each change has a comment that starts with "// Nexo:".
     1. Buffer.resize turns the half character in the last column into a blank cell, before the lines grow and after they
        are cut. This is the fix for the end of the process.
     2. getLinesToRemove never goes past the last line of the paragraph. This is a second protection.
@@ -36,6 +39,14 @@ WHAT IS DIFFERENT FROM THE ORIGINAL
     6. Terminal no longer writes the saved position over after the resize, by its distance to the cursor. Buffer.resize does
        it for the height, before the lines wrap again.
     7. A cursor past the new width, where the line has no text, stays on the last column. The next character does not wrap.
+    8. Buffer.resize widens every row the ring holds, counted or not, and once more after the lines wrap again, because that
+       may create rows with the old width. Empty slots stay empty. CircularBufferLineList.forEachHeldLine goes through them.
+       From https://github.com/migueldeicaza/SwiftTerm/pull/840.
+    9. A buffer without lines, as the alternate one is while it is not shown, also takes a smaller height. It kept the room
+       of the old one, which became a history of the alternate screen, with rows past the counted ones.
+       From https://github.com/migueldeicaza/SwiftTerm/pull/911.
+   10. The checksum of a rectangle (DECRQCRA) keeps 16 bits, and no longer ends the process when the sum passes 32. Only a
+       debug build answers with it. From commit afbc86ca0c59e2b18c20b4c966ca2a55ce89f841 of the library.
 - Package.swift is reduced: only the library, only for the Mac, without dependencies or plugins.
 - Sources/SwiftTerm/SwiftTermBuildInfo.swift takes the place of SwiftTermBuildInfoPlugin. It has what the plugin generates
   in two files: SwiftTermBuildInfo and SwiftTermTerminfo (the answers to XTGETTCAP).
@@ -58,7 +69,7 @@ b/Sources/..., without dates or local paths.
 HOW TO GO BACK TO THE OFFICIAL VERSION
 
 The copy is no longer needed when these pass with a new version: the WideCharacterResizeTests of NexoServiceTests and
-NexoUITests, and the CursorResizeTests of NexoUITests. VendorTests, in NexoServiceTests, is about the copy, and goes with it.
+NexoUITests, the ResizeTests of NexoServiceTests, and the CursorResizeTests and RowWidthResizeTests of NexoUITests. VendorTests, in NexoServiceTests, is about the copy, and goes with it.
 
 1. In Package.swift, replace `.package(path: "Vendor/SwiftTerm")` with
    `.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "<version>")`.

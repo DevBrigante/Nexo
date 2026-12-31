@@ -194,7 +194,8 @@ final class ChoiceField: Clickable {
     private func drawArrow() {
         typealias F = Metrics.WorktreeForm
         Icon.down.draw(
-            in: CGRect(x: bounds.width - F.iconInset, y: F.iconY, width: F.icon, height: F.icon), color: tokens.frameIcons.ns
+            in: CGRect(x: bounds.width - F.iconInset, y: (bounds.height - F.icon) / 2, width: F.icon, height: F.icon),
+            color: tokens.frameIcons.ns
         )
     }
 

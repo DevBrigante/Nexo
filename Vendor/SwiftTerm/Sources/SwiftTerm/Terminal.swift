@@ -5474,12 +5474,14 @@ open class Terminal {
                         let text = cell.code == 0 ? " " : cell.getText()
                         
                         for scalar in text.unicodeScalars {
-                            checksum += scalar.value
+                            // Nexo: a large screen of high characters did not fit in 32 bits, and ended the process.
+                            checksum &+= scalar.value
                         }
                     }
                 }
             }
-            result = String(checksum, radix: 16).leftPadding(toLength: 4, withPad: "0")
+            // Nexo: the answer has 16 bits.
+            result = String(checksum & 0xffff, radix: 16).leftPadding(toLength: 4, withPad: "0")
         }
         sendResponse (cc.DCS, "\(rid)!~\(result)", cc.ST)
     }

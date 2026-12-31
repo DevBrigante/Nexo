@@ -225,6 +225,12 @@ struct WireScreensTests {
         let other = try await Pair([.claudeCode, .antigravity])
         other.pull(to: other.scene.shown(850, 300))
         #expect(other.scene.notice == "O Antigravity não recebe perguntas pelo cabo." && other.canvas.notice?.button == nil)
+
+        let known = try await Pair([.claudeCode, .openCode])
+        known.wires.roles[known.codex.id] = .plainShell
+        known.wires.onChange?()
+        known.pull(to: known.scene.shown(850, 300))
+        #expect(known.scene.notice == "O OpenCode ainda não pode ser ligado por cabo." && known.canvas.notice?.button == nil)
     }
 
     @Test func `a second wire for the same two shows the one there is`() async throws {

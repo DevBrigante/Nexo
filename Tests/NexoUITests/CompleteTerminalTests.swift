@@ -196,7 +196,7 @@ private actor AttachRaceService {
                     if let f = try? Message.encode(report, n: call.n) { serviceSide.send(f) }
                 case .inspect:
                     if let f = try? Message.encode(Result<FolderInfo, NexoError>.success(FolderInfo(branch: nil)), n: call.n) { serviceSide.send(f) }
-                case .open(let id, let project, let folder, _, _, let grid):
+                case .open(let id, let project, let folder, _, _, let grid, _):
                     let state = TerminalState(id: id, project: project, pid: 42, folder: folder, branch: nil, shell: "zsh", agent: nil, program: nil, grid: grid)
                     states[id] = state
                     if let f = try? Message.encode(Result<TerminalState, NexoError>.success(state), n: call.n) { serviceSide.send(f) }
