@@ -40,7 +40,8 @@ struct ScrollTests {
         }
         let grid = CGPoint(x: 300, y: 600)
         let start = switch place {
-        case .grid, .besideEnlarged: place == .grid ? grid : CGPoint(x: 104, y: 400)
+        case .grid: grid
+        case .besideEnlarged: CGPoint(x: 24, y: 400)
         case .unfocused: scene.center(b.surface)
         case .toolbar: scene.center(scene.canvas.toolbar)
         case .text, .enlarged, .enlargedWithoutKeyboard: scene.center(a.surface)

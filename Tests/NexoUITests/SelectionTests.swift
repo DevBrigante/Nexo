@@ -532,12 +532,14 @@ struct KeyboardTests {
         scene.key("z", isRepeat: true)
         try await scene.settle(scene.service.shells[1], b)
         #expect(scene.service.shells[1].typed == "·")
-        // The canvas around it.
-        scene.click(at: CGPoint(x: 104, y: 400))
+        // The desk between its left edge and the terminal.
+        let beside = CGPoint(x: 24, y: 400)
+        scene.click(at: beside)
+        #expect(scene.window.firstResponder === scene.canvas)
         tryAll()
         for key in ["\t", "\r"] { scene.key(key) }
         scene.arrow(.left)
-        scene.release(scene.drag(CGPoint(x: 104, y: 400), by: 200, 100))
+        scene.release(scene.drag(beside, by: 200, 100))
         #expect(scene.canvas.enlarged === b && scene.selected.isEmpty && scene.count == nil)
         scene.esc()
 
@@ -650,7 +652,7 @@ struct KeyboardTests {
         case .nothingSelected: break
         case .enlarged:
             scene.click(a.enlargeButton)
-            scene.click(at: CGPoint(x: 104, y: 400))
+            scene.click(at: CGPoint(x: 24, y: 400))
         }
         let selected = scene.selected
         #expect(scene.window.firstResponder === scene.canvas)

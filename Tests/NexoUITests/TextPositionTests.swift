@@ -203,13 +203,14 @@ struct TextPositionTests {
         form.show(state)
         expect([
             ("Nova worktree", 28, 42.5, 23), ("Partir de", 29, 88.5, 13.5), ("main", 47, 125, 14), ("Nova branch", 29, 171.5, 13.5),
-            ("Usar existente", 345, 169, 13.5), ("Pasta de destino", 29, 254.5, 13.5),
+            ("Usar existente", 440, 171.5, 13.5), ("Pasta de destino", 29, 254.5, 13.5),
             ("O terminal pode ser criado na área depois.", 29, 348, 13.5), ("Arquivos locais", 29, 431.5, 15),
             ("Incluir alterações sem commit", 58, 472, 15),
             ("3 arquivos de main, em ~/app-pedidos", 58, 496, 13.5),
             ("Ficam de fora arquivos de ambiente, credenciais,", 29, 528.5, 13.5), ("caches e saídas de build.", 29, 550.5, 13.5),
         ], in: form.card)
         #expect(form.card.frame == CGRect(x: 281, y: 36, width: 558, height: 709), "\(form.card.frame)")
+        #expect(form.existingButton.frame.maxX == 529 && form.existingButton.frame.maxX == form.branch.frame.maxX)
         #expect(form.confirmButton.frame.maxX == 529 && form.backButton.frame.maxX == form.confirmButton.frame.minX - 10)
         #expect(form.confirmButton.frame.minY == 636 && form.confirmButton.frame.height == 42 && form.line.frame.minY == 598)
         state.files.choice = .on(count: 2)
@@ -224,7 +225,7 @@ struct TextPositionTests {
         state.problem = FieldProblem(.blankName)
         form.show(state)
         expect([
-            ("Usar existente", 345, 169, 13.5), ("Dê um nome à nova branch.", 29, 247, 13.5),
+            ("Usar existente", 440, 171.5, 13.5), ("Dê um nome à nova branch.", 29, 247, 13.5),
             ("Pasta de destino", 29, 278.5, 13.5),
             // What comes after the fields stays where it is.
             ("Arquivos locais", 29, 431.5, 15),
@@ -232,7 +233,7 @@ struct TextPositionTests {
         state.problem = FieldProblem(.branchMissing)
         form.show(state)
         // The name of the field and what is beside it go down together.
-        expect([("Nova branch", 29, 195.5, 13.5), ("Usar existente", 345, 193, 13.5)], in: form.card)
+        expect([("Nova branch", 29, 195.5, 13.5), ("Usar existente", 440, 195.5, 13.5)], in: form.card)
 
         let list = BranchListView(theme: .light) { _ in }
         list.frame = CGRect(origin: .zero, size: Metrics.window)
