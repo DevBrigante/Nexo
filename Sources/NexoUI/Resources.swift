@@ -11,10 +11,15 @@ enum Resources {
         if let url = Bundle.main.resourceURL?.appending(path: "\(folder)/\(file)"), exists(url) {
             return url
         }
-        // Inside the .app, `Bundle.module` must not be touched: it aborts the process when it does not find the bundle.
+        // Inside the .app, `Bundle.module` must not be touched: it aborts the process when it does not find the bundle. The app
+        // does not even carry it, because it holds the path of the folder where it was built.
+        #if NEXO_APP
+        return nil
+        #else
         guard !isInsideApp, let url = Bundle.module.resourceURL?.appending(path: "\(folder)/\(file)"), exists(url)
         else { return nil }
         return url
+        #endif
     }
 
     static func iconURL(_ file: String) -> URL? {

@@ -100,7 +100,7 @@ fi
 
 # The release has its own folder: sharing one with the debug build recompiles SwiftTerm at every switch.
 release=".build/app"
-swift build --disable-sandbox --scratch-path "$release" -c release \
+swift build --disable-sandbox --scratch-path "$release" -c release -Xswiftc -DNEXO_APP \
     -Xswiftc -file-prefix-map -Xswiftc "$PWD=/nexo" \
     -Xswiftc -debug-prefix-map -Xswiftc "$PWD=/nexo" \
     -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \
