@@ -143,8 +143,6 @@ struct BranchDeletion: GitWorker {
                 if WorktreeCreation.links(ofFile: common + "/refs/heads/" + name) != 0 { throw WorktreeProblem.branchExists }
                 guard !GitCommand.hasWorktree(of: name, in: try worktreeList(repository, until: deadline)),
                       !GitWorktreeActivity.reserves(name, in: common) else { throw BranchProblem.branchInUse }
-                let left = try branchSettings(name, repository, until: deadline)
-                guard left.isEmpty || left == seen.upstream else { throw BranchProblem.upstreamChanged }
                 guard mayWrite() else { throw WorktreeProblem.interrupted }
                 let config = try prepareConfiguration(seen, restoring: true, in: repository, until: deadline)
                 defer { config?.discard() }
@@ -266,7 +264,7 @@ struct BranchDeletion: GitWorker {
         }
     }
 
-    /// Holds the local settings until the ref is written. `nil` when they are already as wanted, or when Git cannot take only
+    /// Holds the local settings until the ref is written. `nil` when there is nothing to change, or when Git cannot take only
     /// these out: the ref goes alone then.
     private func prepareConfiguration(
         _ seen: Snapshot, restoring: Bool, in repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
@@ -275,12 +273,13 @@ struct BranchDeletion: GitWorker {
         let edit = try BranchConfigEdit(in: repository.records.common)
         let name = seen.request.branch
         let current = try branchSettings(name, repository, until: deadline)
-        guard current != (restoring ? seen.upstream : []) else { return nil }
-        guard current == (restoring ? [] : seen.upstream) else { throw BranchProblem.upstreamChanged }
+        // What somebody else wrote meanwhile stays, and does not keep the branch from coming back.
+        guard restoring == current.isEmpty else { return nil }
         let original = try edit.read()
         if restoring {
             try edit.stage(original + BranchConfigEdit.section(name, settings: seen.upstream))
         } else {
+            guard current == seen.upstream else { throw BranchProblem.upstreamChanged }
             guard let left = try withoutSettings(seen, original, in: repository, until: deadline) else { return nil }
             try edit.stage(left)
         }
@@ -302,7 +301,7 @@ struct BranchDeletion: GitWorker {
             edit = try? prepareConfiguration(seen, restoring: restoring, in: repository, until: deadline)
         }
         edit?.discard()
-        return (try? branchSettings(seen.request.branch, repository, until: deadline)) == (restoring ? seen.upstream : [])
+        return (try? branchSettings(seen.request.branch, repository, until: deadline))?.isEmpty == !restoring
     }
 
     /// Git takes them out of a private copy. `nil` when it does not, or when anything else would go along.
@@ -318,26 +317,31 @@ struct BranchDeletion: GitWorker {
         }
         try Data((seen.commit + "\n").utf8).write(to: scratch.appending(path: "HEAD"))
         let config = scratch.appending(path: "config")
-        try original.write(to: config)
         func ask(_ change: [String]) throws(WorktreeProblem) -> GitCommand.Answer {
             try self.ask(
                 ["--git-dir", scratch.path(percentEncoded: false), "config", "--no-includes", "--local"] + change,
                 in: repository.top, until: deadline, limit: GitPrograms.limit, settings: WorktreeIntegration.keeping(name)
             )
         }
+        try original.write(to: config)
         let before = try ask(["--null", "--list"])
         guard before.code == 0 else { return nil }
-        if try ask(["--remove-section", "branch." + name]).code != 0 {
-            // It does not find a section with `]` in the name, or written with a capital. One setting at a time, Git does.
-            for key in Set(seen.upstream.map(\.key)) {
-                guard try ask(["--unset-all", "branch." + name + "." + key]).code == 0 else { return nil }
-            }
+        let others = try BranchSetting.split(before.data, branch: name).others
+        // As a section, Git may take the one of `a]b` along with the one of `a`, and does not find one with `]` in the name or
+        // written with a capital. One setting at a time, it goes by the exact name.
+        let ways = [
+            [["--remove-section", "branch." + name]],
+            Set(seen.upstream.map(\.key)).map { ["--unset-all", "branch." + name + "." + $0] },
+        ]
+        for way in ways {
+            try original.write(to: config)
+            guard try way.allSatisfy({ try ask($0).code == 0 }) else { continue }
+            let after = try ask(["--null", "--list"])
+            guard after.code == 0 else { continue }
+            let left = try BranchSetting.split(after.data, branch: name)
+            if left.own.isEmpty, left.others == others { return try Data(contentsOf: config) }
         }
-        let after = try ask(["--null", "--list"])
-        guard after.code == 0 else { return nil }
-        let left = try BranchSetting.split(after.data, branch: name)
-        guard left.own.isEmpty, try left.others == BranchSetting.split(before.data, branch: name).others else { return nil }
-        return try Data(contentsOf: config)
+        return nil
     }
 
     private func subjects(

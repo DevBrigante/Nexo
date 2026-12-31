@@ -703,6 +703,26 @@ struct BranchSite {
         #expect(try site.run("config", "--get", "branch.\(name).merge") == "refs/heads/upstream")
     }
 
+    @Test func `deleting a branch leaves the tracking of one whose name goes on after a bracket`() throws {
+        let site = try BranchSite()
+        for name in ["a", "a]b", "a]"] {
+            try site.run("branch", name)
+            try site.run("config", "branch.\(name).remote", "origin")
+            try site.run("config", "branch.\(name).merge", "refs/heads/\(name)")
+        }
+        let commit = try site.head("a").commit, (seen, _) = try site.inspectDeletion("a")
+        guard case .deleted(let undo) = site.remove(seen) else { Issue.record("Did not delete"); return }
+        #expect(!undo.settingsStayed)
+        #expect(try site.run("config", "--get", "branch.a.remote", code: 1).isEmpty)
+        #expect(try site.run("config", "--get", "branch.a.merge", code: 1).isEmpty)
+        for name in ["a]b", "a]"] {
+            #expect(try site.run("config", "--get", "branch.\(name).remote") == "origin")
+            #expect(try site.run("config", "--get", "branch.\(name).merge") == "refs/heads/\(name)")
+        }
+        #expect(site.deletion.undo(undo) { true } == .changed(BranchHead(branch: "a", commit: commit)))
+        #expect(try site.run("config", "--get", "branch.a.merge") == "refs/heads/a")
+    }
+
     @Test func `tracking that cannot be removed stays without being lost, repeated or inherited`() throws {
         let site = try BranchSite(), config = URL(filePath: site.repository.records.common + "/config")
         try site.run("switch", "-c", "topic")
@@ -743,15 +763,14 @@ struct BranchSite {
         #expect(!FileManager.default.fileExists(atPath: site.repository.records.common + "/config.lock"))
         if ofBranch {
             #expect(try site.run("config", "--get", "branch.topic.remote") == "theirs")
-            #expect(site.deletion.undo(undo) { true } == .problem(.upstreamChanged))
-            #expect(try site.run("config", "--get", "branch.topic.remote") == "theirs")
-            // The same confirmation still works after the person settles it.
-            try site.run("config", "--unset-all", "branch.topic.remote")
         } else {
             #expect(try site.run("config", "--get", "branch.topic.remote", code: 1).isEmpty)
         }
+        let config = URL(filePath: site.repository.records.common + "/config"), left = try Data(contentsOf: config)
         #expect(site.deletion.undo(undo) { true } == .changed(topic))
-        #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin")
+        // The branch comes back, and what somebody else wrote of it stays.
+        if ofBranch { #expect(try Data(contentsOf: config) == left) }
+        else { #expect(try site.run("config", "--get-all", "branch.topic.remote") == "origin") }
         if !ofBranch { #expect(try site.run("config", "--get", "example.key") == "theirs") }
     }
 
