@@ -1,11 +1,14 @@
 import AppKit
 import CoreGraphics
+import NexoCanvas
 import NexoProtocol
 
 /// Single mapping from recognized agents to their SVG artwork files in `Resources/Icons`.
 enum AgentArtwork {
     /// Fallback artwork for any recognized agent that does not have a dedicated drawing yet (the egg).
     static let unknownSlug = "unknown"
+    /// Nexo opens OpenCode, and does not recognize it once it is running.
+    static let openCodeSlug = "opencode"
 
     /// Agents that currently have dedicated artwork files (`<slug>-light.svg` and `<slug>-dark.svg`).
     static let slugs: [Agent: String] = [
@@ -28,7 +31,7 @@ enum AgentArtwork {
     }
 
     static var requiredFiles: [String] {
-        let allSlugs = slugs.values.sorted() + [unknownSlug]
+        let allSlugs = slugs.values.sorted() + [openCodeSlug, unknownSlug]
         return allSlugs.flatMap { slug in
             Theme.allCases.map { fileName(slug: slug, theme: $0) }
         }
@@ -65,16 +68,45 @@ enum AgentArtwork {
         store: VectorArtStore = .shared,
         map: [Agent: String] = slugs
     ) {
+        draw(slug: slug(for: agent, map: map), theme: theme, in: rect, fallbackColor: fallbackColor, store: store)
+    }
+
+    @MainActor
+    static func draw(slug: String, theme: Theme, in rect: CGRect, fallbackColor: NSColor, store: VectorArtStore = .shared) {
         guard let graphics = NSGraphicsContext.current else { return }
         let context = graphics.cgContext
         let target = VectorDrawing.deviceAlignedTarget(for: rect, in: context)
-        let file = fileName(for: agent, theme: theme, map: map)
+        let file = fileName(slug: slug, theme: theme)
         if let image = store.image(named: file, pixelWidth: target.pixelWidth, pixelHeight: target.pixelHeight),
            target.userRect.width > 0, target.userRect.height > 0,
            target.userRect.origin.x.isFinite, target.userRect.origin.y.isFinite {
             VectorDrawing.draw(image, in: target.userRect, context: context, isFlipped: graphics.isFlipped)
         } else {
             Icon.terminal.draw(in: rect, color: fallbackColor)
+        }
+    }
+}
+
+extension TerminalPreset {
+    /// Of what it opens. `nil` for the shell, whose icon has only one color.
+    var artwork: String? {
+        switch self {
+        case .claudeCode: AgentArtwork.slug(for: .claudeCode)
+        case .codex: AgentArtwork.slug(for: .codex)
+        case .antigravity: AgentArtwork.slug(for: .antigravity)
+        case .openCode: AgentArtwork.openCodeSlug
+        case .shell: nil
+        }
+    }
+
+    /// As the header of a terminal shows it.
+    @MainActor
+    func drawIcon(in rect: CGRect, theme: Theme) {
+        let tokens = Tokens.of(theme)
+        if let artwork {
+            AgentArtwork.draw(slug: artwork, theme: theme, in: rect, fallbackColor: tokens.frameIcons.ns)
+        } else if let context = NSGraphicsContext.current?.cgContext {
+            DeskIcon.terminal.draw(in: rect, color: tokens.blue.ns, context: context)
         }
     }
 }

@@ -48,6 +48,10 @@ final class WorkspaceController {
     private(set) lazy var files = MarkdownFlow(
         canvasView: canvasView, questions: questions, notices: notices, environment: settings
     )
+    /// What opens in the terminals the person draws, in every project.
+    private(set) lazy var opener = OpenTerminalFlow(
+        canvasView: canvasView, questions: questions, notices: notices, environment: settings
+    )
     /// Of all the files at once, before the person is asked about them.
     private static let fileLimit = Duration.seconds(2)
     private var dataAccess: FileHandle?
@@ -1471,7 +1475,7 @@ final class WorkspaceController {
         if let canvas = canvases[workspace.id] { return canvas }
         let canvas = CanvasController(
             workspace: workspace, canvasView: canvasView, connection: connection, notices: notices, questions: questions,
-            secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
+            opener: opener, secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
         )
         canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id, asked: $0) }
         canvas.onShellFailed = { [weak self] in await self?.checkFolder($0, ofTerminalIn: workspace.id) }
@@ -1910,6 +1914,7 @@ final class WorkspaceController {
         case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
         case .handoffRefused: handoffs.dismiss(notice)
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
+        case .opensAlways: opener.undo()
         case _ where notice.isAboutWire: wires.act(on: notice)
         case _ where notice.isAboutGroup: groups.act(on: notice)
         case .notes(let notice): notes.act(on: notice)

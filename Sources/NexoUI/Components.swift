@@ -593,7 +593,7 @@ private extension NSEvent {
 final class FocusOutline: NSView {
     var color: NSColor { didSet { needsDisplay = true } }
     /// Of the corners of what is inside. `nil` for a capsule.
-    private let radius: CGFloat?
+    var radius: CGFloat? { didSet { if radius != oldValue { needsDisplay = true } } }
     private let gap: CGFloat
 
     init(color: NSColor, radius: CGFloat? = nil, gap: CGFloat = 0) {

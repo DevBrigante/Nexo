@@ -127,6 +127,11 @@ enum CanvasNotice: Equatable, Sendable {
     case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
     case notes(NoteNotice)
     case markdown(MarkdownNotice)
+    /// This opens in every new terminal, and nothing is asked.
+    case opensAlways(TerminalPreset)
+    /// They took that back.
+    case asksWhatToOpen
+    case presetNotSaved
 
     var text: String { text(nameLetters: .max) }
 
@@ -212,6 +217,10 @@ enum CanvasNotice: Equatable, Sendable {
         case .groupNotErased: "Não foi possível apagar a conversa. Tente de novo."
         case .notes(let notice): notice.text(short: short)
         case .markdown(let notice): notice.text(short: short)
+        case .opensAlways(.shell): "Os novos terminais abrem só com o shell."
+        case .opensAlways(let preset): "Os novos terminais abrem com \(preset.title)."
+        case .asksWhatToOpen: "O Nexo volta a perguntar o que abrir."
+        case .presetNotSaved: "Não foi possível guardar essa escolha neste Mac."
         }
     }
 
@@ -271,13 +280,13 @@ enum CanvasNotice: Equatable, Sendable {
              .codexUnchecked, .wirePaused, .groupPaused: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
              .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireApart, .wireStillApart,
-             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone: .neutral
+             .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone, .opensAlways, .asksWhatToOpen: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireNotMade, .wireNotRemoved,
              .wireNotCancelled, .wireNotResumed, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed,
-             .groupNotErased: .error
+             .groupNotErased, .presetNotSaved: .error
         }
     }
 
@@ -311,7 +320,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
              .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
-             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased: nil
+             .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased, .asksWhatToOpen,
+             .presetNotSaved: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
@@ -319,7 +329,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .wireExists, .groupEnded: "Ver conversa"
         case .wireApart(_, _, let canReconnect): canReconnect ? "Conectar novamente" : nil
         case .wirePaused, .groupPaused: "Continuar"
-        case .groupReady: "Desfazer"
+        case .groupReady, .opensAlways: "Desfazer"
         case .groupLeft(_, _, _, _, let canUndo): canUndo ? "Desfazer" : nil
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,
