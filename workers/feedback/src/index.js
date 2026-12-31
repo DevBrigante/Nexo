@@ -37,7 +37,7 @@ const GITHUB_TIMEOUT = 20_000;
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VERSION = /^[A-Za-z0-9 ._()+-]{1,32}$/;
-const REPOSITORY = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const REPOSITORY = /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const IMAGE_TYPES = {
@@ -309,7 +309,12 @@ export function createHandler({ fetch: send = (...args) => fetch(...args), now =
         message: 'Add feedback screenshot',
         content: feedback.screenshot.base64,
       });
-      screenshotURL = (await response.json()).content.html_url;
+      const answer = await response.json().catch(() => null);
+      screenshotURL = answer?.content?.html_url;
+      if (typeof screenshotURL !== 'string' || !screenshotURL.startsWith('https://') || !URL.canParse(screenshotURL)) {
+        console.error('github: unexpected answer');
+        throw new Rejection(502, 'upstream_error');
+      }
     }
     const labels = (env.FEEDBACK_LABELS || 'feedback,triagem').split(',').map((label) => label.trim()).filter(Boolean);
     await github(env, 'POST', '/issues', {
@@ -331,8 +336,10 @@ export function createHandler({ fetch: send = (...args) => fetch(...args), now =
     const feedback = validateFeedback(await readBody(request));
     if (!env.GITHUB_TOKEN || !REPOSITORY.test(env.GITHUB_REPO ?? '')) throw new Rejection(503, 'not_configured');
 
-    const { clientRequestId: id, ...content } = feedback;
-    const hash = await sha256(JSON.stringify(content));
+    const { clientRequestId: id, screenshot, ...fields } = feedback;
+    // The image is hashed by itself, so that its megabytes are not copied into another JSON.
+    const image = screenshot && { contentType: screenshot.contentType, hash: await sha256(screenshot.base64) };
+    const hash = await sha256(JSON.stringify({ ...fields, image }));
     const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
     const ipKey = `ip:${await sha256(`${env.IP_HASH_SALT ?? ''}:${address}`)}`;
     const idKey = `request:${id}`;

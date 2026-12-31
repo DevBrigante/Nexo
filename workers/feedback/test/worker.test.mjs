@@ -262,10 +262,10 @@ test('creates one issue for a repeated request and refuses another content', asy
   const payload = feedback({ screenshot: image(PNG) });
   assert.equal((await post(payload)).status, 201);
   assert.deepEqual(await post(payload), { status: 200, body: { ok: true } });
-  assert.deepEqual(await post({ ...payload, description: 'Other' }), {
-    status: 409,
-    body: { error: 'request_id_conflict' },
-  });
+  const conflict = { status: 409, body: { error: 'request_id_conflict' } };
+  assert.deepEqual(await post({ ...payload, description: 'Other' }), conflict);
+  assert.deepEqual(await post({ ...payload, screenshot: image(Buffer.concat([PNG, PNG])) }), conflict);
+  assert.deepEqual(await post({ ...payload, screenshot: null }), conflict);
   assert.equal(calls.length, 2);
   clock += 15 * 60_000 + 1;
   assert.equal((await post(payload)).status, 201);
@@ -273,15 +273,18 @@ test('creates one issue for a repeated request and refuses another content', asy
 
 test('does not create two issues for copies that arrive together', async () => {
   const payload = feedback();
+  const entered = Promise.withResolvers();
   const gate = Promise.withResolvers();
   handler = createHandler({
     fetch: async (...args) => {
+      entered.resolve();
       await gate.promise;
       return fakeFetch(...args);
     },
     now: () => clock,
   });
   const first = post(payload);
+  await entered.promise;
   const second = await post(payload);
   assert.deepEqual(second, { status: 503, body: { error: 'in_progress' } });
   gate.resolve();
@@ -305,8 +308,25 @@ test('hides what GitHub says and allows a retry', async (context) => {
   assert.equal((await post(payload)).status, 201);
 });
 
+test('creates no issue when GitHub gives no usable address for the screenshot', async (context) => {
+  context.mock.method(console, 'error', () => {});
+  for (const answer of ['{}', 'not json', '{"content":{"html_url":7}}', '{"content":{"html_url":"http://example.test/a"}}']) {
+    const methods = [];
+    handler = createHandler({
+      fetch: async (url, init) => {
+        methods.push(init.method);
+        return new Response(answer, { status: 201 });
+      },
+    });
+    const result = await post(feedback({ screenshot: image(PNG) }));
+    assert.deepEqual(result, { status: 502, body: { error: 'upstream_error' } }, answer);
+    assert.deepEqual(methods, ['PUT']);
+  }
+});
+
 test('refuses to work without configuration', async () => {
-  for (const vars of [{}, { GITHUB_TOKEN: 'x' }, { ...env, GITHUB_REPO: '../user' }]) {
+  const repositories = ['../user', 'owner/..', 'owner/.'].map((name) => ({ ...env, GITHUB_REPO: name }));
+  for (const vars of [{}, { GITHUB_TOKEN: 'x' }, ...repositories]) {
     assert.deepEqual(await post(feedback(), { vars }), { status: 503, body: { error: 'not_configured' } });
   }
   assert.equal(calls.length, 0);
