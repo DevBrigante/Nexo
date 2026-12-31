@@ -39,12 +39,13 @@ drop_secrets
 say() { printf '%s\n' "$@"; }
 
 # Reading or signing with a locked keychain makes macOS open a window that asks for its password, and the program waits for it for
-# as long as nobody answers. So none of them waits more than this. within <seconds> <program> [<argument>...]: ends with 142 then.
+# as long as nobody answers. So none of them waits more than this: perl -e "$within" <seconds> <program> [<argument>...] ends with
+# 142 then.
 seconds_to_answer=30
-within() { perl -e 'alarm shift; exec { $ARGV[0] } @ARGV; exit 127' "$@"; }
+within='alarm shift; exec { $ARGV[0] } @ARGV; exit 127'
 in_time() {
     local status=0
-    within "$seconds_to_answer" "$@" || status=$?
+    perl -e "$within" "$seconds_to_answer" "$@" || status=$?
     [ "$status" -ne 142 ] || [ -z "$work" ] || : >"$work/no-answer"
     return "$status"
 }
