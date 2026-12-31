@@ -2,6 +2,7 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 import NexoStorage
+import NexoUpdate
 
 @MainActor
 public enum NexoApp {
@@ -67,9 +68,39 @@ public enum NexoApp {
         Fonts.register()
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        delegate.updates = makeUpdates()
         app.mainMenu = menu(updates: delegate.updates, connectsTerminals: true, hasNotes: true)
         app.delegate = delegate
         app.run()
+    }
+
+    static func makeUpdates(
+        channel: AppChannel = .current,
+        bundle: Bundle = .main,
+        defaults: UserDefaults = .standard
+    ) -> UpdateFlow? {
+        guard channel == .production,
+              let configuration = UpdateConfiguration.from(info: bundle.infoDictionary)
+        else { return nil }
+        let current = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? DataStore.initialAppVersion
+        guard let engine = SparkleUpdateEngine(
+            bundleURL: bundle.bundleURL,
+            configuration: configuration,
+            currentVersion: current
+        ) else { return nil }
+        return UpdateFlow(
+            engine: engine,
+            current: current,
+            folder: installFolderName(for: bundle.bundleURL),
+            history: UpdateHistory(defaults: defaults)
+        )
+    }
+
+    static func installFolderName(for bundleURL: URL) -> String {
+        let parent = bundleURL.deletingLastPathComponent().standardizedFileURL
+        if parent.path == "/Applications" { return "Aplicativos" }
+        let display = FileManager.default.displayName(atPath: parent.path)
+        return display.isEmpty ? "Aplicativos" : display
     }
 
     static func updates(for channel: AppChannel, _ updates: UpdateFlow?) -> UpdateFlow? {

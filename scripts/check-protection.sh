@@ -1,7 +1,10 @@
 #!/bin/bash
-# Checks an assembled Nexo.app: no library of someone else loads in it, the service has no options, only its own window talks
-# to it, and the helper of the agents gets nothing outside a terminal of Nexo. Prints no path. Ends with 0 only when nothing failed and the socket was proved, and with 75 when nothing failed
-# but this Mac refuses the socket. With System Integrity Protection off the libraries cannot be proved: it says so, and goes on.
+# Checks an assembled Nexo.app: no library of someone else loads in it, core binaries never link Sparkle and have zero
+# entitlements, only the dedicated production updater helper carries com.apple.security.cs.disable-library-validation (and
+# nothing else), the service has no options, only its own window talks to it, and the helper of the agents gets nothing
+# outside a terminal of Nexo. Prints no path. Ends with 0 only when nothing failed and the socket was proved, and with 75
+# when nothing failed but this Mac refuses the socket. With System Integrity Protection off the libraries cannot be proved:
+# it says so, and goes on.
 set -euo pipefail
 export LC_ALL=C
 
@@ -17,6 +20,9 @@ window="$app/Contents/MacOS/Nexo"
 service="$app/Contents/MacOS/nexo-service"
 helper="$app/Contents/MacOS/nexo-mcp"
 command="$app/Contents/MacOS/nexo-cli"
+updater_app="$app/Contents/Helpers/NexoUpdater.app"
+updater="$updater_app/Contents/MacOS/NexoUpdater"
+sparkle_license_sha="389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
 
 # The path of a socket has at most 103 bytes, and the temporary folder may take most of them.
 temporary=${TMPDIR:-/tmp}
@@ -54,15 +60,145 @@ run() {
     code=timeout
 }
 
-# 1. The signature.
+verify_runtime_no_entitlements() {
+    local target=$1 name=$2
+    codesign --verify --strict "$target" 2>/dev/null || fail "$name: invalid signature"
+    codesign -d --verbose=2 "$target" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
+        fail "$name: signed without the hardened runtime"
+    local entitlements
+    entitlements=$(codesign -d --entitlements - --xml "$target" 2>/dev/null) || fail "$name: unreadable entitlements"
+    [ -z "$entitlements" ] || fail "$name: has entitlements"
+}
+
+# 1. The signature, entitlements, and Sparkle isolation.
 for program in "$window" "$service" "$helper" "$command"; do
     name=$(basename "$program")
-    codesign --verify --strict "$program" 2>/dev/null || fail "$name: invalid signature"
-    codesign -d --verbose=2 "$program" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
-        fail "$name: signed without the hardened runtime"
-    entitlements=$(codesign -d --entitlements - --xml "$program" 2>/dev/null) || fail "$name: unreadable entitlements"
-    [ -z "$entitlements" ] || fail "$name: has entitlements"
+    verify_runtime_no_entitlements "$program" "$name"
+    linked=$(otool -L "$program" 2>/dev/null) || fail "$name: unreadable linked libraries"
+    if printf '%s\n' "$linked" | grep -iq 'sparkle'; then
+        fail "$name: links Sparkle"
+    fi
 done
+
+channel=$(plutil -extract NexoChannel raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
+if [ "$channel" = production ]; then
+    [ -d "$updater_app" ] && [ -x "$updater" ] || fail "NexoUpdater: missing in production bundle"
+    codesign --verify --strict "$updater_app" 2>/dev/null || fail "NexoUpdater: invalid signature"
+    codesign -d --verbose=2 "$updater_app" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
+        fail "NexoUpdater: signed without the hardened runtime"
+    updater_entitlements=$(codesign -d --entitlements - --xml "$updater_app" 2>/dev/null) ||
+        fail "NexoUpdater: unreadable entitlements"
+    [ -n "$updater_entitlements" ] || fail "NexoUpdater: missing required entitlement"
+    /usr/bin/python3 -c '
+import plistlib, sys
+data = sys.stdin.buffer.read()
+plist = plistlib.loads(data)
+expected = {"com.apple.security.cs.disable-library-validation": True}
+if plist != expected:
+    sys.exit(1)
+' <<<"$updater_entitlements" || fail "NexoUpdater: unexpected entitlements"
+
+    fw="$updater_app/Contents/Frameworks/Sparkle.framework"
+    [ -d "$fw" ] || fail "NexoUpdater: missing Sparkle.framework"
+    [ ! -e "$fw/Versions/B/XPCServices" ] && [ ! -L "$fw/Versions/B/XPCServices" ] &&
+        [ ! -e "$fw/XPCServices" ] && [ ! -L "$fw/XPCServices" ] ||
+        fail "Sparkle.framework: contains XPCServices"
+    verify_runtime_no_entitlements "$fw/Versions/B/Autoupdate" "Sparkle Autoupdate"
+    verify_runtime_no_entitlements "$fw/Versions/B/Updater.app" "Sparkle Updater.app"
+    verify_runtime_no_entitlements "$fw" "Sparkle.framework"
+
+    for lic in "$app/Contents/Resources/Sparkle-LICENSE.txt" "$updater_app/Contents/Resources/Sparkle-LICENSE.txt"; do
+        [ -f "$lic" ] || fail "Sparkle-LICENSE.txt: missing"
+        actual_sha=$(shasum -a 256 "$lic" | awk '{print $1}')
+        [ "$actual_sha" = "$sparkle_license_sha" ] || fail "Sparkle-LICENSE.txt: checksum mismatch"
+    done
+
+    /usr/bin/python3 - "$app/Contents/Info.plist" <<'PY' || fail "Info.plist: unsafe Sparkle settings"
+import plistlib, sys
+with open(sys.argv[1], "rb") as fp:
+    info = plistlib.load(fp)
+required_true = [
+    "SURequireSignedFeed",
+    "SUVerifyUpdateBeforeExtraction",
+    "SURequireFeedBundleIdentifier",
+]
+required_false = [
+    "SUAllowsKeyRotationBeforeExtraction",
+    "SUAllowsPackageUpdates",
+    "SUAllowsAutomaticUpdates",
+    "SUEnableAutomaticChecks",
+    "SUEnableSystemProfiling",
+]
+if any(info.get(k) is not True for k in required_true):
+    sys.exit(1)
+if info.get("SUSignedFeedFailureExpirationInterval") != 0:
+    sys.exit(1)
+if any(info.get(k) is not False for k in required_false):
+    sys.exit(1)
+PY
+
+    run "$updater" --probe
+    [ "$code" = 64 ] || fail "NexoUpdater: takes an option"
+    run "$updater"
+    [ "$code" != 0 ] && [ "$code" != timeout ] || fail "NexoUpdater: accepted direct invocation without window socket"
+else
+    [ ! -e "$updater_app" ] || fail "NexoUpdater: present outside production channel"
+    if find "$app" -name 'Sparkle.framework' -print -quit | grep -q .; then
+        fail "Sparkle.framework: present outside production channel"
+    fi
+    /usr/bin/python3 - "$app/Contents/Info.plist" <<'PY' || fail "Info.plist: Sparkle keys present outside production"
+import plistlib, sys
+with open(sys.argv[1], "rb") as fp:
+    info = plistlib.load(fp)
+if any(k.startswith("SU") for k in info):
+    sys.exit(1)
+PY
+fi
+
+# 1b. Enumerate EVERY Mach-O binary inside the bundle: enforce hardened runtime everywhere and refuse
+# any entitlement on any Mach-O other than the dedicated production NexoUpdater helper.
+/usr/bin/python3 - "$app" >"$work/machos.nul" <<'PY' || fail "failed to enumerate Mach-O binaries"
+import os, sys
+root = sys.argv[1]
+MAGICS = {
+    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+}
+def on_error(_):
+    sys.exit(2)
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=on_error):
+    dirnames.sort()
+    for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        try:
+            with open(full, "rb") as fp:
+                head = fp.read(4)
+        except OSError:
+            sys.exit(2)
+        if head in MAGICS:
+            sys.stdout.buffer.write(full.encode("utf-8") + b"\0")
+PY
+while IFS= read -r -d '' macho; do
+    rel=${macho#"$app/"}
+    if [ "$channel" = production ] && [ "$macho" = "$updater" ]; then
+        codesign --verify --strict "$macho" 2>/dev/null || fail "$rel: invalid signature"
+        codesign -d --verbose=2 "$macho" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
+            fail "$rel: signed without the hardened runtime"
+        ent=$(codesign -d --entitlements - --xml "$macho" 2>/dev/null) || fail "$rel: unreadable entitlements"
+        /usr/bin/python3 -c '
+import plistlib, sys
+data = sys.stdin.buffer.read()
+if not data or plistlib.loads(data) != {"com.apple.security.cs.disable-library-validation": True}:
+    sys.exit(1)
+' <<<"$ent" || fail "$rel: unexpected entitlements"
+    else
+        verify_runtime_no_entitlements "$macho" "$rel"
+    fi
+done <"$work/machos.nul"
 
 # 2. A real library. The same service without the protection loads it, or the test would prove nothing.
 xcrun clang -dynamiclib -o "$work/injected.dylib" "$probes/injected.c"
