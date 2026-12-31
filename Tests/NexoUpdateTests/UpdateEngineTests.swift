@@ -198,6 +198,84 @@ private func validProductionInfo(
             expectedLength: UInt64(tampered.count)
         ))
     }
+
+    @Test func `locates and verifies Sparkle 3-level PersistentDownloads layout and rejects tamper or symlinks at every level`() throws {
+        let fm = FileManager.default
+        let root = TestFolder.new("persistent-downloads-3level")
+        let downloads = root.appending(path: "PersistentDownloads")
+        let outside = root.appending(path: "outside")
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let dmgData = Data("sparkle-2.11.2-three-level-archive-bytes".utf8)
+        let signature = try signingKey.signature(for: dmgData)
+
+        // 1. Valid 3-level layout: PersistentDownloads/<token>/<Nexo 0.3.0>/<suggestedFilename>
+        // Note: filename intentionally differs from any URL path component (uses response suggestedFilename).
+        let tokenDir = downloads.appending(path: "abc123token")
+        let versionDir = tokenDir.appending(path: "Nexo 0.3.0")
+        try fm.createDirectory(at: versionDir, withIntermediateDirectories: true)
+        let dmgURL = versionDir.appending(path: "Suggested-Release-Package.dmg")
+        try dmgData.write(to: dmgURL)
+
+        let located = try #require(UpdateSignatureVerifier.locateDownloadedArchive(in: downloads))
+        #expect(located.file.standardizedFileURL == dmgURL.standardizedFileURL)
+        #expect(located.tokenDirectory.standardizedFileURL == tokenDir.standardizedFileURL)
+        #expect(UpdateSignatureVerifier.verifyDownloadedArchive(
+            in: downloads,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+
+        // 2. Flipping 1 byte inside the 3-level layout fails verification.
+        var flipped = dmgData
+        flipped[flipped.count - 1] ^= 0x01
+        try flipped.write(to: dmgURL)
+        #expect(!UpdateSignatureVerifier.verifyDownloadedArchive(
+            in: downloads,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+        try dmgData.write(to: dmgURL)
+
+        // 3. Ambiguous second regular file is rejected.
+        let extraFile = versionDir.appending(path: "extra.dmg")
+        try dmgData.write(to: extraFile)
+        #expect(UpdateSignatureVerifier.locateDownloadedArchive(in: downloads) == nil)
+        try fm.removeItem(at: extraFile)
+
+        // 4. Symlink at level 3 (<arquivo>) is rejected.
+        let externalFile = outside.appending(path: "real.dmg")
+        try dmgData.write(to: externalFile)
+        try fm.removeItem(at: dmgURL)
+        try fm.createSymbolicLink(at: dmgURL, withDestinationURL: externalFile)
+        #expect(UpdateSignatureVerifier.locateDownloadedArchive(in: downloads) == nil)
+        #expect(!UpdateSignatureVerifier.verifyDownloadedArchive(
+            in: downloads,
+            publicKey: signingKey.publicKey.rawRepresentation,
+            signature: signature,
+            expectedLength: UInt64(dmgData.count)
+        ))
+
+        // 5. Symlink at level 2 (<Nexo versão>) is rejected.
+        let externalVersionDir = outside.appending(path: "Nexo 0.3.0")
+        try fm.createDirectory(at: externalVersionDir, withIntermediateDirectories: true)
+        try dmgData.write(to: externalVersionDir.appending(path: "Suggested.dmg"))
+        try fm.removeItem(at: versionDir)
+        try fm.createSymbolicLink(at: versionDir, withDestinationURL: externalVersionDir)
+        #expect(UpdateSignatureVerifier.locateDownloadedArchive(in: downloads) == nil)
+
+        // 6. Symlink at level 1 (<token>) is rejected.
+        let externalTokenDir = outside.appending(path: "token-ext")
+        try fm.createDirectory(at: externalTokenDir.appending(path: "Nexo 0.3.0"), withIntermediateDirectories: true)
+        try dmgData.write(to: externalTokenDir.appending(path: "Nexo 0.3.0/Suggested.dmg"))
+        try fm.removeItem(at: tokenDir)
+        try fm.createSymbolicLink(at: tokenDir, withDestinationURL: externalTokenDir)
+        #expect(UpdateSignatureVerifier.locateDownloadedArchive(in: downloads) == nil)
+    }
 }
 
 private final class FakeHelperSession: UpdateHelperSession, @unchecked Sendable {

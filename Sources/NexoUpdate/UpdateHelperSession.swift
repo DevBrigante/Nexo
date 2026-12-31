@@ -132,22 +132,23 @@ package struct LiveUpdateHelperLauncher: UpdateHelperLauncher {
             throw .installation
         }
 
+        let pid = childPid
         let expected = expectedHash
         let authenticated: Bool = await withCheckedContinuation { continuation in
             DispatchQueue(label: "nexo.updater-handshake").async {
-                let ok = Self.authenticate(descriptor: windowFD, expectedPid: childPid, expectedHash: expected)
+                let ok = Self.authenticate(descriptor: windowFD, expectedPid: pid, expectedHash: expected)
                 continuation.resume(returning: ok)
             }
         }
 
         guard authenticated else {
             close(windowFD)
-            kill(childPid, SIGKILL)
-            Self.reap(childPid)
+            kill(pid, SIGKILL)
+            Self.reap(pid)
             throw .installation
         }
 
-        return LiveUpdateHelperSession(descriptor: windowFD, pid: childPid)
+        return LiveUpdateHelperSession(descriptor: windowFD, pid: pid)
     }
 
     private static func sanitizedEnvironment() -> [String: String] {
@@ -256,6 +257,7 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
     private var exitSource: (any DispatchSourceProcess)?
     private var buffer = Data()
     private var closed = false
+    private var installSent = false
     private var handedOff = false
     private var childExited = false
 
@@ -281,9 +283,10 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
             let current = descriptor
             descriptor = -1
             closed = true
-            if !handedOff && !childExited {
+            if !handedOff && !installSent && !childExited {
                 var status: Int32 = 0
-                if waitpid(pid, &status, WNOHANG) == pid {
+                let reaped = waitpid(pid, &status, WNOHANG)
+                if reaped > 0 || (reaped < 0 && errno == ECHILD) {
                     childExited = true
                 } else {
                     _ = kill(pid, SIGTERM)
@@ -301,10 +304,12 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
         lock.withLock {
             if !childExited {
                 var status: Int32 = 0
-                _ = waitpid(pid, &status, WNOHANG)
-                childExited = true
+                let reaped = waitpid(pid, &status, WNOHANG)
+                if reaped > 0 || (reaped < 0 && errno == ECHILD) {
+                    childExited = true
+                    exitSource = nil
+                }
             }
-            exitSource = nil
         }
     }
 
@@ -316,7 +321,11 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
 
     package func send(_ command: UpdateHelperCommand) throws(UpdateFailure) {
         guard let line = command.encodeLine() else { throw .badPackage }
-        let fd = lock.withLock { closed ? -1 : descriptor }
+        let fd: Int32 = lock.withLock {
+            guard !closed else { return -1 }
+            if command == .install { installSent = true }
+            return descriptor
+        }
         guard fd >= 0 else { throw .interrupted }
 
         var sent = 0
@@ -401,9 +410,9 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
     }
 
     private func shutdownSocket() {
-        let fd = lock.withLock { closed ? -1 : descriptor }
-        if fd >= 0 {
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
+        lock.withLock {
+            guard !closed, descriptor >= 0 else { return }
+            _ = Darwin.shutdown(descriptor, SHUT_RDWR)
         }
     }
 
@@ -420,20 +429,22 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
     }
 
     package func terminate() {
-        let (fd, shouldKill): (Int32, Bool) = lock.withLock {
-            let current = descriptor
-            let killChild = !handedOff && !closed && !childExited
+        let shouldKill: Bool = lock.withLock {
+            let wasClosed = closed
             closed = true
-            return (current, killChild)
-        }
-        if fd >= 0 {
-            if shouldKill, let discardLine = UpdateHelperCommand.discard.encodeLine() {
-                _ = discardLine.withUnsafeBytes { raw in
-                    Darwin.send(fd, raw.baseAddress, raw.count, Int32(MSG_NOSIGNAL | MSG_DONTWAIT))
+            let fd = descriptor
+            if !wasClosed, fd >= 0 {
+                if !handedOff, let discardLine = UpdateHelperCommand.discard.encodeLine() {
+                    _ = discardLine.withUnsafeBytes { raw in
+                        Darwin.send(fd, raw.baseAddress, raw.count, Int32(MSG_NOSIGNAL | MSG_DONTWAIT))
+                    }
                 }
+                _ = Darwin.shutdown(fd, SHUT_RDWR)
+                readQueue.async { self.closeDescriptorOnReadQueue() }
             }
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-            readQueue.async { self.closeDescriptorOnReadQueue() }
+            // After `install` has been sent, never SIGTERM/SIGKILL immediately: let the helper handle
+            // discard/EOF cleanly (skip before handoff or complete swap cleanly).
+            return !handedOff && !installSent && !wasClosed && !childExited
         }
         if shouldKill {
             sendSignalIfStillRunning(SIGTERM)
@@ -445,9 +456,10 @@ package final class LiveUpdateHelperSession: UpdateHelperSession, @unchecked Sen
 
     private func sendSignalIfStillRunning(_ signalNumber: Int32) {
         lock.withLock {
-            guard !handedOff, !childExited else { return }
+            guard !handedOff, !installSent, !childExited else { return }
             var status: Int32 = 0
-            if waitpid(pid, &status, WNOHANG) == pid {
+            let reaped = waitpid(pid, &status, WNOHANG)
+            if reaped > 0 || (reaped < 0 && errno == ECHILD) {
                 childExited = true
                 return
             }

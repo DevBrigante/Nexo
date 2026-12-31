@@ -30,6 +30,7 @@
 #include <mach/message.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <sysexits.h>
 #include <time.h>
 #include <unistd.h>
@@ -773,10 +775,12 @@ static NSString *sanitizeNotes(SUAppcastItem *item) {
     return trimmed;
 }
 
-/// Locates the unique regular archive file downloaded by Sparkle inside PersistentDownloads.
-static BOOL locateDownloadedArchive(NSString * _Nullable expectedFileName,
-                                    NSString **outFilePath,
-                                    NSString **outCleanupDir) {
+/// Locates the unique regular archive file downloaded by Sparkle 2.11.2 inside PersistentDownloads.
+/// Sparkle stores downloads in 3 levels (`PersistentDownloads/<token>/<App Version>/<suggestedFilename>`),
+/// where `<suggestedFilename>` comes from the HTTP response and may differ from the URL's last path component.
+/// Refuses any symlink or foreign-owned entry at every level, requires exactly one regular file, and returns
+/// the first-level `<token>` directory as `outTokenDir` for cleanup.
+static BOOL locateDownloadedArchive(NSString **outFilePath, NSString **outTokenDir) {
     NSString *downloadsDir = sparklePersistentDownloadsDir();
     if (downloadsDir.length == 0) {
         return NO;
@@ -787,61 +791,113 @@ static BOOL locateDownloadedArchive(NSString * _Nullable expectedFileName,
         rootStat.st_uid != getuid()) {
         return NO;
     }
+
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *topEntries = [fm contentsOfDirectoryAtPath:downloadsDir error:nil];
-    if (topEntries.count == 0) {
+    NSArray<NSString *> *level1Entries = [fm contentsOfDirectoryAtPath:downloadsDir error:nil];
+    if (level1Entries.count == 0) {
         return NO;
     }
 
-    NSMutableArray<NSString *> *matchingFiles = [NSMutableArray array];
-    NSMutableArray<NSString *> *matchingRoots = [NSMutableArray array];
-    NSMutableArray<NSString *> *allRegularFiles = [NSMutableArray array];
-    NSMutableArray<NSString *> *allRegularRoots = [NSMutableArray array];
+    uid_t myUid = getuid();
+    NSMutableArray<NSString *> *foundFiles = [NSMutableArray array];
+    NSMutableArray<NSString *> *foundTokenDirs = [NSMutableArray array];
 
-    for (NSString *entry in topEntries) {
-        NSString *entryPath = [downloadsDir stringByAppendingPathComponent:entry];
-        struct stat st;
-        if (lstat(entryPath.fileSystemRepresentation, &st) != 0 || st.st_uid != getuid() || S_ISLNK(st.st_mode)) {
+    for (NSString *tokenName in level1Entries) {
+        NSString *tokenPath = [downloadsDir stringByAppendingPathComponent:tokenName];
+        struct stat st1;
+        if (lstat(tokenPath.fileSystemRepresentation, &st1) != 0 ||
+            st1.st_uid != myUid ||
+            S_ISLNK(st1.st_mode)) {
+            return NO;
+        }
+        if (S_ISREG(st1.st_mode)) {
+            [foundFiles addObject:tokenPath];
+            [foundTokenDirs addObject:tokenPath];
             continue;
         }
-        if (S_ISREG(st.st_mode)) {
-            [allRegularFiles addObject:entryPath];
-            [allRegularRoots addObject:entryPath];
-            if (expectedFileName.length > 0 && [entry isEqualToString:expectedFileName]) {
-                [matchingFiles addObject:entryPath];
-                [matchingRoots addObject:entryPath];
+        if (!S_ISDIR(st1.st_mode)) {
+            return NO;
+        }
+
+        NSArray<NSString *> *level2Entries = [fm contentsOfDirectoryAtPath:tokenPath error:nil];
+        if (level2Entries == nil) {
+            return NO;
+        }
+        for (NSString *folderName in level2Entries) {
+            NSString *folderPath = [tokenPath stringByAppendingPathComponent:folderName];
+            struct stat st2;
+            if (lstat(folderPath.fileSystemRepresentation, &st2) != 0 ||
+                st2.st_uid != myUid ||
+                S_ISLNK(st2.st_mode)) {
+                return NO;
             }
-        } else if (S_ISDIR(st.st_mode)) {
-            NSArray<NSString *> *subEntries = [fm contentsOfDirectoryAtPath:entryPath error:nil];
-            for (NSString *sub in subEntries) {
-                NSString *subPath = [entryPath stringByAppendingPathComponent:sub];
-                struct stat subSt;
-                if (lstat(subPath.fileSystemRepresentation, &subSt) != 0 ||
-                    subSt.st_uid != getuid() ||
-                    !S_ISREG(subSt.st_mode)) {
-                    continue;
+            if (S_ISREG(st2.st_mode)) {
+                [foundFiles addObject:folderPath];
+                [foundTokenDirs addObject:tokenPath];
+                continue;
+            }
+            if (!S_ISDIR(st2.st_mode)) {
+                return NO;
+            }
+
+            NSArray<NSString *> *level3Entries = [fm contentsOfDirectoryAtPath:folderPath error:nil];
+            if (level3Entries == nil) {
+                return NO;
+            }
+            for (NSString *fileName in level3Entries) {
+                NSString *filePath = [folderPath stringByAppendingPathComponent:fileName];
+                struct stat st3;
+                if (lstat(filePath.fileSystemRepresentation, &st3) != 0 ||
+                    st3.st_uid != myUid ||
+                    S_ISLNK(st3.st_mode) ||
+                    !S_ISREG(st3.st_mode)) {
+                    return NO;
                 }
-                [allRegularFiles addObject:subPath];
-                [allRegularRoots addObject:entryPath];
-                if (expectedFileName.length > 0 && [sub isEqualToString:expectedFileName]) {
-                    [matchingFiles addObject:subPath];
-                    [matchingRoots addObject:entryPath];
-                }
+                [foundFiles addObject:filePath];
+                [foundTokenDirs addObject:tokenPath];
             }
         }
     }
 
-    if (matchingFiles.count == 1) {
-        *outFilePath = matchingFiles[0];
-        *outCleanupDir = matchingRoots[0];
-        return YES;
+    if (foundFiles.count != 1) {
+        return NO;
     }
-    if (expectedFileName.length == 0 && allRegularFiles.count == 1) {
-        *outFilePath = allRegularFiles[0];
-        *outCleanupDir = allRegularRoots[0];
-        return YES;
+    *outFilePath = foundFiles[0];
+    *outTokenDir = foundTokenDirs[0];
+    return YES;
+}
+
+/// Fallback relaunch via `/usr/bin/open -n` when Sparkle reports installation finished without relaunching.
+static void relaunchAppBundle(NSString *appBundlePath) {
+    if (appBundlePath.length == 0) {
+        return;
     }
-    return NO;
+    const char *openPath = "/usr/bin/open";
+    char *targetArg = strdup(appBundlePath.fileSystemRepresentation);
+    if (targetArg == NULL) {
+        return;
+    }
+    char *argv[] = {(char *)openPath, (char *)"-n", targetArg, NULL};
+    char *envp[] = {(char *)"PATH=/usr/bin:/bin:/usr/sbin:/sbin", (char *)"LC_ALL=C", NULL};
+
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawnattr_init(&attr);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, openPath, &actions, &attr, argv, envp);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    free(targetArg);
+    if (rc == 0 && pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
 }
 
 typedef NS_ENUM(NSInteger, HelperMode) {
@@ -1331,14 +1387,14 @@ immediateInstallationBlock:(void (^)(void))__unused immediateInstallHandler {
 
 - (void)updater:(SPUUpdater *)__unused updater willExtractUpdate:(SUAppcastItem *)item {
     // Pause right before extraction (before Autoupdate starts or any DMG is mounted).
-    // Locate the downloaded archive so `verify` can validate its Ed25519 signature over the actual bytes.
+    // Locate the downloaded archive across Sparkle's 3-level PersistentDownloads tree so `verify` can
+    // validate its Ed25519 signature over the actual bytes.
     _downloadedItem = item;
-    NSString *expectedName = item.fileURL.lastPathComponent;
     NSString *filePath = nil;
-    NSString *cleanupPath = nil;
-    if (locateDownloadedArchive(expectedName, &filePath, &cleanupPath)) {
+    NSString *tokenDir = nil;
+    if (locateDownloadedArchive(&filePath, &tokenDir)) {
         _downloadedFilePath = [filePath copy];
-        _downloadedCleanupPath = [cleanupPath copy];
+        _downloadedCleanupPath = [tokenDir copy];
     }
     _waitingBeforeExtraction = YES;
     NSString *version = item.displayVersionString.length > 0 ? item.displayVersionString : item.versionString;
@@ -1498,6 +1554,9 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
             [strongSelf stopPidPollTimer];
 
             // Replace only while Nexo is closed; give up if Nexo opened again or swap support disappeared.
+            // Residual Sparkle limits: a concurrent user relaunch in the brief window between this check and
+            // Autoupdate's swap, or a late cancellation after the window already exited and Sparkle entered
+            // `showInstallingUpdateWithApplicationTerminated:`, cannot be intercepted outside Sparkle itself.
             if (anotherWindowInstanceIsRunning(strongSelf->_windowExecPath, strongSelf->_windowPid) ||
                 !supportsAtomicSwap(strongSelf->_appBundlePath)) {
                 savedReply(SPUUserUpdateChoiceSkip);
@@ -1520,16 +1579,27 @@ didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)__unused updateCheck
 
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)__unused applicationTerminated
                           retryTerminatingApplication:(void (^)(void))__unused retryTerminatingApplication {
+    // Sparkle may transition directly into installation once the host app terminates, even before
+    // `_pidPollTimer` fires our reply; record installation entry and tear down the poll timer.
     _enteredInstalling = YES;
     [self stopPidPollTimer];
     _pendingInstallReply = nil;
 }
 
-- (void)showUpdateInstalledAndRelaunched:(BOOL)__unused relaunched
+- (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched
                          acknowledgement:(void (^)(void))acknowledgement {
     _enteredInstalling = YES;
     [self stopPidPollTimer];
     _pendingInstallReply = nil;
+    // If Sparkle finished replacing the bundle without relaunching Nexo, relaunch it explicitly
+    // unless a new Nexo instance is already running, so the app never disappears without returning.
+    if (!relaunched &&
+        _authorizedInstall &&
+        _handoffSent &&
+        !_cancelledBeforeHandoff &&
+        !anotherWindowInstanceIsRunning(_windowExecPath, _windowPid)) {
+        relaunchAppBundle(_appBundlePath);
+    }
     acknowledgement();
 }
 

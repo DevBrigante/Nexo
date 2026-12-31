@@ -127,14 +127,14 @@ assemble_updater_helper() {
     fi
 
     local updater_obj="$staging/NexoUpdater.o"
-    xcrun clang -c -fobjc-arc -fblocks -O2 -Wall -Wextra -Werror \
+    xcrun clang -target arm64-apple-macosx26.0 -c -fobjc-arc -fblocks -O2 -Wall -Wextra -Werror \
         "-ffile-prefix-map=$PWD=/nexo" \
         "-ffile-prefix-map=$HOME=/build" \
         -F "$helper/Contents/Frameworks" \
         Sources/NexoUpdater/NexoUpdater.m \
         -o "$updater_obj" || fail "failed to compile NexoUpdater"
 
-    xcrun swiftc -swift-version 6 -O -parse-as-library \
+    xcrun swiftc -target arm64-apple-macosx26.0 -swift-version 6 -O -parse-as-library \
         -file-prefix-map "$PWD=/nexo" -debug-prefix-map "$PWD=/nexo" \
         -file-prefix-map "$HOME=/build" -debug-prefix-map "$HOME=/build" \
         Sources/NexoUpdater/Ed25519Verify.swift "$updater_obj" \
