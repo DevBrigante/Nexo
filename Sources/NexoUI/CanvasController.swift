@@ -171,7 +171,8 @@ final class CanvasController {
 
     /// What goes into a new terminal, while its shell starts.
     private struct FirstLine {
-        let text: Data
+        /// The line, and behind it what the person has typed since.
+        var text: Data
         let client: NexoClient
         /// Types it even if the shell writes nothing.
         let limit: Task<Void, Never>
@@ -1695,6 +1696,13 @@ final class CanvasController {
         line.client.sendInput(id, line.text)
     }
 
+    /// What opens goes first, or it would end in the middle of what the person writes. The shell is ready for neither before
+    /// that.
+    private func sendTyped(_ bytes: Data, to id: TerminalID, _ client: NexoClient) {
+        guard firstLines[id]?.client === client else { return client.sendInput(id, bytes) }
+        firstLines[id]?.text.append(bytes)
+    }
+
     @discardableResult
     private func forgetFirstLine(of id: TerminalID) -> FirstLine? {
         let line = firstLines.removeValue(forKey: id)
@@ -1852,9 +1860,8 @@ final class CanvasController {
             self?.typed(in: id.value)
         }
         frameView.surface.onInput = { [weak self] in
-            // What opens goes first, or it would end in the middle of what the person writes.
-            self?.typeFirstLine(in: id)
-            client.sendInput(id, $0)
+            guard let self else { return client.sendInput(id, $0) }
+            sendTyped($0, to: id, client)
         }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }

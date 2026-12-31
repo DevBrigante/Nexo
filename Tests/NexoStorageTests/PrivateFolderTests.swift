@@ -36,8 +36,8 @@ private func mode(_ url: URL) -> mode_t {
         #expect(f.folder.names() == ["a"])
     }
 
-    @Test(arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o610, 0o666] as [mode_t])
-    func `one that another user could open is not read as our own`(open: mode_t) throws {
+    @Test(arguments: [0o644, 0o640, 0o604, 0o620, 0o602, 0o610, 0o601, 0o666, 0o700, 0o500] as [mode_t])
+    func `one that another user could open, or that runs, is not read as our own`(open: mode_t) throws {
         let f = Fixture()
         defer { f.cleanUp() }
         #expect(f.folder.readOwn("a", limit: 10) == .missing)

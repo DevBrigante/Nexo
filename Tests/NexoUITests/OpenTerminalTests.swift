@@ -294,9 +294,46 @@ private extension FakeProcess {
         #expect(shell.typed.isEmpty)
     }
 
-    @Test func `what the person writes meanwhile goes after it`() async throws {
-        let (_, frameView, shell) = try await quiet(ManualClock())
+    @Test(arguments: [true, false])
+    func `what the person writes meanwhile waits too, and goes after it`(writes: Bool) async throws {
+        let clock = ManualClock(), (scene, frameView, shell) = try await quiet(clock)
+        for text in ["o", "i\r", "2"] { frameView.surface.onInput?(Data(text.utf8)) }
+        clock.advance(by: .milliseconds(900))
+        try await scene.settle()
+        #expect(shell.typed.isEmpty)
+        if writes { shell.showPrompt() } else { clock.advance(by: .milliseconds(100)) }
+        try #require(await waitUntil { shell.typed == "claude\roi\r2" })
+        // From here on it goes at once, and nothing goes twice.
+        frameView.surface.onInput?(Data("!".utf8))
+        #expect(await waitUntil { shell.typed == "claude\roi\r2!" })
+        shell.showPrompt()
+        clock.advance(by: .seconds(5))
+        try await scene.settle()
+        #expect(shell.typed == "claude\roi\r2!")
+    }
+
+    @Test func `what the person wrote to a terminal that closes first goes nowhere`() async throws {
+        let clock = ManualClock(), (scene, frameView, shell) = try await quiet(clock)
         frameView.surface.onInput?(Data("oi".utf8))
+        shell.exit()
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        clock.advance(by: .seconds(5))
+        try await scene.settle()
+        #expect(shell.typed.isEmpty)
+    }
+
+    /// The last ones leave the cursor where it was before anything was written.
+    @Test(arguments: ["% ", "\r\n", "% \u{1B}[H", "\r\nLast login\u{1B}[H", "% \r"])
+    func `the first text of the terminal counts wherever its cursor is`(text: String) async throws {
+        let (scene, frameView, shell) = try await quiet(ManualClock())
+        try #require(await waitUntil { frameView.isAttached })
+        let canvas = try #require(scene.controller.canvasOnScreen)
+        frameView.surface.onInput?(Data("oi".utf8))
+        // Of a shell that has written nothing yet, with only the state of its terminal.
+        canvas.receive(.snapshot(frameView.id, Data("\u{1B}[0m\u{1B}[1;1H".utf8)))
+        try await scene.settle()
+        #expect(shell.typed.isEmpty)
+        canvas.receive(.snapshot(frameView.id, Data(text.utf8)))
         #expect(await waitUntil { shell.typed == "claude\roi" })
     }
 

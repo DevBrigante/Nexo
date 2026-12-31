@@ -84,8 +84,8 @@ import Testing
         #expect(f.file.write(.shell) && f.file.read() == .shell)
     }
 
-    @Test(arguments: [0o644, 0o640, 0o604, 0o660, 0o606, 0o666])
-    func `a file that another user could open is a question to the person`(mode: Int) throws {
+    @Test(arguments: [0o644, 0o640, 0o604, 0o660, 0o606, 0o666, 0o700, 0o500, 0o610, 0o601])
+    func `a file that another user could open, or that runs, is a question to the person`(mode: Int) throws {
         let f = Fixture()
         defer { f.cleanUp() }
         #expect(f.file.write(.codex) && f.file.read() == .codex)

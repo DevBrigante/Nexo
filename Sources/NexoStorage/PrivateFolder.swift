@@ -70,9 +70,10 @@ public struct PrivateFolder: Sendable {
 
     public func read(_ name: String, limit: Int) -> ReadResult { read(name, limit: limit) { _ in true } }
 
-    /// The same, only of a file that is of this user and that no other can open, as `write` leaves it. Another one is `invalid`.
+    /// The same, only of a file that is of this user, that no other can open and that does not run, as `write` leaves it. Another
+    /// one is `invalid`.
     public func readOwn(_ name: String, limit: Int) -> ReadResult {
-        read(name, limit: limit) { $0.st_uid == getuid() && $0.st_mode & 0o077 == 0 }
+        read(name, limit: limit) { $0.st_uid == getuid() && $0.st_mode & 0o177 == 0 }
     }
 
     /// What `accepts` sees is of the file that is read, whatever comes to its name meanwhile.
