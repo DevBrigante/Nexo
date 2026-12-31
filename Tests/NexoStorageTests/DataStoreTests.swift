@@ -4,6 +4,8 @@ import NexoTestSupport
 import Testing
 import Synchronization
 
+private let sampleChat = "service/chats/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002"
+
 private struct DataFixture {
     let base: URL
     init(base: URL = TestFolder.new()) { self.base = base }
@@ -96,6 +98,8 @@ private struct DataFixture {
         "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
         "notes/00000000-0000-4000-8000-000000000001/a.json", "notes/00000000-0000-4000-8000-000000000001/a.json.previous",
         "drafts/00000000-0000-4000-8000-000000000001/a.json",
+        "service/chat-settings.json", "service/chat-servers.json.previous", "\(sampleChat)/chat.json", "\(sampleChat)/draft.json",
+        "\(sampleChat)/turns/a.json.previous",
     ], [true, false])
     func inspectHeaders(_ path: String, damagedMarker: Bool) throws {
         let f = DataFixture()

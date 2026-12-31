@@ -8,6 +8,19 @@ package enum StorageFileVersion {
     package static let removal = 1
     package static let notes = 1
     package static let drafts = 1
+    package static let chats = 1
+    package static let chatSettings = 1
+    package static let chatServers = 1
+}
+
+/// Where the service keeps the chats, below its own folder.
+package enum ChatPlace {
+    package static let chats = "chats"
+    package static let turns = "turns"
+    package static let settings = "chat-settings.json"
+    package static let servers = "chat-servers.json"
+    /// Of a turn, which is the largest of these files, with room for the text as JSON has it.
+    package static let readLimit = 32 << 20
 }
 
 extension DataStore {
@@ -86,8 +99,8 @@ extension DataStore {
 
     /// No recovery or cleanup here. Only the individual readers decide what to do with a damaged body.
     private func checkFiles(_ root: PrivateFolder) throws {
-        func check(_ folder: PrivateFolder, _ name: String, upTo version: Int, layout: Bool = false) throws {
-            switch folder.read(name, limit: 8 << 20) {
+        func check(_ folder: PrivateFolder, _ name: String, upTo version: Int, layout: Bool = false, limit: Int = 8 << 20) throws {
+            switch folder.read(name, limit: limit) {
             case .missing, .invalid: return
             case .unreadable: throw Problem.opening()
             case .data(let bytes):
@@ -102,6 +115,8 @@ extension DataStore {
         for suffix in ["", ".previous"] {
             try check(root, "workspaces.json" + suffix, upTo: StorageFileVersion.workspaces)
             try check(service, "terminals.json" + suffix, upTo: StorageFileVersion.terminals)
+            try check(service, ChatPlace.settings + suffix, upTo: StorageFileVersion.chatSettings)
+            try check(service, ChatPlace.servers + suffix, upTo: StorageFileVersion.chatServers)
         }
         let projects = root.subfolder("projects"), removals = service.subfolder("removals")
         guard let layouts = projects.readNames(), let journal = removals.readNames() else { throw Problem.opening() }
@@ -121,6 +136,23 @@ extension DataStore {
                 for name in names where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
                     try check(written, name, upTo: version)
                 }
+            }
+        }
+        try checkChats(service.subfolder(ChatPlace.chats)) {
+            try check($0, $1, upTo: StorageFileVersion.chats, limit: ChatPlace.readLimit)
+        }
+    }
+
+    /// A folder for each project, in it one for each chat, and in that one the turns.
+    private func checkChats(_ chats: PrivateFolder, _ check: (PrivateFolder, String) throws -> Void) throws {
+        func subfolders(of folder: PrivateFolder) throws -> [PrivateFolder] {
+            guard let names = folder.readNames() else { throw Problem.opening() }
+            return names.filter { UUID(uuidString: $0) != nil }.map(folder.subfolder)
+        }
+        for chat in try subfolders(of: chats).flatMap(subfolders) {
+            for folder in [chat, chat.subfolder(ChatPlace.turns)] {
+                guard let names = folder.readNames() else { throw Problem.opening() }
+                for name in names where name.hasSuffix(".json") || name.hasSuffix(".json.previous") { try check(folder, name) }
             }
         }
     }

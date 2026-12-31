@@ -116,6 +116,71 @@ private func mode(_ url: URL) -> mode_t {
         #expect(mode(f.file("a.corrupted")) == 0o600)
     }
 
+    @Test func `a copy of a file comes in whole or not at all`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let source = f.base.appendingPathComponent("source")
+        try PrivateFolder(f.base).prepare()
+        // More than one piece.
+        let data = Data((0..<600_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        try data.write(to: source)
+        chmod(source.path, 0o644)
+        #expect(try f.folder.write("a", copyOf: source.path, limit: 600_000) == 600_000)
+        #expect(f.folder.read("a", limit: 600_000) == .data(data))
+        #expect(mode(f.file("a")) == 0o600)
+        #expect(f.folder.readSizes() == ["a": 600_000] && f.folder.location(of: "a")?.path == f.file("a").path)
+
+        #expect(throws: PrivateFolder.CopyError.tooLarge) { try f.folder.write("b", copyOf: source.path, limit: 599_999) }
+        #expect(throws: PrivateFolder.CopyError.missing) { try f.folder.write("b", copyOf: source.path + "x", limit: 1) }
+        #expect(throws: PrivateFolder.CopyError.notAFile) { try f.folder.write("b", copyOf: f.base.path, limit: 1 << 20) }
+        try FileManager.default.createSymbolicLink(at: f.file("link"), withDestinationURL: source)
+        #expect(throws: PrivateFolder.CopyError.notAFile) { try f.folder.write("b", copyOf: f.file("link").path, limit: 1 << 20) }
+        #expect(f.folder.location(of: "link") == nil && f.folder.readSize(of: "link") == nil)
+
+        // The file grows while it is copied.
+        var folder = f.folder
+        folder.disk.write = { file, piece in
+            try file.write(contentsOf: piece)
+            let more = try FileHandle(forWritingTo: source)
+            try more.seekToEnd()
+            try more.write(contentsOf: piece)
+        }
+        #expect(throws: PrivateFolder.CopyError.tooLarge) { try folder.write("b", copyOf: source.path, limit: 700_000) }
+        #expect(Set(f.folder.names()) == ["a", "link"])
+    }
+
+    @Test func `a folder inside goes away with all it has, and a link stays`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(f.folder.removeSubfolder("gone"))
+        try f.folder.write("file", Data("kept".utf8))
+        #expect(!f.folder.removeSubfolder("file"))
+        try f.folder.subfolder("old").subfolder("inner").write("a", Data())
+        try FileManager.default.createSymbolicLink(at: f.file("old/link"), withDestinationURL: f.base)
+        try FileManager.default.createSymbolicLink(at: f.file("link"), withDestinationURL: f.file("old"))
+        #expect(!f.folder.removeSubfolder("link"))
+        #expect(f.folder.subfolder("old").names().count == 2)
+        #expect(f.folder.removeSubfolder("old"))
+        #expect(Set(f.folder.names()) == ["file", "link"])
+        try f.folder.subfolder(".removed-1").write("a", Data())
+        f.folder.removeRemovedSubfolders()
+        #expect(Set(f.folder.names()) == ["file", "link"])
+    }
+
+    @Test func `a folder for a program is closed to others and never a link`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(try f.folder.claim().path == f.url.path)
+        chmod(f.url.path, 0o777)
+        _ = try f.folder.claim()
+        #expect(mode(f.url) == 0o700)
+        chmod(f.url.path, 0o500)
+        #expect(throws: PrivateFolder.WriteError.self) { try f.folder.claim() }
+        chmod(f.url.path, 0o700)
+        try FileManager.default.createSymbolicLink(at: f.base.appendingPathComponent("other"), withDestinationURL: f.url)
+        #expect(throws: PrivateFolder.WriteError.self) { try PrivateFolder(f.base).subfolder("other").claim() }
+    }
+
     @Test func `the folder can be left out of the backup`() throws {
         let f = Fixture()
         defer { f.cleanUp() }
