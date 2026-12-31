@@ -66,7 +66,7 @@ struct ConversationWriter: HandoffWriting {
                     throw error
                 }
             }
-        case (.codex, .file), (.claudeCode, .parts), (.antigravity, .parts):
+        case (.codex, .file), (.claudeCode, .parts), (.antigravity, .parts), (.openCode, _):
             throw AgentFailure(.conversationUnreadable, agent: source.agent)
         }
     }

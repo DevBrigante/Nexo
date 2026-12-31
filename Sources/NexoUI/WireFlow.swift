@@ -87,7 +87,7 @@ final class WireFlow {
 
     private func agents(of wire: CanvasWire) -> [UUID: Agent] {
         var agents: [UUID: Agent] = [:]
-        for terminal in [wire.source, wire.target] { agents[terminal] = state(of: terminal)?.agent }
+        for terminal in [wire.source, wire.target] { agents[terminal] = state(of: terminal)?.connectedAgent }
         return agents
     }
 

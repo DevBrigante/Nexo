@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import NexoCanvas
 
 @MainActor
 enum Fonts {
@@ -34,8 +35,30 @@ enum Fonts {
     /// width. What neither has comes from macOS.
     static let terminalReserve = terminalFont(reserveFile)
 
-    private static func terminalFont(_ name: String) -> NSFont {
-        let font = mono(13.5, file: name) as CTFont
+    /// Of a terminal with letters of its own.
+    static func terminal(for letters: TerminalLetters) -> NSFont {
+        guard letters != .standard else { return terminal }
+        if let known = terminalFonts[letters] { return known }
+        let font: NSFont = switch letters.font {
+        case .geistMono: terminalFont(monoFile, size: letters.size)
+        case .jetBrainsMono: terminalFont(reserveFile, size: letters.size)
+        case .sfMono: NSFont.monospacedSystemFont(ofSize: letters.size, weight: .regular)
+        case .menlo: NSFont(name: "Menlo-Regular", size: letters.size)
+            ?? .monospacedSystemFont(ofSize: letters.size, weight: .regular)
+        }
+        terminalFonts[letters] = font
+        return font
+    }
+
+    static func terminalReserve(for letters: TerminalLetters) -> NSFont {
+        letters.size == TerminalLetters.standard.size
+            ? terminalReserve : terminal(for: TerminalLetters(font: .jetBrainsMono, size: letters.size))
+    }
+
+    private static var terminalFonts: [TerminalLetters: NSFont] = [:]
+
+    private static func terminalFont(_ name: String, size: CGFloat = TerminalLetters.standard.size) -> NSFont {
+        let font = mono(size, file: name) as CTFont
         let named = CTFontCreateWithName(CTFontCopyPostScriptName(font), CTFontGetSize(font), nil)
         func file(_ font: CTFont) -> URL? { CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL }
         guard file(named) == file(font) else { return font }
@@ -45,9 +68,9 @@ enum Fonts {
 
     /// What makes the line of the terminal font as tall as in the design. SwiftTerm rounds the line up to a whole point:
     /// aiming at the middle of the last one, no rounding error adds another.
-    static var terminalLineSpacing: CGFloat {
-        let font = terminal as CTFont
-        return (Metrics.Terminal.lineHeight - 0.5) / (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+    static func terminalLineSpacing(for letters: TerminalLetters) -> CGFloat {
+        let font = terminal(for: letters) as CTFont
+        return (letters.lineHeight - 0.5) / (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
     }
     static var alertText: NSFont { inter(14, weight: 600) }
     static var secondaryText: NSFont { inter(14, weight: 400) }

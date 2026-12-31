@@ -26,7 +26,7 @@ let package = Package(
         .target(name: "NexoHandoff"),
         .target(name: "NexoChat"),
         .target(name: "NexoChatStorage", dependencies: ["NexoChat", "NexoStorage"]),
-        .target(name: "NexoUpdate"),
+        .target(name: "NexoUpdate", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoMCP", dependencies: ["NexoProtocol"]),
@@ -53,6 +53,7 @@ let package = Package(
         .testTarget(name: "NexoHandoffTests", dependencies: ["NexoHandoff"]),
         .testTarget(name: "NexoChatTests", dependencies: ["NexoChat"]),
         .testTarget(name: "NexoChatStorageTests", dependencies: ["NexoChatStorage", "NexoChat", "NexoStorage", "NexoTestSupport"]),
+        .testTarget(name: "NexoUpdateTests", dependencies: ["NexoUpdate", "NexoProtocol", "NexoTestSupport"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
         // Stands for Codex, with its server.
