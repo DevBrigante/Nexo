@@ -174,8 +174,11 @@ final class RemovalQuestionView: WorktreeCardView {
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        let height = (layout.usedRect(for: container).height + inset.height * 2).rounded(.up)
+        // The layout does not keep its text alive.
+        let height = withExtendedLifetime(storage) {
+            layout.ensureLayout(for: container)
+            return (layout.usedRect(for: container).height + inset.height * 2).rounded(.up)
+        }
         measured = (width, height)
         return height
     }
