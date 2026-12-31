@@ -1,6 +1,6 @@
 #!/bin/bash
-# Creates the keys that sign the releases of Nexo, and proves that two encrypted copies of them can be restored. Only the owner
-# of the project runs it, on their own Mac, as many times as needed: it continues from where it stopped.
+# Creates the keys that sign the releases of Nexo, and proves that an encrypted copy of them can be restored. Only the owner of the
+# project runs it, on their own Mac, as many times as needed: it continues from where it stopped, and can add a second copy later.
 #
 # usage: bash scripts/release/setup-keys.sh
 #        bash scripts/release/setup-keys.sh --restore <copy>     makes the keychain again from one of the copies
@@ -10,16 +10,16 @@
 # always locked, and nothing here ever puts a second pair in the place of an existing one:
 # - The keychain is built in a temporary folder and only gets its name when complete, after its encrypted copy was read back from
 #   the disk and restored.
-# - The public key only shows at the end, when both copies were restored. A key without copies is never in use.
+# - The public key only shows at the end, when a copy came back and was restored. A key without a copy is never in use.
 # - It erases only what it made, and never writes over anything.
 #
 # What is where, besides the keychain, in $state:
 #   unfinished.enc            the encrypted copy while the keychain does not have its name yet
-#   nexo-release-keys.enc     the encrypted copy, until both places have one that was restored
+#   nexo-release-keys.enc     the encrypted copy. It is in this Mac, so it does not count as one: the others are made from it
 #   copy-made, copy-1, copy-2 how far it got, each with the SHA-256 of the copy, the public key and the SHA-1 of the certificate, so
 #                             that it is worth nothing for another copy or other keys. The last two also have the letter of the
-#                             place and "sent" or "tested"
-#   done                      the public key and the SHA-1 of the certificate, once everything is ready
+#                             place and "sent" or "tested". The second one is optional
+#   done                      the public key and the SHA-1 of the certificate, once a copy is tested
 #   pending                   see common.sh
 #
 # To restore a copy, use --restore. For whoever does not have this script any more: a copy is a text encrypted by
@@ -34,7 +34,6 @@ root=$(cd "$here/../.." && pwd -P)
 copy_name=nexo-release-keys.enc
 copy="$state/$copy_name"
 unfinished="$state/unfinished.enc"
-marks=(copy-made copy-1 copy-2)
 public_key=
 certificate=
 copy_digest=
@@ -429,7 +428,7 @@ clear_clipboard() {
 # send_out: takes the copy out of this Mac, to the place whose letter is in `place`. What was used for that goes away before the
 # test, so that only what comes back is tested.
 send_out() {
-    if [ "$place" = b ]; then
+    if [ "$place" = a ]; then
         ask "Vou pôr o texto da cópia cifrada na área de transferência, no lugar do que estiver copiado agora. Tecle Enter."
         used_clipboard=yes
         openssl base64 -A -in "$copy" | pbcopy || stop "não consegui usar a área de transferência." "rode de novo e escolha outro lugar."
@@ -447,17 +446,10 @@ Quando estiver salvo, tecle Enter. Eu limpo a área de transferência."
     outgoing=$(mktemp -d "$downloads/nexo-para-enviar.XXXXXX" 2>/dev/null) || outgoing=
     [ -n "$outgoing" ] && place_copy "$outgoing" ||
         stop "não consegui gravar em $downloads." "libere a pasta para o Terminal em Ajustes > Privacidade e Segurança > Arquivos e Pastas e rode de novo."
-    if [ "$place" = a ]; then
-        ask "Criei uma pasta com o arquivo $copy_name dentro:
-  $outgoing
-No Finder, clique nele com o botão direito, escolha Compartilhar > AirDrop e mande para o outro Mac.
-No outro Mac, guarde o arquivo num lugar de onde você não vá apagar. Quando estiver lá, tecle Enter. Eu apago a pasta daqui."
-    else
-        ask "Criei uma pasta com o arquivo $copy_name dentro:
+    ask "Criei uma pasta com o arquivo $copy_name dentro:
   $outgoing
 Anexe esse arquivo a um item novo no gerenciador de senhas e salve.
 Quando estiver salvo, tecle Enter. Eu apago essa pasta, para o teste usar só o que voltar do gerenciador."
-    fi
     if ! take_outgoing_back; then
         say "" "ATENÇÃO: deixei a pasta $outgoing, porque ela tem alguma coisa que não é o arquivo que eu criei." \
             "Veja o que é antes de apagar."
@@ -489,26 +481,24 @@ dropped_path() {
 # bring_back: puts in $work/came-back what the person brings from the place in `place`, and says in `came_from` where it was. Fails
 # when the person wants another place.
 bring_back() {
-    local how length whole again="Eu não tenho como saber de onde ele veio: use mesmo o que está guardado lá, e não outra cópia.
-Para eu mandar a cópia outra vez, digite: copiar. Para escolher outro lugar, digite: trocar"
+    local how length whole
     came_from="o texto da nota"
     find_downloads
-    case "$place" in
-        a) how="No outro Mac, mande o arquivo $copy_name de volta para este por AirDrop, sem apagar o de lá.
-Quando ele chegar na pasta $downloads, tecle Enter." ;;
-        c) how="Baixe o arquivo $copy_name do gerenciador de senhas para a pasta $downloads e tecle Enter." ;;
-        b) how="Abra a nota no gerenciador de senhas, copie o texto inteiro com Command+C e tecle Enter aqui. Não cole nesta janela." ;;
-    esac
-    [ "$place" = b ] || how="$how
+    if [ "$place" = a ]; then
+        how="Abra a nota no gerenciador de senhas, copie o texto inteiro com Command+C e tecle Enter aqui. Não cole nesta janela."
+    else
+        how="Baixe o arquivo $copy_name do gerenciador de senhas para a pasta $downloads e tecle Enter.
 Se ele ficou em outro lugar ou com outro nome, arraste o arquivo para esta janela e tecle Enter."
+    fi
     while :; do
         ask "$how
-$again"
+Eu não tenho como saber de onde a cópia veio: use mesmo o que está guardado lá, e não outra.
+Para eu mandar a cópia outra vez, digite: copiar. Para escolher outro lugar, digite: trocar"
         case "$answer" in
             trocar) return 1 ;;
             copiar) send_out && continue ;;
         esac
-        if [ "$place" = b ]; then
+        if [ "$place" = a ]; then
             if ! read_note "$work/came-back"; then
                 say "A área de transferência não tem o texto da cópia, que começa com U2FsdGVkX1."
                 continue
@@ -546,36 +536,32 @@ $again"
     done
 }
 
-# choose_place: leaves its letter in `place`. The two ways of using the manager are the same place.
+# choose_place: leaves its letter in `place`. The second copy is optional: fails when the person does not want it.
 choose_place() {
-    local other
+    local other question="Onde você quer guardar a cópia?" enter="Digite a letra e tecle Enter. Só Enter escolhe a nota."
     other=$(marked "copy-$((3 - number))") || other=
+    if [ "$number" = 2 ]; then
+        question="Quer guardar mais uma cópia, em outro lugar? É opcional."
+        enter="Digite a letra e tecle Enter. Para terminar sem outra cópia, só Enter."
+    fi
     while :; do
-        ask "Onde você quer guardar a cópia $number?
-  a) em outro Mac, por AirDrop
-  b) numa nota do gerenciador de senhas, como texto (o app Senhas, da Apple, por exemplo)
-  c) no gerenciador de senhas, como arquivo anexado
-  d) num pendrive ou outro disco
-O app Senhas pode existir só neste Mac. Por isso, a cópia do outro Mac é a que salva se este se perder.
-Digite a letra e tecle Enter."
-        place=$(printf '%s' "${answer%)}" | tr ABCD abcd)
+        ask "$question
+  a) numa nota de um gerenciador de senhas, como texto (o app Senhas, da Apple, por exemplo)
+  b) em outro gerenciador de senhas, como arquivo anexado
+  c) num pendrive ou outro disco
+$enter"
+        place=$(printf '%s' "${answer%)}" | tr ABC abc)
+        [ -n "$place" ] || [ "$number" = 2 ] || place=a
         case "$place" in
-            a | b | c | d) ;;
-            *)
-                say "Digite só uma destas letras: a, b, c ou d."
-                continue
-                ;;
-        esac
-        case "$place${other:1:1}" in
-            aa | bb | bc | cb | cc | dd)
-                say "A outra cópia já está nesse lugar. As duas precisam ficar em lugares diferentes. Escolha outro."
-                ;;
-            *) return 0 ;;
+            '') return 1 ;;
+            "${other:1:1}") say "A outra cópia já está nesse lugar. As duas precisam ficar em lugares diferentes. Escolha outro." ;;
+            a | b | c) return 0 ;;
+            *) say "Digite só uma destas letras: a, b ou c." ;;
         esac
     done
 }
 
-# store_copy <1 or 2>: from the choice of the place to the approval of what came back from it.
+# store_copy <1 or 2>: from the choice of the place to the approval of what came back from it. Fails when there is no second copy.
 store_copy() {
     local words
     number=$1
@@ -589,29 +575,29 @@ store_copy() {
                 ;;
             *" sent") say "Você já guardou esta cópia. Falta testar." ;;
             *)
-                choose_place
-                if [ "$place" = d ]; then send_to_drive || continue; else send_out; fi
+                choose_place || return 1
+                if [ "$place" = c ]; then send_to_drive || continue; else send_out; fi
                 mark "copy-$number" "$place sent"
                 ;;
         esac
         say "" "Agora o teste: a cópia precisa voltar de lá, e eu restauro as chaves num chaveiro de teste."
-        if { [ "$place" = d ] && bring_from_drive; } || { [ "$place" != d ] && bring_back; }; then break; fi
+        if { [ "$place" = c ] && bring_from_drive; } || { [ "$place" != c ] && bring_back; }; then break; fi
         unmark "copy-$number"
         say "" "Vamos escolher outro lugar. O que você já guardou lá está cifrado, e pode apagar depois."
     done
-    if [ "$number" = 2 ] || [ -z "$backup_phrase" ]; then
+    if [ -z "$backup_phrase" ]; then
         say "Digite a senha das cópias, lendo do papel. Assim provo que a anotação também funciona."
         need_backup_phrase "Senha das cópias"
     fi
     if ! test_copy "$work/came-back"; then
-        [ "$place" != d ] || unmark "copy-$number"
+        [ "$place" != c ] || unmark "copy-$number"
         stop "a cópia que voltou não serve ($came_from): $problem." \
             "não apague nada. Rode de novo e traga a cópia certa, ou digite trocar ou copiar quando eu pedir a cópia."
     fi
     mark "copy-$number" "$place tested"
-    say "Cópia $number APROVADA."
+    say "Cópia APROVADA."
     case "$place" in
-        a | c)
+        b)
             ask "O arquivo que voltou continua em $came_from.
 Ele está cifrado e não faz mais falta neste Mac. Para eu apagar, digite: apagar. Para deixar onde está, só Enter."
             if [ "$answer" = apagar ] && is_copy "$came_from" && rm -f "${came_from:?}"; then
@@ -620,7 +606,7 @@ Ele está cifrado e não faz mais falta neste Mac. Para eu apagar, digite: apaga
                 say "Deixei o arquivo em $came_from."
             fi
             ;;
-        d)
+        c)
             if diskutil eject "$device" >/dev/null 2>&1; then
                 say "Já ejetei o disco: pode tirar e guardar longe do Mac."
             else
@@ -630,38 +616,21 @@ Ele está cifrado e não faz mais falta neste Mac. Para eu apagar, digite: apaga
     esac
 }
 
-# Writes down that everything is ready, and takes away what was only needed until here.
-finish() {
-    local one
-    put_in_state done "$public_key $certificate"
-    rm -f "${copy:?}"
-    for one in "${marks[@]}"; do unmark "$one"; done
-    ! exists "$copy" || stop "não consegui apagar a cópia de trabalho." "rode: rm \"$copy\""
-}
-
 show_result() {
-    say "" "PRONTO. As duas cópias foram restauradas com sucesso." \
-        "As chaves estão no chaveiro do Nexo, trancado." \
+    say "" "PRONTO. As chaves estão no chaveiro do Nexo, trancado." \
         "Sem o papel com as senhas, as cópias não servem. Guarde o papel longe deste Mac e das cópias." \
-        "Nunca mande para ninguém as senhas nem as cópias." \
-        "Mande para o líder do Nexo só estas duas linhas, que não são segredo:" "" \
+        "Nunca mande para ninguém as senhas nem as cópias."
+    case "$(marked copy-2)" in
+        *" tested") ;;
+        *) say "ATENÇÃO: com uma cópia só, se ela se perder junto com este Mac, as chaves se perdem. O app Senhas só sobrevive à perda deste Mac" \
+            "se as Senhas do iCloud estiverem ligadas, e eu não verifico isso. Para guardar outra cópia, rode este script de novo." ;;
+    esac
+    say "Mande para o líder do Nexo só estas duas linhas, que não são segredo:" "" \
         "Chave pública: $public_key" "SHA-1 do certificado: $certificate"
 }
 
-# Everything is ready since another time.
-check_finished() {
-    say "As chaves já foram criadas e as duas cópias já foram testadas. Vou conferir; as chaves não mudam."
-    unlock_release_keychain
-    keychain_phrase=
-    read_official_keys
-    are_approved || stop "as chaves do chaveiro não são as que foram aprovadas." "não use este chaveiro e avise o líder do Nexo."
-    # Only does something when the last run was stopped at the very end.
-    finish
-    show_result
-}
-
 # restore [<copy>]: makes the keychain again, with the same keys. What is approved stays approved; without the record of that, the
-# next run tests both copies again.
+# next run tests a copy again.
 restore() {
     local draft="$work/new.keychain-db" length
     ! exists "$keychain" || stop "o chaveiro do Nexo já existe neste Mac." "não mexi nele. Só restaure uma cópia se ele sumir."
@@ -699,7 +668,7 @@ restore() {
     rm -f "$draft"
     sync
     say "" "PRONTO. O chaveiro do Nexo voltou, trancado, e as duas chaves assinam."
-    exists "$state/done" || say "Para usar as chaves neste Mac, teste as duas cópias de novo: bash scripts/release/setup-keys.sh"
+    exists "$state/done" || say "Para usar as chaves neste Mac, teste uma cópia de novo: bash scripts/release/setup-keys.sh"
     say "" "Chave pública: $public_key" "SHA-1 do certificado: $certificate"
 }
 
@@ -724,8 +693,8 @@ if [ $# -gt 0 ]; then
     restore "$from"
     exit 0
 fi
-say "Este script cria as chaves que assinam as versões do Nexo e guarda duas cópias cifradas." \
-    "Cada cópia vai para um lugar fora deste Mac, que você escolhe: outro Mac, o gerenciador de senhas ou um pendrive." \
+say "Este script cria as chaves que assinam as versões do Nexo e guarda uma cópia cifrada delas." \
+    "A cópia vai como texto para uma nota do seu gerenciador de senhas. Se preferir, você escolhe outro lugar." \
     "Nada do que é segredo aparece na tela." \
     "Para parar, digite sair ou aperte Control+C. Para continuar depois, rode o mesmo comando."
 
@@ -775,14 +744,18 @@ else
     say "O chaveiro do Nexo já existe. Continuo de onde parou, com as mesmas chaves."
 
     step 2 "abrir o chaveiro"
-    if [ -e "$state/done" ]; then
-        check_finished
-        exit 0
-    fi
     say "Digite a senha do chaveiro do Nexo, que você criou da outra vez."
     unlock_release_keychain
     keychain_phrase=
     read_official_keys
+    if exists "$state/done"; then
+        are_approved || stop "as chaves do chaveiro não são as que foram aprovadas." "não use este chaveiro e avise o líder do Nexo."
+        # Without the encrypted copy, there is nothing to make another one from, and nothing else to do.
+        if ! copy_digest=$(digest "$copy") || ! marked copy-made >/dev/null; then
+            show_result
+            exit 0
+        fi
+    fi
     [ -f "$copy" ] || stop_to_start_over "as chaves existem, mas a cópia cifrada sumiu antes de ser testada."
     read_copy_digest
     marked copy-made >/dev/null || stop_to_start_over "a cópia cifrada deste Mac não é das chaves que estão no chaveiro do Nexo."
@@ -790,9 +763,12 @@ else
     say "Já feito. As chaves continuam as mesmas."
 fi
 
-step 4 "guardar e testar a cópia 1"
+# What proves the paper is to type it again.
+backup_phrase=
+step 4 "guardar e testar a cópia"
 store_copy 1
-step 5 "guardar e testar a cópia 2"
-store_copy 2
-finish
+put_in_state done "$public_key $certificate"
+
+step 5 "terminar"
+store_copy 2 || true
 show_result

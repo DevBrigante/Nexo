@@ -86,7 +86,7 @@ close_keychain "$keychain"
 [ -n "$certificate" ] && is_key "$seed" || stop "o chaveiro do Nexo está incompleto." "rode: bash scripts/release/setup-keys.sh"
 same "$certificate" "$signer" || stop "o app dentro do DMG foi assinado com outro certificado." "$again"
 public_key=$(public_key_of "$seed") || public_key=
-are_approved || stop "as chaves do chaveiro do Nexo ainda não têm as duas cópias testadas." "termine antes: bash scripts/release/setup-keys.sh"
+are_approved || stop "as chaves do chaveiro do Nexo ainda não têm uma cópia testada." "termine antes: bash scripts/release/setup-keys.sh"
 same "$public_key" "$app_key" || stop "o app dentro do DMG tem a chave pública de outra chave de atualização." "$again"
 
 signature=$(sign "$seed" "$private") && "$work/helper" verify "$app_key" "$signature" "$private" 2>/dev/null ||

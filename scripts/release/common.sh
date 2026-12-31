@@ -293,7 +293,7 @@ is_key() { [[ $1 =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; }
 
 public_key_of() { printf '%s\n' "$1" | "$work/helper" public 2>/dev/null; }
 
-# Are $public_key and $certificate the ones that setup-keys.sh wrote down when both copies were restored?
+# Are $public_key and $certificate the ones that setup-keys.sh wrote down when a copy was restored?
 are_approved() {
     [ -n "$public_key" ] && [ -n "$certificate" ] || return 1
     same "$(cat "$state/done" 2>/dev/null)" "$public_key $certificate"
