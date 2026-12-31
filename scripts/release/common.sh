@@ -21,6 +21,12 @@ certificate_name="Nexo Self-Signed Release"
 seed_service=nexo.eddsa.seed
 seed_account=local.nexo.desktop
 state="$HOME/Library/Application Support/Nexo Release Setup"
+# The search list and the default keychain of macOS belong to the person. What a script is about to change in them is written here
+# first: the entry that comes in, the default keychain and the list as they were.
+pending="$state/pending"
+# macOS locks the keychain by itself after so many seconds without use, also when a script was cut by force. Assembling and signing
+# the app takes less than half of it, and compiling is done before with the keychain locked.
+seconds_open=120
 feed_address=https://github.com/DevBrigante/Nexo/releases/latest/download/appcast.xml
 
 # Every variable that ever has a secret, even for a moment or a part of it. One that came exported from the shell of the person
@@ -44,6 +50,9 @@ stop() {
 # same <text> <text>: equal, and not two failures that gave nothing.
 same() { [ -n "$1" ] && [ "$1" = "$2" ]; }
 
+# absolute <path>: the scripts work in a folder of their own.
+absolute() { case "$1" in /* | "") printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
 # digest <file> [<algorithm>]: prints its SHA-256, or fails.
@@ -58,8 +67,6 @@ digest() {
 work=
 terminal_settings=
 temporary_keychains=()
-known_list=
-known_default=
 problems=()
 
 # clean_up_more is what each script has to undo besides this, first of all.
@@ -78,14 +85,11 @@ clean_up() {
             problems+=("o chaveiro do Nexo pode estar ABERTO. Rode: security lock-keychain \"$keychain\"")
         fi
     fi
+    give_search_list_back ||
+        problems+=("a lista de chaveiros do macOS não voltou a ser como era. Rode este script de novo, que ele conserta.")
     for one in ${temporary_keychains[@]+"${temporary_keychains[@]}"}; do
         [ ! -e "$one" ] || security delete-keychain "$one" >/dev/null 2>&1
     done
-    if keep_search_list; then
-        rm -f "$state/search-list"
-    else
-        problems+=("a lista de chaveiros do macOS não voltou a ser como era. Rode este script de novo, que ele conserta.")
-    fi
     rm -rf "$work"
     ! exists "$work" || problems+=("não consegui apagar a pasta temporária. Rode: rm -rf \"$work\"")
     stty "$terminal_settings" 2>/dev/null
@@ -104,8 +108,8 @@ clean_up() {
     exit "$status"
 }
 
-# start <name>: checks the terminal, lets only one of these scripts run at a time, and from here on every way out goes through
-# clean_up.
+# start <name>: checks the terminal, lets only one of these scripts run at a time, repairs what one that was cut by force left, and
+# from here on every way out goes through clean_up.
 start() {
     [ "$(uname -s)" = Darwin ] || stop "este script só funciona no macOS." "rode no seu Mac."
     [ "$(id -u)" -ne 0 ] || stop "o script está rodando como administrador." "rode sem sudo."
@@ -120,10 +124,12 @@ start() {
     perl -e 'use Fcntl ":flock"; open(my $lock, ">>&=", 9) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)' ||
         stop "outro script de chaves ou de versão do Nexo ainda está rodando." \
             "termine ou feche a outra janela, espere um minuto e rode de novo. Esta janela não mexeu em nada."
-    known_list=$(security list-keychains -d user 2>/dev/null) ||
-        stop "o macOS não disse quais são os seus chaveiros." "reinicie o Mac e rode de novo. Nada foi mudado."
-    # There may be none, and then nothing here can give one back.
-    known_default=$(security default-keychain -d user 2>/dev/null) || known_default=
+    if [ -f "$pending" ]; then
+        security lock-keychain "$keychain" >/dev/null 2>&1 || true
+        give_search_list_back ||
+            stop "a última execução foi cortada e não consegui arrumar a lista de chaveiros do macOS." "avise o líder do Nexo."
+        say "A última execução foi cortada. Arrumei a lista de chaveiros do macOS."
+    fi
     terminal_settings=$(stty -g)
     work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-$1.XXXXXX")
     trap clean_up EXIT
@@ -137,7 +143,6 @@ start() {
     work=$(cd "$work" && pwd -P)
     # sign_update reads the key from a file named "-" when the current folder has one.
     cd "$work"
-    recover_search_list
 }
 
 list_entry() { printf '    "%s"' "$1"; }
@@ -153,55 +158,46 @@ set_search_list() {
     security list-keychains -d user -s ${paths[@]+"${paths[@]}"} >/dev/null 2>&1
 }
 
-# The search list is written down for as long as a script runs. When one was cut by force, this takes out of the list what it left
-# there, and only that: the person may have changed the list since then.
-recover_search_list() {
-    local saved entry kept=
-    if [ -f "$state/search-list" ]; then
-        saved=$(cat "$state/search-list")
-        while IFS= read -r entry; do
-            case "$entry" in
-                *"\"$keychain\""* | */nexo-release-keys.*/* | */nexo-build-release.*/*)
-                    case "$saved" in *"$entry"*) ;; *) continue ;; esac
-                    ;;
-            esac
-            kept="$kept${kept:+$'\n'}$entry"
-        done < <(printf '%s\n' "$known_list")
-        if [ "$kept" != "$known_list" ]; then
-            known_list=$kept
-            keep_search_list || stop "a última execução foi cortada e não consegui arrumar a lista de chaveiros do macOS." "avise o líder do Nexo."
-            say "A última execução foi cortada. Arrumei a lista de chaveiros do macOS, que tinha ficado com o do Nexo."
-        fi
+# note_change <keychain>: before any command that may put it in the search list or make it the default one, as creating it does.
+note_change() {
+    local list default
+    give_search_list_back && list=$(security list-keychains -d user 2>/dev/null) || return 1
+    default=$(security default-keychain -d user 2>/dev/null) || default=
+    printf '%s\n' "$(list_entry "$1")" "$default" "$list" >"$work/pending" && mv -f "$work/pending" "$pending"
+}
+
+# Takes out only what note_change wrote down. What the person or another app changed meanwhile stays as it is.
+give_search_list_back() {
+    local ours default now entry kept=
+    [ -f "$pending" ] || return 0
+    { IFS= read -r ours && IFS= read -r default; } <"$pending" || return 1
+    now=$(security default-keychain -d user 2>/dev/null) || now=
+    if [ "$now" = "$ours" ]; then
+        default=${default#*\"}
+        default=${default%\"*}
+        # Without a name, there is no default keychain, as before.
+        security default-keychain -d user -s ${default:+"$default"} >/dev/null 2>&1 || return 1
     fi
-    printf '%s\n' "$known_list" >"$work/search-list"
-    mv -f "$work/search-list" "$state/search-list"
+    now=$(security list-keychains -d user 2>/dev/null) || return 1
+    while IFS= read -r entry; do
+        [ "$entry" = "$ours" ] || kept="$kept${kept:+$'\n'}$entry"
+    done < <(printf '%s\n' "$now")
+    if [ "$kept" != "$now" ]; then
+        set_search_list "$kept" || return 1
+        now=$(security list-keychains -d user 2>/dev/null) && [ "$now" = "$kept" ] || return 1
+    fi
+    rm -f "$pending"
 }
 
 # codesign only finds a certificate whose keychain is in the search list. borrow_search_list <keychain> puts it there until
-# keep_search_list, which every way out calls.
+# give_search_list_back, which every way out calls.
 borrow_search_list() {
-    local entry
+    local entry now
     entry=$(list_entry "$1")
-    case "$known_list" in *"$entry"*) return 0 ;; esac
-    set_search_list "$entry"$'\n'"$known_list" || return 1
-    case "$(security list-keychains -d user 2>/dev/null)" in *"$entry"*) ;; *) return 1 ;; esac
-}
-
-# The search list and the default keychain belong to the person. Creating a keychain may change both.
-keep_search_list() {
-    local now
     now=$(security list-keychains -d user 2>/dev/null) || return 1
-    if [ "$now" != "$known_list" ]; then
-        set_search_list "$known_list" || return 1
-        now=$(security list-keychains -d user 2>/dev/null) || return 1
-        [ "$now" = "$known_list" ] || return 1
-    fi
-    [ -n "$known_default" ] || return 0
-    now=$(security default-keychain -d user 2>/dev/null) || now=
-    if [ "$now" != "$known_default" ]; then
-        now=${known_default#*\"}
-        security default-keychain -d user -s "${now%\"*}" >/dev/null 2>&1 || return 1
-    fi
+    case "$now" in *"$entry"*) return 0 ;; esac
+    note_change "$1" && set_search_list "$entry"$'\n'"$now" || return 1
+    case "$(security list-keychains -d user 2>/dev/null)" in *"$entry"*) ;; *) return 1 ;; esac
 }
 
 # ask <question>: the answer, which is not a secret, goes to `answer`. "sair" ends the script.
@@ -296,6 +292,15 @@ read_seed() {
 is_key() { [[ $1 =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; }
 
 public_key_of() { printf '%s\n' "$1" | "$work/helper" public 2>/dev/null; }
+
+# Are $public_key and $certificate the ones that setup-keys.sh wrote down when both copies were restored?
+are_approved() {
+    [ -n "$public_key" ] && [ -n "$certificate" ] || return 1
+    case "$(cat "$state/done" 2>/dev/null)" in
+        "$public_key $certificate" | "$public_key $certificate image") return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 # sign <seed> <file>: prints the signature of a file, or writes it inside a feed.
 sign() {

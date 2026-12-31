@@ -13,9 +13,26 @@ again="confira se este é o DMG que o build-dmg.sh acabou de montar com as chave
 mount=
 new_feed=
 
+clean_up_more() {
+    close_scanned_images
+    if [ -n "$mount" ]; then
+        hdiutil detach "$mount" >/dev/null 2>&1 || hdiutil detach -force "$mount" >/dev/null 2>&1 ||
+            problems+=("o DMG continua aberto. Rode: hdiutil detach -force \"$mount\"")
+    fi
+    if [ -n "$new_feed" ]; then
+        # The feed only stays when everything was checked, up to the end.
+        [ ! "$new_feed" -ef "$feed" ] || rm -f "${feed:?}" || problems+=("não use este arquivo. Rode: rm \"$feed\"")
+        rm -f "${new_feed:?}" || problems+=("sobrou um arquivo temporário. Rode: rm \"$new_feed\"")
+    fi
+}
+
+app_value() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist" 2>/dev/null || true; }
+
+image=$(absolute "${1:-}")
+start appcast
 [ $# -eq 2 ] || [ $# -eq 3 ] ||
     stop "faltou dizer o DMG e a tag." "rode: bash scripts/release/make-appcast.sh dist/Nexo-1.2.3-build456.dmg v1.2.3 \"O que mudou\""
-image=$1 tag=$2 notes=${3:-Nova versão do Nexo.}
+tag=$2 notes=${3:-Nova versão do Nexo.}
 [ -f "$image" ] && [ ! -L "$image" ] || stop "não encontrei o DMG $image." "confira o caminho e rode de novo."
 folder=$(cd "$(dirname "$image")" && pwd -P)
 image="$folder/$(basename "$image")"
@@ -26,20 +43,6 @@ case "$notes" in *[[:cntrl:]]*) stop "as notas têm quebra de linha ou outro car
 ! exists "$feed" || stop "já existe um appcast.xml em $folder." "mude esse arquivo de lugar, para não confundir com o novo, e rode de novo."
 [ -f "$keychain" ] || stop "o chaveiro do Nexo não está neste Mac." "rode antes: bash scripts/release/setup-keys.sh"
 
-clean_up_more() {
-    close_scanned_images
-    if [ -n "$mount" ]; then
-        hdiutil detach "$mount" >/dev/null 2>&1 || hdiutil detach -force "$mount" >/dev/null 2>&1 ||
-            problems+=("o DMG continua aberto. Rode: hdiutil detach -force \"$mount\"")
-    fi
-    if [ -n "$new_feed" ]; then
-        rm -f "${new_feed:?}" || problems+=("sobrou um arquivo temporário. Rode: rm \"$new_feed\"")
-    fi
-}
-
-app_value() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist" 2>/dev/null || true; }
-
-start appcast
 say "Conferindo o DMG..."
 private="$work/private.dmg"
 cp "$image" "$private" || stop "não consegui ler o DMG." "$again"
@@ -83,6 +86,7 @@ close_keychain "$keychain"
 [ -n "$certificate" ] && is_key "$seed" || stop "o chaveiro do Nexo está incompleto." "rode: bash scripts/release/setup-keys.sh"
 same "$certificate" "$signer" || stop "o app dentro do DMG foi assinado com outro certificado." "$again"
 public_key=$(public_key_of "$seed") || public_key=
+are_approved || stop "as chaves do chaveiro do Nexo ainda não têm as duas cópias testadas." "termine antes: bash scripts/release/setup-keys.sh"
 same "$public_key" "$app_key" || stop "o app dentro do DMG tem a chave pública de outra chave de atualização." "$again"
 
 signature=$(sign "$seed" "$private") && "$work/helper" verify "$app_key" "$signature" "$private" 2>/dev/null ||
@@ -118,15 +122,16 @@ sign "$seed" "$work/appcast.xml" >/dev/null && "$work/helper" verify-feed "$app_
     printf '%s\n' "$seed" | "$work/sparkle/bin/sign_update" --verify --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1 ||
     stop "a assinatura do appcast.xml não confere." "avise o líder do Nexo. Nada foi gravado."
 seed=
-[ ! -L "$image" ] && cmp -s "$image" "$private" || stop "o DMG mudou enquanto eu assinava." "$again"
 
 # A file of its own first, and then a name that `link` only gives when nothing has it.
 new_feed=$(mktemp "$folder/.appcast.XXXXXX") || stop "não consegui gravar em $folder." "confira a pasta e rode de novo."
 cat "$work/appcast.xml" >"$new_feed"
 chmod 0644 "$new_feed"
 link "$new_feed" "$feed" 2>/dev/null || stop "não consegui gravar $feed." "se apareceu um arquivo com esse nome, mude de lugar e rode de novo."
+cmp -s "$work/appcast.xml" "$feed" || stop "o appcast.xml não foi gravado inteiro." "rode de novo."
+# The last thing: until here, another program could have changed the disk image that the person has.
+[ ! -L "$image" ] && cmp -s "$image" "$private" || stop "o DMG mudou enquanto eu assinava. Não deixei nenhum appcast.xml." "$again"
 rm -f "${new_feed:?}"
 new_feed=
-cmp -s "$work/appcast.xml" "$feed" || stop "o appcast.xml não foi gravado inteiro." "não use esse arquivo e rode de novo."
 say "" "PRONTO. Assinei e conferi o DMG e o $feed com a chave que está no app." \
     "Não edite nenhum dos dois: qualquer mudança invalida a assinatura. Nada foi publicado."

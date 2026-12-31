@@ -3,6 +3,7 @@
 # of the project runs it, on their own Mac, as many times as needed: it continues from where it stopped.
 #
 # usage: bash scripts/release/setup-keys.sh
+#        bash scripts/release/setup-keys.sh --restore <copy>     makes the keychain again from one of the copies
 #
 # The keys are a self-signed certificate, for codesign, and an Ed25519 key, for the updates. They live in a keychain of their own,
 # always locked, and nothing here ever puts a second pair in the place of an existing one:
@@ -17,23 +18,12 @@
 #   copy-made, usb-copied, usb-tested, manager-sent, manager-tested     how far it got, each with the SHA-256 of the copy, the public
 #                             key and the SHA-1 of the certificate, so that it is worth nothing for another copy or other keys
 #   done                      the public key and the SHA-1 of the certificate, once everything is ready
+#   pending                   see common.sh
 #
-# RESTORING BY HAND, without this script. In bash, with a copy at $C. Nothing here shows a secret.
-#restore: umask 077 && cd "$(mktemp -d)" && K=~/Library/Keychains/nexo-release.keychain-db && set -o pipefail
-# It asks for the phrase of the copies:
-#restore: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$C" -out keys
-# Is it whole? This has to say "whole":
-#restore: [ "sha256=$(sed '$d' keys | shasum -a 256 | cut -d ' ' -f 1)" = "$(tail -n 1 keys)" ] && echo whole
-#restore: sed -n 's/^p12_base64=//p' keys | openssl base64 -A -d -out identity
-# A new keychain, that must not exist yet. It asks for a new phrase, twice, and once more in the last of these lines:
-#restore: security create-keychain "$K" && security set-keychain-settings -l -u -t 900 "$K"
-#restore: printf 'import "%s" -f pkcs12 -k "%s" -P "%s" -T /usr/bin/codesign\n' "$PWD/identity" "$K" "$(sed -n 's/^p12_phrase=//p' keys)" | security -i
-#restore: printf 'add-generic-password -a local.nexo.desktop -s nexo.eddsa.seed -w "%s" -T /usr/bin/security "%s"\n' "$(sed -n 's/^ed25519_seed=//p' keys)" "$K" | security -i
-#restore: security set-key-partition-list -S apple-tool:,apple: -s "$K" >/dev/null
-# These two have to show the same SHA-1. The public key is the SUPublicEDKey of the installed Nexo:
-#restore: security find-identity -p codesigning "$K"; grep -E '^(public_key|certificate_sha1)=' keys
-# Then lock it, and erase the two files that this folder has:
-#restore: security lock-keychain "$K"; rm keys identity
+# To restore a copy, use --restore. For whoever does not have this script any more: a copy is a text encrypted by
+# `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256`. After the line "nexo-release-keys 2" it has name=value lines:
+# public_key, certificate_sha1, ed25519_seed (what sign_update reads), p12_phrase and p12_base64 (the certificate and its private
+# key). The last one, sha256, is of all the lines before it. Do not write any of it to a file.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
 . "$here/common.sh"
 
@@ -51,6 +41,7 @@ kind=
 # What this run made outside its own folder, and has to take away if it does not get to the end.
 part=
 outgoing=
+is_creating=no
 
 step() { printf '\n== Passo %s de 7: %s\n' "$1" "$2"; }
 
@@ -87,11 +78,13 @@ stop_to_start_over() {
   Se um desses comandos disser que o arquivo não existe, tudo bem. Depois rode o script de novo."
 }
 
-# decrypt <file> <phrase>: checks what is in the copy and puts it in the restored_* variables. Fails with 1 when the phrase does
-# not open it, and with 2 when what is inside is not whole.
+# decrypt <file> <phrase>: checks what is in the copy and puts it in the restored_* variables. Fails with 1 when it does not open,
+# 2 when what is inside is not whole, 3 when the file cannot be read and 4 when it is something else.
 decrypt() {
     local line content sum
     drop_restored
+    content=$(head -c 8 "$1" 2>/dev/null) || return 3
+    [ "$content" = Salted__ ] || return 4
     # The wrong phrase may give bytes that bash complains about.
     { payload=$(openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$1" -pass fd:3 3< <(printf '%s\n' "$2")); } \
         2>/dev/null || return 1
@@ -157,17 +150,7 @@ create_keys() {
     signing_pem=
     seed=$("$work/helper" generate) && is_key "$seed" || stop "a chave de atualização saiu num formato inesperado." "$again"
 
-    temporary_keychains+=("$draft")
-    security_command create-keychain -p "$keychain_phrase" "$draft" && [ -f "$draft" ] ||
-        stop "o macOS não criou o chaveiro." "$again"
-    keep_search_list || stop "a lista de chaveiros do macOS mudou e não voltou." "$again"
-    # Locks when the Mac sleeps and after 15 minutes.
-    security set-keychain-settings -l -u -t 900 "$draft" || stop "o macOS não configurou o chaveiro." "$again"
-    open_keychain "$draft" "$keychain_phrase" || stop "o chaveiro novo não abriu com a sua senha." "$again"
-    import_identity "$work/identity" "$transport_phrase" "$draft" "$keychain_phrase" ||
-        stop "o macOS não aceitou o certificado no chaveiro." "$again"
-    security_command add-generic-password -a "$seed_account" -s "$seed_service" -w "$seed" -T /usr/bin/security "$draft" ||
-        stop "o macOS não guardou a chave de atualização." "$again"
+    make_keychain "$draft" "$keychain_phrase" "$work/identity" "$transport_phrase" "$seed" || stop "$problem." "$again"
     certificate=$(identity_in "$draft")
     public_key=$(public_key_of "$seed") || public_key=
     [ -n "$certificate" ] && is_key "$public_key" || stop "o chaveiro novo não ficou completo." "$again"
@@ -196,11 +179,23 @@ create_keys() {
     sync
 }
 
-# import_identity <file> <its phrase> <keychain> <its phrase>. Without the partition list, macOS would open a window at every
-# signature.
-import_identity() {
-    security_command import "$1" -f pkcs12 -k "$3" -P "$2" -T /usr/bin/codesign || return 1
-    security_command set-key-partition-list -S apple-tool:,apple: -s -k "$4" "$3"
+# make_keychain <new path> <its phrase> <certificate file> <phrase of the file> <seed>: leaves it open. When it fails, the reason
+# goes to `problem`. Without the partition list, macOS would open a window at every signature.
+make_keychain() {
+    temporary_keychains+=("$1")
+    problem="o macOS não criou o chaveiro"
+    note_change "$1" || return 1
+    security_command create-keychain -p "$2" "$1" && [ -f "$1" ] || return 1
+    problem="a lista de chaveiros do macOS mudou e não voltou"
+    give_search_list_back || return 1
+    problem="o macOS não configurou o chaveiro"
+    # It also locks when the Mac sleeps.
+    security set-keychain-settings -l -u -t "$seconds_open" "$1" && open_keychain "$1" "$2" || return 1
+    problem="o macOS não aceitou o certificado no chaveiro"
+    security_command import "$3" -f pkcs12 -k "$1" -P "$4" -T /usr/bin/codesign &&
+        security_command set-key-partition-list -S apple-tool:,apple: -s -k "$2" "$1" || return 1
+    problem="o macOS não guardou a chave de atualização"
+    security_command add-generic-password -a "$seed_account" -s "$seed_service" -w "$5" -T /usr/bin/security "$1" || return 1
 }
 
 # Reads from the dedicated keychain, which has to be open, what every copy has to match, and locks it.
@@ -237,53 +232,63 @@ test_copy() {
     found=$(digest "$1") || return 1
     problem="ele é diferente da cópia que eu criei, porque estragou ou porque é de outras chaves"
     same "$found" "$copy_digest" || return 1
-    problem="a senha das cópias não abre o arquivo, ou o conteúdo está incompleto"
+    problem="ele não abre com a senha das cópias, ou o conteúdo está incompleto"
     decrypt "$1" "$backup_phrase" || return 1
     problem="as chaves dentro dele não são as do chaveiro do Nexo"
     same "$restored_public_key" "$public_key" && same "$restored_certificate" "$certificate" || return 1
-    problem="a chave de atualização dentro dele não assina como a oficial"
-    signs_as_official "$restored_seed" || return 1
-
-    problem="o macOS não restaurou o certificado num chaveiro de teste"
-    printf '%s' "$restored_p12" | openssl base64 -A -d >"$work/restored-identity" 2>/dev/null || return 1
     test_phrase=$(openssl rand -hex 24) && [ "${#test_phrase}" -eq 48 ] || return 1
-    temporary_keychains+=("$again")
-    security_command create-keychain -p "$test_phrase" "$again" || return 1
-    open_keychain "$again" "$test_phrase" || return 1
-    import_identity "$work/restored-identity" "$restored_phrase" "$again" "$test_phrase" || return 1
-    rm -f "${work:?}/restored-identity"
-    found=$(identity_in "$again")
-    same "$found" "$certificate" || return 1
-    problem="o certificado restaurado não assinou uma amostra"
-    cp "$work/helper" "$work/signed" || return 1
-    borrow_search_list "$again" || return 1
-    codesign -f -s "$certificate" --keychain "$again" --timestamp=none "$work/signed" >/dev/null 2>&1 || return 1
-    keep_search_list || return 1
-    codesign --verify --strict "$work/signed" >/dev/null 2>&1 || return 1
-    found=$(signer_of "$work/signed") || return 1
-    same "$found" "$certificate" || return 1
+    restore_to "$again" "$test_phrase" || return 1
     problem="não consegui apagar o chaveiro de teste"
     security delete-keychain "$again" >/dev/null 2>&1 || return 1
-    drop_restored
     problem=
 }
 
+# restore_to <new keychain> <its phrase>: puts there what `decrypt` read, and proves that both keys sign.
+restore_to() {
+    local found
+    problem="a chave de atualização dentro dele não assina como a oficial"
+    signs_as_official "$restored_seed" || return 1
+    problem="o certificado dentro dele está estragado"
+    # Encrypted, with a phrase that is never written.
+    printf '%s' "$restored_p12" | openssl base64 -A -d >"$work/restored-identity" 2>/dev/null || return 1
+    make_keychain "$1" "$2" "$work/restored-identity" "$restored_phrase" "$restored_seed" || return 1
+    drop_restored
+    rm -f "${work:?}/restored-identity"
+    problem="o certificado restaurado não assinou uma amostra"
+    found=$(identity_in "$1")
+    same "$found" "$certificate" || return 1
+    cp "$work/helper" "$work/signed" || return 1
+    borrow_search_list "$1" || return 1
+    codesign -f -s "$certificate" --keychain "$1" --timestamp=none "$work/signed" >/dev/null 2>&1 || return 1
+    give_search_list_back || return 1
+    codesign --verify --strict "$work/signed" >/dev/null 2>&1 || return 1
+    found=$(signer_of "$work/signed") || return 1
+    same "$found" "$certificate"
+}
+
+# need_backup_phrase <question> [<file>]: asks until it opens the encrypted copy, and leaves it in `backup_phrase`.
 need_backup_phrase() {
-    local attempt status
+    local attempt status reason file=${2:-$copy}
     for attempt in 1 2 3; do
         ask_secret "$1"
         status=0
-        decrypt "$copy" "$typed" || status=$?
+        decrypt "$file" "$typed" || status=$?
         drop_restored
-        if [ "$status" -eq 0 ]; then
-            backup_phrase=$typed
-            typed=
-            return 0
-        fi
-        [ "$status" -eq 1 ] || stop_to_start_over "a senha está certa, mas a cópia cifrada deste Mac está estragada."
-        say "Senha errada: ela não abre a cópia."
+        reason="a cópia não abriu em 3 tentativas: ou a senha está errada, ou o arquivo está estragado"
+        case "$status" in
+            0)
+                backup_phrase=$typed
+                typed=
+                return 0
+                ;;
+            1) say "Não abriu: ou a senha está errada, ou o arquivo está estragado." ;;
+            2) reason="a senha está certa, mas o conteúdo da cópia está estragado" && break ;;
+            3) stop "não consegui ler o arquivo da cópia." "rode de novo. Se repetir, avise o líder do Nexo. Não é a senha." ;;
+            *) reason="o arquivo não é uma cópia das chaves do Nexo, ou está estragado. Não é a senha" && break ;;
+        esac
     done
-    stop_to_start_over "a senha das cópias estava errada 3 vezes. Se ela só está errada no gerenciador, corrija lá e rode de novo."
+    [ "$file" != "$copy" ] || stop_to_start_over "$reason. Se a senha só está errada no gerenciador, corrija lá e rode de novo."
+    stop "$reason." "confira o arquivo e a senha das cópias no gerenciador, ou use a outra cópia. Não apague nada."
 }
 
 disk_value() { plutil -extract "$1" raw -o - "$work/disk" 2>/dev/null || true; }
@@ -410,10 +415,11 @@ find_downloads() {
     if is_synced "$downloads"; then downloads=$HOME; fi
 }
 
-# The copy to send goes in a new folder with a random name, so it never meets anything that was there.
+# The copy to send goes in a new folder with a random name, so it never meets anything that was there. The person had this folder
+# open meanwhile: only the very same copy is erased, and nothing else that is there.
 take_outgoing_back() {
     [ -n "$outgoing" ] || return 0
-    rm -f "${outgoing:?}/${copy_name:?}" 2>/dev/null
+    ! is_copy "$outgoing/$copy_name" || rm -f "${outgoing:?}/${copy_name:?}" 2>/dev/null
     rmdir "$outgoing" 2>/dev/null
     ! exists "$outgoing" || return 1
     outgoing=
@@ -430,7 +436,11 @@ send_to_manager() {
   $outgoing
 Anexe esse arquivo a um item novo no gerenciador de senhas e salve.
 Quando estiver salvo, tecle Enter. Eu apago essa pasta, para o teste usar só o que voltar do gerenciador."
-    take_outgoing_back || stop "não consegui apagar a pasta $outgoing." "jogue essa pasta no Lixo e rode de novo."
+    if ! take_outgoing_back; then
+        say "" "ATENÇÃO: deixei a pasta $outgoing, porque ela tem alguma coisa que não é o arquivo que eu criei." \
+            "Veja o que é antes de apagar."
+        outgoing=
+    fi
     mark manager-sent
 }
 
@@ -523,9 +533,10 @@ show_result() {
     else
         say "" "PRONTO. As duas cópias foram restauradas com sucesso."
     fi
-    say "As chaves estão no chaveiro do Nexo, trancado. Mande estas duas linhas para o líder do Nexo. Elas não são segredo:" "" \
-        "Chave pública: $public_key" "SHA-1 do certificado: $certificate" "" \
-        "Nunca mande para ninguém as senhas nem o arquivo $copy_name."
+    say "As chaves estão no chaveiro do Nexo, trancado." \
+        "Nunca mande para ninguém as senhas nem o arquivo $copy_name." \
+        "Mande para o líder do Nexo só estas duas linhas, que não são segredo:" "" \
+        "Chave pública: $public_key" "SHA-1 do certificado: $certificate"
 }
 
 # Everything is ready since another time: checks it, and offers a real drive in the place of a disk image.
@@ -534,10 +545,7 @@ check_finished() {
     unlock_release_keychain
     keychain_phrase=
     read_official_keys
-    case "$(cat "$state/done")" in
-        "$public_key $certificate" | "$public_key $certificate image") ;;
-        *) stop "as chaves do chaveiro não são as que foram aprovadas." "não use este chaveiro e avise o líder do Nexo." ;;
-    esac
+    are_approved || stop "as chaves do chaveiro não são as que foram aprovadas." "não use este chaveiro e avise o líder do Nexo."
     if is_image done && [ -f "$copy" ]; then
         ask "A primeira cópia está numa imagem de disco. Para trocar agora por um pendrive de verdade, digite: pendrive. Para deixar assim, só Enter."
         if [ "$answer" = pendrive ]; then
@@ -553,22 +561,63 @@ check_finished() {
     show_result
 }
 
-forget_unfinished() {
-    ! exists "$copy" && ! exists "$state/done" || return 0
-    rm -f "${unfinished:?}"
-    unmark copy-made
+# restore <copy>: makes the keychain again, with the same keys. What is approved stays approved; without the record of that, the
+# next run tests both copies again.
+restore() {
+    local draft="$work/new.keychain-db"
+    ! exists "$keychain" || stop "o chaveiro do Nexo já existe neste Mac." "não mexi nele. Só restaure uma cópia se ele sumir."
+    say "Vou refazer o chaveiro do Nexo a partir da cópia $1. O arquivo da cópia não muda."
+    cat "$1" 2>/dev/null >"$work/copy" || stop "não consegui ler o arquivo $1." "confira o caminho e se o Terminal pode abrir essa pasta."
+    prepare_tools "$root"
+    need_backup_phrase "Senha das cópias" "$work/copy"
+    decrypt "$work/copy" "$backup_phrase" || stop "a cópia não abriu pela segunda vez." "rode de novo."
+    backup_phrase=
+    public_key=$restored_public_key certificate=$restored_certificate
+    ! exists "$state/done" || are_approved ||
+        stop "esta cópia não é das chaves que foram aprovadas neste Mac." "não apague nada e avise o líder do Nexo."
+    exists "$state/done" || ! exists "$copy" || cmp -s "$work/copy" "$copy" ||
+        stop "este Mac tem uma cópia de outras chaves em $copy." "não apague nada e avise o líder do Nexo."
+    say "A cópia está inteira. Agora crie uma senha para o chaveiro novo. Pode ser a mesma do chaveiro antigo."
+    ask_new_phrase "Senha nova do chaveiro" ""
+    keychain_phrase=$typed
+    typed=
+    restore_to "$draft" "$keychain_phrase" || stop "a cópia não foi restaurada: $problem." "tente com a outra cópia e avise o líder do Nexo."
+    keychain_phrase=
+    close_keychain "$draft"
+    if ! exists "$state/done"; then
+        mv -f "$work/copy" "$copy"
+        read_copy_digest
+        mark copy-made
+    fi
+    sync
+    link "$draft" "$keychain" 2>/dev/null || stop "não consegui guardar o chaveiro em $keychain." "rode de novo."
+    rm -f "$draft"
+    sync
+    say "" "PRONTO. O chaveiro do Nexo voltou, trancado, e as duas chaves assinam."
+    exists "$state/done" || say "Para usar as chaves neste Mac, teste as duas cópias de novo: bash scripts/release/setup-keys.sh"
+    say "" "Chave pública: $public_key" "SHA-1 do certificado: $certificate"
 }
 
 clean_up_more() {
     if [ -n "$part" ]; then
         rm -f "${part:?}" 2>/dev/null || problems+=("sobrou um arquivo cifrado temporário. Rode: rm \"$part\"")
     fi
-    take_outgoing_back || problems+=("a pasta com o arquivo cifrado continua em Downloads. Jogue no Lixo: $outgoing")
+    take_outgoing_back || problems+=("a pasta $outgoing tem alguma coisa que não é o arquivo que eu criei. Veja o que é antes de apagar.")
     # Without the keychain, the copy of keys that were not finished is worth nothing: nobody ever saw them.
-    exists "$keychain" || forget_unfinished
+    if [ "$is_creating" = yes ] && ! exists "$keychain"; then
+        rm -f "${unfinished:?}"
+        unmark copy-made
+    fi
 }
 
+[ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --restore ] && [ -n "$2" ]; } ||
+    stop "não entendi o que vem depois do nome do script." "rode só: bash scripts/release/setup-keys.sh"
+from=$(absolute "${2:-}")
 start release-keys
+if [ -n "$from" ]; then
+    restore "$from"
+    exit 0
+fi
 say "Este script cria as chaves que assinam as versões do Nexo e guarda duas cópias cifradas." \
     "Você vai precisar de um pendrive e do seu gerenciador de senhas. Nada do que é segredo aparece na tela." \
     "Para parar, digite sair ou aperte Control+C. Para continuar depois, rode o mesmo comando."
@@ -581,10 +630,12 @@ backup_phrase=
 if ! exists "$keychain"; then
     if exists "$copy" || exists "$state/done"; then
         stop "as chaves do Nexo já foram criadas, mas o chaveiro sumiu de $keychain." \
-            "não criei outra chave. Procure o chaveiro no Lixo ou no backup do Mac, ou avise o líder do Nexo para restaurar de uma das cópias."
+            "não criei outra chave. Para refazer o chaveiro com uma das cópias: bash scripts/release/setup-keys.sh --restore <arquivo da cópia>"
     fi
-    # The keychain never got its name, so the keys of this copy were never seen by anyone.
-    forget_unfinished
+    # From a run that was cut by force before the keychain got its name. Nobody ever saw these keys.
+    ! exists "$unfinished" || mv "$unfinished" "$unfinished.$(date +%Y%m%d%H%M%S)"
+    unmark copy-made
+    is_creating=yes
     say "Tudo certo. Ainda não existe nenhuma chave."
 
     step 2 "escolher duas senhas"
