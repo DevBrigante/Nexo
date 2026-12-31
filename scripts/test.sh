@@ -18,6 +18,16 @@ trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" 
 # cancelled from outside does not even tell which test it was. Tells where it stopped, and ends it so the lines come out.
 # The lines come in blocks: a run that goes well was seen without any for almost four minutes.
 hang_limit=${NEXO_TEST_HANG_LIMIT:-480}
+# below <pid>: every process that comes from it, one a line: pid, parent, how long it is there, state and command.
+below() {
+    ps -axo pid=,ppid=,etime=,stat=,command= | awk -v root="$1" '
+        { line[$1] = $0; children[$2] = children[$2] " " $1 }
+        function tell(pid,  list, n, i) {
+            n = split(children[pid], list, " ")
+            for (i = 1; i <= n; i++) { print substr(line[list[i]], 1, 300); tell(list[i]) }
+        }
+        END { tell(root) }'
+}
 watch_for_hang() {
     local last=-1 still=0 size tests pid
     while sleep 10 > /dev/null 2>&1; do
@@ -34,6 +44,14 @@ watch_for_hang() {
             sample "$pid" 2 -mayDie -file "$stacks" > /dev/null 2>&1 || true
             echo "test.sh: no output for $still s, so process $pid is ended. It was in:" >&2
             head -n 160 "$stacks" >&2
+            # A test may only be waiting for one of these.
+            echo "test.sh: what it had started:" >&2
+            below "$pid" >&2 || true
+            below "$pid" | awk '{ print $1 }' | head -n 8 | while read -r child; do
+                sample "$child" 1 -mayDie -file "$stacks" > /dev/null 2>&1 || continue
+                echo "test.sh: process $child was in:" >&2
+                grep -A 40 '^Call graph' "$stacks" >&2 || true
+            done || true
             kill -KILL "$pid" 2>/dev/null || true
         done
         last=-1
