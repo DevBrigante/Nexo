@@ -11,7 +11,7 @@ import Testing
     }
 
     @Test(arguments: [
-        nil, [:], ["CFBundleName": "Nexo", "CFBundleIdentifier": "local.nexo.app"],
+        nil, [:], ["CFBundleName": "Nexo", "CFBundleIdentifier": "local.nexo.desktop"],
         ["NexoChannel": ""], ["NexoChannel": "Production"], ["NexoChannel": "production "], ["NexoChannel": "beta"],
         ["nexochannel": "production"],
     ] as [[String: String]?])
