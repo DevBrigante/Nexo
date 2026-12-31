@@ -5,6 +5,7 @@
 # Never writes over an existing binary (macOS would kill the running service).
 #
 # Optional environment variables:
+#   NEXO_DIST_DIR           output directory for assembled apps (default: "dist")
 #   NEXO_SIGN_IDENTITY      codesign identity (default: "-" for ad hoc)
 #   NEXO_SIGN_KEYCHAIN      keychain path for NEXO_SIGN_IDENTITY (optional)
 #   NEXO_UPDATE_PUBLIC_KEY  base64 Ed25519 public key (production only, paired with NEXO_UPDATE_FEED_URL)
@@ -53,8 +54,9 @@ sign_item() {
     codesign "${sign_args[@]}" "$@" "$target"
 }
 
-mkdir -p dist
-staging=$(mktemp -d dist/.staging.XXXXXX)
+dist_dir=${NEXO_DIST_DIR:-dist}
+mkdir -p "$dist_dir"
+staging=$(mktemp -d "$dist_dir/.staging.XXXXXX")
 sparkle_tmp=
 cleanup() {
     rm -rf "$staging"
@@ -114,7 +116,7 @@ assemble_updater_helper() {
 
     mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Frameworks" "$helper/Contents/Resources"
     ditto "$sparkle_root/Sparkle.framework" "$fw"
-    rm -rf "$fw/Versions/B/XPCServices"
+    rm -rf "$fw/Versions/B/XPCServices" "$fw/XPCServices"
     cp "$sparkle_root/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
     cp "$sparkle_root/LICENSE" "$helper/Contents/Resources/Sparkle-LICENSE.txt"
 
@@ -267,20 +269,20 @@ assemble() {
 
 for channel in "$@"; do assemble "$channel"; done
 
-old=$(mktemp -d dist/.old.XXXXXX)
+old=$(mktemp -d "$dist_dir/.old.XXXXXX")
 undo() {
     local name
     for name in "${names[@]}"; do
-        # One that is still in the staging folder never got to dist.
-        [ -e "$staging/$name" ] || rm -rf "dist/$name"
-        [ ! -e "$old/$name" ] || mv "$old/$name" "dist/$name" || true
+        # One that is still in the staging folder never got to dist_dir.
+        [ -e "$staging/$name" ] || rm -rf "$dist_dir/$name"
+        [ ! -e "$old/$name" ] || mv "$old/$name" "$dist_dir/$name" || true
     done
     rmdir "$old" 2>/dev/null || fail "could not put the previous apps back; they are in $old"
     fail "could not install the new apps; the previous ones were kept"
 }
 for name in "${names[@]}"; do
-    if [ -e "dist/$name" ]; then mv "dist/$name" "$old/$name" || undo; fi
-    mv "$staging/$name" "dist/$name" || undo
+    if [ -e "$dist_dir/$name" ]; then mv "$dist_dir/$name" "$old/$name" || undo; fi
+    mv "$staging/$name" "$dist_dir/$name" || undo
 done
 rm -rf "$old"
-for name in "${names[@]}"; do echo "built: dist/$name (build $build)"; done
+for name in "${names[@]}"; do echo "built: $dist_dir/$name (build $build)"; done

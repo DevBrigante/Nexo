@@ -77,5 +77,5 @@ license_sha=$(sha256_file "$dest_real/LICENSE")
 [ "$license_sha" = "$SPARKLE_LICENSE_SHA256" ] ||
     fail "Sparkle LICENSE SHA-256 mismatch (got $license_sha)"
 
-# Nexo does not use sandboxing; remove unused XPC services from the embedded framework.
-rm -rf "$dest_real/Sparkle.framework/Versions/B/XPCServices"
+# Nexo does not use sandboxing; remove unused XPC services (and the top-level symlink) from the embedded framework.
+rm -rf "$dest_real/Sparkle.framework/Versions/B/XPCServices" "$dest_real/Sparkle.framework/XPCServices"

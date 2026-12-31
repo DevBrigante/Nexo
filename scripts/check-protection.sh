@@ -100,7 +100,8 @@ if plist != expected:
 
     fw="$updater_app/Contents/Frameworks/Sparkle.framework"
     [ -d "$fw" ] || fail "NexoUpdater: missing Sparkle.framework"
-    [ ! -e "$fw/Versions/B/XPCServices" ] && [ ! -e "$fw/XPCServices" ] ||
+    [ ! -e "$fw/Versions/B/XPCServices" ] && [ ! -L "$fw/Versions/B/XPCServices" ] &&
+        [ ! -e "$fw/XPCServices" ] && [ ! -L "$fw/XPCServices" ] ||
         fail "Sparkle.framework: contains XPCServices"
     verify_runtime_no_entitlements "$fw/Versions/B/Autoupdate" "Sparkle Autoupdate"
     verify_runtime_no_entitlements "$fw/Versions/B/Updater.app" "Sparkle Updater.app"
