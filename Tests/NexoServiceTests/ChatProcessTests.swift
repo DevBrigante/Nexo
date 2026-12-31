@@ -1,0 +1,242 @@
+import Foundation
+import Testing
+@testable import NexoProcess
+
+@Test func chatFramesFragmentedBytesAndRecoversAfterAnOversizedLine() {
+    var reader = ChatLineReader()
+    var events: [ChatProcessEvent] = []
+    func feed(_ data: Data) {
+        data.withUnsafeBytes { reader.read($0) { events.append($0) } }
+    }
+
+    let json = Data("\"é\"".utf8)
+    feed(json.prefix(2))
+    #expect(events.isEmpty)
+    feed(json.dropFirst(2) + Data([10]))
+    let chunk = Data(repeating: 65, count: 64 * 1024)
+    for _ in 0..<(ChatLineReader.limit / chunk.count) { feed(chunk) }
+    #expect(events.count == 1)
+    feed(chunk)
+    for _ in 0..<192 { feed(chunk) }
+    feed(Data("\n{}\n[".utf8))
+    reader.finish { events.append($0) }
+    #expect(events == [.line(json), .oversizedLine, .line(Data("{}".utf8)), .unterminatedLine])
+}
+
+#if os(macOS)
+import Darwin
+import NexoTestSupport
+import Synchronization
+
+@Suite(.serialized)
+struct ChatProcessTests {
+    private final class Events: Sendable {
+        private let received = Mutex<[ChatProcessEvent]>([])
+        func append(_ event: ChatProcessEvent) { received.withLock { $0.append(event) } }
+        var all: [ChatProcessEvent] { received.withLock { $0 } }
+    }
+
+    private func start(_ script: String, events: Events) throws -> ChatProcess {
+        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
+        return try ChatProcess(
+            ChatLaunch(executable: "/bin/sh", arguments: ["-c", script], environment: [:], directory: "/"),
+            supervisor: supervisor.path, onEvent: events.append
+        )
+    }
+
+    private func until(_ check: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !check() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(check())
+    }
+
+    @Test func floodsBothStreamsAndEmitsFinalOutputAfterExit() async throws {
+        let events = Events()
+        let chat = try start("""
+            exec 9<&0
+            printf '{'
+            IFS= read -r command
+            printf '}\\n'
+            /usr/bin/yes secret | /bin/dd bs=65536 count=160 >&2 2>/dev/null
+            /bin/dd if=/dev/zero bs=65536 count=129 2>/dev/null
+            printf '\\n'
+            i=0
+            while [ "$i" -lt 1024 ]; do printf '[]\\n'; i=$((i+1)); done
+            ( IFS= read -r ignored <&9; printf 'true\\n' ) &
+            exit 7
+            """, events: events)
+        defer { chat.stop() }
+
+        #expect(chat.send(Data("{}".utf8), id: 1) == .queued)
+        try await until { events.all.contains(.finished(complete: true)) }
+        let all = events.all
+        let exit = try #require(all.firstIndex(of: .exited(7)))
+        let last = try #require(all.firstIndex(of: .line(Data("true".utf8))))
+        #expect(exit < last)
+        #expect(all.contains(.inputWritten(id: 1)))
+        #expect(all.contains(.line(Data("{}".utf8))))
+        #expect(all.filter { $0 == .line(Data("[]".utf8)) }.count == 1024)
+        #expect(all.filter { $0 == .oversizedLine }.count == 1)
+        #expect(all.filter { if case .line = $0 { true } else { false } }.count == 1026)
+    }
+
+    @Test func partialInputIsReportedOnceAndQueueDoesNotGrow() async throws {
+        let events = Events()
+        let chat = try start("""
+            /bin/dd of=/dev/null bs=1 count=1 2>/dev/null
+            exec 0<&-
+            printf 'true\\n'
+            exec /bin/sleep 30
+            """, events: events)
+        defer { chat.stop() }
+
+        let large = Data(("\"" + String(repeating: "x", count: 2 * 1024 * 1024) + "\"").utf8)
+        #expect(chat.send(large, id: 1) == .queued)
+        let next = chat.send(Data("{}".utf8), id: 2)
+        #expect(next == .busy || next == .closed)
+        try await until {
+            events.all.contains {
+                if case let .inputFailed(id, accepted, error) = $0 {
+                    id == 1 && accepted > 0 && accepted < large.count && error == EPIPE
+                } else {
+                    false
+                }
+            }
+        }
+        chat.stop()
+        try await until { events.all.contains(.finished(complete: true)) }
+        #expect(events.all.filter { if case .inputFailed = $0 { true } else { false } }.count == 1)
+    }
+
+    @Test func stdoutEOFCanPrecedeExitAndStopKillsAnIgnoringChild() async throws {
+        let events = Events()
+        let chat = try start("""
+            trap '' TERM
+            /bin/sleep 30 &
+            printf '%s\\n' "$!"
+            exec 1>&-
+            wait
+            """, events: events)
+        defer { chat.stop() }
+
+        // The descendant inherits stdout too. Read its identity before requesting shutdown.
+        try await until { events.all.contains { if case .line = $0 { true } else { false } } }
+        let child = try #require(childRun(events.all))
+        let start = ContinuousClock.now
+        chat.stop()
+        try await until { events.all.contains(.finished(complete: true)) }
+        #expect(ContinuousClock.now - start < .seconds(4))
+        #expect(events.all.contains(.exited(-SIGKILL)))
+        #expect(!child.isAlive)
+
+        let eof = Events()
+        let waitsForInput = try self.start("exec 1>&-; IFS= read -r command", events: eof)
+        defer { waitsForInput.stop() }
+        try await until { eof.all.contains(.outputClosed) }
+        #expect(!eof.all.contains { if case .exited = $0 { true } else { false } })
+        #expect(waitsForInput.send(Data("true".utf8), id: 1) == .queued)
+        try await until { eof.all.contains(.finished(complete: true)) }
+    }
+
+    @Test func cleansAChildStillAliveAfterItsLeaderExits() async throws {
+        let events = Events()
+        let chat = try start("""
+            ( trap '' TERM; exec /bin/sleep 30 ) &
+            printf '%s\\n' "$!"
+            IFS= read -r command
+            exit 0
+            """, events: events)
+        defer { chat.stop() }
+
+        try await until { childRun(events.all) != nil }
+        let child = try #require(childRun(events.all))
+        #expect(chat.send(Data("true".utf8), id: 1) == .queued)
+        try await until { events.all.contains(.finished(complete: true)) }
+        #expect(events.all.contains(.exited(0)))
+        #expect(!child.isAlive)
+    }
+
+    @Test func rejectsASymlinkAsTheWorkingDirectory() throws {
+        let target = TestFolder.new("chat-target")
+        let link = TestFolder.new("chat-link")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
+        do {
+            let chat = try ChatProcess(
+                ChatLaunch(executable: "/usr/bin/true", arguments: [], environment: [:], directory: link.path),
+                supervisor: supervisor.path, onEvent: { _ in }
+            )
+            chat.stop()
+            Issue.record("Accepted a symlink as the working directory")
+        } catch ChatProcess.Failure.system(let reason) {
+            #expect(reason == ELOOP || reason == ENOTDIR)
+        }
+    }
+
+    private func childRun(_ events: [ChatProcessEvent]) -> ProcessRun? {
+        for event in events {
+            if case let .line(line) = event, let pid = pid_t(String(decoding: line, as: UTF8.self)) {
+                return ProcessRecord.read(pid)?.run
+            }
+        }
+        return nil
+    }
+
+    @Test func supervisorCleansUpWhenItsParentIsKilled() async throws {
+        let supervisor = try #require(builtProgram("nexo-chat-supervisor"))
+        var control = [Int32](repeating: -1, count: 2)
+        var output = [Int32](repeating: -1, count: 2)
+        var owned: [Int32] = []
+        defer { owned.forEach { close($0) } }
+        let openedControl = socketpair(AF_UNIX, SOCK_STREAM, 0, &control)
+        try #require(openedControl == 0)
+        owned += control
+        let openedOutput = pipe(&output)
+        try #require(openedOutput == 0)
+        owned += output
+        let null = open("/dev/null", O_RDWR | O_CLOEXEC)
+        try #require(null >= 0)
+        owned.append(null)
+        let parent = try ChildProcess(URL(filePath: "/bin/sh"), ["-c", """
+            "$1" 8<&4 4<&5 5>&6 6>&7 3<&8 7>&- 8>&- &
+            supervisor=$!
+            exec 4>&- 5>&- 6>&- 7>&-
+            wait "$supervisor"
+            """, "test-parent", supervisor.path], descriptors: [control[0], control[1], null, output[1], null])
+
+        close(control[1])
+        close(output[1])
+        owned.removeAll { $0 == control[1] || $0 == output[1] }
+        try #require(fcntl(control[0], F_SETNOSIGPIPE, 1) == 0)
+        let launch = ChatLaunch(
+            executable: "/bin/sh",
+            arguments: ["-c", "trap '' TERM; /bin/sleep 30 & printf '%s %s\\n' \"$$\" \"$!\"; wait"],
+            environment: [:], directory: "/"
+        )
+        var config = try JSONEncoder().encode(launch)
+        var length = Int32(config.count)
+        let sentLength = withUnsafeBytes(of: &length) { write(control[0], $0.baseAddress, $0.count) }
+        try #require(sentLength == MemoryLayout<Int32>.size)
+        let sentConfig = config.withUnsafeMutableBytes { write(control[0], $0.baseAddress, $0.count) }
+        try #require(sentConfig == config.count)
+
+        var ready = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
+        try #require(poll(&ready, 1, 3000) == 1)
+        var text = [UInt8](repeating: 0, count: 128)
+        let count = read(output[0], &text, text.count)
+        try #require(count > 0)
+        let pids = String(decoding: text.prefix(count), as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        let runs = pids.compactMap { pid_t($0).flatMap { ProcessRecord.read($0)?.run } }
+        try #require(runs.count == 2)
+
+        close(control[0])
+        owned.removeAll { $0 == control[0] }
+        try #require(runs.allSatisfy(\.isAlive))
+        parent.signal(SIGKILL)
+        try await until { parent.exitCode() == -SIGKILL && !runs.contains(where: \.isAlive) }
+    }
+}
+#endif

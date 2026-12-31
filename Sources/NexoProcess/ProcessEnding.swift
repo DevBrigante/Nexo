@@ -34,6 +34,22 @@ public struct ProcessEnding: Sendable {
         }
     }
 
+    /// The group leader is our unreaped child, so its group number cannot be reused during cleanup.
+    static func endChatGroup(_ leader: pid_t, tracking others: Set<ProcessRun>) -> Bool {
+        var others = others
+        let ending = ProcessEnding()
+        for (signal, limit) in [(SIGTERM, ending.second), (SIGKILL, ending.last)] {
+            if let run = ProcessRecord.read(leader)?.run { others.formUnion(descendants(of: run)) }
+            for child in Array(others) { others.formUnion(descendants(of: child)) }
+            _ = Darwin.kill(-leader, signal)
+            for child in others where getpgid(child.pid) != leader { _ = Self.signal(child, signal) }
+            if wait(limit, until: {
+                nexo_chat_group_live(leader) == 0 && !others.contains(where: \.isAlive)
+            }) { return true }
+        }
+        return false
+    }
+
     /// False when it was already gone.
     private static func signal(_ run: ProcessRun, _ number: Int32) -> Bool { run.isAlive && Darwin.kill(run.pid, number) == 0 }
 

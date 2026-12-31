@@ -167,6 +167,50 @@ int nexo_spawn_answering(const char *path, char *const argv[], char *const envp[
     return spawn_in_own_session(path, argv, envp, standard, NULL, 0, pid);
 }
 
+int nexo_spawn_chat(const char *path, char *const argv[], char *const envp[], const int standard[3], pid_t *pid) {
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    int reason = posix_spawn_file_actions_init(&actions);
+    if (reason != 0) return reason;
+    reason = posix_spawnattr_init(&attributes);
+    if (reason == 0) {
+        sigset_t all, none;
+        sigfillset(&all);
+        sigemptyset(&none);
+        reason = posix_spawnattr_setsigdefault(&attributes, &all);
+        if (!reason) reason = posix_spawnattr_setsigmask(&attributes, &none);
+        if (!reason) reason = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                                                  POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+        for (int i = 0; i < 3 && !reason; i++) reason = posix_spawn_file_actions_adddup2(&actions, standard[i], i);
+        if (!reason) reason = posix_spawn(pid, path, &actions, &attributes, argv, envp);
+        posix_spawnattr_destroy(&attributes);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    return reason;
+}
+
+int nexo_chat_exit(pid_t pid, int32_t *status) {
+    siginfo_t info = {0};
+    int result;
+    do result = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
+    while (result < 0 && errno == EINTR);
+    if (result < 0 || info.si_pid == 0) return result;
+    *status = info.si_code == CLD_EXITED ? info.si_status : -info.si_status;
+    return 1;
+}
+
+int nexo_chat_group_live(pid_t group) {
+    pid_t members[1024];
+    errno = 0;
+    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, sizeof members);
+    if (bytes < 0 || (bytes == 0 && errno != 0) || (size_t)bytes >= sizeof members) return 1;
+    for (int i = 0; i < bytes / sizeof(pid_t); i++) {
+        struct nexo_process found;
+        if (members[i] > 0 && (nexo_read_process(members[i], &found) == 0 || errno != ESRCH)) return 1;
+    }
+    return 0;
+}
+
 int nexo_peer_uid(int descriptor, uid_t *uid) {
     gid_t group;
     return getpeereid(descriptor, uid, &group);
