@@ -243,9 +243,9 @@ final class FeedbackView: WorktreeCardView {
     // MARK: Covering the form
 
     /// The form gives its place to something else, or has it back, and the keyboard with it.
-    private func setCover(_ change: () -> Void) {
+    private func setCover(returningTo stop: NSView? = nil, _ change: () -> Void) {
         let wasCovered = card.isHidden
-        if !wasCovered { coveredStop = stops.first(where: hasKeyboard) }
+        if !wasCovered { coveredStop = stop ?? stops.first(where: hasKeyboard) }
         change()
         showCards()
         needsLayout = true
@@ -264,7 +264,7 @@ final class FeedbackView: WorktreeCardView {
 
     func setPreview(_ isShown: Bool) {
         guard isShown != isPreviewing, !isShown || state.print != nil else { return }
-        setCover { isPreviewing = isShown }
+        setCover(returningTo: isShown ? printArea.seeButton : nil) { isPreviewing = isShown }
     }
 
     func setDragging(_ isOver: Bool) {
@@ -326,7 +326,7 @@ final class FeedbackView: WorktreeCardView {
         band.show(form)
         printArea.show(form)
         let natural = headerHeight(form) + fieldsHeight(form) + endHeight(form)
-        guard form == .regular else { return natural.rounded(.up) }
+        guard form == .regular else { return max(F.compactHeight, natural.rounded(.up)) }
         let designed = (state.print == nil ? F.emptyHeight : F.attachedHeight) + (band.isHidden ? 0 : F.bandHeight)
         return max(designed, natural.rounded(.up))
     }

@@ -47,6 +47,8 @@ extension Metrics {
         static let emptyHeight: CGFloat = 574
         static let attachedHeight: CGFloat = 632
         static let bandHeight: CGFloat = 64
+        /// Of the compact one, matching the 640 x 480 sheet.
+        static let compactHeight: CGFloat = 420
 
         static let fieldRadius: CGFloat = 20
         static let bandRadius: CGFloat = 16
