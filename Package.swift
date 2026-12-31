@@ -25,6 +25,7 @@ let package = Package(
         .target(name: "NexoStorage"),
         .target(name: "NexoHandoff"),
         .target(name: "NexoChat"),
+        .target(name: "NexoFeedback"),
         .target(name: "NexoUpdate", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
@@ -41,7 +42,7 @@ let package = Package(
         .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoStorage", "NexoUpdate", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoStorage", "NexoUpdate", "NexoFeedback", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts"), .copy("Resources/Icons")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
@@ -51,6 +52,7 @@ let package = Package(
         .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
         .testTarget(name: "NexoHandoffTests", dependencies: ["NexoHandoff"]),
         .testTarget(name: "NexoChatTests", dependencies: ["NexoChat"]),
+        .testTarget(name: "NexoFeedbackTests", dependencies: ["NexoFeedback"]),
         .testTarget(name: "NexoUpdateTests", dependencies: ["NexoUpdate", "NexoProtocol", "NexoTestSupport"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
@@ -74,7 +76,7 @@ let package = Package(
         .testTarget(
             name: "NexoUITests",
             dependencies: [
-                "NexoUI", "NexoStorage", "NexoUpdate", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
+                "NexoUI", "NexoStorage", "NexoUpdate", "NexoFeedback", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

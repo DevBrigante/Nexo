@@ -1,6 +1,7 @@
 #!/bin/bash
 # Prints the Info.plist of a channel. Everything that is different between them is here: which app it is for macOS, its name
 # (the same as in `AppChannel`), and for production the fixed Sparkle 2 security settings plus optional feed/key configuration.
+# Any of them may also have the public address that takes a feedback. Without one the app cannot send it, and says so.
 # The version of the app is in scripts/Info.plist, and nowhere else.
 set -euo pipefail
 export LC_ALL=C
@@ -63,6 +64,16 @@ if [ "$channel" = production ]; then
     <key>SUFeedURL</key>
     <string>$feed_url</string>"
     fi
+fi
+
+feedback_url=${NEXO_FEEDBACK_URL:-}
+if [ -n "$feedback_url" ]; then
+    # As the one of the updates.
+    [[ ${#feedback_url} -le 2048 ]] && [[ $feedback_url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]\<\&\"\'\>#]*)?$ ]] ||
+        fail "invalid NEXO_FEEDBACK_URL"
+    extra="${extra:+$extra
+}    <key>NexoFeedbackURL</key>
+    <string>$feedback_url</string>"
 fi
 
 rendered=$(sed \

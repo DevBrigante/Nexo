@@ -23,6 +23,11 @@ struct BoundaryTests {
         ("Sources/NexoCanvas", "@preconcurrency import SwiftUI"),
         ("Sources/NexoService", "import SwiftTerm"),
         ("Sources/NexoService", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
+        ("Sources/NexoService", "let session = URLSession.shared"),
+        ("Sources/NexoUI", "let session = URLSession.shared"),
+        ("Sources/NexoFeedback", "let session = URLSession.shared"),
+        ("Sources/NexoFeedback", "import AppKit"),
+        ("Sources/NexoFeedback", "import SwiftTerm"),
         ("Sources/NexoService", "let option = \"--force\""),
         ("Sources/NexoService", "let process = Process()"),
         ("Sources/NexoUI", "try Foundation.Process.run(url, arguments: [])"),
@@ -87,6 +92,20 @@ struct BoundaryTests {
         for (_, line) in Self.violations {
             #expect(!result.output.contains(line))
         }
+    }
+
+    @Test("only the file that sends a feedback reaches the internet, and only by HTTPS")
+    func feedbackTransport() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let module = folder.appending(path: "Sources/NexoFeedback")
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        let file = module.appending(path: "FeedbackTransport.swift")
+        try "let session = URLSession(configuration: .ephemeral)\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(try await check(folder).code == 0)
+        try "import Network\nlet port = socket(AF_INET, SOCK_STREAM, 0)\n".write(to: file, atomically: true, encoding: .utf8)
+        let result = try await check(folder)
+        #expect(result.code != 0 && result.output.contains("FeedbackTransport.swift:1") && result.output.contains("FeedbackTransport.swift:2"))
     }
 
     @Test("a single violation fails the check")
