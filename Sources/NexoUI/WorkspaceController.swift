@@ -1800,6 +1800,7 @@ final class WorkspaceController {
             self?.notes.show($0, of: workspace.id)
             self?.files.show($0, of: workspace.id)
         }
+        canvas.onDeleteNotes = { [weak self] in self?.notes.delete($0, of: workspace.id) }
         canvas.lostElements = { [weak self] in
             guard let self else { return [] }
             return notes.lost(of: workspace.id, placed: $0) + files.lost(of: workspace.id, placed: $0)

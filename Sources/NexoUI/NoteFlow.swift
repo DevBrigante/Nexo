@@ -300,17 +300,35 @@ final class NoteFlow {
 
     /// The place goes first: a window that ends in the middle leaves a note without one, which gets another.
     private func delete(_ id: UUID, of project: UUID) {
+        delete([id], of: project)
+    }
+
+    /// Removes one or more notes together so a single Undo restores every removed note in its original order.
+    func delete(_ ids: [UUID], of project: UUID) {
+        guard isOpen, !isHeld, !canvasView.isCovered, !questions.isLeaving, !ids.isEmpty,
+              mayWrite(in: project, telling: true), let canvas = window?.canvasOnScreen else { return }
         let book = book(of: project)
-        guard !isHeld, book.mayRemove(id), let canvas = window?.canvasOnScreen, let place = canvas.takeAway(id) else { return }
-        let note = book.remove(id)
-        // Its file is still there, and would bring it back.
+        var removed: [(note: Note, place: (node: CanvasNode, below: UUID?))] = []
+        var removedDamaged = false
+        for id in ids {
+            guard book.mayRemove(id), let place = canvas.takeAway(id) else { continue }
+            if let note = book.remove(id) {
+                removed.append((note, place))
+            } else {
+                removedDamaged = true
+            }
+        }
+        guard !removed.isEmpty || removedDamaged else { return }
+        // Their files are still there, and would bring them back.
         if book.hasUnsaved { saveSoon() }
         checkReminders()
-        guard let note else { return tell(.damagedRemoved) }
-        tell(.removed) { [weak self, weak canvas] in
+        guard !removed.isEmpty else { return tell(.damagedRemoved) }
+        tell(removed.count == 1 ? .removed : .removedMany(removed.count)) { [weak self, weak canvas] in
             guard let self, !isHeld, let canvas, window?.canvasOnScreen === canvas else { return }
-            book.restore(note)
-            canvas.putBack(place)
+            for entry in removed.reversed() {
+                book.restore(entry.note)
+                canvas.putBack(entry.place)
+            }
             saveSoon()
             checkReminders()
         }

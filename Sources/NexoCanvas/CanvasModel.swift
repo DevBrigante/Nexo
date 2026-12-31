@@ -494,6 +494,11 @@ public final class CanvasModel {
         waiting.contains { $0.isSetAside && $0.node.area == area }
     }
 
+    /// Whether this area exists and has no kept terminal places preventing removal.
+    public func canRemoveArea(_ id: UUID) -> Bool {
+        !hasKeptPlaces(in: id) && document.areas.contains { $0.id == id }
+    }
+
     /// The worktree of this area is gone, with its folder. A terminal that ended has already left, and any that is still here,
     /// or that waits for the service, stays where it is and is of the project. `false` when there is no such area.
     @discardableResult

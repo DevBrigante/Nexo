@@ -37,6 +37,8 @@ final class CanvasController {
     var onShowWorktrees: (() -> Void)?
     /// One that is not a terminal came to the screen, with nothing in it yet.
     var onShowElement: ((ElementFrameView) -> Void)?
+    /// Delete these notes together so Undo restores all of them.
+    var onDeleteNotes: (([UUID]) -> Void)?
     /// What there is of this project that has no place among these, as when the layout was lost.
     var lostElements: ((_ placed: Set<UUID>) -> [LostElement])?
     /// The project came to the screen, and is about to leave it.
@@ -689,7 +691,7 @@ final class CanvasController {
             setCamera(model.reopeningCamera(in: canvasView.bounds.size, from: canvasView.openDeskStart))
             // What is typed is for the area in use, and an empty one takes no keys.
             inUse = model.frontElement(in: model.activeArea)
-            if inUse == nil, let active = model.activeArea, model.isEmpty(active) {
+            if inUse == nil, let active = model.activeArea, isRemovableEmptyArea(active) {
                 if canvasView.modal == nil {
                     selectedArea = active
                     showAreas()
@@ -914,7 +916,7 @@ final class CanvasController {
             // What is typed next is not for a terminal of another worktree.
             inUse = nil
             select([])
-            selectedArea = area
+            selectedArea = area.flatMap { isRemovableEmptyArea($0) ? $0 : nil }
             canvasView.window?.makeFirstResponder(canvasView)
         }
         setCamera(model.cameraShowing(area, in: canvasView.bounds.size, from: canvasView.openDeskStart))
@@ -1263,7 +1265,7 @@ final class CanvasController {
 
     private func showAreas() {
         guard isActive else { return }
-        if let selected = selectedArea, isMakingInUse || model.area(selected) == nil || !model.isEmpty(selected) {
+        if let selected = selectedArea, isMakingInUse || !isRemovableEmptyArea(selected) {
             selectedArea = nil
         }
         let home = environment().home, reported = self.reported
@@ -1350,7 +1352,7 @@ final class CanvasController {
             model.activate(target)
             inUse = nil
             select([])
-            selectedArea = target
+            selectedArea = target.flatMap { isRemovableEmptyArea($0) ? $0 : nil }
             canvasView.window?.makeFirstResponder(canvasView)
         }
         setCamera(model.cameraShowing(target, in: canvasView.bounds.size, from: canvasView.openDeskStart))
@@ -2357,8 +2359,12 @@ final class CanvasController {
         showSelection()
     }
 
+    private func isRemovableEmptyArea(_ id: UUID) -> Bool {
+        model.canRemoveArea(id) && model.isEmpty(id)
+    }
+
     private func selectArea(_ id: UUID) {
-        guard isActive, model.area(id) != nil, model.isEmpty(id) else {
+        guard isActive, isRemovableEmptyArea(id) else {
             clearSelectedArea()
             return
         }
@@ -2418,25 +2424,24 @@ final class CanvasController {
     }
 
     private func deleteElements(_ targets: [ElementFrameView]) {
-        if targets.count == 1 {
-            switch targets[0] {
-            case let terminal as TerminalFrameView: requestClose(terminal.id)
-            case let note as NoteFrameView: note.onAction?(.delete)
-            case let markdown as MarkdownFrameView: markdown.onAction?(.takeOff)
-            default: break
+        let noteIDs = targets.compactMap { ($0 as? NoteFrameView)?.elementID }
+        let terminals = targets.compactMap { $0 as? TerminalFrameView }
+        let markdowns = targets.compactMap { $0 as? MarkdownFrameView }
+        if !noteIDs.isEmpty {
+            if let onDeleteNotes {
+                onDeleteNotes(noteIDs)
+            } else if noteIDs.count == 1, let note = targets.first(where: { $0.elementID == noteIDs[0] }) as? NoteFrameView {
+                note.onAction?(.delete)
             }
+        }
+        guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
+        if terminals.count == 1, markdowns.isEmpty {
+            requestClose(terminals[0].id)
             return
         }
-        var terminals: [TerminalFrameView] = []
-        var markdowns: [MarkdownFrameView] = []
-        for target in targets {
-            guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
-            switch target {
-            case let note as NoteFrameView: note.onAction?(.delete)
-            case let terminal as TerminalFrameView: terminals.append(terminal)
-            case let markdown as MarkdownFrameView: markdowns.append(markdown)
-            default: break
-            }
+        if markdowns.count == 1, terminals.isEmpty {
+            markdowns[0].onAction?(.takeOff)
+            return
         }
         guard !terminals.isEmpty || !markdowns.isEmpty else { return }
         Task { [weak self] in
@@ -2458,7 +2463,7 @@ final class CanvasController {
 
     private func removeEmptyArea(_ id: UUID) {
         guard isOnScreen, !canvasView.isCovered, !questions.isLeaving else { return }
-        guard model.area(id) != nil, model.isEmpty(id) else {
+        guard isRemovableEmptyArea(id) else {
             if selectedArea == id { clearSelectedArea() }
             return
         }
@@ -2741,8 +2746,7 @@ final class CanvasController {
             giveKeyboard(frameView)
         } else {
             select(selectionBeforeDialog)
-            if selectionBeforeDialog.isEmpty, let area = areaBeforeDialog,
-               model.area(area) != nil, model.isEmpty(area) {
+            if selectionBeforeDialog.isEmpty, let area = areaBeforeDialog, isRemovableEmptyArea(area) {
                 selectedArea = area
                 showAreas()
             }

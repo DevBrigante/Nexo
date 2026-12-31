@@ -1119,7 +1119,7 @@ struct NoteFlowTests {
         let scene = Scene()
         scene.window.setContentSize(Metrics.minWindow)
         for notice in [
-            NoteNotice.removed, .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
+            NoteNotice.removed, .removedMany(12), .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
             .recovered(12), .damaged(1), .damaged(12), .remindersLost(1), .remindersLost(12), .unreadable, .newer, .full, .notSaved,
             .linkNotOpened,
         ] {
@@ -1147,5 +1147,24 @@ struct NoteFlowTests {
         #expect(desk.notes.isEmpty && desk.notice == "Nota removida do canvas.")
         desk.scene.click(try #require(desk.scene.canvas.notice?.button))
         #expect(desk.notes.count == 1 && desk.notes[0].text.string == "ab")
+    }
+
+    @Test func `Delete removes multiple selected notes together and one Undo restores them all`() async throws {
+        let desk = await NoteDesk()
+        let first = try desk.draw(CGRect(x: 200, y: 180, width: 260, height: 200))
+        desk.write("primeira", in: first)
+        let second = try desk.draw(CGRect(x: 520, y: 180, width: 260, height: 200))
+        desk.write("segunda", in: second)
+        let ids = [first.elementID, second.elementID]
+
+        desk.scene.canvas.arrange.onSelect?(Set(ids))
+        #expect(first.isSelected && second.isSelected && desk.scene.window.firstResponder === desk.scene.canvas)
+
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.isEmpty && desk.notice == "2 notas removidas do canvas.")
+
+        desk.scene.click(try #require(desk.scene.canvas.notice?.button))
+        #expect(desk.notes.map(\.elementID) == ids)
+        #expect(desk.notes.map(\.text.string) == ["primeira", "segunda"])
     }
 }
