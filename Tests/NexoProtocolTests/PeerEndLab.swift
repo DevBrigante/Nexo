@@ -7,6 +7,8 @@ import Testing
 /// A laboratory: how often the end of a connection gets lost, with the peer of the tests as it was and as it is, and with the
 /// channel of the app.
 @Suite(.serialized, .timeLimit(.minutes(15))) struct PeerEndLab {
+    private final class Counts: Sendable { let values = Mutex<[String: Int]>([:]) }
+
     private static func pair() throws -> (Int32, Int32) {
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
@@ -27,7 +29,7 @@ import Testing
     @Test func `the peer of the tests`() async throws {
         let program = try #require(builtProgram("fake-peer")), hash = try #require(CodeHash.ofFile(program))
         let own = try #require(CodeHash.ofSelf())
-        let counts = Mutex<[String: Int]>([:])
+        let counts = Counts()
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<3 {
                 group.addTask {
@@ -44,24 +46,24 @@ import Testing
                         )
                         close(far)
                         guard await Self.within(.seconds(60), { ProcessToken(peerOf: near)?.pid == service.pid }) else {
-                            counts.withLock { $0["\(kind) not started", default: 0] += 1 }
+                            counts.values.withLock { $0["\(kind) not started", default: 0] += 1 }
                             continue
                         }
                         guard try await PeerCheck(expected: hash, limit: .seconds(60)).confirmAsWindow(near) == .sameBuild else {
-                            counts.withLock { $0["\(kind) refused", default: 0] += 1 }
+                            counts.values.withLock { $0["\(kind) refused", default: 0] += 1 }
                             continue
                         }
                         let result = shutdown(near, SHUT_WR), reason = result < 0 ? errno : 0
                         let left = await Self.within(.seconds(5)) { service.exitCode() != nil }
                         let kindOfEnd = !left ? "lost" : service.exitCode() == 0 ? "ended" : "ended badly"
-                        counts.withLock { $0["\(kind) \(kindOfEnd)", default: 0] += 1 }
+                        counts.values.withLock { $0["\(kind) \(kindOfEnd)", default: 0] += 1 }
                         if !left { print("LAB \(kind) lost: rc=\(result) errno=\(reason)") }
                     }
                 }
             }
             try await group.waitForAll()
         }
-        print("RESULT peer \(counts.withLock { $0.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ") })")
+        print("RESULT peer \(counts.values.withLock { $0.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ") })")
     }
 
     private enum Way: String, CaseIterable { case shutWrite, shutBoth, close, channelClose, channelCloseNow }

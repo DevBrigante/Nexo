@@ -13,19 +13,6 @@ permissions:
   contents: read
 
 jobs:
-  kernel:
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-      - name: Ends of a socket against its readers
-        run: |
-          sw_vers
-          sysctl kern.version hw.ncpu
-          clang -Wall -Wextra -Werror -O1 -std=gnu11 -pthread scripts/lab/socket-end.c -o "$RUNNER_TEMP/socket-end"
-          "$RUNNER_TEMP/socket-end" 60000 20
   app:
     runs-on: macos-26
     timeout-minutes: 40
@@ -43,12 +30,13 @@ jobs:
           key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
           restore-keys: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
       - name: Build
+        id: build
         run: swift build --disable-sandbox --build-tests
       - name: The channel of the app
         run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*channel of the app'
       - name: The peer of the tests, before and after
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: swift test --disable-sandbox --skip-build --no-parallel --filter 'PeerEndLab.*peer of the tests'
       - name: All the tests of the check of the peers
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: swift test --disable-sandbox --skip-build --no-parallel --filter PeerCheckTests
