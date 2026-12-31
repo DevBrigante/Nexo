@@ -9,11 +9,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-output=$(mktemp)
-stacks=$(mktemp)
-events=$(mktemp)
+work=$(mktemp -d)
+output=$work/output
+stacks=$work/stacks
+events=$work/events
 watcher=
-trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" "$stacks" "$events"' EXIT
+trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" "$stacks" "$events"; rmdir "$work" 2>/dev/null || true' EXIT
+touch "$output" "$events"
 
 # A test that never gives the main thread back also stops the time limits. `swift test` holds the last lines, so a run
 # cancelled from outside does not even tell which test it was. Tells where it stopped, and ends it so the lines come out.
@@ -39,9 +41,11 @@ where_it_was() {
     for child in "$1" $(printf '%s\n' "$2" | awk 'NR <= 8 { print $1 }'); do
         sample "$child" 1 -mayDie -file "$stacks" > /dev/null 2>&1 || continue
         echo "test.sh: process $child was in:"
-        head -n 160 "$stacks" || true
+        # Without the paths of this Mac.
+        head -n 160 "$stacks" | grep -vE '^Path:|/Users/' || true
     done
 }
+written() { cat "$output" "$events" | wc -c; }
 watch_for_hang() {
     local last=-1 still=0 size tests pid looking second started
     while sleep 10 > /dev/null 2>&1; do
@@ -50,7 +54,7 @@ watch_for_hang() {
         tests=$(below $$ | awk -v found="$(echo $tests)" '
             BEGIN { n = split(found, list, " "); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
             $1 in wanted { print $1 }' || true)
-        size=$(cat "$output" "$events" | wc -c)
+        size=$(written)
         if [ -z "$tests" ] || [ "$size" != "$last" ]; then
             last=$size
             still=0
@@ -59,7 +63,7 @@ watch_for_hang() {
         still=$((still + 10))
         [ "$still" -ge "$hang_limit" ] || continue
         for pid in $tests; do
-            echo "test.sh: no test began or ended for $still s, so process $pid is ended" >&2
+            echo "test.sh: no test began or ended for $still s, in process $pid" >&2
             echo "test.sh: the last events:" >&2
             tail -n 4 "$events" | LC_ALL=C grep -oE '"(kind|testID)" ?: ?"([^"\\]|\\.)*"' >&2 || true
             started=$(below "$pid" || true)
@@ -73,10 +77,17 @@ watch_for_hang() {
             # shellcheck disable=SC2046
             kill -KILL "$looking" $(below "$looking" | awk '{ print $1 }') 2>/dev/null || true
             wait "$looking" 2>/dev/null || true
-            # Looks again, because a number may belong to another process by now. What it had started goes too: it may hold
+            # Looking takes a while, and the tests may have gone on.
+            if [ "$(written)" != "$last" ]; then
+                echo "test.sh: the tests went on, so process $pid stays" >&2
+                break
+            fi
+            # Asks again, because the number may belong to another process by now. What it had started goes too: it may hold
             # the output open, and then `swift test` would never seem over.
+            [ -n "$(below $$ | awk -v pid="$pid" '$1 == pid')" ] || continue
+            echo "test.sh: process $pid is ended" >&2
             # shellcheck disable=SC2046
-            kill -KILL $(below $$ | awk -v pid="$pid" '$1 == pid { print pid }') $(below "$pid" | awk '{ print $1 }') 2>/dev/null || true
+            kill -KILL "$pid" $(below "$pid" | awk '{ print $1 }') 2>/dev/null || true
         done
         last=-1
         still=0
@@ -86,7 +97,8 @@ watch_for_hang &
 watcher=$!
 
 status=0
-swift test --disable-sandbox --event-stream-output-path "$events" "$@" 2>&1 | tee "$output" || status=$?
+# The last one is the one that counts, so the file is ours.
+swift test --disable-sandbox "$@" --event-stream-output-path "$events" 2>&1 | tee "$output" || status=$?
 kill "$watcher" 2>/dev/null || true
 # Without it, bash tells that the watcher was ended as if it were a failure.
 wait "$watcher" 2>/dev/null || true
