@@ -4,8 +4,9 @@ import Foundation
 public struct WorktreeIntegrationPlan: Codable, Hashable, Sendable {
     /// The folder of the project.
     public var project: String
-    /// The folder of the worktree that has `sourceBranch`. Nothing changes in it.
+    /// Empty when the source is an unattached local branch. Otherwise, the folder of the worktree that has `sourceBranch`. Nothing changes in it.
     public var sourcePath: String
+    public var sourceIsUnattached: Bool { sourcePath.isEmpty }
     public var sourceBranch: String
     public var targetBranch: String
     /// The full commits of `WorktreeDiffHeader`. When one of the branches is somewhere else by now, nothing happens.
@@ -13,11 +14,11 @@ public struct WorktreeIntegrationPlan: Codable, Hashable, Sendable {
     public var expectedTargetCommit: String
 
     public init(
-        project: String, sourcePath: String, sourceBranch: String, targetBranch: String,
+        project: String, sourcePath: String?, sourceBranch: String, targetBranch: String,
         expectedSourceCommit: String, expectedTargetCommit: String
     ) {
         self.project = project
-        self.sourcePath = sourcePath
+        self.sourcePath = sourcePath ?? ""
         self.sourceBranch = sourceBranch
         self.targetBranch = targetBranch
         self.expectedSourceCommit = expectedSourceCommit

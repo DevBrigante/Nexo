@@ -4,16 +4,17 @@ import Foundation
 public struct WorktreeCompareRequest: Codable, Hashable, Sendable {
     /// The folder of the project.
     public var project: String
-    /// The folder of the worktree to compare.
+    /// Empty when the source is an unattached local branch. Otherwise, the folder of the worktree to compare.
     public var sourcePath: String
+    public var sourceIsUnattached: Bool { sourcePath.isEmpty }
     /// The branch expected in `sourcePath`.
     public var sourceBranch: String
     /// The target branch to compare against (for example, `"main"`).
     public var targetBranch: String
 
-    public init(project: String, sourcePath: String, sourceBranch: String, targetBranch: String) {
+    public init(project: String, sourcePath: String?, sourceBranch: String, targetBranch: String) {
         self.project = project
-        self.sourcePath = sourcePath
+        self.sourcePath = sourcePath ?? ""
         self.sourceBranch = sourceBranch
         self.targetBranch = targetBranch
     }

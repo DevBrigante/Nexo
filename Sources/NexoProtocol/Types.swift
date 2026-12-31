@@ -43,7 +43,8 @@ import Foundation
 /// 30: `formGroup`, `joinGroup`, `leaveGroup`, `dissolveGroup`, `continueGroup` and `eraseGroup` are of a group of terminals, and
 /// `group`, `groupEnded`, `groupErased` and `groupQuestion` tell of it. `cancelQuestion` is also of a question in a group.
 /// 31: `open` tells the colors of a terminal that does not follow the theme, and `TerminalState` may say that OpenCode is in front.
-public let protocolVersion = 31
+/// 32: local branch overview, checkout, deletion and undo. Worktree comparison and integration accept an unattached source.
+public let protocolVersion = 32
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

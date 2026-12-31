@@ -225,6 +225,16 @@ public actor ServiceCore {
         var removal: Removal?
         /// Of these questions. Only the answer to the last one counts.
         var lastInspection = 0
+        var branchDeletion: BranchTicket?
+        var branchUndo: BranchTicket?
+        var branchUndoInFlight: UUID?
+        var lastBranchInspection = 0
+
+        struct BranchTicket {
+            var ticket: UUID
+            var seen: BranchDeletion.Snapshot
+            var end: ContinuousClock.Instant
+        }
         /// A count can be cancelled independently of the list the person has already chosen from.
         var fileCount: (number: Int, stop: GitCommand.Stop)?
 
@@ -386,10 +396,84 @@ public actor ServiceCore {
                 // One that is done by the end of the reading is not one that stopped halfway.
                 let before = maker.folders
                 let report = await readWorktrees(folder)
+                await maker.rememberInitialBranch(of: folder, from: report)
                 send(.success(report.marking(before.union(maker.folders))), call.n, window)
             }
         case .branches(let folder):
             Task { send(.success(await maker.branches(of: folder)), call.n, window) }
+        case .branchOverview(let project):
+            Task {
+                let report = await maker.branchOverview(project).map(BranchOverviewReport.available) ?? .unavailable
+                send(.success(report), call.n, window)
+            }
+        case .inspectBranchChange(let plan):
+            Task { send(.success(await maker.changeBranch(plan, writing: false, runningPrograms: whereProgramsRun)), call.n, window) }
+        case .changeBranch(let plan, let allowRunningProgram):
+            startChange()
+            Task {
+                let outcome = await maker.changeBranch(
+                    plan, writing: true, allowRunningProgram: allowRunningProgram, runningPrograms: whereProgramsRun
+                )
+                send(.success(outcome), call.n, window)
+                didFinishChange()
+            }
+        case .inspectBranchDeletion(let request):
+            window.branchDeletion = nil
+            window.lastBranchInspection += 1
+            let number = window.lastBranchInspection
+            Task {
+                let report = await maker.inspectBranchDeletion(request)
+                let outcome: BranchDeletionReport
+                switch report {
+                case .failure(let problem): outcome = .problem(problem)
+                case .success(let (seen, commits)):
+                    let ticket = UUID()
+                    if number == window.lastBranchInspection {
+                        window.branchDeletion = Window.BranchTicket(ticket: ticket, seen: seen, end: .now + timing.ticketLimit)
+                    }
+                    outcome = .ready(BranchDeletionPreview(
+                        ticket: ticket, branch: request.branch, commit: seen.commit, integratedIn: seen.integratedIn,
+                        exclusiveCount: seen.exclusive.count, commits: commits
+                    ))
+                }
+                send(.success(outcome), call.n, window)
+            }
+        case .deleteBranch(let ticket, let allowUnintegrated):
+            guard let seen = takeBranchDeletion(ticket, window) else {
+                return send(.success(BranchDeletionOutcome.problem(.reviewExpired)), call.n, window)
+            }
+            startChange()
+            Task {
+                let result = await maker.deleteBranch(seen, allowUnintegrated: allowUnintegrated)
+                send(.success(branchDeletionOutcome(result, window)), call.n, window)
+                didFinishChange()
+            }
+        case .undoBranchDeletion(let ticket):
+            guard let undo = window.branchUndo, undo.ticket == ticket, .now < undo.end else {
+                return send(.success(BranchChangeOutcome.problem(.reviewExpired)), call.n, window)
+            }
+            guard window.branchUndoInFlight == nil else {
+                return send(.success(BranchChangeOutcome.problem(.git(.gitBusy))), call.n, window)
+            }
+            window.branchUndoInFlight = ticket
+            startChange()
+            Task {
+                let outcome = await maker.undoBranchDeletion(undo.seen)
+                window.branchUndoInFlight = nil
+                if window.branchUndo?.ticket == ticket {
+                    switch outcome {
+                    case .changed, .changedWithoutSettings, .problem(.unconfirmed): window.branchUndo = nil
+                    default: break
+                    }
+                }
+                send(.success(outcome), call.n, window)
+                didFinishChange()
+            }
+        case .removeWorktreeAndBranch(let removal, let deletion):
+            guard let seen = takeBranchDeletion(deletion, window) else {
+                return send(.success(WorktreeBranchRemoval(removal: .expired, deletion: .problem(.reviewExpired))), call.n, window)
+            }
+            removeWorktree(removal, deleting: seen, call.n, window)
         case .checkWorktree(let plan):
             Task { send(.success(await maker.check(plan)), call.n, window) }
         case .createWorktree(let plan):
@@ -473,22 +557,7 @@ public actor ServiceCore {
                 await integrator.integrate(resolved.plan, choosing: resolved.choices, stop: stop, busyFolders: busy)
             }
         case .removeWorktree(let ticket):
-            let confirmed = window.removal, number = startInspection(window)
-            guard let confirmed, confirmed.ticket == ticket, ContinuousClock.now < confirmed.end else {
-                return send(.success(RemovalOutcome.expired), call.n, window)
-            }
-            startChange()
-            Task {
-                let request = confirmed.request
-                let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
-                let outcome: RemovalOutcome = switch removal {
-                case .ended(.stranded(let folder)): .stranded(Self.shown(folder))
-                case .ended(let outcome): outcome
-                case .changed(let look): .changed(report(look, request, number, window))
-                }
-                send(.success(outcome), call.n, window)
-                didFinishChange()
-            }
+            removeWorktree(ticket, deleting: nil, call.n, window)
         case .dismissStranded(let id):
             startChange()
             Task {
@@ -563,7 +632,11 @@ public actor ServiceCore {
         didFinishOpening()
     }
 
-    private var whereBusy: @Sendable () -> [String] { { [weak self] in self?.busyFolders() ?? [] } }
+    private var whereBusy: @Sendable () -> [String] { { [weak self] in self?.busyPrograms().map(\.folder) ?? [] } }
+
+    private var whereProgramsRun: @Sendable () -> [BranchCheckout.RunningProgram] {
+        { [weak self] in self?.busyPrograms() ?? [] }
+    }
 
     /// As with a worktree being made, the service stays until this is done. The window that leaves asks it to stop.
     private func answerIntegration<Value: Encodable & Sendable>(
@@ -1092,6 +1165,51 @@ public actor ServiceCore {
         return terminal.process == nil ? .failure(.shellFailedToOpen) : .success(terminal.state)
     }
 
+    private func takeBranchDeletion(_ ticket: UUID, _ window: Window) -> BranchDeletion.Snapshot? {
+        guard let confirmed = window.branchDeletion, confirmed.ticket == ticket, .now < confirmed.end else { return nil }
+        window.branchDeletion = nil
+        return confirmed.seen
+    }
+
+    private func branchDeletionOutcome(_ result: BranchDeletion.Result, _ window: Window) -> BranchDeletionOutcome {
+        switch result {
+        case .problem(let problem): return .problem(problem)
+        case .deleted(let seen):
+            let ticket = UUID()
+            window.branchUndo = Window.BranchTicket(ticket: ticket, seen: seen, end: .now + timing.ticketLimit)
+            return .deleted(branch: seen.request.branch, undo: ticket)
+        }
+    }
+
+    private func removeWorktree(_ ticket: UUID, deleting branch: BranchDeletion.Snapshot?, _ n: Int, _ window: Window) {
+        let confirmed = window.removal, number = startInspection(window)
+        guard let confirmed, confirmed.ticket == ticket, ContinuousClock.now < confirmed.end else {
+            if branch == nil { send(.success(RemovalOutcome.expired), n, window) }
+            else { send(.success(WorktreeBranchRemoval(removal: .expired, deletion: .problem(.reviewExpired))), n, window) }
+            return
+        }
+        startChange()
+        Task {
+            let request = confirmed.request
+            let removal = await maker.remove(
+                confirmed.found, request.folder, request.claim, occupation(for: request), deleting: branch
+            )
+            let outcome: RemovalOutcome
+            var deletion: BranchDeletionOutcome?
+            switch removal {
+            case .ended(.stranded(let folder)): outcome = .stranded(Self.shown(folder))
+            case .ended(let result): outcome = result
+            case .changed(let look): outcome = .changed(report(look, request, number, window))
+            case .withBranch(let result, let deleted):
+                outcome = result
+                deletion = branchDeletionOutcome(deleted, window)
+            }
+            if branch == nil { send(.success(outcome), n, window) }
+            else { send(.success(WorktreeBranchRemoval(removal: outcome, deletion: deletion)), n, window) }
+            didFinishChange()
+        }
+    }
+
     // MARK: Worktrees on their way out
 
     private struct RemovalRequest {
@@ -1275,12 +1393,15 @@ public actor ServiceCore {
 
     /// Where a program is running now: the folder it is in, and the one of the worktree its terminal was opened in. Never from
     /// the queue of the terminals, which it waits for.
-    private nonisolated func busyFolders() -> [String] {
+    private nonisolated func busyPrograms() -> [BranchCheckout.RunningProgram] {
         queue.sync {
             assumeIsolated { core in
                 core.check(core.terminals.keys)
-                return core.terminals.values.filter { core.programToEnd(in: $0) != nil }.flatMap {
-                    [$0.state.folder] + ($0.origin.map { [$0.folder] } ?? [])
+                return core.terminals.values.flatMap { terminal -> [BranchCheckout.RunningProgram] in
+                    guard let name = core.programToEnd(in: terminal) else { return [] }
+                    let shown = CleanName.clean(name)
+                    let folders = [terminal.state.folder] + (terminal.origin.map { [$0.folder] } ?? [])
+                    return folders.map { BranchCheckout.RunningProgram(folder: $0, name: shown.isEmpty ? nil : shown) }
                 }
             }
         }

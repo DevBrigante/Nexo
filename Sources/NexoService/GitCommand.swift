@@ -113,7 +113,7 @@ struct GitCommand: Sendable {
     enum Complaint { case noSpace, busy, denied }
 
     /// What Git would have to write over.
-    enum Obstacle { case changes, untracked }
+    enum Obstacle: Equatable { case changes, untracked }
 
     /// Why there is no answer.
     enum Failure: Error { case notStarted, late, tooMuch, killed, stopped }
@@ -354,14 +354,31 @@ struct GitCommand: Sendable {
         _ branch: String, from old: String, to new: String, note: String, _ before: [String], in folder: String,
         until deadline: Deadline, _ options: Options
     ) throws(Failure) -> Held {
+        try prepareRefs("update refs/heads/\(branch) \(new) \(old)\n", note: note, before, in: folder, until: deadline, options)
+    }
+
+    /// Read-only locks, from an isolated Git directory so that Git leaves the real HEAD alone.
+    func holdChecking(
+        _ heads: [BranchHead], record: String, in folder: String, until deadline: Deadline, _ options: Options
+    ) throws(Failure) -> Held {
+        let commands = heads.compactMap { head in
+            head.branch.map { "option no-deref\nverify refs/heads/\($0) \(head.commit)\n" }
+        }
+        return try prepareRefs(commands.joined(), note: nil, ["--git-dir", record], in: folder, until: deadline, options)
+    }
+
+    private func prepareRefs(
+        _ commands: String, note: String?, _ before: [String], in folder: String, until deadline: Deadline, _ options: Options
+    ) throws(Failure) -> Held {
         if options.stop?.isAsked == true { throw .stopped }
         guard deadline.remaining() > 0 else { throw .late }
         let input = try Self.pipeToGit(isBlocking: true)
-        let child = try Child(self, before + ["update-ref", "-m", note, "--stdin"], in: folder, options, input: input)
+        let message = note.map { ["-m", $0] } ?? []
+        let child = try Child(self, before + ["update-ref"] + message + ["--stdin"], in: folder, options, input: input)
         let change = BranchChange(child, input.fileHandleForWriting)
         do throws(Failure) {
             let refusal = try change.ask(
-                "start\nupdate refs/heads/\(branch) \(new) \(old)\nprepare\n", for: ["start", "prepare"], until: deadline, options.stop
+                "start\n\(commands)prepare\n", for: ["start", "prepare"], until: deadline, options.stop
             )
             return refusal.map(Held.refused) ?? .ready(change)
         } catch {
@@ -530,9 +547,12 @@ struct GitCommand: Sendable {
     /// Only by the whole first line. No name of a file is in it, and in any other error one could pass for these words.
     static func obstacle(_ words: Data) -> Obstacle? {
         switch String(decoding: words.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self) {
-        case "error: Your local changes to the following files would be overwritten by merge:": .changes
+        case "error: Your local changes to the following files would be overwritten by merge:",
+             "error: Your local changes to the following files would be overwritten by checkout:": .changes
         case "error: The following untracked working tree files would be overwritten by merge:",
              "error: The following untracked working tree files would be removed by merge:",
+             "error: The following untracked working tree files would be overwritten by checkout:",
+             "error: The following untracked working tree files would be removed by checkout:",
              "error: Updating the following directories would lose untracked files in them:": .untracked
         default: nil
         }

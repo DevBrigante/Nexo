@@ -67,7 +67,8 @@ public enum Server {
     }
 
     static func maker(in folder: URL) -> WorktreeMaker {
-        WorktreeMaker(git: GitCommand(), journal: PrivateFolder(folder).subfolder("removals"))
+        let base = PrivateFolder(folder)
+        return WorktreeMaker(git: GitCommand(), journal: base.subfolder("removals"), branchStore: base.subfolder("branches"))
     }
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.

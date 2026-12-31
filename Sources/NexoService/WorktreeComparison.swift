@@ -187,6 +187,7 @@ struct WorktreeComparison {
         let commonRecord: String
         let owner: WorktreeRecords.Owner
         let sourceRecord: String
+        var hasWorktree: Bool { owner != .other }
     }
 
     private struct Context {
@@ -211,6 +212,12 @@ struct WorktreeComparison {
 
     private func identify(_ request: WorktreeCompareRequest) throws(WorktreeCompareProblem) -> Identity {
         guard let repository = WorktreeCreation.Repository(project: request.project) else { throw .notRepository }
+        if request.sourceIsUnattached {
+            return Identity(
+                sourcePath: repository.top, commonRecord: repository.records.common, owner: .other,
+                sourceRecord: repository.records.common
+            )
+        }
         guard GitCommand.isPath(request.sourcePath), let sourcePath = GitCommand.resolved(request.sourcePath) else {
             throw .sourceMissing
         }
@@ -249,12 +256,16 @@ struct WorktreeComparison {
         try confirmOff(programs, prefix: prefix, in: sourcePath, until: deadline)
         let off = programs.off + Self.history
 
-        let head = try ask(
-            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: off
-        )
-        if head.code == 1 { throw .detachedHead }
-        guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
-        guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
+        if identity.hasWorktree {
+            let head = try ask(
+                prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: off
+            )
+            if head.code == 1 { throw .detachedHead }
+            guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
+            guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
+        } else {
+            try confirmUnattached(request.sourceBranch, identity, until: deadline)
+        }
 
         let sourceCommit = try resolveBranch(
             request.sourceBranch, prefix: prefix, in: sourcePath, off: off, until: deadline
@@ -277,13 +288,23 @@ struct WorktreeComparison {
         )
     }
 
+    private func confirmUnattached(
+        _ branch: String, _ identity: Identity, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) {
+        let list = try demand(
+            ["worktree", "list", "--porcelain", "-z"], in: identity.sourcePath, until: deadline, limit: limits.metadataLimit
+        )
+        guard list.data.suffix(2).elementsEqual([0, 0]), !GitCommand.hasWorktree(of: branch, in: list.data),
+              !GitWorktreeActivity.reserves(branch, in: identity.commonRecord) else { throw .sourceMissing }
+    }
+
     /// Preparation for the single-worktree clean check (`sourceBranch == targetBranch`).
     private func prepareSingle(
         _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Context {
         let identity = try identify(request, sameAs: first)
         let sourcePath = identity.sourcePath
-        guard Self.isUsableBranchName(request.sourceBranch) else { throw .branchMissing }
+        guard identity.hasWorktree, Self.isUsableBranchName(request.sourceBranch) else { throw .branchMissing }
 
         let prefix = ["--git-dir", identity.sourceRecord]
         let rawConfig = try demand(
@@ -315,12 +336,16 @@ struct WorktreeComparison {
         _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Bool {
         _ = try identify(request, sameAs: context.identity)
-        let head = try ask(
-            context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
-            in: context.sourcePath, until: deadline, settings: context.off
-        )
-        guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
-            throw .failed
+        if context.identity.hasWorktree {
+            let head = try ask(
+                context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
+                in: context.sourcePath, until: deadline, settings: context.off
+            )
+            guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
+                throw .failed
+            }
+        } else {
+            try confirmUnattached(request.sourceBranch, context.identity, until: deadline)
         }
         let source = try resolveBranch(
             request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
@@ -395,6 +420,7 @@ struct WorktreeComparison {
     private func checkSourceStatus(
         _ context: Context, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> WorktreeDiffHeader.SourceStatus {
+        guard context.identity.hasWorktree else { return .clean }
         do throws(GitCommand.Failure) {
             let answer = try git.run(
                 context.prefix + [

@@ -552,6 +552,54 @@ final class ServiceConnection {
         }
     }
 
+    // MARK: Local branches
+
+    func branchOverview(project: String) async throws -> BranchOverview? {
+        switch try await branchRequest(.branchOverview(project: project), as: BranchOverviewReport.self, reading: true) {
+        case .available(let overview): return overview
+        case .unavailable: return nil
+        }
+    }
+
+    func inspectBranchChange(_ plan: BranchChangePlan) async throws -> BranchChangeOutcome {
+        try await branchRequest(.inspectBranchChange(plan: plan), as: BranchChangeOutcome.self, reading: true)
+    }
+
+    func changeBranch(_ plan: BranchChangePlan, allowRunningProgram: Bool = false) async throws -> BranchChangeOutcome {
+        try await branchRequest(.changeBranch(plan: plan, allowRunningProgram: allowRunningProgram), as: BranchChangeOutcome.self)
+    }
+
+    func inspectBranchDeletion(_ request: BranchDeletionRequest) async throws -> BranchDeletionReport {
+        try await branchRequest(.inspectBranchDeletion(request: request), as: BranchDeletionReport.self, reading: true)
+    }
+
+    func deleteBranch(_ ticket: UUID, allowUnintegrated: Bool = false) async throws -> BranchDeletionOutcome {
+        try await branchRequest(.deleteBranch(ticket: ticket, allowUnintegrated: allowUnintegrated), as: BranchDeletionOutcome.self)
+    }
+
+    func undoBranchDeletion(_ ticket: UUID) async throws -> BranchChangeOutcome {
+        try await branchRequest(.undoBranchDeletion(ticket: ticket), as: BranchChangeOutcome.self)
+    }
+
+    func removeWorktree(_ removal: UUID, deletingBranch deletion: UUID) async throws -> WorktreeBranchRemoval {
+        try await branchRequest(.removeWorktreeAndBranch(removal: removal, deletion: deletion), as: WorktreeBranchRemoval.self)
+    }
+
+    func compareBranches(_ request: WorktreeCompareRequest) async throws -> WorktreeCompareReport {
+        try await branchRequest(.compareWorktree(request), as: WorktreeCompareReport.self, reading: true)
+    }
+
+    func integrateBranches(_ plan: WorktreeIntegrationPlan) async throws -> IntegrationOutcome {
+        try await branchRequest(.startIntegration(plan), as: IntegrationOutcome.self)
+    }
+
+    private func branchRequest<Value: Decodable & Sendable>(
+        _ request: Request, as type: Value.Type, reading: Bool = false
+    ) async throws -> Value {
+        guard let client else { throw NexoError.serviceUnavailable }
+        return try await client.request(request, as: type, isCancellable: reading)
+    }
+
     // MARK: Removals that stopped halfway
 
     /// All that there are now. The notice of one that is not here anymore leaves.
