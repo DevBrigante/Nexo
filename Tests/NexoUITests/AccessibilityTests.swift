@@ -681,7 +681,7 @@ struct KeyboardAccessibilityTests {
             #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
         }
         #expect(spoken == [
-            "alfa", "Opções de alfa, botão", "Novo espaço…, botão", "Abrir outra pasta…, botão", "Fechar, botão",
+            "alfa", "Opções de alfa, botão", "Novo projeto…, botão", "Abrir outra pasta…, botão", "Fechar, botão",
         ])
 
         // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
@@ -1041,7 +1041,7 @@ struct KeyboardAccessibilityTests {
         } while !panel.isOnField() && spoken.count < 5
         #expect(spoken == (kind == .search
             ? ["Limpar busca, botão", "Fechar, botão"]
-            : ["Limpar filtro, botão", "Novo espaço…, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
+            : ["Limpar filtro, botão", "Novo projeto…, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
     }
 
     @Test(arguments: Panel.allCases)

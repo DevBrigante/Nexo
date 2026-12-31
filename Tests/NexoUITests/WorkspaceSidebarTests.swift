@@ -73,7 +73,7 @@ struct WorkspaceSidebarTests {
         let frameView = try await scene.open(at: 460, 283)
         let before = (frame: frameView.frame, camera: canvas.camera, desk: canvas.desk)
         #expect(canvas.spacesButton.frame == CGRect(x: 22, y: 164, width: 52, height: 52))
-        #expect(canvas.spacesButton.accessibilityLabel() == "Espaços" && !canvas.spacesButton.isAccessibilityExpanded())
+        #expect(canvas.spacesButton.accessibilityLabel() == "Projetos" && !canvas.spacesButton.isAccessibilityExpanded())
 
         let sidebar = try await openSidebar(scene)
         #expect(sidebar.frame == CGRect(x: 96, y: 72, width: 332, height: 692))
@@ -81,7 +81,7 @@ struct WorkspaceSidebarTests {
         #expect(canvas.spacesButton.isOpen && canvas.spacesButton.isAccessibilityExpanded())
         let spoken = (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(spoken.filter { $0 === sidebar }.count == 1 && spoken.contains(canvas.spacesButton) && spoken.contains(frameView))
-        #expect(sidebar.isAccessibilityElement() && sidebar.accessibilityLabel() == "Espaços")
+        #expect(sidebar.isAccessibilityElement() && sidebar.accessibilityLabel() == "Projetos")
         #expect(frameView.frame == before.frame && canvas.camera == before.camera && canvas.desk == before.desk)
         // What is over the desk goes to where the desk still shows.
         #expect(canvas.openDesk.minX > sidebar.frame.maxX && canvas.openDesk.maxX == canvas.desk.maxX)
@@ -321,8 +321,124 @@ struct WorkspaceSidebarTests {
         try await scene.open(at: 460, 283)
         #expect(await waitUntil { model.subtitleParts(of: app).count == "1 terminal" })
         #expect(model.subtitleParts(of: app).descriptor?.hasSuffix("/app") == true)
-        #expect(await waitUntil { model.folderBadges[gone.id] == .moved })
-        #expect(model.subtitle(of: gone) == "Pasta movida  ·  Vazio")
+        #expect(await waitUntil { model.subtitle(of: gone) == "Pasta movida  ·  Vazio" })
+    }
+
+    @Test func `closed projects count only the items the canvas can show from their layouts`() async throws {
+        let app = try project("app"), notes = try project("notes"), markdown = try project("markdown")
+        let mixed = try project("mixed"), empty = try project("empty")
+        let scene = Scene(
+            projects: [app, notes, markdown, mixed, empty], elementTypes: [NoteFrameView.type, MarkdownFrameView.type]
+        )
+        let frame = CGRect(x: 100, y: 100, width: 320, height: 240)
+        let note = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: frame)
+        let anotherNote = CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: frame)
+        let file = CanvasNode(
+            id: UUID(), kind: MarkdownFrameView.element.kind, frame: frame, file: try #require(FileReference("missing.md"))
+        )
+        for (project, nodes) in [(notes, [note, anotherNote]), (markdown, [file]), (mixed, [note, anotherNote, file])] {
+            try LayoutFile(base: scene.base, id: project.id).write(CanvasDocument(id: project.id, nodes: nodes))
+        }
+        let area = CanvasArea(folder: empty.folder + "/worktree", branch: "topic", frame: frame)
+        let hidden = CanvasNode(id: UUID(), kind: .other("unsupported"), frame: frame)
+        let oldTerminal = CanvasNode(terminal: UUID(), frame: frame, area: area.id)
+        try LayoutFile(base: scene.base, id: empty.id).write(
+            CanvasDocument(id: empty.id, nodes: [hidden, oldTerminal], areas: [area])
+        )
+        await scene.controller.start()
+        let model = try await openSidebar(scene).model
+        #expect(await waitUntil {
+            model.subtitleParts(of: notes).count == "2 notas"
+                && model.subtitleParts(of: markdown).count == "1 nota"
+                && model.subtitleParts(of: mixed).count == "3 notas"
+                && model.subtitleParts(of: empty).count == "Vazio"
+        })
+        let path = try #require(model.subtitleParts(of: mixed).descriptor)
+        #expect(model.subtitle(of: mixed) == path + "  ·  3 notas")
+        #expect(scene.controller.canvas(ofProject: mixed.id) == nil)
+
+        scene.controller.closeSidebar()
+        try #require(scene.controller.openPanel())
+        let panel = try #require(scene.canvas.workspacePanel)
+        #expect(panel.model.subtitleParts(of: mixed).count == "3 notas")
+    }
+
+    @Test func `notes with something of another kind are items`() {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 240), another = CanvasNode.Kind.other("another")
+        let nodes = [NoteFrameView.element.kind, MarkdownFrameView.element.kind, another].map {
+            CanvasNode(id: UUID(), kind: $0, frame: frame)
+        }
+        let kinds = Set(nodes.map(\.kind))
+        #expect(ProjectContents(nodes: nodes, showing: kinds).text == "3 itens")
+        #expect(ProjectContents(nodes: [nodes[2]], showing: kinds).text == "1 item")
+        #expect(ProjectContents(nodes: nodes, showing: kinds.subtracting([another])).text == "2 notas")
+        #expect(ProjectContents(nodes: [], showing: kinds).text == "Vazio" && ProjectContents.unknown.text == nil)
+    }
+
+    @Test(arguments: [nil, "{}", "{\"version\":999}"])
+    func `a closed project without a whole layout keeps its files and omits the count`(json: String?) async throws {
+        let app = try project("app"), closed = try project("closed")
+        let scene = Scene(projects: [app, closed], elementTypes: [NoteFrameView.type, MarkdownFrameView.type])
+        // Only now: with a newer one there from the beginning, Nexo asks what to do before it opens anything.
+        await scene.controller.start()
+        try FileManager.default.createDirectory(at: scene.folder, withIntermediateDirectories: true)
+        let file = scene.folder.appending(path: "\(closed.id.uuidString.lowercased()).json")
+        if let json {
+            try Data(json.utf8).write(to: file)
+        } else {
+            // A path that leads out of the project takes the place of that one away, and the other stays.
+            let frame = CGRect(x: 100, y: 100, width: 320, height: 240), layout = LayoutFile(base: scene.base, id: closed.id)
+            try layout.write(CanvasDocument(id: closed.id, nodes: [
+                CanvasNode(id: UUID(), kind: NoteFrameView.element.kind, frame: frame),
+                CanvasNode(
+                    id: UUID(), kind: MarkdownFrameView.element.kind, frame: frame,
+                    file: try #require(FileReference("docs/filters.md"))
+                ),
+            ]))
+            let text = try String(contentsOf: file, encoding: .utf8)
+            try Data(text.replacingOccurrences(of: "docs", with: "..").utf8).write(to: file)
+            guard case .partial = layout.read() else {
+                Issue.record("only that one is lost")
+                return
+            }
+        }
+        let bytes = try Data(contentsOf: file)
+
+        scene.controller.openSidebar()
+        let model = try #require(scene.canvas.sidebar).model
+        #expect(model.projectContents[closed.id] == nil && model.subtitleParts(of: closed).count == nil)
+        try #require(await waitUntil { model.projectContents[closed.id] == .unknown })
+        let path = try #require(model.subtitleParts(of: closed).descriptor)
+        #expect(model.subtitle(of: closed) == path)
+        #expect(try Data(contentsOf: file) == bytes)
+        #expect(!FileManager.default.fileExists(atPath: file.path + ".previous"))
+        #expect(!FileManager.default.fileExists(atPath: file.path + ".corrupted"))
+    }
+
+    @Test func `an open project updates the sidebar as notes and terminals come and go`() async throws {
+        let app = try project("app")
+        let scene = Scene(projects: [app], elementTypes: [NoteFrameView.type])
+        await scene.controller.start()
+        let model = try await openSidebar(scene).model
+        #expect(model.subtitleParts(of: app).count == "Vazio")
+        try #require(await waitUntil { !scene.controller.notes.isReading })
+
+        let frame = CGRect(x: 460, y: 283, width: 320, height: 240)
+        scene.canvas.onDrawArea?(NoteFrameView.element, frame, false)
+        #expect(model.subtitleParts(of: app).count == "1 nota")
+        scene.canvas.onDrawArea?(NoteFrameView.element, frame.offsetBy(dx: 340, dy: 0), false)
+        #expect(model.subtitleParts(of: app).count == "2 notas")
+
+        let note = try #require(scene.canvas.elementViews.last as? NoteFrameView)
+        note.dotsButton.onClick?()
+        let options = try #require(scene.canvas.modal as? NoteOptionsView)
+        try #require(options.rows.first { $0.option == .delete }).onClick?()
+        #expect(model.subtitleParts(of: app).count == "1 nota")
+
+        scene.canvas.onDrawArea?(.terminal, CGRect(x: 460, y: 550, width: 540, height: 342), false)
+        #expect(await waitUntil { model.subtitleParts(of: app).count == "1 terminal" })
+        scene.service.shells.last?.exit()
+        #expect(await waitUntil { model.subtitleParts(of: app).count == "1 nota" })
     }
 
     @Test func `Tab goes from the filter to the row, its menu and the new one, and a click hides the ring`() async throws {
@@ -344,11 +460,11 @@ struct WorkspaceSidebarTests {
         let app = try project("app"), blog = try project("blog")
         let scene = await start([app, blog]), sidebar = try await openSidebar(scene)
         let menu = try await menu(of: app.id, in: sidebar, scene)
-        #expect(menu.items.map(\.title) == ["Editar espaço…", "Mostrar no Finder", "", "Remover da lista"])
+        #expect(menu.items.map(\.title) == ["Editar projeto…", "Mostrar no Finder", "", "Remover da lista"])
         try choose("Mostrar no Finder", in: menu)
         #expect(scene.revealedFolders == [app.folder])
 
-        try choose("Editar espaço…", in: menu)
+        try choose("Editar projeto…", in: menu)
         let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
         scene.window.layoutIfNeeded()
         #expect(dialog.name.text == "app" && dialog.folder.value.text.hasSuffix("/app"))
@@ -422,7 +538,7 @@ struct WorkspaceSidebarTests {
         sidebar.model.onSelect(blog.id)
         try #require(await waitUntil { scene.controller.document.id == blog.id })
         let removal = try #require(try await menu(of: app.id, in: sidebar, scene).item(withTitle: "Remover da lista"))
-        #expect(!removal.isEnabled && removal.toolTip == "Este espaço tem terminais. Encerre-os antes de remover.")
+        #expect(!removal.isEnabled && removal.toolTip == "Este projeto tem terminais. Encerre-os antes de remover.")
         sidebar.model.actions.remove(app.id)
         #expect(scene.canvas.dialog == nil && scene.controller.list.workspaces.count == 2)
     }
@@ -441,7 +557,7 @@ struct WorkspaceSidebarTests {
         func removal(_ id: UUID) async throws -> NSMenuItem {
             try #require(try await menu(of: id, in: sidebar, scene).item(withTitle: "Remover da lista"))
         }
-        let withTerminals = "Este espaço tem terminais. Encerre-os antes de remover."
+        let withTerminals = "Este projeto tem terminais. Encerre-os antes de remover."
         #expect(try await removal(app.id).toolTip == withTerminals)
 
         // Answering a question from before removes nothing.
@@ -456,10 +572,10 @@ struct WorkspaceSidebarTests {
         scene.click(question.confirmButton)
         #expect(scene.canvas.dialog == nil && controller.list.workspaces.count == 3)
         // Nor does the menu that was already open, which says so as soon as the service is gone.
-        let away = "Espere o serviço do Nexo voltar para remover este espaço."
+        let away = "Espere o serviço do Nexo voltar para remover este projeto."
         let old = try #require(before.item(withTitle: "Remover da lista"))
         #expect(!old.isEnabled && old.toolTip == away)
-        #expect(before.item(withTitle: "Editar espaço…")?.isEnabled == true)
+        #expect(before.item(withTitle: "Editar projeto…")?.isEnabled == true)
         sidebar.model.actions.remove(empty.id)
         #expect(scene.canvas.dialog == nil)
         for id in [app.id, empty.id] {
@@ -495,7 +611,7 @@ struct WorkspaceSidebarTests {
     @Test(arguments: [Metrics.window, Metrics.minWindow])
     func `a new one comes to the screen with the look it was given`(size: CGSize) async throws {
         let app = try project("app"), loja = try project("loja"), scene = await start([app], size: size)
-        let item = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Novo espaço…"))
+        let item = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Novo projeto…"))
         #expect(scene.window.validateMenuItem(item))
         scene.window.newWorkspace(nil)
         let dialog = try #require(scene.canvas.modal as? WorkspaceDialog)
@@ -506,7 +622,7 @@ struct WorkspaceSidebarTests {
         scene.picker.answers = [app.folder]
         scene.click(dialog.folder)
         try #require(await waitUntil { !dialog.folderProblem.text.isEmpty })
-        #expect(dialog.folderProblem.text == "Esta pasta já é do espaço “app”." && !dialog.confirmButton.isEnabled)
+        #expect(dialog.folderProblem.text == "Esta pasta já é do projeto “app”." && !dialog.confirmButton.isEnabled)
 
         scene.picker.answers = [loja.folder]
         try #require(await waitUntil {
@@ -543,7 +659,7 @@ struct WorkspaceSidebarTests {
             service.isDown = true
             service.crash()
             try #require(await waitUntil { connection.client == nil })
-            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este espaço.")
+            #expect(!item.isEnabled && item.toolTip == "Espere o serviço do Nexo voltar para remover este projeto.")
             service.isDown = false
             try #require(await waitUntil { connection.client != nil })
             #expect(item.isEnabled && item.toolTip == nil)

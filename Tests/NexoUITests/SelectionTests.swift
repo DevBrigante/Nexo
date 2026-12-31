@@ -386,7 +386,11 @@ struct GroupTests {
         let (scene, frames) = try await openScene(trio, camera(scale)), tokens = Tokens.of(theme)
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         scene.select(frames[0], frames[1], frames[2], grid: scene.shown(310, 390))
+        // On the screen the shadow of the bar goes down. In an image it goes up, over the handle at the bottom.
+        scene.bar.isHidden = true
         let image = try scene.screenshot(pixelsPerPoint: 2), box = try #require(scene.box)
+        scene.bar.isHidden = false
+        let withBar = try scene.screenshot(pixelsPerPoint: 2)
         for handle in ResizeHandle.allCases {
             let point = try scene.groupHandle(handle), x = Int(point.x * 2), y = Int(point.y * 2)
             #expect(image.color(x, y).isNear(Surface.solid(.raised, theme), 3), "\(handle)")
@@ -398,8 +402,8 @@ struct GroupTests {
         let row = (0..<30).map { image.color(Int(box.minX * 2) + 80 + $0, Int(box.minY * 2)) }
         #expect(Set(row.map { $0.isClose(row[0]) }).count == 2)
         let bar = CGRect(x: scene.bar.frame.minX * 2, y: scene.bar.frame.minY * 2, width: scene.bar.frame.width * 2, height: 104)
-        #expect(image.has(tokens.blue, in: bar) && image.has(tokens.buttonText, in: bar))
-        #expect(Surface.of(.menu, theme).paints(image.color(Int(bar.minX) + 20, Int(bar.midY))))
+        #expect(withBar.has(tokens.blue, in: bar) && withBar.has(tokens.buttonText, in: bar))
+        #expect(Surface.of(.menu, theme).paints(withBar.color(Int(bar.minX) + 20, Int(bar.midY))))
 
         scene.lasso(250, 360, to: 350, 310)
         let taking = try scene.screenshot(pixelsPerPoint: 2), tag = scene.canvas.arrange.countTag.frame

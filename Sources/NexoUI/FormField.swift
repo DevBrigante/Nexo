@@ -32,14 +32,14 @@ final class FormField: NSView, NSTextFieldDelegate {
     }
     private let placeholder: String
     private var tokens: Tokens
-    private let focusOutline: FocusOutline
+    private let focusOutline: LayeredFocusOutline
     private let face: SurfaceView
 
     init(label: String, placeholder: String = "", button: IconButton? = nil, theme: Theme) {
         self.placeholder = placeholder
         self.button = button
         tokens = .of(theme)
-        focusOutline = FocusOutline(color: tokens.accent.ns)
+        focusOutline = LayeredFocusOutline(color: tokens.accent.ns)
         face = SurfaceView(.field, theme: theme)
         super.init(frame: .zero)
         field.isBordered = false
@@ -57,7 +57,8 @@ final class FormField: NSView, NSTextFieldDelegate {
             self?.onFocusChange?()
         }
         focusOutline.isHidden = true
-        for view in [focusOutline, face, field] + [button].compactMap(\.self) { addSubview(view) }
+        focusOutline.install(in: self, around: face)
+        for view in [field] as [NSView] + [button].compactMap(\.self) { addSubview(view) }
         showColors()
     }
 
@@ -143,21 +144,22 @@ final class ChoiceField: Clickable {
         didSet { showWrong() }
     }
     private var tokens: Tokens
-    private let focusOutline: FocusOutline
+    private let focusOutline: LayeredFocusOutline
     private let face: SurfaceView
     private lazy var arrow = FaceView { [unowned self] in drawArrow() }
 
     init(label: String, theme: Theme) {
         tokens = .of(theme)
         value = TextLabel(font: Fonts.fieldText, color: tokens.text.ns, truncation: .byTruncatingMiddle)
-        focusOutline = FocusOutline(color: tokens.accent.ns)
+        focusOutline = LayeredFocusOutline(color: tokens.accent.ns)
         face = SurfaceView(.field, theme: theme)
         super.init(label: label)
         setAccessibilityRole(.popUpButton)
         // The field says it.
         value.setAccessibilityElement(false)
         focusOutline.isHidden = true
-        for view in [focusOutline, face, arrow, value] { addSubview(view) }
+        focusOutline.install(in: self, around: face)
+        for view in [arrow, value] { addSubview(view) }
     }
 
     var text: String {

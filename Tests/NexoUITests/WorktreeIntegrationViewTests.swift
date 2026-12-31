@@ -252,8 +252,8 @@ struct WorktreeIntegrationViewTests {
             for theme in Theme.allCases {
                 modal.apply(theme)
                 let tokens = Tokens.of(theme)
-                #expect(modal.integrateButton.label.color == tokens.primaryButtonText.ns)
-                #expect(modal.integrateButton.label.alphaValue == (isEnabled ? 1 : Surface.disabledOpacity))
+                #expect(modal.integrateButton.label.color == (isEnabled ? tokens.primaryButtonText.ns : tokens.secondary.ns))
+                #expect(modal.integrateButton.label.alphaValue == 1)
             }
             for size in [Metrics.window, Metrics.minWindow] {
                 modal.frame = CGRect(origin: .zero, size: size)

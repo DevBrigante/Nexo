@@ -186,7 +186,7 @@ final class ChoiceGrid: NSView {
 /// One of a few words side by side, over a well.
 final class SegmentCell: ChoiceCell {
     let name: TextLabel
-    private let outline: FocusOutline
+    private let outline: LayeredFocusOutline
     private let face: SurfaceView
     private lazy var edge = FaceView { [unowned self] in
         if let strongEdge { drawEdge(strongEdge, radius: bounds.height / 2) }
@@ -195,11 +195,12 @@ final class SegmentCell: ChoiceCell {
     init(_ title: String, theme: Theme) {
         let tokens = Tokens.of(theme)
         name = TextLabel(title, font: Fonts.control, color: tokens.secondary.ns, centered: true)
-        outline = FocusOutline(color: tokens.accent.ns)
+        outline = LayeredFocusOutline(color: tokens.accent.ns)
         face = SurfaceView(.raised, theme: theme)
         super.init(label: title, theme: theme)
         name.setAccessibilityElement(false)
-        for view in [outline, face, edge, name] { addSubview(view) }
+        outline.install(in: self, around: face)
+        for view in [edge, name] { addSubview(view) }
         showLook()
     }
 
@@ -237,7 +238,7 @@ final class SymbolCell: ChoiceCell {
     let symbol: WorkspaceSymbol
     /// The one chosen for the project, which an icon shows in once it is chosen.
     var accent: WorkspaceAccent? { didSet { if accent != oldValue { drawing.needsDisplay = true } } }
-    private let ring: FocusOutline
+    private let ring: LayeredFocusOutline
     private let keyboardRing: FocusOutline
     private let face: SurfaceView
     private lazy var drawing = FaceView { [unowned self] in drawSymbol() }
@@ -246,11 +247,12 @@ final class SymbolCell: ChoiceCell {
         typealias F = Metrics.WorkspaceForm
         let accent = Tokens.of(theme).accent.ns
         self.symbol = symbol
-        ring = FocusOutline(color: accent, radius: F.cellRadius)
+        ring = LayeredFocusOutline(color: accent, radius: F.cellRadius)
         keyboardRing = FocusOutline(color: accent, radius: F.cellRadius, gap: F.keyboardGap)
         face = SurfaceView(.raised, radius: F.cellRadius, theme: theme)
         super.init(label: symbol.spokenName, theme: theme)
-        for view in [ring, face, drawing, keyboardRing] { addSubview(view) }
+        ring.install(in: self, around: face)
+        for view in [drawing, keyboardRing] { addSubview(view) }
         showLook()
     }
 
@@ -259,7 +261,8 @@ final class SymbolCell: ChoiceCell {
     override func apply(_ theme: Theme) {
         super.apply(theme)
         face.theme = theme
-        for ring in [ring, keyboardRing] { ring.color = tokens.accent.ns }
+        ring.color = tokens.accent.ns
+        keyboardRing.color = tokens.accent.ns
     }
 
     override func showLook() {
@@ -271,7 +274,8 @@ final class SymbolCell: ChoiceCell {
 
     override func layout() {
         super.layout()
-        for ring in [ring, keyboardRing] { ring.surround(bounds) }
+        ring.surround(bounds)
+        keyboardRing.surround(bounds)
         face.frame = bounds
         drawing.frame = bounds
     }

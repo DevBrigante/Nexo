@@ -661,6 +661,10 @@ struct LastSessionTests {
         await scene.controller.enter(Scene.project)
         try #require(scene.controller.document.id == Scene.project)
         #expect(scene.controller.document.nodes.isEmpty && scene.canvas.frameViews.isEmpty)
+        // The ones of the last session may still come back, so the list does not call the project empty.
+        scene.controller.openSidebar()
+        let model = try #require(scene.canvas.sidebar).model, project = Workspace(id: Scene.project, folder: Scene.home)
+        #expect(model.subtitleParts(of: project).count == (isUnread ? nil : "Vazio"))
         scene.controller.shutDown()
         #expect(places() == [])
     }

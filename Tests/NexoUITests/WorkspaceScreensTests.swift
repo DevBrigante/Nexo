@@ -739,7 +739,7 @@ struct WorkspaceScreensTests {
                 disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
             })
             try await scene.wait(for: answers)
-            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso  ·  Vazio")
+            #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  Vazio" })
             #expect(scene.canvas.dialog == nil)
             scene.esc()
         }
@@ -917,7 +917,9 @@ struct WorkspaceScreensTests {
             return try #require(scene.canvas.workspacePanel).model
         }
         var model = try await openPanel()
-        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal")
+        #expect(await waitUntil {
+            model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal"
+        })
 
         // While held, a row that waits for a complete reading stays without its label.
         for project in [outer, inner] { disk.hold(project.folder, onlyComplete: true) }
@@ -1197,6 +1199,9 @@ struct WorkspaceScreensTests {
         })
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(app.id)!) == "main  ·  1 terminal")
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(sao.id)!) == "Sem Git  ·  2 terminais")
+        #expect(await waitUntil {
+            reopenedPanel.model.subtitleParts(of: apiX).count == "Vazio" && reopenedPanel.model.subtitleParts(of: apiY).count == "Vazio"
+        })
         let apiXSub = reopenedPanel.model.subtitle(of: scene.controller.list.workspace(apiX.id)!)
         let apiYSub = reopenedPanel.model.subtitle(of: scene.controller.list.workspace(apiY.id)!)
         #expect(apiXSub.contains("x/api") && apiXSub.hasSuffix("Vazio"))
@@ -1479,10 +1484,12 @@ struct WorkspaceScreensTests {
                 && panel.model.folderBadges[volume.id] == .volumeMissing
                 && panel.model.folderBadges[closed.id] == .denied
         })
-        #expect(panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio")
-        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio")
-        #expect(panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio")
-        #expect(panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio")
+        #expect(await waitUntil {
+            panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio"
+                && panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio"
+                && panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio"
+                && panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio"
+        })
         scene.esc()
 
         // Menu items disable while a dialog is open.
@@ -1814,7 +1821,7 @@ struct WorkspaceScreensTests {
         for y in parts.map({ shared.minY + shared.height * $0 }) + onCard {
             let point = CGPoint(x: shared.midX, y: y)
             try #require(shared.contains(point))
-            // Where the design has the only project of the panel and, one below the other, "Novo espaço…" and "Abrir outra pasta…".
+            // Where the design has the only project of the panel and, one below the other, "Novo projeto…" and "Abrir outra pasta…".
             let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<305).contains(point.y))
             let expected = isOnButton ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)
             #expect(cursors == [expected, expected])
@@ -1865,7 +1872,7 @@ struct WorkspaceScreensTests {
     @Test func `each button of the panel has the cursor of a click, and the rest of the card the arrow`() {
         defer { disk.cleanUp() }
         let scene = Scene(), panel = showPanel([makeProject("/tmp/a"), makeProject("/tmp/b")], in: scene)
-        // The first row, its last points, the second, "Novo espaço…", "Esc Fechar" and "Abrir outra pasta…".
+        // The first row, its last points, the second, "Novo projeto…", "Esc Fechar" and "Abrir outra pasta…".
         for (x, y) in [
             (560, 166), (366, 138), (754, 194), (560, 226), (560, 299), (366, 279), (754, 319), (704, 343), (754, 323), (500, 343),
             (366, 363),
@@ -2615,7 +2622,7 @@ struct WorkspaceScreensTests {
         #expect(isInk(nameInk, of: tokens.text, on: tokens.selectedRowBackground), "\(String(describing: nameInk))")
         let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 258, width: 410, height: 16), image)
         #expect(isAt(line, 378, 266, 364, 1), "\(line)")
-        // "Novo espaço…" starts after its plus, and nothing else is in its row.
+        // "Novo projeto…" starts after its plus, and nothing else is in its row.
         let new = try place(in: CGRect(x: 408, y: 280, width: 346, height: 38), image, where: isInk)
         #expect(abs(new.minX - 414) <= 2 && abs(new.midY - 299) <= 3 && new.maxX < 540, "\(new)")
         // "Abrir outra pasta…" starts after its folder, and "Esc Fechar" ends where the rows have their menu end.

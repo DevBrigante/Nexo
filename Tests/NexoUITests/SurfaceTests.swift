@@ -231,7 +231,7 @@ struct SurfacePaintingTests {
 
     @Test func `a shadow always comes with its path, and follows the size`() throws {
         let menu = view(.menu, CGSize(width: 200, height: 120), radius: 26), layer = try #require(menu.layer)
-        #expect(layer.shadowOpacity > 0 && layer.shadowOffset.height < 0 && covers(layer.shadowPath, menu.bounds))
+        #expect(layer.shadowOpacity > 0 && layer.shadowOffset.height > 0 && covers(layer.shadowPath, menu.bounds))
         menu.setFrameSize(CGSize(width: 300, height: 90))
         #expect(covers(layer.shadowPath, CGRect(x: 0, y: 0, width: 300, height: 90)))
         // Only the frame in use casts one.
@@ -239,22 +239,42 @@ struct SurfacePaintingTests {
         #expect(frame.layer?.shadowOpacity == 0)
         frame.kind = .focusedFrame
         #expect(covers(frame.layer?.shadowPath, frame.bounds))
-        #expect(frame.layer?.shadowOpacity == 0.17 && (frame.layer?.shadowOffset.height ?? 0) < 0)
+        #expect(frame.layer?.shadowOpacity == 0.17 && (frame.layer?.shadowOffset.height ?? 0) > 0)
         frame.kind = .frame
         #expect(frame.layer?.shadowOpacity == 0)
         let card = DialogCard(theme: .light)
         card.frame = CGRect(x: 0, y: 0, width: 460, height: 222)
         #expect(covers(card.layer?.shadowPath, card.bounds))
-        #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) < 0)
-        // Downward shadows darken below the piece rather than above it, including when sized before entering a window.
-        let scene = Scene(), piece = view(.menu, CGSize(width: 200, height: 60), radius: 16, theme: .light)
-        piece.frame.origin = CGPoint(x: 150, y: 200)
-        scene.canvas.addSubview(piece)
-        defer { piece.removeFromSuperview() }
+        #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) > 0)
+    }
+
+    /// The offset is compared with where the layer has the bottom of the view. A screenshot can not tell: `cacheDisplay` paints
+    /// the shadow with Core Graphics, where a positive offset always goes up, while the window goes by the y of the layer.
+    @Test func `a shadow falls towards the bottom of its view, whichever way its y points`() async throws {
+        func fall(_ view: NSView) throws -> CGFloat {
+            let box = view.bounds, (top, bottom) = view.isFlipped ? (box.minY, box.maxY) : (box.maxY, box.minY)
+            let down = view.convertToLayer(CGPoint(x: 0, y: bottom)).y - view.convertToLayer(CGPoint(x: 0, y: top)).y
+            return try #require(view.layer).shadowOffset.height * (down > 0 ? 1 : -1)
+        }
+        let scene = Scene(), area = CGRect(x: 150, y: 200, width: 200, height: 60)
+        let shade = try #require(Surface.of(.menu, .light).shadow)
+        // Sized before entering the window, as most are.
+        let flipped = view(.menu, area.size, radius: 16, theme: .light), upright = NSView(frame: area)
+        flipped.frame.origin = area.origin
+        upright.castShadow(shade, radius: 16)
+        #expect(flipped.isFlipped && !upright.isFlipped)
+        for piece in [flipped, upright] {
+            scene.canvas.addSubview(piece)
+            defer { piece.removeFromSuperview() }
+            scene.window.layoutIfNeeded()
+            #expect(try fall(piece) == shade.y, "flipped: \(piece.isFlipped)")
+        }
+        // A frame of the canvas has a shadow of its own, in the scale of its layer.
+        await scene.controller.start()
+        let frameView = try await scene.open()
         scene.window.layoutIfNeeded()
-        #expect(piece.layer?.shadowOpacity == 0.24 && (piece.layer?.shadowOffset.height ?? 0) < 0)
-        let image = try scene.screenshot()
-        #expect(Int(image.color(250, 280).r) + 10 < Int(image.color(250, 180).r))
+        #expect(frameView.isLit && frameView.layer?.shadowOpacity == 0.17)
+        #expect(try fall(frameView) > 0)
     }
 
     @Test func `pieces with the same corners share one picture of the glow`() throws {
@@ -323,6 +343,69 @@ struct SurfacePaintingTests {
         }
     }
 
+    @Test(arguments: Theme.allCases)
+    func `disabled text buttons use an opaque neutral face with readable text`(theme: Theme) throws {
+        let kind = Surface.Kind.disabledTextButton
+        let surface = Surface.of(kind, theme, state: .hovered)
+        let tokens = Tokens.of(theme, strong: false)
+        guard case .solid(let fill) = surface.fill else {
+            Issue.record("Expected a solid disabled button fill")
+            return
+        }
+        #expect(fill == AlphaColor(color: Surface.solid(.window, theme), alpha: 1))
+        let separator = ColorValue(theme == .light ? 0xDEE1EA : 0x313236)
+        #expect(surface.edge?.width == 1 && surface.edge?.gradient.stops.allSatisfy {
+            $0.color == AlphaColor(color: separator, alpha: 1)
+        } == true)
+        let strong = Surface.of(kind, theme, options: DisplayOptions(increasesContrast: true))
+        #expect(strong.edge?.width == 1 && strong.edge?.gradient.stops.allSatisfy {
+            $0.color == AlphaColor(color: Tokens.of(theme, strong: true).secondary, alpha: 1)
+        } == true)
+        #expect(surface.spot == nil && surface.inner.isEmpty && surface.shadow == nil)
+        #expect(surface.glow == nil && surface.hoverGlow == nil && surface.overlay == nil)
+        #expect(Contrast.ratio(tokens.secondary, fill.color) >= 4.5)
+        #expect(Contrast.ratio(Surface.textColor(on: kind, theme), fill.color) >= 4.5)
+
+        for style: ActionButton.Style in [.normal, .primary, .secondary, .destructive, .canvas] {
+            let button = ActionButton("Criar", icon: .find, style: style, theme: theme)
+            let width = button.smallWidth
+            let face = try #require(button.subviews.compactMap { $0 as? SurfaceView }.first)
+            button.isEnabled = false
+            #expect(!face.isHidden && face.kind == kind && face.alphaValue == 1)
+            #expect(button.label.color == Tokens.of(theme).secondary.ns && button.label.alphaValue == 1)
+            #expect(button.label.drawingFont == Fonts.inter(button.label.font.pointSize, weight: 500))
+            #expect(button.smallWidth == width)
+            button.isEnabled = true
+            #expect(button.label.drawingFont == button.label.font && button.smallWidth == width)
+            #expect(face.isHidden == style.isInLine)
+        }
+        let link = ActionButton("Alterar…", style: .link, theme: theme)
+        let linkWidth = link.smallWidth
+        let face = try #require(link.subviews.compactMap { $0 as? SurfaceView }.first)
+        link.isEnabled = false
+        #expect(face.isHidden && link.label.alphaValue == 1 && link.smallWidth == linkWidth)
+        #expect(link.label.color == Tokens.of(theme).secondary.ns && link.label.drawingFont == Fonts.noticeAction)
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `disabling a SwiftUI text button paints the neutral border and text at the same size`(theme: Theme) throws {
+        let scene = Scene(), tokens = Tokens.of(theme)
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let button = CapsuleButton(title: "MMMM", kind: .primary, tokens: tokens) {}
+        let enabled = NSHostingView(rootView: button.disabled(false))
+        let disabled = NSHostingView(rootView: button.disabled(true))
+        #expect(enabled.fittingSize == disabled.fittingSize)
+        disabled.frame = CGRect(origin: CGPoint(x: 300, y: 300), size: disabled.fittingSize)
+        scene.canvas.addSubview(disabled)
+        let shot = try scene.screenshot(disabled, pixelsPerPoint: 2)
+        let x = shot.pixelsWide / 2, y = shot.pixelsHigh / 2
+        let kind = Surface.Kind.disabledTextButton
+        let edge = try #require(Surface.of(kind, theme, options: .current).edge?.gradient.stops.first?.color.color)
+        #expect(shot.color(x, 1).isClose(edge))
+        #expect(shot.color(8, y).isClose(Surface.solid(.window, theme)))
+        #expect(shot.has(tokens.secondary, in: CGRect(x: 12, y: 8, width: CGFloat(shot.pixelsWide - 24), height: CGFloat(shot.pixelsHigh - 16))))
+    }
+
     @Test func `a button that is pressed looks so, and goes back`() throws {
         let scene = Scene(), button = ActionButton("Criar", style: .normal, theme: .light)
         button.frame = CGRect(x: 300, y: 300, width: 100, height: 32)
@@ -337,7 +420,7 @@ struct SurfacePaintingTests {
         button.mouseUp(with: event)
         #expect(button.look != .pressed)
         button.isEnabled = false
-        #expect(button.look == .normal && button.label.alphaValue == Surface.disabledOpacity)
+        #expect(button.look == .normal && button.label.alphaValue == 1)
         button.mouseDown(with: event)
         #expect(button.look == .normal)
     }

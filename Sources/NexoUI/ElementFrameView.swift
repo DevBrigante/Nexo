@@ -133,8 +133,7 @@ class ElementFrameView: NSView {
         layer.shadowColor = shade.color.color.ns.cgColor
         layer.shadowOpacity = Float(shade.color.alpha)
         layer.shadowRadius = shade.blur / 2 * scale
-        // Core Animation shadow offsets point up on macOS even in a flipped view, so downward shadows use a negative y.
-        layer.shadowOffset = CGSize(width: 0, height: -shade.y * scale)
+        layer.shadowOffset = shadowOffset(of: shade, scale: scale)
         layer.shadowPath = Surface.path(area, radius: radius * scale)
     }
 
