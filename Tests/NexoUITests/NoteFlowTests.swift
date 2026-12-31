@@ -1162,6 +1162,7 @@ struct NoteFlowTests {
 
         desk.scene.key("\u{7F}", code: 51)
         #expect(desk.notes.isEmpty && desk.notice == "2 notas removidas do canvas.")
+        #expect(desk.scene.canvas.notice?.notice == .notes(.removedMany(2)) && CanvasNotice.notes(.removedMany(2)).isOffer)
 
         desk.scene.click(try #require(desk.scene.canvas.notice?.button))
         #expect(desk.notes.map(\.elementID) == ids)
