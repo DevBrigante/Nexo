@@ -556,14 +556,16 @@ final class ActionButton: Clickable {
     override func pressChanged() { face.state = look }
 
     override func enabledChanged() {
-        let showsDisabledButton = !isEnabled && style.isTextButton
+        let showsDisabledButton = !isEnabled && !style.isInLine
         face.kind = showsDisabledButton ? .disabledTextButton : style.surface ?? .disabledTextButton
         face.isHidden = !showsDisabledButton && style.isInLine
         face.isEnabled = isEnabled || showsDisabledButton
         face.state = look
-        label.textButtonIsEnabled = style.isTextButton ? isEnabled : nil
-        label.color = isEnabled ? Self.textColor(style, tokens) : Surface.textColor(on: .disabledTextButton, tokens.theme).ns
-        label.alphaValue = isEnabled || showsDisabledButton ? 1 : Surface.disabledOpacity
+        label.textButtonIsEnabled = style.isInLine ? nil : isEnabled
+        label.color = !isEnabled && style.isTextButton
+            ? Surface.textColor(on: .disabledTextButton, tokens.theme).ns
+            : Self.textColor(style, tokens)
+        label.alphaValue = isEnabled || style.isTextButton ? 1 : Surface.disabledOpacity
         icon?.color = label.color
         icon?.alphaValue = label.alphaValue
     }

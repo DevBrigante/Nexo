@@ -177,7 +177,7 @@ struct SurfaceButtonStyle: ButtonStyle {
                         Color.clear.surface(.disabledTextButton, radius: radius, theme: theme)
                     } else if let kind {
                         Color.clear.surface(kind, radius: radius, state: state, isEnabled: isEnabled, theme: theme)
-                    } else if !isTextButton, let highlight = Surface.pointer(state, theme) {
+                    } else if let highlight = Surface.pointer(state, theme) {
                         Capsule().fill(highlight.swiftUI).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }

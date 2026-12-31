@@ -280,12 +280,12 @@ private struct GroupPanelView: View {
     private func link(_ title: String, _ spokenName: String, _ action: GroupAction, height: CGFloat) -> some View {
         let above = (height - Fonts.naturalLineHeight(of: look.linkFont)) / 2
         return Button { act(action) } label: {
-            TextButtonLabel(title: title, font: look.linkFont, color: tokens.blue, theme: tokens.theme)
+            Text(title).text(look.linkFont, model.isAvailable(action) ? tokens.blue : tokens.secondary)
                 .padding(.vertical, above)
                 .padding(.horizontal, G.actionMargin)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SurfaceButtonStyle(kind: nil, radius: W.linkRadius, theme: tokens.theme, isTextButton: true))
+        .buttonStyle(.clickable)
         .disabled(!model.isAvailable(action))
         .padding(.vertical, -above)
         .padding(.horizontal, -G.actionMargin)

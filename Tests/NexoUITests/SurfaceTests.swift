@@ -353,15 +353,20 @@ struct SurfacePaintingTests {
             return
         }
         #expect(fill == AlphaColor(color: Surface.solid(.window, theme), alpha: 1))
+        let separator = ColorValue(theme == .light ? 0xDEE1EA : 0x313236)
         #expect(surface.edge?.width == 1 && surface.edge?.gradient.stops.allSatisfy {
-            $0.color == AlphaColor(color: tokens.dialogBorder, alpha: 1)
+            $0.color == AlphaColor(color: separator, alpha: 1)
+        } == true)
+        let strong = Surface.of(kind, theme, options: DisplayOptions(increasesContrast: true))
+        #expect(strong.edge?.width == 1 && strong.edge?.gradient.stops.allSatisfy {
+            $0.color == AlphaColor(color: Tokens.of(theme, strong: true).secondary, alpha: 1)
         } == true)
         #expect(surface.spot == nil && surface.inner.isEmpty && surface.shadow == nil)
         #expect(surface.glow == nil && surface.hoverGlow == nil && surface.overlay == nil)
         #expect(Contrast.ratio(tokens.secondary, fill.color) >= 4.5)
         #expect(Contrast.ratio(Surface.textColor(on: kind, theme), fill.color) >= 4.5)
 
-        for style: ActionButton.Style in [.normal, .primary, .secondary, .destructive, .canvas, .link] {
+        for style: ActionButton.Style in [.normal, .primary, .secondary, .destructive, .canvas] {
             let button = ActionButton("Criar", icon: .find, style: style, theme: theme)
             let width = button.smallWidth
             let face = try #require(button.subviews.compactMap { $0 as? SurfaceView }.first)
@@ -374,13 +379,31 @@ struct SurfacePaintingTests {
             #expect(button.label.drawingFont == button.label.font && button.smallWidth == width)
             #expect(face.isHidden == style.isInLine)
         }
+        let link = ActionButton("Alterar…", style: .link, theme: theme)
+        let linkWidth = link.smallWidth
+        let face = try #require(link.subviews.compactMap { $0 as? SurfaceView }.first)
+        link.isEnabled = false
+        #expect(face.isHidden && link.label.alphaValue == 1 && link.smallWidth == linkWidth)
+        #expect(link.label.color == Tokens.of(theme).secondary.ns && link.label.drawingFont == Fonts.noticeAction)
     }
 
-    @Test func `disabling a SwiftUI text button preserves its size`() {
-        let button = CapsuleButton(title: "Criar", kind: .primary, tokens: .of(.light)) {}
-        let enabled = NSHostingView(rootView: button.disabled(false)).fittingSize
-        let disabled = NSHostingView(rootView: button.disabled(true)).fittingSize
-        #expect(enabled == disabled)
+    @Test(arguments: Theme.allCases)
+    func `disabling a SwiftUI text button paints the neutral border and text at the same size`(theme: Theme) throws {
+        let scene = Scene(), tokens = Tokens.of(theme)
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let button = CapsuleButton(title: "MMMM", kind: .primary, tokens: tokens) {}
+        let enabled = NSHostingView(rootView: button.disabled(false))
+        let disabled = NSHostingView(rootView: button.disabled(true))
+        #expect(enabled.fittingSize == disabled.fittingSize)
+        disabled.frame = CGRect(origin: CGPoint(x: 300, y: 300), size: disabled.fittingSize)
+        scene.canvas.addSubview(disabled)
+        let shot = try scene.screenshot(disabled, pixelsPerPoint: 2)
+        let x = shot.pixelsWide / 2, y = shot.pixelsHigh / 2
+        let kind = Surface.Kind.disabledTextButton
+        let edge = try #require(Surface.of(kind, theme, options: .current).edge?.gradient.stops.first?.color.color)
+        #expect(shot.color(x, 1).isClose(edge))
+        #expect(shot.color(8, y).isClose(Surface.solid(.window, theme)))
+        #expect(shot.has(tokens.secondary, in: CGRect(x: 12, y: 8, width: CGFloat(shot.pixelsWide - 24), height: CGFloat(shot.pixelsHigh - 16))))
     }
 
     @Test func `a button that is pressed looks so, and goes back`() throws {

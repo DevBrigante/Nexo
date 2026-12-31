@@ -271,7 +271,8 @@ struct Surface: Sendable, Equatable {
         case .window:
             return Surface(fill: down((0xFBFCFE, 0xECEEF4), (0x26272C, 0x1B1C20)), edge: line(0.09, 0.05), inner: [topLight(0.16)])
         case .disabledTextButton:
-            let border = Tokens.of(theme, strong: options.increasesContrast).dialogBorder
+            let separator = isLight ? AlphaColor(0x19285A, 0.10) : AlphaColor(0xFFFFFF, 0.08)
+            let border = options.increasesContrast ? Tokens.of(theme, strong: true).secondary : separator.over(plain.color)
             return Surface(fill: .solid(plain), edge: Edge(gradient: SurfaceGradient(180, border, border), width: 1))
         case .well:
             return Surface(
