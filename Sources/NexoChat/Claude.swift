@@ -74,7 +74,12 @@ extension ChatAdapter {
         case "control_cancel_request":
             if let session = frame["session_id"], session as? String != nativeSessionID { return }
             let id = WireID.string(try Wire.id(frame["request_id"]))
-            active?.resolvePermission(id, outcome: .cancelled, into: &exchange)
+            resolveServerPermission(id, outcome: .cancelled, into: &exchange)
+        case "control_response":
+            if let session = frame["session_id"], session as? String != nativeSessionID { return }
+            guard let response = frame["response"] as? WireObject, response["subtype"] as? String == "success",
+                  let id = try? Wire.id(response["request_id"]) else { return }
+            resolveServerPermission(.string(id), requireSent: true, outcome: .confirmed, into: &exchange)
         case "user", "assistant", "stream_event", "result":
             guard let session = nativeSessionID, active != nil,
                   try Wire.id(frame["session_id"]) == session else { return }
@@ -150,7 +155,7 @@ extension ChatAdapter {
         }
         guard !texts.isEmpty else { return }
         if let frameID {
-            guard claudeSnapshots.count < 2 * Self.maximumConnectionIDs else { throw ChatError.limitExceeded }
+            try active?.retainRecord(frameID)
             claudeSnapshots.insert(frameID)
         } else if active?.claudeText[messageID]?.lastUnidentifiedSnapshot == texts {
             return
@@ -172,7 +177,7 @@ extension ChatAdapter {
         if type == "message_start" {
             let id = try Wire.id((event["message"] as? WireObject)?["id"])
             guard active?.claudeStream == nil, !claudeMessages.contains(id) else { return }
-            guard claudeMessages.count < ActiveTurn.maximumItems else { throw ChatError.limitExceeded }
+            try active?.retainRecord(id)
             claudeMessages.insert(id)
             active?.claudeStream = ClaudeStream(messageID: id, parent: parent.id)
             try active?.run(into: &exchange)
@@ -273,12 +278,13 @@ extension ChatAdapter {
     private mutating func claudeRequest(_ frame: WireObject, into exchange: inout ChatExchange) throws {
         let requestID = try Wire.id(frame["request_id"])
         let id = WireID.string(requestID)
-        guard try seeRequest(id) else { return }
+        guard !hasSeenRequest(id) else { return }
         let request = frame["request"] as? WireObject
         guard request?["subtype"] as? String == "can_use_tool" else {
             try write(["type": "control_response", "response": [
                 "subtype": "error", "request_id": requestID, "error": "Method not supported",
             ]], into: &exchange)
+            retireServerRequest(id)
             return
         }
         let sessionMatches = frame["session_id"] == nil || frame["session_id"] as? String == nativeSessionID
@@ -287,20 +293,32 @@ extension ChatAdapter {
             return
         }
         let item = try? Wire.id(request?["tool_use_id"])
+        let toolName = request?["tool_name"] as? String
         let kind: ChatPermissionRequest.Kind
-        switch request?["tool_name"] as? String {
+        switch toolName {
         case "Bash": kind = .command
         case "Write", "Edit", "MultiEdit", "NotebookEdit": kind = .fileEdit
         default: kind = .tool
         }
-        let input = request?["input"] as? WireObject
-        let command = input?["command"] as? String
+        let input = request?["input"] as? WireObject ?? [:]
+        let command = input["command"] as? String
+        let cwd = request?["cwd"] as? String ?? input["cwd"] as? String
+        let summary = request?["description"] as? String ?? input["description"] as? String
+        let sandboxOverride = input["dangerouslyDisableSandbox"]
+        let complete = kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description"])
+            && Wire.hasOnlyFields(input, ["command", "cwd", "description", "dangerouslyDisableSandbox"])
+            && (sandboxOverride == nil || sandboxOverride is NSNull || Wire.flag(sandboxOverride) == false)
+            && Wire.isOptionalText(request?["cwd"]) && Wire.isOptionalText(input["cwd"])
+            && Wire.isOptionalText(request?["description"]) && Wire.isOptionalText(input["description"])
+            && (input["cwd"] as? String).map { $0 == cwd } != false
+            && (input["description"] as? String).map { $0 == summary } != false
         let details = ChatPermissionRequest.Details(
-            command: command,
-            changeSummary: (input?["patch"] ?? request?["description"] ?? input?["file_path"]) as? String,
-            workingDirectory: (request?["cwd"] ?? input?["cwd"]) as? String,
+            toolName: toolName, command: command,
+            changeSummary: input["patch"] as? String ?? summary ?? input["file_path"] as? String,
+            workingDirectory: cwd,
             options: [permissionOption("deny", .rejectOnce), permissionOption("allow", .allowOnce)],
-            isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+            isIncomplete: !complete
         )
         try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, into: &exchange)
     }

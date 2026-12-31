@@ -96,11 +96,23 @@ extension ChatAdapter {
         case .fileEdit: kind = .fileEdit
         default: kind = .tool
         }
-        let input = tool["rawInput"] as? WireObject
-        let command = input?["command"] as? String
+        let input = tool["rawInput"] as? WireObject ?? [:]
+        let command = input["command"] as? String
+        let cwd = input["cwd"] as? String
+        let complete = kind == .command && tool["kind"] as? String == "execute"
+            && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+            && Wire.hasOnlyFields(params, ["sessionId", "toolCall", "options"])
+            && Wire.hasOnlyFields(tool, ["toolCallId", "kind", "title", "toolName", "rawInput", "status"])
+            && Wire.hasOnlyFields(input, ["command", "cwd"])
+            && Wire.isOptionalText(tool["title"]) && Wire.isOptionalText(tool["toolName"])
+            && !choices.isEmpty && choices.count == options.count && options.allSatisfy {
+                Wire.hasOnlyFields($0, ["optionId", "kind", "name"])
+                    && ($0["name"] as? String)?.isEmpty == false
+                    && !Wire.permissionPreview($0["name"] as? String, limit: 256).wasCut
+            }
         let details = ChatPermissionRequest.Details(
-            command: command, changeSummary: tool["title"] as? String, workingDirectory: input?["cwd"] as? String,
-            options: choices, isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+            toolName: tool["toolName"] as? String, command: command, changeSummary: tool["title"] as? String,
+            workingDirectory: cwd, options: choices, isIncomplete: !complete
         )
         let rejection = choices.first { $0.kind == .rejectOnce }?.id
         try registerPermission(id, kind: kind, refusal: .acp(rejection), item: item, details: details, into: &exchange)

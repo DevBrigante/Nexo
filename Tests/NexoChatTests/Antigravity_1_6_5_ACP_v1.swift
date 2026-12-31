@@ -147,4 +147,18 @@ import Testing
         #expect(finished.events.contains(.permissionResolved(id: permission.id, outcome: .cancelled)))
         #expect(throws: ChatError.invalidAction) { try adapter.apply(.denyPermission(id: permission.id)) }
     }
+
+    @Test func otherACPToolWithRawInputIsIncompleteEvenWithCommandAndDirectory() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        func request(_ id: Int, kind: String, extraInput: String = "") throws -> ChatPermissionRequest.Details {
+            let prompt = #"{"jsonrpc":"2.0","id":\#(id),"method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"tool-1","toolName":"Shell","kind":"\#(kind)","title":"Sample command","rawInput":{"command":"example","cwd":"/workspace/sample"\#(extraInput)}},"options":[{"optionId":"no","kind":"reject_once","name":"Decline"}]}}"#
+            return try #require(try adapter.read(prompt).permissions.first).details
+        }
+        let plain = try request(300, kind: "execute")
+        #expect(!plain.isIncomplete)
+        #expect(plain.toolName == "Shell")
+        #expect(try request(301, kind: "other").isIncomplete)
+        #expect(try request(302, kind: "execute", extraInput: #","timeout":2000"#).isIncomplete)
+    }
 }

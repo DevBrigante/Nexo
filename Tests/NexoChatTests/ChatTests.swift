@@ -136,6 +136,12 @@ import Testing
         #expect(try adapter.read(Codex_0_180_0.startReply).states == [.accepted, .running])
     }
 
+    @Test func permissionDetailsDefaultToIncompleteWhenConstructedOrDecoded() throws {
+        #expect(ChatPermissionRequest.Details().isIncomplete)
+        let decoded = try JSONDecoder().decode(ChatPermissionRequest.Details.self, from: Data("{}".utf8))
+        #expect(decoded.isIncomplete)
+    }
+
     @Test func permissionPreviewIsBoundedAndShowsDirectionalControls() throws {
         let details = ChatPermissionRequest.Details(
             command: "say \u{200F}hello\n" + String(repeating: "a", count: 20_000),

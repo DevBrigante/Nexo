@@ -200,8 +200,10 @@ import Testing
         var adapter = try Self.ready()
         _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
         _ = try adapter.read(Self.itemStarted)
+        let ignored = String(repeating: "x", count: 17 << 10)
+        let delta = Self.delta("x").replacingOccurrences(of: #""delta":"x""#, with: #""delta":"x","ignored":"\#(ignored)""#)
         for _ in 0..<520 {
-            _ = try adapter.read(Self.delta("x"))
+            _ = try adapter.read(delta)
         }
         let ask = #"{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"edit"}}"#
         #expect(try adapter.read(ask).writes.isEmpty)
@@ -256,5 +258,76 @@ import Testing
         #expect(result.states == [.failed])
         #expect(result.turns.first?.failureReason == .authentication)
         #expect(result.events.count == 1)
+    }
+
+    @Test func resolvedPermissionsDoNotExhaustTurnOrConnectionCapacity() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        for id in 1...4_097 {
+            let request = #"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd","command":"example","cwd":"/workspace/sample"}}"#
+            let asked = try #require(try adapter.read(request).permissions.first)
+            #expect(asked.details.isIncomplete == false)
+            let sent = try adapter.apply(.denyPermission(id: asked.id))
+            #expect(sent.events == [.permissionResponseSent(id: asked.id)])
+            let ack = #"{"method":"serverRequest/resolved","params":{"requestId":\#(id),"threadId":"thread-1"}}"#
+            #expect(try adapter.read(ack).events == [.permissionResolved(id: asked.id, outcome: .confirmed)])
+        }
+        let duplicate = #"{"id":4097,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd"}}"#
+        #expect(try adapter.read(duplicate).events.isEmpty)
+        #expect(try adapter.read(Self.completed()).states == [.completed])
+    }
+
+    @Test func refusesPermissionOverflowOnTheWireAndRecoversCapacity() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        func request(_ id: Int) -> String {
+            #"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd"}}"#
+        }
+        for id in 1...512 {
+            #expect(try adapter.read(request(id)).permissions.count == 1)
+        }
+        let overflow = try adapter.read(request(513)).onlyWrite()
+        #expect(overflow["id"] as? Int == 513)
+        #expect((overflow["result"] as? [String: String])?["decision"] == "decline")
+        let resolution = #"{"method":"serverRequest/resolved","params":{"requestId":1,"threadId":"thread-1"}}"#
+        #expect(try adapter.read(resolution).events.count == 1)
+        #expect(try adapter.read(request(514)).permissions.count == 1)
+    }
+
+    @Test func completedShortMessagesAndActivitiesKeepTheirReplayIdentityBeyond512() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        for id in 1...513 {
+            let text = Self.itemCompleted.replacingOccurrences(of: "m-1", with: "m-\(id)")
+            #expect(try adapter.read(text).messages.first?.text == "Blue circle.")
+            let activity = #"{"method":"item/completed","params":{"threadId":"thread-1","turnId":"t-1","item":{"id":"cmd-\#(id)","type":"commandExecution","status":"completed"}}}"#
+            #expect(try adapter.read(activity).activities.first?.state == .completed)
+        }
+        #expect(try adapter.read(Self.itemCompleted).events.isEmpty)
+        #expect(try adapter.read(Self.completed()).states == [.completed])
+    }
+
+    @Test func onlyFullyDescribedCodexCommandsAreComplete() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        func request(_ id: Int, method: String = "item/commandExecution/requestApproval", extra: String = "") throws
+            -> ChatPermissionRequest {
+            let command = #"{"id":\#(id),"method":"\#(method)","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd","command":"example","cwd":"/workspace/sample","toolName":"Shell"\#(extra)}}"#
+            return try #require(try adapter.read(command).permissions.first)
+        }
+        let plain = try request(20)
+        #expect(plain.details.toolName == "Shell")
+        #expect(!plain.details.isIncomplete)
+        #expect(try request(21, extra: #","networkApprovalContext":{"host":"example.invalid","protocol":"https"}"#).details.isIncomplete)
+        #expect(try request(22, extra: #","kind":"writeStdin""#).details.isIncomplete)
+        #expect(try request(23, method: "item/permissions/requestApproval").details.isIncomplete)
+        #expect(try request(24, method: "mcpServer/elicitation/request").details.isIncomplete)
+        #expect(try request(25, extra: #","environmentId":"other-workspace""#).details.isIncomplete)
+        let noDirectory = #"{"id":26,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd","command":"example"}}"#
+        #expect(try adapter.read(noDirectory).permissions.first?.details.isIncomplete == true)
     }
 }

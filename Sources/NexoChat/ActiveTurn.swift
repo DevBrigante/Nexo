@@ -18,7 +18,7 @@ struct ActiveTurn: Sendable {
     var permissions: [UUID: PendingPermission] = [:]
     var permissionOrder: [UUID] = []
     var messageOrder: [String] = []
-    var messageBytes = 0
+    var retainedBytes = 0
     var codexEarlyFrames: [CodexEarlyFrame] = []
     var codexEarlyBytes = 0
     var codexEarlyNotificationCount = 0
@@ -42,9 +42,16 @@ struct ActiveTurn: Sendable {
         exchange.events.append(.turnChanged(turn))
     }
 
+    /// Charge retained native identities even when the item has no text.
+    mutating func retainRecord(_ key: String) throws {
+        let cost = 128 + key.utf8.count
+        guard cost <= ChatAdapter.maximumTurnBytes - retainedBytes else { throw ChatError.limitExceeded }
+        retainedBytes += cost
+    }
+
     mutating func startMessage(_ key: String, parent: UUID? = nil) throws {
         guard messages[key] == nil else { return }
-        guard messages.count < Self.maximumItems else { throw ChatError.limitExceeded }
+        try retainRecord(key)
         messages[key] = Message(parent: parent)
         messageOrder.append(key)
     }
@@ -52,10 +59,10 @@ struct ActiveTurn: Sendable {
     mutating func delta(_ text: String, for key: String, into exchange: inout ChatExchange) throws {
         guard !text.isEmpty, var message = messages[key], !message.completed else { return }
         let bytes = text.utf8.count
-        guard bytes <= Wire.textLimit - message.text.utf8.count, bytes <= ChatAdapter.maximumTurnBytes - messageBytes else {
+        guard bytes <= Wire.textLimit - message.text.utf8.count, bytes <= ChatAdapter.maximumTurnBytes - retainedBytes else {
             throw ChatError.limitExceeded
         }
-        messageBytes += bytes
+        retainedBytes += bytes
         message.text += text
         messages[key] = message
         exchange.events.append(.messageDelta(turnID: turn.id, messageID: message.id, parentActivityID: message.parent, text: text))
@@ -66,15 +73,17 @@ struct ActiveTurn: Sendable {
         let hadDelta = !message.text.isEmpty
         if let text {
             let additional = max(0, text.utf8.count - message.text.utf8.count)
-            guard text.utf8.count <= Wire.textLimit, additional <= ChatAdapter.maximumTurnBytes - messageBytes else {
+            guard text.utf8.count <= Wire.textLimit, additional <= ChatAdapter.maximumTurnBytes - retainedBytes else {
                 throw ChatError.limitExceeded
             }
-            messageBytes += additional
+            retainedBytes += additional
             message.text = text
         }
-        message.completed = true
-        messages[key] = message
         if hadDelta || !message.text.isEmpty { exchange.events.append(.messageCompleted(asMessage(message))) }
+        message.completed = true
+        message.text = ""
+        messages[key] = message
+        messageOrder.removeAll { $0 == key }
     }
 
     mutating func activity(
@@ -91,27 +100,30 @@ struct ActiveTurn: Sendable {
                 return
             }
         } else {
-            guard activities.count < Self.maximumItems else { throw ChatError.limitExceeded }
-            activityOrder.append(key)
+            try retainRecord(key)
+            if state == .pending || state == .running { activityOrder.append(key) }
         }
+        if previous != nil && state != .pending && state != .running { activityOrder.removeAll { $0 == key } }
         let item = ChatActivity(id: previous?.id ?? UUID(), turnID: turn.id, parentID: parentID, kind: kind, state: state)
         activities[key] = item
         exchange.events.append(.activityUpdated(item))
     }
 
-    mutating func addPermission(_ permission: PendingPermission, into exchange: inout ChatExchange) throws {
-        guard permissionOrder.count < Self.maximumItems else { throw ChatError.limitExceeded }
+    mutating func addPermission(_ permission: PendingPermission, into exchange: inout ChatExchange) {
         permissions[permission.model.id] = permission
         permissionOrder.append(permission.model.id)
         exchange.events.append(.permissionRequested(permission.model))
     }
 
     mutating func resolvePermission(
-        _ wireID: WireID, outcome: ChatPermissionRequest.Resolution? = nil, into exchange: inout ChatExchange
-    ) {
-        guard let id = permissionOrder.first(where: { permissions[$0]?.id == wireID }),
-              let permission = permissions.removeValue(forKey: id) else { return }
-        exchange.events.append(.permissionResolved(id: id, outcome: outcome ?? (permission.sent ? .confirmed : .cancelled)))
+        _ wireID: WireID, requireSent: Bool, outcome: ChatPermissionRequest.Resolution?, into exchange: inout ChatExchange
+    ) -> Bool {
+        guard let index = permissionOrder.firstIndex(where: { permissions[$0]?.id == wireID }),
+              let permission = permissions[permissionOrder[index]], !requireSent || permission.sent else { return false }
+        permissionOrder.remove(at: index)
+        permissions.removeValue(forKey: permission.model.id)
+        exchange.events.append(.permissionResolved(id: permission.model.id, outcome: outcome ?? (permission.sent ? .confirmed : .cancelled)))
+        return true
     }
 
     mutating func finish(_ state: ChatTurn.State, reason: ChatTurn.FailureReason?, into exchange: inout ChatExchange) throws(ChatError) {

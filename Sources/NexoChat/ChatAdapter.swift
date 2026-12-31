@@ -43,6 +43,9 @@ public struct ChatAdapter: Sendable {
     var claudeSnapshots: Set<String> = []
     var claudeResults: Set<String> = []
     var serverRequests: Set<WireID> = []
+    var recentServerReplies: Set<WireID> = []
+    var serverReplyOrder: [WireID] = []
+    var serverReplyCursor = 0
 
     public init(chatID: UUID, provider: ChatProvider) {
         self.chatID = chatID
@@ -117,6 +120,9 @@ public struct ChatAdapter: Sendable {
         active = nil
         pending = nil
         opening = nil
+        serverRequests = []
+        recentServerReplies = []
+        serverReplyOrder = []
         phase = .closed
         return exchange
     }
@@ -219,6 +225,9 @@ public struct ChatAdapter: Sendable {
         _ state: ChatTurn.State, reason: ChatTurn.FailureReason? = nil, into exchange: inout ChatExchange
     ) throws(ChatError) {
         try active?.finish(state, reason: reason, into: &exchange)
+        for permission in active?.permissions.values ?? [:].values {
+            retireServerRequest(permission.id)
+        }
         active = nil
         if case .interrupt = pending?.request { pending = nil }
     }

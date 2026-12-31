@@ -189,6 +189,52 @@ import Testing
         #expect(try second.read(result("error_max_budget_usd")).turns.first?.failureReason == .limit)
     }
 
+    @Test func permissionEchoConfirmsOnlyAnAlreadySentDecision() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        let control = #"{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool-1"}}"#
+        let permission = try #require(try adapter.read(control).permissions.first)
+        let echo = #"{"type":"control_response","response":{"subtype":"success","request_id":"ask-1","response":{"behavior":"deny"}}}"#
+        #expect(try adapter.read(echo).events.isEmpty)
+        #expect(try adapter.apply(.denyPermission(id: permission.id)).events == [.permissionResponseSent(id: permission.id)])
+        #expect(try adapter.read(echo.replacingOccurrences(of: "ask-1", with: "different")).events.isEmpty)
+        #expect(try adapter.read(echo).events == [.permissionResolved(id: permission.id, outcome: .confirmed)])
+        #expect(try adapter.read(echo).events.isEmpty)
+        #expect(try adapter.read(result()).events.count == 1)
+    }
+
+    @Test func onlyFullyDescribedClaudeBashCommandsAreComplete() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        func request(_ id: String, _ tool: String, input: String) throws -> ChatPermissionRequest.Details {
+            let control = #"{"type":"control_request","request_id":"\#(id)","request":{"subtype":"can_use_tool","tool_name":"\#(tool)","tool_use_id":"tool-1","input":\#(input)}}"#
+            return try #require(try adapter.read(control).permissions.first).details
+        }
+        let plain = try request("plain", "Bash", input: #"{"command":"example","cwd":"/workspace/sample","dangerouslyDisableSandbox":false}"#)
+        #expect(!plain.isIncomplete)
+        #expect(plain.toolName == "Bash")
+        #expect(try request("override", "Bash", input: #"{"command":"example","cwd":"/workspace/sample","dangerouslyDisableSandbox":true}"#).isIncomplete)
+        #expect(try request("no-directory", "Bash", input: #"{"command":"example"}"#).isIncomplete)
+        let question = try request("question", "AskUserQuestion", input: #"{"questions":[{"question":"Choose a sample?"}]}"#)
+        #expect(question.isIncomplete)
+        #expect(question.toolName == "AskUserQuestion")
+    }
+
+    @Test func includesAllShortClaudeMessagesInTheResult() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        for id in 1...513 {
+            let frame = #"{"type":"assistant","uuid":"frame-\#(id)","session_id":"\#(claudeSession)","message":{"id":"msg-\#(id)","role":"assistant","content":[{"type":"text","text":"\#(id)"}]}}"#
+            _ = try adapter.read(frame)
+        }
+        let messages = try adapter.read(result()).messages
+        #expect(messages.count == 513)
+        #expect(messages.last?.text == "513")
+    }
+
     @Test func rejectsWrongSessionAndBecomesUncertainOnLossBeforeReceipt() throws {
         var adapter = ChatAdapter(chatID: sampleChat, provider: .claudeCode)
         _ = try adapter.apply(.open(cwd: sampleFolder, sessionID: claudeSession, resume: true))

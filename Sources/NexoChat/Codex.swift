@@ -26,11 +26,11 @@ extension ChatAdapter {
     ) throws {
         if method == "serverRequest/resolved" {
             guard let session = nativeSessionID, params["threadId"] as? String == session,
-                  let id = WireID(params["requestId"]), serverRequests.contains(id) else { return }
-            if let active, active.nativeID == nil {
+                  let id = WireID(params["requestId"]) else { return }
+            if let active, active.nativeID == nil, serverRequests.contains(id) {
                 try deferCodexControl(.resolved(id))
             } else {
-                active?.resolvePermission(id, into: &exchange)
+                resolveServerPermission(id, into: &exchange)
             }
             return
         }
@@ -51,11 +51,11 @@ extension ChatAdapter {
         }
         if active.nativeID == nil {
             // Turn notifications are broadcasts. Only our start response can bind the native ID.
-            guard !nativeTurns.contains(turnID), active.codexEarlyNotificationCount < ActiveTurn.maximumItems,
-                  line.count <= Self.maximumTurnBytes - active.codexEarlyBytes else { return }
+            let cost = line.count + 128
+            guard !nativeTurns.contains(turnID), cost <= Self.maximumTurnBytes - active.codexEarlyBytes else { return }
             self.active?.codexEarlyFrames.append(.notification(line))
             self.active?.codexEarlyNotificationCount += 1
-            self.active?.codexEarlyBytes += line.count
+            self.active?.codexEarlyBytes += cost
             return
         }
         guard active.nativeID == turnID else { return }
@@ -115,7 +115,7 @@ extension ChatAdapter {
             case .permission(let permission):
                 try deliverCodexPermission(permission, into: &exchange)
             case .resolved(let requestID):
-                active?.resolvePermission(requestID, into: &exchange)
+                resolveServerPermission(requestID, into: &exchange)
             }
         }
         if state == .running {
@@ -208,14 +208,28 @@ extension ChatAdapter {
             options.append(permissionOption("cancel", .cancel))
         }
         let command = params["command"] as? String
+        let cwd = params["cwd"] as? String
+        let operation = params["kind"]
+        let actions = params["commandActions"]
+        let complete = kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+            && (operation == nil || operation is NSNull || operation as? String == "command")
+            && (actions == nil || actions is NSNull || (actions as? [Any])?.isEmpty == true)
+            && Wire.hasOnlyFields(params, [
+                "threadId", "turnId", "itemId", "startedAtMs", "command", "cwd", "reason", "kind", "commandActions", "toolName",
+            ])
+            && Wire.isOptionalText(params["reason"]) && Wire.isOptionalText(params["toolName"])
         let details = ChatPermissionRequest.Details(
-            command: command, changeSummary: params["reason"] as? String,
-            workingDirectory: (params["cwd"] ?? params["grantRoot"]) as? String,
-            options: options, isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+            toolName: params["toolName"] as? String, command: command, changeSummary: params["reason"] as? String,
+            workingDirectory: cwd ?? params["grantRoot"] as? String,
+            options: options, isIncomplete: !complete
         )
         let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: refusal, item: item, details: details)
         if active.nativeID == nil {
-            try deferCodexControl(.permission(permission))
+            if active.codexEarlyFrames.count - active.codexEarlyNotificationCount < ActiveTurn.maximumItems, trackServerRequest(id) {
+                try deferCodexControl(.permission(permission))
+            } else {
+                try refuse(id, using: refusal, into: &exchange)
+            }
         } else {
             try deliverCodexPermission(permission, into: &exchange)
         }

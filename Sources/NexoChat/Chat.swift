@@ -197,6 +197,7 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
     }
 
     public struct Details: Codable, Equatable, Sendable {
+        public let toolName: String?
         public let command: String?
         public let changeSummary: String?
         public let workingDirectory: String?
@@ -205,27 +206,30 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
         public let isIncomplete: Bool
 
         public init(
-            command: String? = nil, changeSummary: String? = nil, workingDirectory: String? = nil,
-            options: [Option] = [], isIncomplete: Bool = false
+            toolName: String? = nil, command: String? = nil, changeSummary: String? = nil, workingDirectory: String? = nil,
+            options: [Option] = [], isIncomplete: Bool = true
         ) {
+            let tool = Wire.permissionPreview(toolName, limit: 256)
             let command = Wire.permissionPreview(command, limit: 16 << 10)
             let summary = Wire.permissionPreview(changeSummary, limit: 16 << 10)
             let directory = Wire.permissionPreview(workingDirectory, limit: 4096)
+            self.toolName = tool.text
             self.command = command.text
             self.changeSummary = summary.text
             self.workingDirectory = directory.text
             self.options = Array(options.prefix(32))
-            self.isIncomplete = isIncomplete || command.wasCut || summary.wasCut || directory.wasCut || options.count > 32
+            self.isIncomplete = isIncomplete || tool.wasCut || command.wasCut || summary.wasCut || directory.wasCut || options.count > 32
         }
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             try self.init(
+                toolName: fields.decodeIfPresent(String.self, forKey: .toolName),
                 command: fields.decodeIfPresent(String.self, forKey: .command),
                 changeSummary: fields.decodeIfPresent(String.self, forKey: .changeSummary),
                 workingDirectory: fields.decodeIfPresent(String.self, forKey: .workingDirectory),
                 options: fields.decodeIfPresent([Option].self, forKey: .options) ?? [],
-                isIncomplete: fields.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? false
+                isIncomplete: fields.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? true
             )
         }
     }

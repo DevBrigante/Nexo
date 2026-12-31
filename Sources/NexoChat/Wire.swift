@@ -85,6 +85,14 @@ enum Wire {
         return String(cleaned)
     }
 
+    static func hasOnlyFields(_ object: WireObject, _ represented: Set<String>) -> Bool {
+        object.allSatisfy { represented.contains($0.key) || $0.value is NSNull }
+    }
+
+    static func isOptionalText(_ value: Any?) -> Bool {
+        value == nil || value is NSNull || value is String
+    }
+
     static func permissionPreview(_ text: String?, limit: Int) -> (text: String?, wasCut: Bool) {
         guard let text else { return (nil, false) }
         var preview = ""
