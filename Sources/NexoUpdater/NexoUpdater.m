@@ -17,8 +17,8 @@
 //   update, then waits for the window to exit. From then on Autoupdate replaces the app by itself: when Nexo has
 //   opened again the helper asks it to stop, which may come too late.
 // - `discard` before `handoff` refuses the update while the window is there. When the window itself is lost after
-//   `install`, Autoupdate may finish the replacement. That is on purpose: the person asked for it, the terminals have
-//   ended with their text saved, and stopping Autoupdate halfway could leave less than a whole app.
+//   `install`, Autoupdate may finish the replacement. That is on purpose: the person asked for it, the service has saved
+//   the text and is ending the terminals, and stopping Autoupdate halfway could leave less than a whole app.
 // - Enforces a single installer via flock + live Sparkle Autoupdate/Updater process checks, and cleans
 //   up discarded downloads and stale leftovers when no installer is active.
 
