@@ -193,7 +193,7 @@ give_search_list_back() {
     if [ "$now" = "$ours" ]; then
         default=${default#*\"}
         default=${default%\"*}
-        # Without a name, there is no default keychain, as before.
+        # Without a name this changes nothing. macOS always has one: when nobody chose it, it is the login keychain.
         security default-keychain -d user -s ${default:+"$default"} >/dev/null 2>&1 || return 1
     fi
     now=$(security list-keychains -d user 2>/dev/null) || return 1
