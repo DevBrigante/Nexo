@@ -5,7 +5,63 @@ struct ClaudeStream: Sendable {
     let parent: UUID?
     var block: Int?
     var nextBlock = 0
-    var isText = false
+    var textBlock: Int?
+    var nextTextBlock = 0
+    var recentFrames: [String] = []
+
+    mutating func sees(_ id: String) -> Bool {
+        guard !recentFrames.contains(id) else { return false }
+        if recentFrames.count == 64 { recentFrames.removeFirst() }
+        recentFrames.append(id)
+        return true
+    }
+}
+
+struct ClaudeText: Sendable {
+    struct Block: Sendable {
+        var streamed = ""
+        var full: String?
+
+        var text: String { full ?? streamed }
+    }
+
+    var blocks: [Block] = []
+    var nextFullBlock = 0
+    var visibleBytes = 0
+    var lastUnidentifiedSnapshot: [String]?
+
+    var finalText: String { blocks.lazy.map(\.text).joined() }
+}
+
+extension ActiveTurn {
+    mutating func claudeBlock(
+        _ number: Int, message key: String, text: String, isSnapshot: Bool, into exchange: inout ChatExchange
+    ) throws {
+        guard number < Self.maximumItems else { throw ChatError.limitExceeded }
+        var assembled = claudeText[key] ?? ClaudeText()
+        while assembled.blocks.count <= number { assembled.blocks.append(ClaudeText.Block()) }
+        var block = assembled.blocks[number]
+        if !isSnapshot && block.full != nil { return }
+        let previousBytes = block.text.utf8.count
+        let newBytes = isSnapshot ? text.utf8.count : previousBytes + text.utf8.count
+        let additional = max(0, newBytes - previousBytes)
+        guard newBytes - previousBytes <= Wire.textLimit - assembled.visibleBytes,
+              additional <= ChatAdapter.maximumTurnBytes - claudeTextBytes else { throw ChatError.limitExceeded }
+        if isSnapshot {
+            block.full = text
+            block.streamed = ""
+            assembled.nextFullBlock = number + 1
+        } else {
+            block.streamed += text
+        }
+        claudeTextBytes += additional
+        assembled.visibleBytes += newBytes - previousBytes
+        assembled.blocks[number] = block
+        claudeText[key] = assembled
+        if !isSnapshot || previousBytes == 0 {
+            try delta(text, for: key, into: &exchange)
+        }
+    }
 }
 
 extension ChatAdapter {
@@ -15,6 +71,10 @@ extension ChatAdapter {
             try sessionOpened(Wire.id(frame["session_id"]), into: &exchange)
         case "control_request":
             try claudeRequest(frame, into: &exchange)
+        case "control_cancel_request":
+            if let session = frame["session_id"], session as? String != nativeSessionID { return }
+            let id = WireID.string(try Wire.id(frame["request_id"]))
+            active?.resolvePermission(id, outcome: .cancelled, into: &exchange)
         case "user", "assistant", "stream_event", "result":
             guard let session = nativeSessionID, active != nil,
                   try Wire.id(frame["session_id"]) == session else { return }
@@ -66,30 +126,42 @@ extension ChatAdapter {
             throw ChatError.malformedLine
         }
         let messageID = try Wire.id(message["id"])
-        guard let parent = try claudeParent(frame) else { return }
         guard blocks.count <= ActiveTurn.maximumItems else { throw ChatError.limitExceeded }
-        var text = ""
-        var hasText = false
+        guard let parent = try claudeParent(frame) else { return }
+        if let previous = active?.messages[messageID], previous.parent != parent.id { return }
+        let frameID = try frame["uuid"].map(Wire.id)
+        if let frameID, claudeSnapshots.contains(frameID) { return }
+        if let hint = claudeFailure(frame["error"]) { active?.claudeFailureHint = hint }
+
+        var texts: [String] = []
+        var bytes = 0
         for block in blocks {
             switch try Wire.id(block["type"]) {
             case "text":
-                guard active?.messages[messageID]?.completed != true else { continue }
-                let part = try Wire.displayText(block["text"])
-                guard part.utf8.count <= Wire.textLimit - text.utf8.count else { throw ChatError.limitExceeded }
-                hasText = true
-                text += part
+                let text = try Wire.displayText(block["text"])
+                guard text.utf8.count <= Wire.textLimit - bytes else { throw ChatError.limitExceeded }
+                bytes += text.utf8.count
+                texts.append(text)
             case "tool_use":
                 try claudeTool(block, parent: parent.id, into: &exchange)
             default:
                 break
             }
         }
-        if hasText {
-            try active?.run(into: &exchange)
-            try active?.startMessage(messageID, parent: parent.id)
-            guard active?.messages[messageID]?.parent == parent.id else { return }
-            try active?.finishMessage(messageID, text: text, into: &exchange)
+        guard !texts.isEmpty else { return }
+        if let frameID {
+            guard claudeSnapshots.count < 2 * Self.maximumConnectionIDs else { throw ChatError.limitExceeded }
+            claudeSnapshots.insert(frameID)
+        } else if active?.claudeText[messageID]?.lastUnidentifiedSnapshot == texts {
+            return
         }
+        try active?.run(into: &exchange)
+        try active?.startMessage(messageID, parent: parent.id)
+        for text in texts {
+            let index = active?.claudeText[messageID]?.nextFullBlock ?? 0
+            try active?.claudeBlock(index, message: messageID, text: text, isSnapshot: true, into: &exchange)
+        }
+        if frameID == nil { active?.claudeText[messageID]?.lastUnidentifiedSnapshot = texts }
     }
 
     private mutating func claudePartial(_ frame: WireObject, into exchange: inout ChatExchange) throws {
@@ -97,12 +169,9 @@ extension ChatAdapter {
         let type = try Wire.id(event["type"])
         guard ["message_start", "message_stop", "content_block_start", "content_block_delta", "content_block_stop"].contains(type),
               let parent = try claudeParent(frame) else { return }
-        if let uuid = frame["uuid"] {
-            guard claudeFrames.insert(try Wire.id(uuid)).inserted else { return }
-        }
         if type == "message_start" {
             let id = try Wire.id((event["message"] as? WireObject)?["id"])
-            guard active?.claudeStream == nil, active?.messages[id] == nil, !claudeMessages.contains(id) else { return }
+            guard active?.claudeStream == nil, !claudeMessages.contains(id) else { return }
             guard claudeMessages.count < ActiveTurn.maximumItems else { throw ChatError.limitExceeded }
             claudeMessages.insert(id)
             active?.claudeStream = ClaudeStream(messageID: id, parent: parent.id)
@@ -110,6 +179,7 @@ extension ChatAdapter {
             return
         }
         guard var stream = active?.claudeStream, stream.parent == parent.id else { return }
+        if let uuid = frame["uuid"], try !stream.sees(Wire.id(uuid)) { return }
         if type == "message_stop" {
             guard stream.block == nil else { return }
             active?.claudeStream = nil
@@ -124,21 +194,23 @@ extension ChatAdapter {
             guard let block = event["content_block"] as? WireObject else { throw ChatError.malformedLine }
             let kind = try Wire.id(block["type"])
             stream.block = index
-            stream.isText = kind == "text"
             if kind == "tool_use" { try claudeTool(block, parent: stream.parent, into: &exchange) }
-            if stream.isText {
+            if kind == "text" {
+                stream.textBlock = stream.nextTextBlock
+                stream.nextTextBlock += 1
                 let text = try Wire.displayText(block["text"])
                 try active?.startMessage(stream.messageID, parent: stream.parent)
-                try active?.delta(text, for: stream.messageID, into: &exchange)
+                try active?.claudeBlock(stream.nextTextBlock - 1, message: stream.messageID, text: text, isSnapshot: false, into: &exchange)
             }
         case "content_block_delta":
-            guard stream.block == index, stream.isText, let delta = event["delta"] as? WireObject,
-                  delta["type"] as? String == "text_delta", active?.messages[stream.messageID]?.completed != true else { return }
+            guard stream.block == index, let textBlock = stream.textBlock, let delta = event["delta"] as? WireObject,
+                  delta["type"] as? String == "text_delta" else { return }
             let text = try Wire.displayText(delta["text"])
-            try active?.delta(text, for: stream.messageID, into: &exchange)
+            try active?.claudeBlock(textBlock, message: stream.messageID, text: text, isSnapshot: false, into: &exchange)
         case "content_block_stop":
             guard stream.block == index else { return }
             stream.block = nil
+            stream.textBlock = nil
             stream.nextBlock += 1
         default:
             break
@@ -170,18 +242,32 @@ extension ChatAdapter {
         try active?.activity(id, kind: kind, state: .running, parentID: parent, into: &exchange)
     }
 
+    private func claudeFailure(_ error: Any?) -> ChatTurn.FailureReason? {
+        switch error as? String {
+        case "authentication_failed": .authentication
+        case "billing_error", "rate_limit", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries": .limit
+        default: nil
+        }
+    }
+
     private mutating func claudeResult(_ frame: WireObject, into exchange: inout ChatExchange) throws {
-        guard claudeFrames.insert(try Wire.id(frame["uuid"])).inserted, active?.turn.state != .submitted else { return }
+        let id = try Wire.id(frame["uuid"])
+        guard !claudeResults.contains(id) else { return }
         let isError = Wire.flag(frame["is_error"])
         if frame["is_error"] != nil, isError == nil { throw ChatError.malformedLine }
-        let state: ChatTurn.State
-        switch try Wire.id(frame["subtype"]) {
-        case "success": state = isError == true ? .failed : .completed
-        case "error_during_execution", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries":
-            state = .failed
-        default: throw ChatError.malformedLine
+        let subtype = try Wire.id(frame["subtype"])
+        let documentedFailure = claudeFailure(subtype)
+        if isError == true || documentedFailure != nil || subtype == "error_during_execution" {
+            let reason = documentedFailure ?? active?.claudeFailureHint ?? .other
+            try complete(.failed, reason: reason, into: &exchange)
+        } else if active?.turn.state == .submitted {
+            guard claudeResults.count < ActiveTurn.maximumItems else { throw ChatError.limitExceeded }
+            claudeResults.insert(id)
+        } else if subtype == "success" {
+            try complete(.completed, into: &exchange)
+        } else {
+            throw ChatError.malformedLine
         }
-        try complete(state, into: &exchange)
     }
 
     private mutating func claudeRequest(_ frame: WireObject, into exchange: inout ChatExchange) throws {
@@ -196,7 +282,7 @@ extension ChatAdapter {
             return
         }
         let sessionMatches = frame["session_id"] == nil || frame["session_id"] as? String == nativeSessionID
-        guard let active, active.turn.state != .submitted, sessionMatches else {
+        guard nativeSessionID != nil, let active, active.turn.state != .submitted, sessionMatches else {
             try refuse(id, using: .claude, into: &exchange)
             return
         }
@@ -207,6 +293,15 @@ extension ChatAdapter {
         case "Write", "Edit", "MultiEdit", "NotebookEdit": kind = .fileEdit
         default: kind = .tool
         }
-        try registerPermission(id, kind: kind, refusal: .claude, item: item, into: &exchange)
+        let input = request?["input"] as? WireObject
+        let command = input?["command"] as? String
+        let details = ChatPermissionRequest.Details(
+            command: command,
+            changeSummary: (input?["patch"] ?? request?["description"] ?? input?["file_path"]) as? String,
+            workingDirectory: (request?["cwd"] ?? input?["cwd"]) as? String,
+            options: [permissionOption("deny", .rejectOnce), permissionOption("allow", .allowOnce)],
+            isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+        )
+        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, into: &exchange)
     }
 }

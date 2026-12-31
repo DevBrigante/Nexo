@@ -11,11 +11,19 @@ extension ChatAdapter {
             guard let content = update["content"] as? WireObject else { throw ChatError.malformedLine }
             guard try Wire.id(content["type"]) == "text" else { return }
             let text = try Wire.displayText(content["text"])
-            guard let number = active?.acpMessageNumber else { return }
-            let key = String(number)
-            try active?.run(into: &exchange)
-            try active?.startMessage(key)
-            try active?.delta(text, for: key, into: &exchange)
+            guard let active else { return }
+            let messageID = try update["messageId"].flatMap { value in
+                value is NSNull ? nil : try Wire.id(value)
+            }
+            let key = messageID.map { "native:" + $0 } ?? active.acpMessageKey ?? "chunk:\(active.acpMessageNumber)"
+            guard active.messages[key]?.completed != true else { return }
+            if let previous = active.acpMessageKey, previous != key {
+                try self.active?.finishMessage(previous, into: &exchange)
+            }
+            self.active?.acpMessageKey = key
+            try self.active?.run(into: &exchange)
+            try self.active?.startMessage(key)
+            try self.active?.delta(text, for: key, into: &exchange)
         case "tool_call", "tool_call_update":
             try acpActivity(update, into: &exchange)
         default:
@@ -38,8 +46,9 @@ extension ChatAdapter {
         case "failed": state = .failed
         default: throw ChatError.malformedLine
         }
-        if starts, let number = active?.acpMessageNumber, active?.messages[String(number)] != nil {
-            try active?.finishMessage(String(number), into: &exchange)
+        if starts, let key = active?.acpMessageKey, key.hasPrefix("chunk:") {
+            try active?.finishMessage(key, into: &exchange)
+            active?.acpMessageKey = nil
             active?.acpMessageNumber += 1
         }
         try active?.run(into: &exchange)
@@ -48,14 +57,16 @@ extension ChatAdapter {
 
     mutating func acpPromptResult(_ result: WireObject, into exchange: inout ChatExchange) throws {
         let state: ChatTurn.State
+        let reason: ChatTurn.FailureReason?
         switch try Wire.id(result["stopReason"]) {
-        case "end_turn": state = .completed
-        case "cancelled": state = .interrupted
-        case "refusal", "max_tokens", "max_turn_requests": state = .failed
+        case "end_turn": (state, reason) = (.completed, nil)
+        case "cancelled": (state, reason) = (.interrupted, nil)
+        case "refusal": (state, reason) = (.failed, .other)
+        case "max_tokens", "max_turn_requests": (state, reason) = (.failed, .limit)
         default: throw ChatError.malformedLine
         }
         try active?.accept(into: &exchange)
-        try complete(state, into: &exchange)
+        try complete(state, reason: reason, into: &exchange)
     }
 
     mutating func acpPermission(_ id: WireID, params: WireObject, into exchange: inout ChatExchange) throws {
@@ -65,11 +76,19 @@ extension ChatAdapter {
             try refuse(id, using: .acp(nil), into: &exchange)
             return
         }
-        // An option ID is usable only if it unambiguously names a one-time rejection.
-        let rejected = options.first { $0["kind"] as? String == "reject_once" }
-        let option = try? Wire.id(rejected?["optionId"])
-        let unique = option.flatMap { candidate in
-            options.count(where: { $0["optionId"] as? String == candidate }) == 1 ? candidate : nil
+        // A repeated provider option ID is ambiguous regardless of its label or kind.
+        let group = Dictionary(grouping: options) { try? Wire.id($0["optionId"]) }
+        let choices = options.compactMap { option -> ChatPermissionRequest.Option? in
+            guard let id = try? Wire.id(option["optionId"]), group[id]?.count == 1 else { return nil }
+            let kind: ChatPermissionRequest.Option.Kind
+            switch option["kind"] as? String {
+            case "reject_once": kind = .rejectOnce
+            case "reject_always": kind = .rejectAlways
+            case "allow_once": kind = .allowOnce
+            case "allow_always": kind = .allowAlways
+            default: return nil
+            }
+            return permissionOption(id, kind, label: option["name"] as? String)
         }
         let kind: ChatPermissionRequest.Kind
         switch active?.activities[item]?.kind ?? acpKind(tool["kind"] as? String) {
@@ -77,7 +96,14 @@ extension ChatAdapter {
         case .fileEdit: kind = .fileEdit
         default: kind = .tool
         }
-        try registerPermission(id, kind: kind, refusal: .acp(unique), item: item, into: &exchange)
+        let input = tool["rawInput"] as? WireObject
+        let command = input?["command"] as? String
+        let details = ChatPermissionRequest.Details(
+            command: command, changeSummary: tool["title"] as? String, workingDirectory: input?["cwd"] as? String,
+            options: choices, isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+        )
+        let rejection = choices.first { $0.kind == .rejectOnce }?.id
+        try registerPermission(id, kind: kind, refusal: .acp(rejection), item: item, details: details, into: &exchange)
     }
 
     private func acpKind(_ kind: String?) -> ChatActivity.Kind {

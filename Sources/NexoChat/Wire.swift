@@ -34,11 +34,11 @@ enum Wire {
         var line = bytes.last == 10 ? bytes.dropLast() : bytes
         if line.last == 13 { line = line.dropLast() }
         guard !line.contains(10), !line.contains(13), !line.contains(0), String(data: line, encoding: .utf8) != nil,
-              line.first(where: { $0 != 32 && $0 != 9 }) == 123,
-              let object = (try? JSONSerialization.jsonObject(with: line)) as? WireObject else {
+              line.first(where: { $0 != 32 && $0 != 9 }) == 123 else { throw ChatError.malformedLine }
+        try checkObjectKeys(Array(line))
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? WireObject else {
             throw ChatError.malformedLine
         }
-        try checkObjectKeys(Array(line))
         return object
     }
 
@@ -73,15 +73,42 @@ enum Wire {
 
     static func displayText(_ value: Any?) throws -> String {
         let text = try field(value, limit: textLimit)
+        var cleaned = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
             switch scalar.value {
-            case 9, 10, 13: continue
-            case 0...31, 127...159, 0x061C, 0x200E...0x200F, 0x202A...0x202E, 0x2066...0x2069:
-                throw ChatError.malformedLine
-            default: continue
+            case 9, 10, 13: cleaned.append(scalar)
+            case 0...31, 127...159: throw ChatError.malformedLine
+            default:
+                if !isDirectional(scalar.value) { cleaned.append(scalar) }
             }
         }
-        return text
+        return String(cleaned)
+    }
+
+    static func permissionPreview(_ text: String?, limit: Int) -> (text: String?, wasCut: Bool) {
+        guard let text else { return (nil, false) }
+        var preview = ""
+        var remaining = limit
+        for scalar in text.unicodeScalars {
+            let number = scalar.value
+            let visible: String
+            if number != 10 && (number < 32 || (127...159).contains(number) || isDirectional(number)) {
+                visible = "\\u" + String(format: "%04X", number)
+            } else {
+                visible = String(scalar)
+            }
+            guard visible.utf8.count <= remaining else { return (preview, true) }
+            preview += visible
+            remaining -= visible.utf8.count
+        }
+        return (preview, false)
+    }
+
+    private static func isDirectional(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x061C, 0x200E...0x200F, 0x202A...0x202E, 0x2066...0x2069: true
+        default: false
+        }
     }
 }
 
@@ -91,7 +118,7 @@ extension Wire {
     }
 
     /// Foundation accepts duplicate keys. Reject them, including alternate spellings with JSON escapes.
-    /// The preceding JSON parse has already verified the syntax.
+    /// Checks nesting before handing the line to Foundation's parser.
     private static func checkObjectKeys(_ line: [UInt8]) throws {
         var stack: [Container] = []
         var index = 0
@@ -103,8 +130,9 @@ extension Wire {
             let last = previous
             previous = byte
             switch byte {
-            case 123: stack.append(.object([]))
-            case 91: stack.append(.array)
+            case 123, 91:
+                guard stack.count < 64 else { throw ChatError.limitExceeded }
+                stack.append(byte == 123 ? .object([]) : .array)
             case 125, 93:
                 // Some Foundation versions also accept trailing commas.
                 guard last != 44 else { throw ChatError.malformedLine }
@@ -127,7 +155,6 @@ extension Wire {
                 index += 1
                 while index < line.count, line[index] == 32 || line[index] == 9 { index += 1 }
                 guard index < line.count, line[index] == 58 else { continue }
-                guard end - start <= 1536 else { throw ChatError.limitExceeded }
                 let key: String
                 if escaped {
                     let decoded = try? JSONSerialization.jsonObject(
@@ -138,7 +165,6 @@ extension Wire {
                 } else {
                     key = String(decoding: line[start..<end], as: UTF8.self)
                 }
-                guard key.utf8.count <= 256 else { throw ChatError.limitExceeded }
                 guard case .object(var keys) = stack.popLast(), keys.insert(key).inserted else { throw ChatError.malformedLine }
                 stack.append(.object(keys))
             default:

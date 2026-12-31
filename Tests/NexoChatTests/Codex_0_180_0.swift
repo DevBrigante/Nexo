@@ -159,4 +159,102 @@ import Testing
         #expect(try adapter.read(history.replacingOccurrences(of: #""id":3"#, with: #""id":4"#)).events ==
             [.historyMatch(userMessageID: different, state: nil)])
     }
+
+    @Test func queuesEarlyPermissionsAndResolvesOnlyOnTheMatchingNotification() throws {
+        var adapter = try Self.ready()
+        let turn = sampleTurn()
+        _ = try adapter.apply(.send(turn: turn, text: "Hello"))
+        let early = #"{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"cmd-1","command":"example --check","cwd":"\#(sampleFolder)"}}"#
+        let deferred = try adapter.read(early)
+        #expect(deferred.writes.isEmpty && deferred.events.isEmpty)
+        #expect(try adapter.read(early).events.isEmpty)
+        let scope = try adapter.read(Self.startReply)
+        let permission = try #require(scope.permissions.first)
+        #expect(permission.turnID == turn.id)
+        #expect(permission.details.command == "example --check")
+        #expect(permission.details.workingDirectory == sampleFolder)
+        #expect(permission.details.options.map(\.kind) == [.rejectOnce, .allowOnce, .cancel])
+        let denial = try adapter.apply(.denyPermission(id: permission.id))
+        #expect(denial.events == [.permissionResponseSent(id: permission.id)])
+        #expect(denial.writes.count == 1)
+        let resolved = #"{"method":"serverRequest/resolved","params":{"requestId":"approval-1","threadId":"thread-1"}}"#
+        #expect(try adapter.read(resolved.replacingOccurrences(of: "thread-1", with: "another")).events.isEmpty)
+        #expect(try adapter.read(resolved).events == [.permissionResolved(id: permission.id, outcome: .confirmed)])
+        #expect(try adapter.read(resolved).events.isEmpty)
+    }
+
+    @Test func observesCancellationBeforeAnsweringAnEarlyPermission() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        let ask = #"{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"edit","reason":"Update a sample"}}"#
+        #expect(try adapter.read(ask).writes.isEmpty)
+        #expect(try adapter.read(#"{"method":"serverRequest/resolved","params":{"requestId":7,"threadId":"thread-1"}}"#).events.isEmpty)
+        let scope = try adapter.read(Self.startReply)
+        let permission = try #require(scope.permissions.first)
+        #expect(permission.details.changeSummary == "Update a sample")
+        #expect(scope.events.contains(.permissionResolved(id: permission.id, outcome: .cancelled)))
+        #expect(throws: ChatError.invalidAction) { try adapter.apply(.denyPermission(id: permission.id)) }
+    }
+
+    @Test func queuedTerminalAndPermissionSurviveAFullEarlyOutputQueue() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.itemStarted)
+        for _ in 0..<520 {
+            _ = try adapter.read(Self.delta("x"))
+        }
+        let ask = #"{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"t-1","itemId":"edit"}}"#
+        #expect(try adapter.read(ask).writes.isEmpty)
+        #expect(try adapter.read(Self.completed()).events.isEmpty)
+        let bound = try adapter.read(Self.startReply)
+        #expect(bound.permissions.count == 1)
+        #expect(bound.states == [.accepted, .running, .completed])
+    }
+
+    @Test func historyErrorAndOversizeEndTheProbeAndAllowSending() throws {
+        var adapter = try Self.ready()
+        let query = try adapter.apply(.probeTurn(userMessageID: sampleMessage)).onlyWrite()
+        #expect((query["params"] as? [String: Any])?["limit"] as? Int == 1)
+        let page = #"{"id":3,"result":{"data":[{"id":"t-history","status":"completed","items":[]}],"nextCursor":"older"}}"#
+        let follow = try adapter.read(page).onlyWrite()
+        #expect((follow["params"] as? [String: Any])?["cursor"] as? String == "older")
+        #expect(try adapter.read(#"{"id":4,"error":{"code":-32603,"message":"opaque"}}"#).events ==
+            [.historyMatch(userMessageID: sampleMessage, state: nil)])
+        _ = try adapter.apply(.probeTurn(userMessageID: sampleMessage))
+        #expect(adapter.discardOversizedLine().events ==
+            [.oversizedLineDiscarded, .historyMatch(userMessageID: sampleMessage, state: nil)])
+        #expect(try adapter.read(#"{"id":5,"result":{"data":[]}}"#).events.isEmpty)
+        _ = try adapter.apply(.probeTurn(userMessageID: sampleMessage))
+        #expect(try adapter.read(#"{"id":6,"result":{"truncated"#).events ==
+            [.historyMatch(userMessageID: sampleMessage, state: nil)])
+        #expect(try adapter.apply(.send(turn: sampleTurn(), text: "Hello")).states == [.submitted])
+    }
+
+    @Test func unfinishedActivitiesEndWithTheTurnOrBecomeUnknownOnLoss() throws {
+        let start = #"{"method":"item/started","params":{"threadId":"thread-1","turnId":"t-1","item":{"type":"commandExecution","id":"cmd-1","status":"inProgress"}}}"#
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        let activity = try #require(try adapter.read(start).activities.first)
+        let ended = try adapter.read(Self.completed())
+        #expect(ended.activities.first?.state == .completed)
+        #expect(ended.activities.first?.id == activity.id)
+        _ = try adapter.apply(.send(turn: sampleTurn(messageID: UUID()), text: "Again"))
+        _ = try adapter.read(#"{"id":4,"result":{"turn":{"id":"t-2","status":"inProgress","items":[]}}}"#)
+        _ = try adapter.read(start.replacingOccurrences(of: "t-1", with: "t-2"))
+        let lost = try adapter.disconnect()
+        #expect(lost.activities.first?.state == .unknown)
+        #expect(lost.turns.first?.failureReason == .processExited)
+    }
+
+    @Test func failedTurnUsesTypedProviderReasonWithoutRawDiagnostic() throws {
+        var adapter = try Self.ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(Self.startReply)
+        let failed = #"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t-1","status":"failed","error":{"message":"opaque secret-like diagnostic","codexErrorInfo":"unauthorized"},"items":[]}}}"#
+        let result = try adapter.read(failed)
+        #expect(result.states == [.failed])
+        #expect(result.turns.first?.failureReason == .authentication)
+        #expect(result.events.count == 1)
+    }
 }

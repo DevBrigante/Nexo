@@ -68,11 +68,11 @@ import Testing
         _ = try adapter.read(stream(#"{"type":"content_block_stop","index":0}"#, uuid: "frame-4"))
         _ = try adapter.read(stream(#"{"type":"message_stop"}"#, uuid: "frame-5"))
         let full = #"{"type":"assistant","session_id":"\#(claudeSession)","message":{"id":"msg-1","role":"assistant","content":[{"type":"text","text":"Blue circle."}]}}"#
-        let complete = try adapter.read(full)
+        #expect(try adapter.read(full).events.isEmpty)
+        #expect(try adapter.read(full).events.isEmpty)
+        let complete = try adapter.read(result())
         #expect(complete.messages.first?.id == messageID)
         #expect(complete.messages.first?.text == "Blue circle.")
-        #expect(try adapter.read(full).events.isEmpty)
-        #expect(try adapter.read(result()).messages.isEmpty)
     }
 
     @Test func linksToolActivitiesToTheirParentWithoutForwardingRawToolResults() throws {
@@ -116,6 +116,77 @@ import Testing
         let unknown = try adapter.read(#"{"type":"control_request","request_id":"request-2","request":{"subtype":"other"}}"#).onlyWrite()
         #expect((unknown["response"] as? [String: String])?["subtype"] == "error")
         #expect(throws: ChatError.unsupported) { try adapter.apply(.interrupt(turnID: turn.id)) }
+    }
+
+    @Test func firstSubmissionPrecedesInitAndDistinctAssistantBlocksShareAMessage() throws {
+        var adapter = ChatAdapter(chatID: sampleChat, provider: .claudeCode)
+        let turn = sampleTurn()
+        let opening = try adapter.apply(.open(cwd: sampleFolder, sessionID: claudeSession.uppercased(), resume: false))
+        #expect(opening.events.isEmpty)
+        #expect(opening.writes.isEmpty)
+        #expect(try adapter.apply(.send(turn: turn, text: "Hello")).states == [.submitted])
+        #expect(try adapter.read(receipt()).events.isEmpty)
+        #expect(throws: ChatError.malformedLine) {
+            try adapter.read(#"{"type":"system","subtype":"init","session_id":"another"}"#)
+        }
+        #expect(try adapter.read(#"{"type":"system","subtype":"init","session_id":"\#(claudeSession)"}"#).events ==
+            [.sessionOpened(nativeID: claudeSession)])
+        #expect(try adapter.read(receipt()).states == [.accepted])
+        let first = #"{"type":"assistant","uuid":"block-1","session_id":"\#(claudeSession)","message":{"id":"msg-1","role":"assistant","content":[{"type":"text","text":"First. "}]}}"#
+        let second = #"{"type":"assistant","uuid":"block-2","session_id":"\#(claudeSession)","message":{"id":"msg-1","role":"assistant","content":[{"type":"text","text":"Second."}]}}"#
+        #expect(try adapter.read(first).states == [.running])
+        #expect(try adapter.read(second).events.count == 1)
+        #expect(try adapter.read(second).events.isEmpty)
+        let finished = try adapter.read(result())
+        #expect(finished.messages.map(\.text) == ["First. Second."])
+        #expect(finished.states == [.completed])
+    }
+
+    @Test func manySmallDeltasLeaveRoomForPermissionAndResult() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        _ = try adapter.read(stream(#"{"type":"message_start","message":{"id":"long","role":"assistant","content":[]}}"#, uuid: "start"))
+        _ = try adapter.read(stream(#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#, uuid: "block"))
+        let event = #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"tiny "}}"#
+        for number in 0..<8_500 {
+            let exchange = try adapter.read(stream(event, uuid: "delta-\(number)"))
+            #expect(exchange.events.count == 1)
+        }
+        let control = #"{"type":"control_request","request_id":"after-many","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool-many"}}"#
+        let request = try #require(try adapter.read(control).permissions.first)
+        #expect(try adapter.apply(.denyPermission(id: request.id)).events == [.permissionResponseSent(id: request.id)])
+        let terminal = try adapter.read(result())
+        #expect(terminal.messages.first?.text == String(repeating: "tiny ", count: 8_500))
+        #expect(terminal.states == [.completed])
+        #expect(terminal.events.contains(.permissionResolved(id: request.id, outcome: .unconfirmed)))
+    }
+
+    @Test func longIgnoredQuestionKeyDoesNotHidePermissionOrItsCancellation() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        let question = String(repeating: "Example question? ", count: 24)
+        let control = #"{"type":"control_request","request_id":"question","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-question","input":{"answers":{"\#(question)":"ignored"}}}}"#
+        let request = try #require(try adapter.read(control).permissions.first)
+        let cancel = #"{"type":"control_cancel_request","request_id":"question"}"#
+        #expect(try adapter.read(cancel).events == [.permissionResolved(id: request.id, outcome: .cancelled)])
+        #expect(try adapter.read(cancel).events.isEmpty)
+        #expect(throws: ChatError.invalidAction) { try adapter.apply(.denyPermission(id: request.id)) }
+    }
+
+    @Test func explicitErrorWithNewSubtypeClosesTurnAndMapsKnownLimits() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try adapter.read(receipt())
+        let failure = result("error_future").replacingOccurrences(of: "false", with: "true")
+        let finished = try adapter.read(failure)
+        #expect(finished.states == [.failed])
+        #expect(finished.turns.first?.failureReason == .other)
+        var second = try ready()
+        _ = try second.apply(.send(turn: sampleTurn(), text: "Hello"))
+        _ = try second.read(receipt())
+        #expect(try second.read(result("error_max_budget_usd")).turns.first?.failureReason == .limit)
     }
 
     @Test func rejectsWrongSessionAndBecomesUncertainOnLossBeforeReceipt() throws {

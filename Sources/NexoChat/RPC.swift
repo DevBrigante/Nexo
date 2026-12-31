@@ -8,6 +8,7 @@ struct PendingPermission: Sendable {
     let model: ChatPermissionRequest
     let id: WireID
     let refusal: PermissionRefusal
+    var sent = false
 }
 
 extension ChatAdapter {
@@ -34,9 +35,9 @@ extension ChatAdapter {
         guard let pending, id == .number(pending.id) else { return }
         let result = frame["result"] as? WireObject
         let error = frame["error"] as? WireObject
-        guard (result != nil && frame["error"] == nil) || (error != nil && frame["result"] == nil) else {
-            throw ChatError.malformedLine
-        }
+        let validResult = result != nil && frame["error"] == nil
+        let validError = error != nil && frame["result"] == nil
+        guard validResult || validError else { throw ChatError.malformedLine }
         self.pending = nil
         switch pending.request {
         case .initialize:
@@ -53,13 +54,13 @@ extension ChatAdapter {
                 // ACP can return a prompt error after streaming output. A Codex start error after early
                 // notifications leaves delivery ambiguous because those notifications lacked a bound turn ID.
                 let uncertain = provider == .codex && active?.codexEarlyFrames.isEmpty == false
-                try complete(uncertain ? .unknown : .failed, into: &exchange)
+                if provider == .codex { try refuseDeferredCodexPermissions(into: &exchange) }
+                try complete(uncertain ? .unknown : .failed, reason: rpcFailure(error), into: &exchange)
             }
         case .interrupt(let turnID):
             if error != nil { exchange.events.append(.interruptionRejected(turnID: turnID)) }
-        case .probe(let messageID):
-            let evidence = result.flatMap { codexHistoryMatch(messageID, in: $0) }
-            exchange.events.append(.historyMatch(userMessageID: messageID, state: evidence))
+        case .probe(let probe):
+            try finishHistoryPage(result, probe: probe, into: &exchange)
         }
     }
 
@@ -130,15 +131,34 @@ extension ChatAdapter {
     }
 
     mutating func registerPermission(
-        _ id: WireID, kind: ChatPermissionRequest.Kind, refusal: PermissionRefusal, item: String?, into exchange: inout ChatExchange
+        _ id: WireID, kind: ChatPermissionRequest.Kind, refusal: PermissionRefusal, item: String?,
+        details: ChatPermissionRequest.Details, into exchange: inout ChatExchange
     ) throws {
         guard let turn = active?.turn else {
             try refuse(id, using: refusal, into: &exchange)
             return
         }
         let activityID = item.flatMap { active?.activities[$0]?.id }
-        let model = ChatPermissionRequest(turnID: turn.id, activityID: activityID, kind: kind)
+        let model = ChatPermissionRequest(turnID: turn.id, activityID: activityID, kind: kind, details: details)
         try active?.addPermission(PendingPermission(model: model, id: id, refusal: refusal), into: &exchange)
+    }
+
+    func permissionOption(
+        _ id: String, _ kind: ChatPermissionRequest.Option.Kind, label: String? = nil
+    ) -> ChatPermissionRequest.Option {
+        ChatPermissionRequest.Option(id: id, label: label, kind: kind)
+    }
+
+    private func rpcFailure(_ error: WireObject?) -> ChatTurn.FailureReason {
+        if provider == .codex, let details = error?["data"] as? WireObject, details["codexErrorInfo"] != nil {
+            return codexFailure(details)
+        }
+        switch WireID(error?["code"]) {
+        case .number(401), .number(403): return .authentication
+        case .number(429): return .limit
+        case .number(-32700), .number(-32600), .number(-32601), .number(-32602): return .protocolViolation
+        default: return .other
+        }
     }
 
     func refuse(_ id: WireID, using refusal: PermissionRefusal, into exchange: inout ChatExchange) throws {

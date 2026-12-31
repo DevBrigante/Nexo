@@ -4,6 +4,10 @@ public enum ChatProvider: String, Codable, Sendable {
     case claudeCode, codex, antigravity
 }
 
+public enum ChatPermissionMode: String, Codable, Sendable {
+    case ask, acceptEdits, fullAccess
+}
+
 public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let workspaceID: UUID
@@ -14,10 +18,18 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public var updatedAt: Date
     public var nativeSessionID: String?
     public var providerVersion: String?
+    public var permissionMode: ChatPermissionMode
+    /// An opaque reference into the service's account store.
+    public var providerAccountId: String?
+    public var modelId: String?
+    public var reasoningEffort: String?
+    public var isTitleManual: Bool
 
     public init(
         id: UUID = UUID(), workspaceID: UUID, worktreePath: String, provider: ChatProvider,
-        title: String, createdAt: Date, nativeSessionID: String? = nil, providerVersion: String? = nil
+        title: String, createdAt: Date, nativeSessionID: String? = nil, providerVersion: String? = nil,
+        permissionMode: ChatPermissionMode = .ask, providerAccountId: String? = nil, modelId: String? = nil,
+        reasoningEffort: String? = nil, isTitleManual: Bool = false
     ) {
         self.id = id
         self.workspaceID = workspaceID
@@ -28,11 +40,38 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         self.updatedAt = createdAt
         self.nativeSessionID = nativeSessionID
         self.providerVersion = providerVersion
+        self.permissionMode = permissionMode
+        self.providerAccountId = providerAccountId
+        self.modelId = modelId
+        self.reasoningEffort = reasoningEffort
+        self.isTitleManual = isTitleManual
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        workspaceID = try fields.decode(UUID.self, forKey: .workspaceID)
+        worktreePath = try fields.decode(String.self, forKey: .worktreePath)
+        provider = try fields.decode(ChatProvider.self, forKey: .provider)
+        title = try fields.decode(String.self, forKey: .title)
+        createdAt = try fields.decode(Date.self, forKey: .createdAt)
+        updatedAt = try fields.decode(Date.self, forKey: .updatedAt)
+        nativeSessionID = try fields.decodeIfPresent(String.self, forKey: .nativeSessionID)
+        providerVersion = try fields.decodeIfPresent(String.self, forKey: .providerVersion)
+        permissionMode = (try? fields.decode(ChatPermissionMode.self, forKey: .permissionMode)) ?? .ask
+        providerAccountId = try fields.decodeIfPresent(String.self, forKey: .providerAccountId)
+        modelId = try fields.decodeIfPresent(String.self, forKey: .modelId)
+        reasoningEffort = try fields.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        isTitleManual = try fields.decodeIfPresent(Bool.self, forKey: .isTitleManual) ?? false
     }
 }
 
 public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
-    public enum State: String, Codable, Sendable {
+    public enum FailureReason: String, Codable, Sendable {
+        case limit, authentication, processExited, protocolViolation, other
+    }
+
+    public enum State: String, CaseIterable, Codable, Sendable {
         case submitted, accepted, running, completed, interrupted, failed, unknown
 
         public var isActive: Bool {
@@ -47,6 +86,7 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
     public let chatID: UUID
     public let userMessageID: UUID
     public private(set) var state: State
+    public private(set) var failureReason: FailureReason?
 
     public init(id: UUID = UUID(), chatID: UUID, userMessageID: UUID) {
         self.id = id
@@ -56,7 +96,8 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Transitions out of uncertainty require positive evidence from the service's recovery.
-    public mutating func transition(to next: State) throws(ChatError) {
+    public mutating func transition(to next: State, reason: FailureReason? = nil) throws(ChatError) {
+        guard reason == nil || next == .failed || next == .unknown else { throw .invalidTransition }
         switch (state, next) {
         case (.submitted, .accepted), (.submitted, .failed), (.submitted, .unknown),
              (.accepted, .running),
@@ -64,6 +105,7 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
              (.running, .completed), (.running, .interrupted), (.running, .failed), (.running, .unknown),
              (.unknown, .accepted), (.unknown, .running), (.unknown, .completed), (.unknown, .interrupted), (.unknown, .failed):
             state = next
+            failureReason = reason ?? (next == .failed ? .other : nil)
         default:
             throw .invalidTransition
         }
@@ -103,7 +145,7 @@ public struct ChatActivity: Codable, Equatable, Identifiable, Sendable {
     }
 
     public enum State: String, Codable, Sendable {
-        case pending, running, completed, failed, interrupted
+        case pending, running, completed, failed, interrupted, unknown
     }
 
     public let id: UUID
@@ -126,16 +168,95 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
         case command, fileEdit, access, tool, elicitation
     }
 
+    public struct Option: Codable, Equatable, Identifiable, Sendable {
+        public enum Kind: String, Codable, Sendable {
+            case rejectOnce, rejectAlways, allowOnce, allowAlways, cancel
+        }
+
+        public let id: String
+        public let label: String?
+        public let kind: Kind
+
+        init(id: String, label: String?, kind: Kind) {
+            self.id = id
+            self.label = Wire.permissionPreview(label, limit: 256).text
+            self.kind = kind
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let id = try fields.decode(String.self, forKey: .id)
+            guard Wire.isID(id) else {
+                throw DecodingError.dataCorruptedError(forKey: .id, in: fields, debugDescription: "Invalid permission option ID")
+            }
+            self.init(
+                id: id, label: try fields.decodeIfPresent(String.self, forKey: .label),
+                kind: try fields.decode(Kind.self, forKey: .kind)
+            )
+        }
+    }
+
+    public struct Details: Codable, Equatable, Sendable {
+        public let command: String?
+        public let changeSummary: String?
+        public let workingDirectory: String?
+        public let options: [Option]
+        /// The available details omit or shorten some of the requested action.
+        public let isIncomplete: Bool
+
+        public init(
+            command: String? = nil, changeSummary: String? = nil, workingDirectory: String? = nil,
+            options: [Option] = [], isIncomplete: Bool = false
+        ) {
+            let command = Wire.permissionPreview(command, limit: 16 << 10)
+            let summary = Wire.permissionPreview(changeSummary, limit: 16 << 10)
+            let directory = Wire.permissionPreview(workingDirectory, limit: 4096)
+            self.command = command.text
+            self.changeSummary = summary.text
+            self.workingDirectory = directory.text
+            self.options = Array(options.prefix(32))
+            self.isIncomplete = isIncomplete || command.wasCut || summary.wasCut || directory.wasCut || options.count > 32
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(
+                command: fields.decodeIfPresent(String.self, forKey: .command),
+                changeSummary: fields.decodeIfPresent(String.self, forKey: .changeSummary),
+                workingDirectory: fields.decodeIfPresent(String.self, forKey: .workingDirectory),
+                options: fields.decodeIfPresent([Option].self, forKey: .options) ?? [],
+                isIncomplete: fields.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? false
+            )
+        }
+    }
+
+    public enum Resolution: String, Codable, Sendable {
+        case confirmed, cancelled, expired, unconfirmed
+    }
+
     public let id: UUID
     public let turnID: UUID
     public let activityID: UUID?
     public let kind: Kind
+    public let details: Details
 
-    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, kind: Kind) {
+    public init(id: UUID = UUID(), turnID: UUID, activityID: UUID? = nil, kind: Kind, details: Details = Details()) {
         self.id = id
         self.turnID = turnID
         self.activityID = activityID
         self.kind = kind
+        self.details = details
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: fields.decode(UUID.self, forKey: .id),
+            turnID: fields.decode(UUID.self, forKey: .turnID),
+            activityID: fields.decodeIfPresent(UUID.self, forKey: .activityID),
+            kind: fields.decode(Kind.self, forKey: .kind),
+            details: fields.decodeIfPresent(Details.self, forKey: .details) ?? Details(isIncomplete: true)
+        )
     }
 }
 
@@ -171,13 +292,34 @@ public struct ChatMention: Codable, Equatable, Identifiable, Sendable {
     public init(
         id: UUID = UUID(), targetChatID: UUID, targetWorkspaceID: UUID,
         throughSequence: UInt64, snapshotTitle: String, utf16Offset: Int
-    ) {
+    ) throws(ChatError) {
+        guard utf16Offset >= 0 else { throw .invalidMention }
         self.id = id
         self.targetChatID = targetChatID
         self.targetWorkspaceID = targetWorkspaceID
         self.throughSequence = throughSequence
         self.snapshotTitle = snapshotTitle
         self.utf16Offset = utf16Offset
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: fields.decode(UUID.self, forKey: .id),
+            targetChatID: fields.decode(UUID.self, forKey: .targetChatID),
+            targetWorkspaceID: fields.decode(UUID.self, forKey: .targetWorkspaceID),
+            throughSequence: fields.decode(UInt64.self, forKey: .throughSequence),
+            snapshotTitle: fields.decode(String.self, forKey: .snapshotTitle),
+            utf16Offset: fields.decode(Int.self, forKey: .utf16Offset)
+        )
+    }
+
+    /// A chip can be placed only between characters of the containing message.
+    public func isValid(in text: String) -> Bool {
+        let utf16 = text.utf16
+        guard let offset = utf16.index(utf16.startIndex, offsetBy: utf16Offset, limitedBy: utf16.endIndex),
+              let index = String.Index(offset, within: text) else { return false }
+        return index == text.endIndex || text.indices.contains(index)
     }
 }
 
@@ -193,5 +335,5 @@ public struct ChatCapabilities: Equatable, Sendable {
 }
 
 public enum ChatError: Error, Equatable, Sendable {
-    case invalidTransition, invalidAction, unsupported, malformedLine, limitExceeded
+    case invalidTransition, invalidAction, invalidMention, unsupported, malformedLine, limitExceeded
 }

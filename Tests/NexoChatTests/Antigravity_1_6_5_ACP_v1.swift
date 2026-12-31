@@ -37,6 +37,37 @@ import Testing
         #expect(try adapter.read(replay).events.isEmpty)
     }
 
+    @Test func longSessionLoadReplayIsDiscardedBeforeLivePrompt() throws {
+        var adapter = ChatAdapter(chatID: sampleChat, provider: .antigravity)
+        _ = try adapter.apply(.open(cwd: sampleFolder, sessionID: "agy-1", resume: true))
+        _ = try adapter.read(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#)
+        let replay = update(#"{"sessionUpdate":"tool_call_update","toolCallId":"older","status":"completed","rawOutput":"opaque"}"#)
+        for _ in 0..<8_500 {
+            #expect(try adapter.read(replay).events.isEmpty)
+        }
+        #expect(try adapter.read(#"{"jsonrpc":"2.0","id":2,"result":{}}"#).events == [.sessionOpened(nativeID: "agy-1")])
+        #expect(try adapter.apply(.send(turn: sampleTurn(), text: "Hello")).states == [.submitted])
+        #expect(try adapter.read(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#).states == [.accepted, .completed])
+    }
+
+    @Test func explicitACPMessageIDsSeparateChunksEvenWithoutTools() throws {
+        var adapter = try ready()
+        _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))
+        func chunk(_ id: String, _ text: String) -> String {
+            update(#"{"sessionUpdate":"agent_message_chunk","messageId":"\#(id)","content":{"type":"text","text":"\#(text)"}}"#)
+        }
+        _ = try adapter.read(chunk("first", "One "))
+        let started = try adapter.read(chunk("second", "Two "))
+        let first = try #require(started.messages.first)
+        #expect(first.text == "One ")
+        #expect(try adapter.read(chunk("first", "late")).events.isEmpty)
+        _ = try adapter.read(chunk("second", "parts"))
+        let cleared = try adapter.read(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
+        let second = try #require(cleared.messages.first)
+        #expect(second.id != first.id)
+        #expect(second.text == "Two parts")
+    }
+
     @Test func refusesIncompatibleProtocolOrUnavailableSessionLoad() throws {
         var version = ChatAdapter(chatID: sampleChat, provider: .antigravity)
         _ = try version.apply(.open(cwd: sampleFolder, sessionID: nil, resume: false))
@@ -113,7 +144,7 @@ import Testing
         let prompt = #"{"jsonrpc":"2.0","id":5,"method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"activity"},"options":[]}}"#
         let permission = try #require(try adapter.read(prompt).permissions.first)
         let finished = try adapter.read(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#)
-        #expect(finished.events.contains(.permissionResolved(id: permission.id)))
+        #expect(finished.events.contains(.permissionResolved(id: permission.id, outcome: .cancelled)))
         #expect(throws: ChatError.invalidAction) { try adapter.apply(.denyPermission(id: permission.id)) }
     }
 }

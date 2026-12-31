@@ -2,10 +2,9 @@ import Foundation
 
 /// One adapter per CLI connection and chat. The caller owns framing, transport and serialization of calls.
 public struct ChatAdapter: Sendable {
-    public static let maximumLineBytes = 256 << 10
+    public static let maximumLineBytes = 8 << 20
 
     static let maximumTurnBytes = 8 << 20
-    static let maximumTurnLines = 8192
     static let maximumConnectionIDs = 4096
 
     enum Phase: Sendable {
@@ -13,7 +12,12 @@ public struct ChatAdapter: Sendable {
     }
 
     enum Request: Sendable {
-        case initialize, openSession, send, interrupt(UUID), probe(UUID)
+        case initialize, openSession, send, interrupt(UUID), probe(HistoryProbe)
+    }
+
+    struct HistoryProbe: Sendable {
+        let messageID: UUID
+        var cursors: Set<String> = []
     }
 
     struct Opening: Sendable {
@@ -36,10 +40,9 @@ public struct ChatAdapter: Sendable {
     var usedUserMessages: Set<UUID> = []
     var nativeTurns: Set<String> = []
     var claudeMessages: Set<String> = []
-    var claudeFrames: Set<String> = []
+    var claudeSnapshots: Set<String> = []
+    var claudeResults: Set<String> = []
     var serverRequests: Set<WireID> = []
-    var readBytes = 0
-    var readLines = 0
 
     public init(chatID: UUID, provider: ChatProvider) {
         self.chatID = chatID
@@ -62,36 +65,54 @@ public struct ChatAdapter: Sendable {
         return exchange
     }
 
-    /// Receives one line, with or without its closing LF. Invalid input leaves the state unchanged apart from the read budget.
-    /// The caller can disconnect on a limit or transport failure to obtain the remaining turn state.
+    /// Receives one line, with or without its closing LF. An oversized line is discarded whole.
+    /// Keep reading at the next delimiter. A missing terminal event still needs the service's timeout or EOF handling.
     public mutating func receive(_ line: Data) throws -> ChatExchange {
         guard phase != .closed else { return ChatExchange() }
-        if phase == .opening || active != nil || pending != nil {
-            guard line.count <= Self.maximumTurnBytes - readBytes, readLines < Self.maximumTurnLines else {
-                throw ChatError.limitExceeded
-            }
-            readBytes += line.count
-            readLines += 1
-        }
-        let frame = try Wire.decode(line)
+        guard line.count <= Self.maximumLineBytes else { return discardOversizedLine() }
         var draft = self
         var exchange = ChatExchange()
-        if provider == .claudeCode {
-            try draft.receiveClaude(frame, into: &exchange)
-        } else {
-            try draft.receiveRPC(frame, line: line, into: &exchange)
+        do {
+            let frame = try Wire.decode(line)
+            if provider == .claudeCode {
+                try draft.receiveClaude(frame, into: &exchange)
+            } else {
+                try draft.receiveRPC(frame, line: line, into: &exchange)
+            }
+        } catch {
+            // On an idle history connection a corrupt record may be the only reply to the lookup.
+            guard case .probe = pending?.request else { throw error }
+            var abandoned = ChatExchange()
+            abandonHistoryProbe(into: &abandoned)
+            return abandoned
         }
         self = draft
         return exchange
     }
 
+    /// Call after the framer discards an oversized line through its delimiter, without buffering the line.
+    /// A history probe whose response may have been discarded ends without evidence.
+    public mutating func discardOversizedLine() -> ChatExchange {
+        guard phase != .closed else { return ChatExchange() }
+        var exchange = ChatExchange(events: [.oversizedLineDiscarded])
+        abandonHistoryProbe(into: &exchange)
+        return exchange
+    }
+
+    private mutating func abandonHistoryProbe(into exchange: inout ChatExchange) {
+        if case .probe(let probe) = pending?.request {
+            pending = nil
+            exchange.events.append(.historyMatch(userMessageID: probe.messageID, state: nil))
+        }
+    }
+
     /// Closes this adapter. Reconnecting requires a fresh adapter for the new transport.
     /// The service decides whether to recover a turn reported as unknown.
-    public mutating func disconnect() throws(ChatError) -> ChatExchange {
+    public mutating func disconnect(reason: ChatTurn.FailureReason = .processExited) throws(ChatError) -> ChatExchange {
         var exchange = ChatExchange()
         if phase == .opening { exchange.events.append(.sessionRejected) }
         if var turn = active {
-            try turn.finish(.unknown, into: &exchange)
+            try turn.finish(.unknown, reason: reason, into: &exchange)
         }
         active = nil
         pending = nil
@@ -113,16 +134,14 @@ public struct ChatAdapter: Sendable {
                   pending == nil else { throw ChatError.invalidAction }
             try request(.interrupt(turnID), "turn/interrupt", ["threadId": session, "turnId": turn], into: &exchange)
         case .denyPermission(let id):
-            guard let permission = active?.permissions.removeValue(forKey: id) else { throw ChatError.invalidAction }
+            guard let permission = active?.permissions[id], !permission.sent else { throw ChatError.invalidAction }
             try refuse(permission.id, using: permission.refusal, into: &exchange)
-            exchange.events.append(.permissionResolved(id: id))
+            active?.permissions[id]?.sent = true
+            exchange.events.append(.permissionResponseSent(id: id))
         case .probeTurn(let messageID):
             guard capabilities.reconcile else { throw ChatError.unsupported }
-            guard phase == .ready, active == nil, pending == nil, let session = nativeSessionID else { throw ChatError.invalidAction }
-            resetBudget()
-            try request(.probe(messageID), "thread/turns/list", [
-                "threadId": session, "limit": 5, "itemsView": "full", "sortDirection": "desc",
-            ], into: &exchange)
+            guard phase == .ready, active == nil, pending == nil else { throw ChatError.invalidAction }
+            try requestHistory(HistoryProbe(messageID: messageID), cursor: nil, into: &exchange)
         }
         return exchange
     }
@@ -138,11 +157,10 @@ public struct ChatAdapter: Sendable {
         }
         opening = Opening(cwd: cwd, expectedID: sessionID, resume: resume)
         phase = .opening
-        resetBudget()
         let client = ["name": "nexo", "title": "Nexo", "version": "1"]
         switch provider {
         case .claudeCode:
-            // The launch arguments perform the handshake. Wait for system/init.
+            // system/init confirms the launch's session ID after the first message.
             break
         case .codex:
             try request(.initialize, "initialize", ["clientInfo": client, "capabilities": ["experimentalApi": false]], into: &exchange)
@@ -152,7 +170,9 @@ public struct ChatAdapter: Sendable {
     }
 
     private mutating func send(turn: ChatTurn, text: String, into exchange: inout ChatExchange) throws {
-        guard phase == .ready, pending == nil, active == nil, let session = nativeSessionID,
+        let waitingForClaudeInit = phase == .opening && provider == .claudeCode
+        guard phase == .ready || waitingForClaudeInit, pending == nil, active == nil,
+              let session = nativeSessionID ?? (waitingForClaudeInit ? opening?.expectedID : nil),
               turn.chatID == chatID, turn.state == .submitted, !usedTurns.contains(turn.id),
               !usedUserMessages.contains(turn.userMessageID), !text.isEmpty, !text.utf8.contains(0) else {
             throw ChatError.invalidAction
@@ -180,7 +200,6 @@ public struct ChatAdapter: Sendable {
         usedTurns.insert(turn.id)
         usedUserMessages.insert(turn.userMessageID)
         active = ActiveTurn(turn: turn)
-        resetBudget()
         exchange.events.append(.turnChanged(turn))
     }
 
@@ -196,13 +215,10 @@ public struct ChatAdapter: Sendable {
         exchange.events.append(.sessionOpened(nativeID: id))
     }
 
-    mutating func resetBudget() {
-        readBytes = 0
-        readLines = 0
-    }
-
-    mutating func complete(_ state: ChatTurn.State, into exchange: inout ChatExchange) throws(ChatError) {
-        try active?.finish(state, into: &exchange)
+    mutating func complete(
+        _ state: ChatTurn.State, reason: ChatTurn.FailureReason? = nil, into exchange: inout ChatExchange
+    ) throws(ChatError) {
+        try active?.finish(state, reason: reason, into: &exchange)
         active = nil
         if case .interrupt = pending?.request { pending = nil }
     }

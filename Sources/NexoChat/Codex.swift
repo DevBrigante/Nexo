@@ -1,5 +1,21 @@
 import Foundation
 
+struct CodexPermission: Sendable {
+    let id: WireID
+    let turnID: String
+    let kind: ChatPermissionRequest.Kind
+    let refusal: PermissionRefusal
+    let item: String?
+    let details: ChatPermissionRequest.Details
+}
+
+enum CodexEarlyFrame: Sendable {
+    case notification(Data)
+    case finish(turnID: String, state: ChatTurn.State, reason: ChatTurn.FailureReason?)
+    case permission(CodexPermission)
+    case resolved(WireID)
+}
+
 extension ChatAdapter {
     private static let codexTurnNotifications: Set<String> = [
         "turn/started", "turn/completed", "item/started", "item/completed", "item/agentMessage/delta",
@@ -8,32 +24,51 @@ extension ChatAdapter {
     mutating func codexNotification(
         _ method: String, _ params: WireObject, line: Data, into exchange: inout ChatExchange
     ) throws {
-        guard Self.codexTurnNotifications.contains(method), let session = nativeSessionID, active != nil,
-              try Wire.id(params["threadId"]) == session else { return }
-        let turnID = try codexTurnID(method, params)
-        if active?.nativeID == nil {
-            // turn/started is a broadcast. Only the response to our turn/start can bind a native ID.
-            guard !nativeTurns.contains(turnID) else { return }
-            guard (active?.codexEarlyFrames.count ?? 0) < ActiveTurn.maximumItems else { throw ChatError.limitExceeded }
-            active?.codexEarlyFrames.append(line)
+        if method == "serverRequest/resolved" {
+            guard let session = nativeSessionID, params["threadId"] as? String == session,
+                  let id = WireID(params["requestId"]), serverRequests.contains(id) else { return }
+            if let active, active.nativeID == nil {
+                try deferCodexControl(.resolved(id))
+            } else {
+                active?.resolvePermission(id, into: &exchange)
+            }
             return
         }
-        guard active?.nativeID == turnID else { return }
-        switch method {
-        case "turn/started":
-            guard (params["turn"] as? WireObject)?["status"] as? String == "inProgress" else { throw ChatError.malformedLine }
-            try active?.run(into: &exchange)
-        case "turn/completed":
+        guard Self.codexTurnNotifications.contains(method), let session = nativeSessionID, let active,
+              try Wire.id(params["threadId"]) == session else { return }
+        let turnID = try codexTurnID(method, params)
+        if method == "turn/completed" {
             guard let turn = params["turn"] as? WireObject, let state = codexState(turn["status"]), !state.isActive else {
                 throw ChatError.malformedLine
             }
-            try complete(state, into: &exchange)
+            let reason = state == .failed ? codexFailure(turn["error"] as? WireObject) : nil
+            if active.nativeID == turnID {
+                try complete(state, reason: reason, into: &exchange)
+            } else if active.nativeID == nil, !nativeTurns.contains(turnID) {
+                try deferCodexControl(.finish(turnID: turnID, state: state, reason: reason))
+            }
+            return
+        }
+        if active.nativeID == nil {
+            // Turn notifications are broadcasts. Only our start response can bind the native ID.
+            guard !nativeTurns.contains(turnID), active.codexEarlyNotificationCount < ActiveTurn.maximumItems,
+                  line.count <= Self.maximumTurnBytes - active.codexEarlyBytes else { return }
+            self.active?.codexEarlyFrames.append(.notification(line))
+            self.active?.codexEarlyNotificationCount += 1
+            self.active?.codexEarlyBytes += line.count
+            return
+        }
+        guard active.nativeID == turnID else { return }
+        switch method {
+        case "turn/started":
+            guard (params["turn"] as? WireObject)?["status"] as? String == "inProgress" else { throw ChatError.malformedLine }
+            try self.active?.run(into: &exchange)
         case "item/agentMessage/delta":
             let id = try Wire.id(params["itemId"])
-            guard active?.messages[id]?.completed == false else { return }
+            guard active.messages[id]?.completed == false else { return }
             let text = try Wire.displayText(params["delta"])
-            try active?.run(into: &exchange)
-            try active?.delta(text, for: id, into: &exchange)
+            try self.active?.run(into: &exchange)
+            try self.active?.delta(text, for: id, into: &exchange)
         case "item/started", "item/completed":
             guard let item = params["item"] as? WireObject else { throw ChatError.malformedLine }
             try codexItem(item, completed: method == "item/completed", into: &exchange)
@@ -59,25 +94,48 @@ extension ChatAdapter {
         let early = active?.codexEarlyFrames ?? []
         active?.codexEarlyFrames = []
         try active?.accept(into: &exchange)
-        for line in early {
-            let frame = try Wire.decode(line)
-            guard let method = frame["method"] as? String, let params = frame["params"] as? WireObject,
-                  try codexTurnID(method, params) == id else { continue }
-            // Invalid notifications encountered before the binding cannot poison the matching response.
-            var draft = self
-            var staged = ChatExchange()
-            do {
-                try draft.codexNotification(method, params, line: line, into: &staged)
-                self = draft
-                exchange.append(staged)
-            } catch ChatError.malformedLine {
-                continue
+        for frame in early {
+            switch frame {
+            case .notification(let line):
+                let frame = try Wire.decode(line)
+                guard let method = frame["method"] as? String, let params = frame["params"] as? WireObject,
+                      try codexTurnID(method, params) == id else { continue }
+                // Invalid early output cannot poison the start response or prevent a queued control frame.
+                var draft = self
+                var staged = ChatExchange()
+                do {
+                    try draft.codexNotification(method, params, line: line, into: &staged)
+                    self = draft
+                    exchange.append(staged)
+                } catch ChatError.malformedLine, ChatError.limitExceeded {
+                    continue
+                }
+            case .finish(let turnID, let state, let reason):
+                if active?.nativeID == turnID { try complete(state, reason: reason, into: &exchange) }
+            case .permission(let permission):
+                try deliverCodexPermission(permission, into: &exchange)
+            case .resolved(let requestID):
+                active?.resolvePermission(requestID, into: &exchange)
             }
         }
         if state == .running {
             try active?.run(into: &exchange)
         } else if active != nil {
-            try complete(state, into: &exchange)
+            let reason = state == .failed ? codexFailure(turn["error"] as? WireObject) : nil
+            try complete(state, reason: reason, into: &exchange)
+        }
+    }
+
+    private mutating func deferCodexControl(_ frame: CodexEarlyFrame) throws {
+        guard let active, active.codexEarlyFrames.count - active.codexEarlyNotificationCount < ActiveTurn.maximumItems else {
+            throw ChatError.limitExceeded
+        }
+        self.active?.codexEarlyFrames.append(frame)
+    }
+
+    mutating func refuseDeferredCodexPermissions(into exchange: inout ChatExchange) throws {
+        for frame in active?.codexEarlyFrames ?? [] {
+            if case .permission(let permission) = frame { try refuse(permission.id, using: permission.refusal, into: &exchange) }
         }
     }
 
@@ -134,8 +192,8 @@ extension ChatAdapter {
             try refuse(id, using: .unknown, into: &exchange)
             return
         }
-        guard let session = nativeSessionID, let turn = active?.nativeID,
-              params["threadId"] as? String == session, params["turnId"] as? String == turn else {
+        guard let session = nativeSessionID, let active, params["threadId"] as? String == session,
+              let turnID = try? Wire.id(params["turnId"]), !nativeTurns.contains(turnID) || active.nativeID == turnID else {
             try refuse(id, using: refusal, into: &exchange)
             return
         }
@@ -144,21 +202,71 @@ extension ChatAdapter {
             try refuse(id, using: refusal, into: &exchange)
             return
         }
-        try registerPermission(id, kind: kind, refusal: refusal, item: item, into: &exchange)
+        var options = [permissionOption("decline", .rejectOnce)]
+        if kind == .command || kind == .fileEdit {
+            options.append(permissionOption("accept", .allowOnce))
+            options.append(permissionOption("cancel", .cancel))
+        }
+        let command = params["command"] as? String
+        let details = ChatPermissionRequest.Details(
+            command: command, changeSummary: params["reason"] as? String,
+            workingDirectory: (params["cwd"] ?? params["grantRoot"]) as? String,
+            options: options, isIncomplete: kind == .fileEdit || (kind == .command && command == nil)
+        )
+        let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: refusal, item: item, details: details)
+        if active.nativeID == nil {
+            try deferCodexControl(.permission(permission))
+        } else {
+            try deliverCodexPermission(permission, into: &exchange)
+        }
     }
 
-    func codexHistoryMatch(_ messageID: UUID, in result: WireObject) -> ChatTurn.State? {
-        guard let turns = result["data"] as? [WireObject], turns.count <= 5 else { return nil }
-        var found: ChatTurn.State?
-        for turn in turns {
-            guard let items = turn["items"] as? [WireObject], items.count <= ActiveTurn.maximumItems else { return nil }
-            for item in items where item["type"] as? String == "userMessage" {
-                guard let clientID = item["clientId"] as? String, UUID(uuidString: clientID) == messageID else { continue }
-                guard found == nil, (try? Wire.id(turn["id"])) != nil, let state = codexState(turn["status"]) else { return nil }
-                found = state
+    private mutating func deliverCodexPermission(_ permission: CodexPermission, into exchange: inout ChatExchange) throws {
+        guard active?.nativeID == permission.turnID else {
+            try refuse(permission.id, using: permission.refusal, into: &exchange)
+            return
+        }
+        try registerPermission(
+            permission.id, kind: permission.kind, refusal: permission.refusal, item: permission.item,
+            details: permission.details, into: &exchange
+        )
+    }
+
+    mutating func requestHistory(_ probe: HistoryProbe, cursor: String?, into exchange: inout ChatExchange) throws {
+        guard let session = nativeSessionID else { throw ChatError.invalidAction }
+        var params: WireObject = ["threadId": session, "limit": 1, "itemsView": "full", "sortDirection": "desc"]
+        if let cursor { params["cursor"] = cursor }
+        try request(.probe(probe), "thread/turns/list", params, into: &exchange)
+    }
+
+    mutating func finishHistoryPage(_ result: WireObject?, probe: HistoryProbe, into exchange: inout ChatExchange) throws {
+        var evidence: ChatTurn.State?
+        if let turns = result?["data"] as? [WireObject], turns.count == 1,
+           let turn = turns.first, let items = turn["items"] as? [WireObject], items.count <= ActiveTurn.maximumItems {
+            let matches = items.filter { item in
+                item["type"] as? String == "userMessage" && (item["clientId"] as? String).flatMap(UUID.init(uuidString:)) == probe.messageID
+            }
+            if matches.isEmpty, let cursor = try? Wire.id(result?["nextCursor"]), probe.cursors.count < 4 {
+                var next = probe
+                if next.cursors.insert(cursor).inserted {
+                    try requestHistory(next, cursor: cursor, into: &exchange)
+                    return
+                }
+            } else if matches.count == 1, (try? Wire.id(turn["id"])) != nil {
+                evidence = codexState(turn["status"])
             }
         }
-        return found
+        exchange.events.append(.historyMatch(userMessageID: probe.messageID, state: evidence))
+    }
+
+    func codexFailure(_ error: WireObject?) -> ChatTurn.FailureReason {
+        switch error?["codexErrorInfo"] as? String {
+        case "unauthorized": return .authentication
+        case "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "apiKeySpendLimitExceeded",
+             "projectSpendLimitExceeded", "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded", "rateLimitExceeded":
+            return .limit
+        default: return .other
+        }
     }
 
     private func codexState(_ status: Any?) -> ChatTurn.State? {

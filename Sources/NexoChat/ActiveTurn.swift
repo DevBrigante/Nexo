@@ -14,13 +14,20 @@ struct ActiveTurn: Sendable {
     var nativeID: String?
     var messages: [String: Message] = [:]
     var activities: [String: ChatActivity] = [:]
+    var activityOrder: [String] = []
     var permissions: [UUID: PendingPermission] = [:]
     var permissionOrder: [UUID] = []
     var messageOrder: [String] = []
     var messageBytes = 0
-    var codexEarlyFrames: [Data] = []
+    var codexEarlyFrames: [CodexEarlyFrame] = []
+    var codexEarlyBytes = 0
+    var codexEarlyNotificationCount = 0
     var acpMessageNumber = 0
+    var acpMessageKey: String?
     var claudeStream: ClaudeStream?
+    var claudeText: [String: ClaudeText] = [:]
+    var claudeTextBytes = 0
+    var claudeFailureHint: ChatTurn.FailureReason?
 
     mutating func accept(into exchange: inout ChatExchange) throws {
         guard turn.state == .submitted else { return }
@@ -85,6 +92,7 @@ struct ActiveTurn: Sendable {
             }
         } else {
             guard activities.count < Self.maximumItems else { throw ChatError.limitExceeded }
+            activityOrder.append(key)
         }
         let item = ChatActivity(id: previous?.id ?? UUID(), turnID: turn.id, parentID: parentID, kind: kind, state: state)
         activities[key] = item
@@ -98,15 +106,39 @@ struct ActiveTurn: Sendable {
         exchange.events.append(.permissionRequested(permission.model))
     }
 
-    mutating func finish(_ state: ChatTurn.State, into exchange: inout ChatExchange) throws(ChatError) {
-        try turn.transition(to: state)
+    mutating func resolvePermission(
+        _ wireID: WireID, outcome: ChatPermissionRequest.Resolution? = nil, into exchange: inout ChatExchange
+    ) {
+        guard let id = permissionOrder.first(where: { permissions[$0]?.id == wireID }),
+              let permission = permissions.removeValue(forKey: id) else { return }
+        exchange.events.append(.permissionResolved(id: id, outcome: outcome ?? (permission.sent ? .confirmed : .cancelled)))
+    }
+
+    mutating func finish(_ state: ChatTurn.State, reason: ChatTurn.FailureReason?, into exchange: inout ChatExchange) throws(ChatError) {
+        try turn.transition(to: state, reason: reason)
         for key in messageOrder {
-            if let message = messages[key], !message.completed, !message.text.isEmpty {
-                exchange.events.append(.messageCompleted(asMessage(message)))
-            }
+            guard var message = messages[key], !message.completed else { continue }
+            let hadText = !message.text.isEmpty
+            if let text = claudeText[key] { message.text = text.finalText }
+            if hadText || !message.text.isEmpty { exchange.events.append(.messageCompleted(asMessage(message))) }
         }
-        for id in permissionOrder where permissions[id] != nil {
-            exchange.events.append(.permissionResolved(id: id))
+        let activityState: ChatActivity.State
+        switch state {
+        case .completed: activityState = .completed
+        case .interrupted: activityState = .interrupted
+        case .failed: activityState = .failed
+        default: activityState = .unknown
+        }
+        for key in activityOrder {
+            guard let item = activities[key], item.state == .pending || item.state == .running else { continue }
+            exchange.events.append(.activityUpdated(ChatActivity(
+                id: item.id, turnID: item.turnID, parentID: item.parentID, kind: item.kind, state: activityState
+            )))
+        }
+        for id in permissionOrder {
+            guard let permission = permissions[id] else { continue }
+            let outcome: ChatPermissionRequest.Resolution = permission.sent ? .unconfirmed : (state == .interrupted ? .cancelled : .expired)
+            exchange.events.append(.permissionResolved(id: id, outcome: outcome))
         }
         exchange.events.append(.turnChanged(turn))
     }

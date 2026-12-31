@@ -2,6 +2,7 @@ import Foundation
 
 public enum ChatAction: Sendable {
     /// With Claude Code, supply the UUID passed at launch and enable replay of user messages.
+    /// Claude can send before the session-open event. Its first message elicits the session ID confirmation.
     /// Codex and ACP take a native session ID when resuming.
     case open(cwd: String, sessionID: String?, resume: Bool)
     case send(turn: ChatTurn, text: String)
@@ -20,7 +21,10 @@ public enum ChatEvent: Equatable, Sendable {
     case messageCompleted(ChatMessage)
     case activityUpdated(ChatActivity)
     case permissionRequested(ChatPermissionRequest)
-    case permissionResolved(id: UUID)
+    /// Response bytes are ready for the service to send. The request is awaiting confirmation.
+    case permissionResponseSent(id: UUID)
+    case permissionResolved(id: UUID, outcome: ChatPermissionRequest.Resolution)
+    case oversizedLineDiscarded
     case interruptionRejected(turnID: UUID)
     /// A nil state means that this probe found no usable evidence.
     case historyMatch(userMessageID: UUID, state: ChatTurn.State?)

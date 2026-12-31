@@ -18,11 +18,13 @@ extension ChatAdapter {
 }
 
 extension ChatExchange {
-    var states: [ChatTurn.State] {
+    var turns: [ChatTurn] {
         events.compactMap {
-            if case .turnChanged(let turn) = $0 { turn.state } else { nil }
+            if case .turnChanged(let turn) = $0 { turn } else { nil }
         }
     }
+
+    var states: [ChatTurn.State] { turns.map(\.state) }
 
     var messages: [ChatMessage] {
         events.compactMap {
