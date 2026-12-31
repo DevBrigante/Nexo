@@ -19,6 +19,8 @@ struct AreaDisplay: Equatable {
     let isHighlighted: Bool
     /// Whether this is the active area in the model, separate from the drawing highlight.
     var isActive = false
+    /// Whether this empty area is selected on the canvas (for example, to remove with Delete).
+    var isSelected = false
     /// Where the branch started, while the area is empty. `nil` when nobody knows.
     var origin: String?
     /// Lightweight diff summary (`+24  −8`) shown next to the branch label when available.
@@ -39,11 +41,14 @@ final class AreaView: NSView {
     let statusLabel: TextLabel
     /// Only while the worktree is being made.
     private var mark: NSHostingView<WorkingMark>?
+    private let outline: FocusOutline
     private(set) var areaFrame: CGRect
     private(set) var isEmpty: Bool
     private(set) var isHighlighted: Bool
     private(set) var isActive: Bool
+    private(set) var isSelected: Bool
     private(set) var isPreparing: Bool
+    var hasRing: Bool { !outline.isHidden }
     /// The path hides while the terminal tool is active.
     var showsEmptyContent: Bool {
         didSet {
@@ -64,6 +69,7 @@ final class AreaView: NSView {
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
         isActive = display.isActive
+        isSelected = display.isSelected
         isPreparing = display.isPreparing
         self.showsEmptyContent = showsEmptyContent
         fullTitle = display.title
@@ -71,6 +77,7 @@ final class AreaView: NSView {
         fullFolder = display.folder
         diffSummary = display.diffSummary
         tokens = .of(theme)
+        outline = FocusOutline(color: tokens.accent.ns, radius: Metrics.Area.radius, gap: 2, isHollow: true)
         titleLabel = TextLabel(font: Fonts.areaLabel, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         pathLabel = TextLabel(
             font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
@@ -79,6 +86,8 @@ final class AreaView: NSView {
         diffLabel = TextLabel(font: Fonts.areaDiff, color: tokens.secondary.ns)
         statusLabel = TextLabel(font: Fonts.areaStatus, color: tokens.text.ns, centered: true, truncation: .byTruncatingMiddle)
         super.init(frame: Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty))
+        outline.isHidden = !showsOutline
+        addSubview(outline)
         for label in [titleLabel, originLabel, diffLabel, pathLabel, statusLabel] { addSubview(label) }
         titleLabel.color = titleColor
         showOrigin(display.origin)
@@ -97,7 +106,8 @@ final class AreaView: NSView {
 
     private static let detachedEnding = "   ·   HEAD destacado"
 
-    private var iconColor: NSColor { (isHighlighted ? tokens.blue : tokens.secondary).ns }
+    private var showsOutline: Bool { isEmpty && isSelected && !isPreparing }
+    private var iconColor: NSColor { (isHighlighted || showsOutline ? tokens.blue : tokens.secondary).ns }
     /// Without a branch it is a warning, also when the area is the active one, and then the icon says that.
     private var titleColor: NSColor { isDetached ? tokens.warning.ns : iconColor }
 
@@ -106,11 +116,13 @@ final class AreaView: NSView {
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
         isActive = display.isActive
+        isSelected = display.isSelected
         fullTitle = display.title
         isDetached = display.isDetached
         fullFolder = display.folder
         diffSummary = display.diffSummary
         isPreparing = display.isPreparing
+        outline.isHidden = !showsOutline
         titleLabel.color = titleColor
         showOrigin(display.origin)
         showDiff(display.diffSummary)
@@ -124,6 +136,7 @@ final class AreaView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
+        outline.color = tokens.accent.ns
         titleLabel.color = titleColor
         originLabel.color = tokens.secondary.ns
         showDiff(diffSummary)
@@ -156,7 +169,7 @@ final class AreaView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         typealias A = Metrics.Area
-        if isEmpty { DeskMarks.drawArea(box, isInUse: isHighlighted, tokens) }
+        if isEmpty { DeskMarks.drawArea(box, isInUse: isHighlighted || showsOutline, tokens) }
         DeskIcon.branch.draw(
             in: CGRect(x: labelX, y: labelMiddle - A.labelIcon / 2, width: A.labelIcon, height: A.labelIcon), color: iconColor
         )
@@ -177,6 +190,7 @@ final class AreaView: NSView {
         if isActive { parts.append("área ativa") }
         if isEmpty && !isPreparing { parts.append("vazia") }
         setAccessibilityLabel(parts.joined(separator: ", "))
+        setAccessibilitySelected(showsOutline)
     }
 
     private func updateEmptyVisibility() {
@@ -200,6 +214,7 @@ final class AreaView: NSView {
 
     private func placeLabels() {
         typealias A = Metrics.Area
+        outline.surround(box)
         let titleX = labelX + A.labelIcon + A.labelGap, midY = labelMiddle
         let end = bounds.width - (isEmpty ? A.innerLabelX : 0)
         let titleWidth = max(0, end - titleX)

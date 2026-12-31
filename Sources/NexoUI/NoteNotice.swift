@@ -3,7 +3,7 @@ import NexoProtocol
 /// What the canvas has to say about the notes.
 enum NoteNotice: Equatable, Sendable {
     /// Just now, by the person, who may take it back.
-    case removed, tasksDone(Int), reminderDone, reminderRemoved
+    case removed, removedMany(Int), tasksDone(Int), reminderDone, reminderRemoved
     /// Until this time.
     case postponed(String)
     /// It left the canvas, and its file could not be read.
@@ -27,6 +27,7 @@ enum NoteNotice: Equatable, Sendable {
     func text(short: (String) -> String) -> String {
         switch self {
         case .removed: "Nota removida do canvas."
+        case .removedMany(let count): "\(count) notas removidas do canvas."
         case .tasksDone(let count): ReminderText.allDone(count)
         case .reminderDone: "Lembrete concluído."
         case .reminderRemoved: "Lembrete removido."
@@ -49,7 +50,7 @@ enum NoteNotice: Equatable, Sendable {
 
     var tone: CanvasNotice.Tone {
         switch self {
-        case .removed, .tasksDone, .reminderDone, .reminderRemoved, .postponed, .damagedRemoved: .neutral
+        case .removed, .removedMany, .tasksDone, .reminderDone, .reminderRemoved, .postponed, .damagedRemoved: .neutral
         case .recovered, .full, .linkNotOpened: .warning
         case .damaged, .remindersLost, .unreadable, .newer, .notSaved, .otherNotSaved: .error
         }
@@ -57,7 +58,7 @@ enum NoteNotice: Equatable, Sendable {
 
     var action: String? {
         switch self {
-        case .removed, .tasksDone, .reminderDone, .reminderRemoved: "Desfazer"
+        case .removed, .removedMany, .tasksDone, .reminderDone, .reminderRemoved: "Desfazer"
         case .postponed: "Alterar"
         case .unreadable, .notSaved, .otherNotSaved: "Tentar de novo"
         case .recovered, .damaged, .remindersLost, .newer: "Voltar"

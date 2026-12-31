@@ -299,6 +299,74 @@ struct WorktreeAreaTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
+    @Test func `after reopening an empty worktree choosing the project gives space to draw in the main folder`() async throws {
+        let scene = try await scene([], listed: ["exportar"])
+        scene.project.choose(worktree("exportar"))
+        let area = try #require(scene.area("exportar"))
+        let reopened = await scene.reopen()
+        try await reopened.settleReadings()
+        #expect(reopened.activeFolder == "/wt/exportar")
+        #expect(reopened.canvas.camera.shows(area.frame, in: reopened.canvas.openDesk))
+
+        reopened.project.choose(main)
+        #expect(reopened.activeFolder == nil)
+        #expect(!reopened.canvas.camera.shows(area.frame, in: reopened.canvas.openDesk))
+        #expect(reopened.controller.document.areas == [area])
+        try await reopened.open()
+        #expect(reopened.service.shells.map(\.folder) == [home])
+        #expect(reopened.controller.document.nodes.first?.area == nil)
+    }
+
+    @Test(arguments: [
+        ("\u{7F}", NSEvent.ModifierFlags(), UInt16(51)),
+        (String(UnicodeScalar(NSDeleteFunctionKey)!), NSEvent.ModifierFlags.function, UInt16(117)),
+    ])
+    func `an empty worktree area can be selected and removed with Delete without touching Git`(
+        key: String, modifiers: NSEvent.ModifierFlags, code: UInt16
+    ) async throws {
+        let scene = try await scene([], listed: ["exportar"])
+        scene.project.choose(worktree("exportar"))
+        let area = try #require(scene.area("exportar"))
+        let reopened = await scene.reopen()
+        try await reopened.settleReadings()
+
+        // Reopened with the empty area active: ring is visible and Esc clears the selection.
+        let view = try #require(reopened.canvas.areaViews.first { $0.areaID == area.id })
+        #expect(reopened.project.selectedArea == area.id && view.hasRing && view.isAccessibilitySelected())
+        reopened.esc()
+        #expect(reopened.project.selectedArea == nil && !view.hasRing && !view.isAccessibilitySelected())
+        reopened.key(key, modifiers, code: code)
+        #expect(reopened.controller.document.areas == [area])
+
+        // Clicking inside the empty area selects it again; modifiers and repeats never remove it.
+        let shown = reopened.canvas.shown(view.areaFrame)
+        reopened.click(at: CGPoint(x: shown.midX, y: shown.midY))
+        #expect(reopened.project.selectedArea == area.id && view.hasRing && reopened.window.firstResponder === reopened.canvas)
+        reopened.key(key, modifiers.union(.command), code: code)
+        reopened.key(key, modifiers, code: code, isRepeat: true)
+        #expect(reopened.controller.document.areas == [area])
+
+        // Clicking empty canvas outside the area clears the selection.
+        reopened.click(at: CGPoint(x: shown.minX - 40, y: shown.midY))
+        #expect(reopened.project.selectedArea == nil && !view.hasRing)
+        reopened.key(key, modifiers, code: code)
+        #expect(reopened.controller.document.areas == [area])
+
+        // Clicking the area and pressing Delete removes only the canvas geometry and persists across reopen.
+        reopened.click(at: CGPoint(x: shown.midX, y: shown.midY))
+        reopened.key(key, modifiers, code: code)
+        #expect(reopened.controller.document.areas.isEmpty && reopened.canvas.areaViews.isEmpty)
+        #expect(reopened.activeFolder == nil && reopened.project.selectedArea == nil)
+        #expect(!reopened.canvas.emptyCanvasView.isHidden)
+
+        let afterReopen = await reopened.reopen()
+        try await afterReopen.settleReadings()
+        #expect(afterReopen.controller.document.areas.isEmpty && afterReopen.activeFolder == nil)
+        // The Git worktree stays intact and can be opened again from the list.
+        afterReopen.project.choose(worktree("exportar"))
+        #expect(afterReopen.area("exportar") != nil && afterReopen.activeFolder == "/wt/exportar")
+    }
+
     @Test func `the keyboard goes to the terminal in front of the area, and a click changes the active one`() async throws {
         let scene = try await scene([
             (rect(100, 100, 300, 200), nil), (rect(500, 100, 300, 200), "exportar"), (rect(550, 150, 300, 200), "exportar"),

@@ -1119,7 +1119,7 @@ struct NoteFlowTests {
         let scene = Scene()
         scene.window.setContentSize(Metrics.minWindow)
         for notice in [
-            NoteNotice.removed, .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
+            NoteNotice.removed, .removedMany(12), .tasksDone(12), .reminderDone, .reminderRemoved, .postponed("10:25"), .damagedRemoved, .recovered(1),
             .recovered(12), .damaged(1), .damaged(12), .remindersLost(1), .remindersLost(12), .unreadable, .newer, .full, .notSaved,
             .linkNotOpened,
         ] {
@@ -1129,5 +1129,43 @@ struct NoteFlowTests {
             #expect(scene.canvas.bounds.contains(shown.frame) && shown.text.frame.width >= shown.text.naturalWidth, "\(notice)")
             #expect((shown.button != nil) == (notice.action != nil), "\(notice)")
         }
+    }
+
+    @Test func `Delete removes a selected note with undo and keeps editing while typing inside it`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw()
+        desk.write("abc", in: note)
+        #expect(note.isFocused)
+
+        // Inside the note text, Delete edits text and never deletes the note.
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.count == 1 && note.text.string == "ab")
+
+        // Leaving the note selects it on the canvas; Delete removes it through NoteFlow with undo.
+        desk.scene.esc()
+        #expect(!note.isFocused && note.isSelected && desk.scene.window.firstResponder === desk.scene.canvas)
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.isEmpty && desk.notice == "Nota removida do canvas.")
+        desk.scene.click(try #require(desk.scene.canvas.notice?.button))
+        #expect(desk.notes.count == 1 && desk.notes[0].text.string == "ab")
+    }
+
+    @Test func `Delete removes multiple selected notes together and one Undo restores them all`() async throws {
+        let desk = await NoteDesk()
+        let first = try desk.draw(CGRect(x: 200, y: 180, width: 260, height: 200))
+        desk.write("primeira", in: first)
+        let second = try desk.draw(CGRect(x: 520, y: 180, width: 260, height: 200))
+        desk.write("segunda", in: second)
+        let ids = [first.elementID, second.elementID]
+
+        desk.scene.canvas.arrange.onSelect?(Set(ids))
+        #expect(first.isSelected && second.isSelected && desk.scene.window.firstResponder === desk.scene.canvas)
+
+        desk.scene.key("\u{7F}", code: 51)
+        #expect(desk.notes.isEmpty && desk.notice == "2 notas removidas do canvas.")
+        #expect(desk.scene.canvas.notice?.notice == .notes(.removedMany(2)) && CanvasNotice.notes(.removedMany(2)).isOffer)
+
+        desk.scene.click(try #require(desk.scene.canvas.notice?.button))
+        #expect(desk.notes.map(\.elementID) == ids)
+        #expect(desk.notes.map(\.text.string) == ["primeira", "segunda"])
     }
 }

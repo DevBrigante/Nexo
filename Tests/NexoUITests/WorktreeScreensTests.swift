@@ -551,6 +551,7 @@ struct WorktreeScreensTests {
         #expect(projectLabel.isHighlighted && !backEmpty.isHighlighted)
 
         // Starting a stroke over the inactive empty area turns its label blue too, without changing the bar.
+        scene.canvas.request(.fitAll)
         let emptyPoint = scene.canvas.shown(backEmpty.areaFrame).origin
         scene.pickTool()
         scene.mouse(.leftMouseDown, emptyPoint.x + 20, emptyPoint.y + 20)
