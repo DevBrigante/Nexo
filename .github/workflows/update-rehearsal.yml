@@ -1,0 +1,39 @@
+name: Update rehearsal
+
+# A laboratory: the real app updates itself on a runner that is thrown away. It publishes nothing and uses no secret.
+on:
+  push:
+    branches: [lab/update-rehearsal]
+
+concurrency:
+  group: update-rehearsal
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          # The build number counts the commits of main.
+          fetch-depth: 0
+      - name: Can the window be driven here?
+        run: bash scripts/lab/rehearse-update.sh check
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # Only reads the cache of the CI.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh', 'scripts/fetch-sparkle.sh') }}
+          restore-keys: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
+      - name: Build both versions
+        run: bash scripts/lab/rehearse-update.sh build
+      - name: Rehearse
+        run: bash scripts/lab/rehearse-update.sh run
