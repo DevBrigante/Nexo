@@ -134,23 +134,44 @@ struct RestorePoints {
     /// The accounts that a restore took from their place and did not deliver, because it was interrupted. Only while no service
     /// runs. What cannot come back now stays where it is, for the next time.
     func returnAccounts() {
-        guard (try? checkRoot()) != nil else { return }
-        for name in PrivateFolder(root).names() where name.hasPrefix(Self.stagePrefix) {
-            guard UUID(uuidString: String(name.dropFirst(Self.stagePrefix.count))) != nil else { continue }
-            try? moveAccounts(from: root.appending(path: name, directoryHint: .isDirectory), to: base)
-        }
+        for stage in stages() ?? [] { try? moveAccounts(from: stage, to: base) }
     }
 
-    /// One at a time, and never over one that is already there.
+    /// The person removed this account, and `returnAccounts` must not bring it back. False when it still may.
+    func removeAccount(_ id: String) -> Bool {
+        // All of them, also after one that fails.
+        stages()?.map { accountsFolder(in: $0).removeSubfolder(id) }.allSatisfy(\.self) ?? false
+    }
+
+    /// What the restores left. `nil` when the system refuses to tell.
+    private func stages() -> [URL]? {
+        guard (try? checkRoot()) != nil else {
+            var info = stat()
+            return lstat(root.path, &info) != 0 && errno == ENOENT ? [] : nil
+        }
+        return PrivateFolder(root).readNames()?.filter {
+            $0.hasPrefix(Self.stagePrefix) && UUID(uuidString: String($0.dropFirst(Self.stagePrefix.count))) != nil
+        }.map { root.appending(path: $0, directoryHint: .isDirectory) }
+    }
+
+    private func accountsFolder(in data: URL) -> PrivateFolder {
+        PrivateFolder(data).subfolder("service").subfolder(ChatPlace.accounts)
+    }
+
+    /// One at a time, and never over one that is already there with something in it.
     private func moveAccounts(from: URL, to: URL) throws {
-        func folder(_ url: URL) -> PrivateFolder { PrivateFolder(url).subfolder("service").subfolder(ChatPlace.accounts) }
-        guard let names = folder(from).readNames() else { throw Problem.noAccess }
+        guard let names = accountsFolder(in: from).readNames() else { throw Problem.noAccess }
         guard !names.isEmpty else { return }
-        do { try folder(to).prepare() } catch { throw Problem.system(error.reason) }
+        do { try accountsFolder(in: to).prepare() } catch { throw Problem.system(error.reason) }
         var problem: Problem?
         for name in names {
             let paths = [from, to].map { $0.appending(path: Self.accounts + "/" + name).path }
-            if renamex_np(paths[0], paths[1], UInt32(RENAME_EXCL)) != 0 { problem = .system() }
+            if renamex_np(paths[0], paths[1], UInt32(RENAME_EXCL)) == 0 { continue }
+            // The service makes the folder of an account before each use. A folder only takes the place of an empty one: the
+            // system refuses one with anything in it, a file or a link.
+            var info = stat()
+            guard errno == EEXIST, lstat(paths[0], &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                  disk.rename(paths[0], paths[1]) == 0 else { problem = .system(); continue }
         }
         if let problem { throw problem }
     }

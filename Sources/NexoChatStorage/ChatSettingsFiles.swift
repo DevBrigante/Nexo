@@ -51,6 +51,10 @@ public final class ChatSettingsFile: Sendable {
     private func readNow() -> ChatFileResult<ChatSettings> { file.read().map(\.settings) { $0.removeGrants() } }
 
     /// Changes what is on the disk now, and tells how it stayed. When `change` throws, nothing is written.
+    ///
+    /// `change` has only the value it is given: calling `read` or `update` of this same object inside it ends the process, because
+    /// both wait for this one. There can be only one object for each folder: two do not wait for each other, and one of the
+    /// changes would be lost.
     @discardableResult
     public func update(_ change: (inout ChatSettings) throws -> Void) throws -> ChatSettings {
         try turnstile.run { () throws -> ChatSettings in
@@ -102,6 +106,10 @@ public final class ChatMCPServersFile: Sendable {
     private func readNow() -> ChatFileResult<ChatMCPServers> { file.read().map(\.servers) { $0.turnOff() } }
 
     /// Changes what is on the disk now, and tells how it stayed. When `change` throws, nothing is written.
+    ///
+    /// `change` has only the value it is given: calling `read` or `update` of this same object inside it ends the process, because
+    /// both wait for this one. There can be only one object for each folder: two do not wait for each other, and one of the
+    /// changes would be lost.
     @discardableResult
     public func update(_ change: (inout ChatMCPServers) throws -> Void) throws -> ChatMCPServers {
         try turnstile.run { () throws -> ChatMCPServers in
@@ -116,9 +124,10 @@ public final class ChatMCPServersFile: Sendable {
 /// The folder of each isolated account, where its CLI keeps the sign-in and the conversations. Nexo only makes it and, when the
 /// person asks, deletes it. The path comes from the id each time, and no file tells it.
 public struct ChatAccountFolders: Sendable {
-    private let folder: PrivateFolder
+    private let service: URL
+    private var folder: PrivateFolder { PrivateFolder(service).subfolder(ChatPlace.accounts) }
 
-    public init(service: URL) { folder = PrivateFolder(service).subfolder(ChatPlace.accounts) }
+    public init(service: URL) { self.service = service }
 
     /// Call it before each use: it checks that the folder is of this user, closed to others and not a link.
     public func claim(_ account: ChatAccount) throws(ChatStorageError) -> URL {
@@ -132,7 +141,11 @@ public struct ChatAccountFolders: Sendable {
 
     /// False when it is still there, or may be.
     @discardableResult
-    public func remove(_ account: ChatAccount) -> Bool { account.kind == .isolated && folder.removeSubfolder(account.id) }
+    public func remove(_ account: ChatAccount) -> Bool {
+        guard account.kind == .isolated else { return false }
+        let isHeldGone = DataStore.removeHeldAccount(account.id, service: service)
+        return folder.removeSubfolder(account.id) && isHeldGone
+    }
 
     /// What an interrupted removal left behind.
     public func removeLeftovers() { folder.removeRemovedSubfolders() }

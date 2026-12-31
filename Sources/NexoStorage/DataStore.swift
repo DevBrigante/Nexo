@@ -171,6 +171,12 @@ public struct DataStore: Sendable {
 }
 
 extension DataStore {
+    /// For an account that the person removed: an interrupted restore may still hold its sign-in. `service` is the folder of the
+    /// service. False when it may come back.
+    package static func removeHeldAccount(_ id: String, service: URL) -> Bool {
+        RestorePoints(base: service.deletingLastPathComponent(), disk: .init()).removeAccount(id)
+    }
+
     /// Offline only. A point is selected by its name, never by a path supplied by the caller.
     public func restore(_ name: String) throws {
         try serialized {

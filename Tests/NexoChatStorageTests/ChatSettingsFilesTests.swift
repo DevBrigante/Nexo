@@ -1,6 +1,7 @@
 import Foundation
 import NexoChat
 import NexoChatStorage
+import NexoStorage
 import NexoTestSupport
 import Testing
 
@@ -138,6 +139,34 @@ import Testing
         try FileManager.default.moveItem(at: outside, to: url)
         #expect(folders.remove(account))
         #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func aRemovedAccountDoesNotComeBackFromAnInterruptedRestore() throws {
+        defer { fixture.cleanUp() }
+        let base = fixture.service.deletingLastPathComponent(), folders = ChatAccountFolders(service: fixture.service)
+        let backups = base.deletingLastPathComponent().appending(path: base.lastPathComponent + " Backups")
+        defer { try? FileManager.default.removeItem(at: backups) }
+        let removed = try ChatAccount(provider: .codex, kind: .isolated, name: "Work")
+        let kept = try ChatAccount(provider: .codex, kind: .isolated, name: "Home")
+        try PrivateFolder(backups).prepare()
+        let stuck = PrivateFolder(backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for account in [removed, kept] { try stuck.subfolder(account.id).write("auth.json", Data("signed in".utf8)) }
+        let outside = base.appending(path: "outside")
+        try PrivateFolder(outside).subfolder("service/accounts/\(removed.id)").write("auth.json", Data("signed in".utf8))
+        let link = backups.appending(path: ".restore-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let url = try folders.claim(removed)
+
+        // Whoever only sees part of it does not hear that it is gone.
+        #expect(!folders.remove(removed))
+        #expect(FileManager.default.fileExists(atPath: outside.appending(path: "service/accounts/\(removed.id)/auth.json").path))
+        try FileManager.default.removeItem(at: link)
+        #expect(folders.remove(removed))
+        #expect(stuck.names() == [kept.id])
+        try DataStore(base: base, appVersion: "0.1.0").openService().close()
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        let back = url.deletingLastPathComponent().appending(path: kept.id + "/auth.json")
+        #expect(FileManager.default.fileExists(atPath: back.path))
     }
 }
 

@@ -15,12 +15,15 @@ enum PrivateText {
     /// The same, but these and `-key` also say other things, as in `auth:login` or `--tls-key /etc/server.key`.
     private static let looseNames = ["auth", "sig", "signature"]
     private static let openKeys: Set<String> = ["public", "primary", "foreign", "sort", "partition", "cache"]
+    /// With these before `key`, what looks like `ABC` or `ABC-1` names a place in Jira or Confluence.
+    private static let placeKeys: Set<String> = ["project", "space", "issue"]
     /// They tell how to sign in, and not with what.
     private static let plainValues: Set<String> = [
         "", "null", "none", "true", "false", "yes", "no", "basic", "bearer", "token", "oauth", "oauth2",
+        "browser",
     ]
     /// How an option that takes no value starts, as in `--no-auth`.
-    private static let switches: Set<String> = ["no", "skip", "disable", "enable", "require", "allow", "use", "with"]
+    private static let switches: Set<String> = ["no", "skip", "disable", "enable", "require", "allow"]
     private static let reference = "\u{FFFC}"
 
     static func hasEmail(_ text: String) -> Bool { text.contains(/[^\s@]@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/) }
@@ -64,7 +67,16 @@ enum PrivateText {
     static func isSecret(_ value: String, of name: String) -> Bool {
         let value = withoutReferences(value).replacing(reference, with: "").trimming { $0.isWhitespace || ",;\\".contains($0) }
         guard isSecretName(name), !plainValues.contains(value.lowercased()) else { return false }
-        return isStrictName(name) || words(of: name).last != "key" || !(value.hasPrefix("/") || value.hasPrefix("~/"))
+        let words = words(of: name)
+        if words.last == "key", words.count > 1, placeKeys.contains(words[words.count - 2]),
+           value.wholeMatch(of: /[A-Z][A-Z0-9]{1,9}(-[0-9]{1,9})?/) != nil { return false }
+        return !(["key", "credential", "credentials"].contains(words.last) && isKeyFile(value))
+    }
+
+    /// By how the name of the file ends. A `/` tells nothing, because base64 has it too, but never a `.` or a `_` with it.
+    private static func isKeyFile(_ value: String) -> Bool {
+        value.wholeMatch(of: /(?i)~?[\w.@\/-]*\.(pem|key|json|p12|pfx|p8|ppk|crt|cer|der|jks|pub)/) != nil
+            || value.wholeMatch(of: /(~?[\w.@\/-]*\/)?id_(rsa|dsa|ecdsa|ed25519)/) != nil
     }
 
     private static func isSecretName(_ name: String) -> Bool {

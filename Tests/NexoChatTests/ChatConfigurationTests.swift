@@ -17,6 +17,7 @@ private let fakeHeader = "X-Api-Key" + ": " + "short"
 private let fakeKeyOption = keyName + "=" + "short"
 private let variable = "GITHUB" + "_TOKEN"
 private let jsonName = "api" + "Key"
+private let fileName = "private" + "Key"
 
 private func server(
     _ program: String = "npx", _ arguments: [String] = [], name: String = "sample", scope: ChatMCPServer.Scope = .everywhere,
@@ -118,6 +119,9 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         ("example", ["--tls-key", "/etc/example/server.key", "--tls-key=/etc/example/server.key"]),
         ("example", [#"{"\#(jsonName)":"${EXAMPLE_KEY}","maxTokens":100,"auth":null,"signature":""}"#]),
         ("npm", ["run", "auth:login"]),
+        ("example", ["--jira-project-key", "ABC", "--space-key", "DOC", "-e", "JIRA_PROJECT_KEY=ABC", "--jql=issueKey=ABC-1"]),
+        ("example", ["--auth=browser", "--ssh-key", "keys/dev.pem", "--private-key", "/etc/key.pem", "--ssh-key=~/.ssh/id_ed25519"]),
+        ("example", ["-e", "GOOGLE_APPLICATION_CREDENTIALS=/opt/sa.json", "--credentials", "../sa.json", #"{"\#(fileName)":"a/b.key"}"#]),
         ("npx", ["mcp-remote", "https://example.com/mcp?author=me&auth=none&size=2"]),
     ])
     func acceptsAProgramAndItsArguments(_ program: String, _ arguments: [String]) throws {
@@ -157,6 +161,9 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         [#"{\"\#(jsonName)\":\"short\"}"#], ["--config=" + #"{"auth":"short"}"#],
         ["mcp-remote", "https://example.com/mcp?auth=short"], ["mcp-remote", "https://example.com/mcp?size=2&sig=short"],
         ["--password=,short"], ["--password=\"short"],
+        ["--use-token", "short"], ["--with-api-key", "short"], ["--project-key", "short"], ["PROJECT_KEY=ABCDEFGHIJKL"],
+        ["--openai-key", "/ab+cd/ef0123=="], ["--openai-key=/abcd/ef0123"], ["--private-key", "ab/cd/ef0123"], ["--ssh-key", "~/abcd"],
+        ["--credentials", "/abcd/ef0123"], ["OPENAI_KEY=short /etc/key.pem"], ["--password", "keys/dev.pem"], ["--ssh-key", "ab+cd/ef.pem"],
     ])
     func refusesSecretsInArguments(_ arguments: [String]) {
         let error = #expect(throws: Problem.self) { try server("npx", arguments) }

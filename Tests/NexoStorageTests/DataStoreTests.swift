@@ -484,6 +484,29 @@ private struct DataFixture {
         #expect(stuck.names() == ["one"])
     }
 
+    /// The accounts did not come back at first, and the service made new folders for them.
+    @Test func aSignInComesBackToAFolderThatIsStillEmpty() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        let stuck = PrivateFolder(f.backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for name in ["one", "two", "three"] {
+            try stuck.subfolder(name).write("auth.json", Data("signed in: \(name)".utf8))
+        }
+        try f.accounts.subfolder("one").prepare()
+        let outside = TestFolder.new()
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let accounts = f.base.appending(path: "service/accounts")
+        try FileManager.default.createSymbolicLink(at: accounts.appending(path: "two"), withDestinationURL: outside)
+        try f.accounts.subfolder("three").write("other.json", Data("newer".utf8))
+        try f.store(2).openService().close()
+        #expect(f.isSignedIn("one"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: accounts.appending(path: "two").path) == outside.path)
+        #expect(f.accounts.subfolder("three").names() == ["other.json"])
+        #expect(Set(stuck.names()) == ["two", "three"])
+    }
+
     @Test func retentionAcrossClockChanges() throws {
         let f = DataFixture()
         try f.seed()
