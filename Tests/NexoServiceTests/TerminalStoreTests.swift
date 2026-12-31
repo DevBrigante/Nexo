@@ -141,6 +141,28 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [kept]))
     }
 
+    @Test func `the colors of a terminal come back with it, and ones that are not whole take nothing else away`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        var own = entry("/private/tmp/a"), other = own
+        own.palette = light
+        other.id = TerminalID()
+        try TerminalStore(folder: folder.url).saveAll([own, other], texts: [:])
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [own, other]))
+
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.list)) as? [String: Any])
+        var records = try #require(json["terminals"] as? [[String: Any]])
+        #expect(records[1]["palette"] == nil)
+        var palette = try #require(records[0]["palette"] as? [String: Any])
+        palette["ansi"] = []
+        records[0]["palette"] = palette
+        records[1]["palette"] = "dark"
+        json["terminals"] = records
+        try JSONSerialization.data(withJSONObject: json).write(to: folder.list)
+        own.palette = nil
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [own, other]))
+    }
+
     @Test(arguments: [
         // The worktree itself, and a folder in it.
         ("", "/b/w", "/b/w"), ("/api", "/b/w/api", "/b/w"), ("/api", "/b/w/api/api", "/b/w/api"),

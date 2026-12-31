@@ -367,10 +367,10 @@ public actor ServiceCore {
         case .inspect(let folder):
             // Reading the branch may take its time, and what the person types meanwhile must go on.
             Task { send(await inspect(folder), call.n, window) }
-        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid):
+        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid, let palette):
             let opening = startOpening()
             Task {
-                let answer = await open(id, project, folder, expecting: expectedBranch, worktree, grid)
+                let answer = await open(id, project, folder, expecting: expectedBranch, worktree, grid, palette)
                 send(answer, call.n, window)
                 didFinishOpening(opening)
             }
@@ -745,11 +745,15 @@ public actor ServiceCore {
         private(set) var emulator: TerminalEmulator!
         var state: TerminalState
         var origin: TerminalStore.Origin?
+        /// `nil` in one that has the colors of the theme.
+        let ownPalette: Palette?
         /// While set aside, even an exit from the shell must not discard the saved session.
         var kept: TerminalStore.Entry?
         var needsText = false
         var entry: TerminalStore.Entry {
-            kept ?? TerminalStore.Entry(id: state.id, project: state.project, folder: state.folder, grid: state.grid, origin: origin)
+            kept ?? TerminalStore.Entry(
+                id: state.id, project: state.project, folder: state.folder, grid: state.grid, origin: origin, palette: ownPalette
+            )
         }
         var checkScheduled = false
         /// There was more output while the check waited.
@@ -778,15 +782,17 @@ public actor ServiceCore {
         var textSave: Task<Void, Never>?
         var saveFailed = false
 
-        init(order: Int, state: TerminalState, origin: TerminalStore.Origin?, palette: Palette?) {
+        /// `palette` is the one of the theme.
+        init(order: Int, state: TerminalState, origin: TerminalStore.Origin?, ownPalette: Palette?, palette: Palette?) {
             self.order = order
             self.state = state
             self.origin = origin
+            self.ownPalette = ownPalette
             resetEmulator(palette)
         }
 
         func resetEmulator(_ palette: Palette?) {
-            emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
+            emulator = TerminalEmulator(grid: state.grid, palette: ownPalette ?? palette) { [weak self] in self?.process?.send($0) }
             emulator.onTitle = { [weak self] in self?.newTitle = $0 }
         }
 
@@ -833,7 +839,7 @@ public actor ServiceCore {
             id: entry.id, project: entry.project, pid: 0, folder: entry.folder, branch: nil,
             shell: CleanName.clean(shell().name), agent: nil, program: nil, grid: entry.grid, situation: .shellFailed
         )
-        return LiveTerminal(order: nextOrder, state: state, origin: entry.origin, palette: palette)
+        return LiveTerminal(order: nextOrder, state: state, origin: entry.origin, ownPalette: entry.palette, palette: palette)
     }
 
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
@@ -895,11 +901,12 @@ public actor ServiceCore {
 
     private func open(
         _ id: TerminalID, _ project: UUID, _ folder: String, expecting branch: String?, _ worktree: WorktreeClaim?,
-        _ grid: Grid
+        _ grid: Grid, _ palette: Palette?
     ) async -> Result<TerminalState, NexoError> {
         restoreSession()
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
+        guard palette?.isValid != false else { return .failure(.invalidPalette) }
         guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         // Another repository may have come to the place of the worktree, on a branch with the same name.
         var isSame = true
@@ -913,7 +920,7 @@ public actor ServiceCore {
         guard maker.isStillFree(place) else { return .failure(.invalidFolder) }
         // Without its identity, nothing would tell it from the next one in the same folder.
         let origin = worktree.flatMap { $0.identity == nil ? nil : TerminalStore.Origin(folder: folder, claim: $0) }
-        return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid, origin: origin))
+        return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid, origin: origin, palette: palette))
     }
 
     private func open(_ entry: TerminalStore.Entry) -> Result<TerminalState, NexoError> {
@@ -1360,7 +1367,7 @@ public actor ServiceCore {
     private func apply(_ updated: Palette) -> Result<Done, NexoError> {
         guard updated.isValid else { return .failure(.invalidPalette) }
         palette = updated
-        for terminal in terminals.values { terminal.emulator.apply(updated) }
+        for terminal in terminals.values where terminal.ownPalette == nil { terminal.emulator.apply(updated) }
         return .success(Done())
     }
 
@@ -2007,6 +2014,7 @@ public actor ServiceCore {
         case .antigravity: return .onlyAsks
         case .codex: return link(of: seen, in: terminal)?.server == nil ? .notLinked : .asksAndAnswers
         case .claudeCode: return .asksAndAnswers
+        case .openCode: return .noAgent
         }
     }
 
@@ -2158,6 +2166,7 @@ public actor ServiceCore {
             return nil
         case .codex: return link(of: SeenAgent(agent: .codex, run: who.run), in: terminal)?.titleStart
         case .antigravity: return terminal.trail.conversation(of: who.run)
+        case .openCode: return nil
         }
     }
 

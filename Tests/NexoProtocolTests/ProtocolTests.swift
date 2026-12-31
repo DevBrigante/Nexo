@@ -50,6 +50,9 @@ import Testing
                 id: id, project: UUID(), folder: "/wt/a", expectedBranch: "a",
                 worktree: WorktreeClaim(project: "/tmp/naïve folder", identity: "a@1.2"), grid: Grid(columns: 2, rows: 1)
             ),
+            .open(
+                id: id, project: UUID(), folder: "/tmp", expectedBranch: nil, grid: Grid(columns: 2, rows: 1), palette: Self.palette
+            ),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),

@@ -11,9 +11,11 @@ public enum Request: Equatable, Sendable {
     /// Answers `FolderInfo`.
     case inspect(folder: String)
     /// Repeating the same id returns the terminal that already exists. With an `expectedBranch`, opens only if the folder
-    /// is still on it. The terminal stays in `project`, which nothing changes.
+    /// is still on it. The terminal stays in `project`, which nothing changes. `palette` is of a terminal with colors of its own, and
+    /// `appearance` does not change it.
     case open(
-        id: TerminalID, project: UUID, folder: String, expectedBranch: String?, worktree: WorktreeClaim? = nil, grid: Grid
+        id: TerminalID, project: UUID, folder: String, expectedBranch: String?, worktree: WorktreeClaim? = nil, grid: Grid,
+        palette: Palette? = nil
     )
     /// From here on the window gets the text of this terminal, starting with a snapshot. Answers the state of now.
     case attach(TerminalID)
@@ -193,7 +195,8 @@ extension Request: Codable {
                 folder: try payload.decode(String.self, forKey: Key("folder")),
                 expectedBranch: try payload.decodeIfPresent(String.self, forKey: Key("expectedBranch")),
                 worktree: try payload.decodeIfPresent(WorktreeClaim.self, forKey: Key("worktree")),
-                grid: try payload.decode(Grid.self, forKey: Key("grid"))
+                grid: try payload.decode(Grid.self, forKey: Key("grid")),
+                palette: try payload.decodeIfPresent(Palette.self, forKey: Key("palette"))
             )
         case "attach":
             self = .attach(try id(payload()))
@@ -378,7 +381,7 @@ extension Request: Codable {
         case .inspect(let folder):
             var payload = payload("inspect")
             try payload.encode(folder, forKey: Key("folder"))
-        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid):
+        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid, let palette):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(project, forKey: Key("project"))
@@ -386,6 +389,7 @@ extension Request: Codable {
             try payload.encodeIfPresent(expectedBranch, forKey: Key("expectedBranch"))
             try payload.encodeIfPresent(worktree, forKey: Key("worktree"))
             try payload.encode(grid, forKey: Key("grid"))
+            try payload.encodeIfPresent(palette, forKey: Key("palette"))
         case .attach(let id):
             var payload = payload("attach")
             try payload.encode(id, forKey: Key("id"))

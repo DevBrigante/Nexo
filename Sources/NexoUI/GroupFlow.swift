@@ -398,7 +398,7 @@ final class GroupFlow {
             page = .new(draft)
         case (.join(let before), .join(var join)):
             join.error = before.error
-            if case .joining(let terminal, let group, let agent) = subject, let now = state(of: terminal)?.agent, now != agent {
+            if case .joining(let terminal, let group, let agent) = subject, let now = state(of: terminal)?.connectedAgent, now != agent {
                 join.error = GroupText.agentChanged
                 subject = .joining(terminal, group: group, now)
             }
@@ -418,7 +418,7 @@ final class GroupFlow {
 
     private func agents(of terminals: [UUID]) -> [UUID: Agent] {
         var agents: [UUID: Agent] = [:]
-        for terminal in terminals { agents[terminal] = state(of: terminal)?.agent }
+        for terminal in terminals { agents[terminal] = state(of: terminal)?.connectedAgent }
         return agents
     }
 
@@ -472,7 +472,7 @@ final class GroupFlow {
         guard service != nil, questions.canAsk, let group = group(id), !leaving.contains(id) else { return }
         guard live(id) != nil, !group.inside.contains(terminal) else { return open(id) }
         if group.outside.contains(terminal), role(of: terminal) != .asksAndAnswers { return openOutside(terminal, of: id) }
-        if let agent = state(of: terminal)?.agent { show(.joining(terminal, group: id, agent)) }
+        if let agent = state(of: terminal)?.connectedAgent { show(.joining(terminal, group: id, agent)) }
     }
 
     // MARK: What the person does
@@ -623,7 +623,7 @@ final class GroupFlow {
               let group = group(id) else { return }
         let rows = members.inside + members.outside
         let allowed = AgentGroup(id: id, name: group.name, members: rows.map { row in
-            GroupMember(terminal: TerminalID(row.id), agent: row.agent, isOutside: row.isOutside)
+            GroupMember(terminal: TerminalID(row.id), agent: row.agent?.connects == true ? row.agent : nil, isOutside: row.isOutside)
         })
         send(from: model, members) { [weak self] in
             let answer = await service.form(allowed)
@@ -726,7 +726,7 @@ final class GroupFlow {
             }
             return refresh()
         }
-        let terminal = member.terminal.value, agent = state(of: terminal)?.agent
+        let terminal = member.terminal.value, agent = state(of: terminal)?.connectedAgent
         guard agent == nil || agent == member.agent else {
             return role(of: terminal) == .notLinked ? notices.notifyInTurn(.wireNotLinked, asked: offers) : pull(terminal, to: id)
         }

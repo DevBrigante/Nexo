@@ -16,7 +16,7 @@ import Testing
             #expect(AgentMessage.readRequest(frame) == .success(.previousContext(cursor: cursor)))
         }
         #expect(request(#"{"version":28,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
-        #expect(request(#"{"version":31}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":32}"#) == .failure(AgentFailure(.versionMismatch)))
     }
 
     @Test func `an agent says which conversation it is in with its id alone`() throws {

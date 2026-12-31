@@ -25,7 +25,9 @@ struct SeenProcess: Equatable, Sendable {
 
 /// Which agent is in the foreground, by the names of its processes alone: never by the screen, the title or an argument.
 enum AgentRecognizer {
-    private static let names: [String: Agent] = ["claude": .claudeCode, "codex": .codex, "agy": .antigravity]
+    private static let names: [String: Agent] = [
+        "claude": .claudeCode, "codex": .codex, "agy": .antigravity, "opencode": .openCode,
+    ]
 
     /// The shallowest one in the tree wins, so a `codex` that Claude Code calls does not take its place. `invokedName` is
     /// asked only when the system name says nothing.

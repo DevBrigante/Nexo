@@ -43,13 +43,16 @@ final class TerminalStore: Sendable {
         var grid: Grid
         /// `nil` for one opened out of an area, or before the version 16 of the protocol, and then its folder is enough.
         var origin: Origin?
+        /// `nil` for one with the colors of the theme, or from before the version 31 of the protocol.
+        var palette: Palette?
 
-        init(id: TerminalID, project: UUID, folder: String, grid: Grid, origin: Origin? = nil) {
+        init(id: TerminalID, project: UUID, folder: String, grid: Grid, origin: Origin? = nil, palette: Palette? = nil) {
             self.id = id
             self.project = project
             self.folder = folder
             self.grid = grid
             self.origin = origin
+            self.palette = palette
         }
 
         /// Until the version 7 of the protocol there was only one project, and its records do not name it. One without a
@@ -61,6 +64,7 @@ final class TerminalStore: Sendable {
             folder = try container.decode(String.self, forKey: .folder)
             grid = try container.decode(Grid.self, forKey: .grid)
             origin = (try? container.decode(Origin.self, forKey: .origin)).flatMap { $0.isValid ? $0 : nil }
+            palette = (try? container.decode(Palette.self, forKey: .palette)).flatMap { $0.isValid ? $0 : nil }
         }
 
         var isValid: Bool {
