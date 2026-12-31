@@ -113,8 +113,27 @@ import Testing
         try await waitForUse(of: other.near, by: service)
         #expect(try await PeerCheck(expected: hash, limit: .seconds(Self.patience)).confirmAsWindow(other.near) == .sameBuild)
         // The service waits for this.
-        shutdown(other.near, SHUT_WR)
-        #expect(try await exitCode(service) == 0)
+        if ProcessInfo.processInfo.environment["NEXO_LAB_SEND_BYTE"] == "1" {
+            byte = 0xA5
+            try #require(send(other.near, &byte, 1, MSG_NOSIGNAL) == 1)
+        } else {
+            let result = shutdown(other.near, SHUT_WR)
+            let reason = result < 0 ? errno : 0
+            print("END shutdown rc=\(result) errno=\(reason)")
+            try #require(result == 0)
+        }
+        let deadline = SuspendingClock.now + .seconds(2)
+        while service.exitCode() == nil && SuspendingClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if service.exitCode() == nil {
+            var status = pollfd(fd: other.near, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&status, 1, 0)
+            let peek = recv(other.near, &byte, 1, MSG_DONTWAIT | MSG_PEEK)
+            let reason = peek < 0 ? errno : 0
+            print("END stalled poll=\(ready) revents=\(status.revents) peek=\(peek) errno=\(reason)")
+        }
+        try #require(service.exitCode() == 0)
         #expect(recv(other.near, &byte, 1, MSG_DONTWAIT) == 0)
     }
 

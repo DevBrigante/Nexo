@@ -51,7 +51,7 @@ for ((round = 1; round <= rounds && SECONDS < seconds; round++)); do
     else
         failed=$((failed + 1))
         echo "round $round failed:"
-        grep '✘' "$out/round"
+        grep -E '✘|END ' "$out/round"
     fi
 done
 kill "$watcher" $load 2> /dev/null

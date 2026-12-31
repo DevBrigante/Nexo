@@ -71,7 +71,13 @@ case "service":
         let result = try await check.confirmAsService(socket)
         // As the real one, it is still there when the window looks at it for the last time.
         var byte: UInt8 = 0
-        if result == .sameBuild { while read(socket, &byte, 1) > 0 {} }
+        if result == .sameBuild {
+            if ProcessInfo.processInfo.environment["NEXO_LAB_SEND_BYTE"] == "1" {
+                guard read(socket, &byte, 1) == 1, byte == 0xA5 else { exit(2) }
+            } else {
+                while read(socket, &byte, 1) > 0 {}
+            }
+        }
         return result
     }
 case "traced":
