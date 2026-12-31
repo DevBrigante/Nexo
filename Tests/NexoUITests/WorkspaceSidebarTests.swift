@@ -379,6 +379,8 @@ struct WorkspaceSidebarTests {
     func `a closed project without a whole layout keeps its files and omits the count`(json: String?) async throws {
         let app = try project("app"), closed = try project("closed")
         let scene = Scene(projects: [app, closed], elementTypes: [NoteFrameView.type, MarkdownFrameView.type])
+        // Only now: with a newer one there from the beginning, Nexo asks what to do before it opens anything.
+        await scene.controller.start()
         try FileManager.default.createDirectory(at: scene.folder, withIntermediateDirectories: true)
         let file = scene.folder.appending(path: "\(closed.id.uuidString.lowercased()).json")
         if let json {
@@ -401,7 +403,6 @@ struct WorkspaceSidebarTests {
             }
         }
         let bytes = try Data(contentsOf: file)
-        await scene.controller.start()
 
         scene.controller.openSidebar()
         let model = try #require(scene.canvas.sidebar).model
