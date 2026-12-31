@@ -306,7 +306,7 @@ extension ChatAdapter {
         let summary = request?["description"] as? String ?? input["description"] as? String
         let sandboxOverride = input["dangerouslyDisableSandbox"]
         let complete = kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
-            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description"])
+            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description", "agent_id"])
             && Wire.hasOnlyFields(input, ["command", "cwd", "description", "dangerouslyDisableSandbox"])
             && (sandboxOverride == nil || sandboxOverride is NSNull || Wire.flag(sandboxOverride) == false)
             && Wire.isOptionalText(request?["cwd"]) && Wire.isOptionalText(input["cwd"])

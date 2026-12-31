@@ -37,6 +37,10 @@ public struct ChatAdapter: Sendable {
     var nextRequestID: Int64 = 0
     var acpCanLoad = false
     var children = SubagentObserver()
+    var claudeUnattributed: [(call: String, line: Data)] = []
+    var claudeUnattributedBytes = 0
+    var claudeDroppedCalls: Set<String> = []
+    var lastClaudeTurnID: UUID?
     let observeACPSubagents: Bool
     var usedTurns: Set<UUID> = []
     var usedUserMessages: Set<UUID> = []
@@ -79,7 +83,10 @@ public struct ChatAdapter: Sendable {
                 return child.model.id
             })
         case .codex:
-            return Set(active.codexChildWaits.values.joined().compactMap { children.byID[$0]?.model.id })
+            return Set(active.codexChildWaits.values.joined().compactMap {
+                guard let child = children.byID[$0], !child.model.state.isTerminal else { return nil }
+                return child.model.id
+            })
         case .antigravity:
             return []
         }
@@ -102,7 +109,7 @@ public struct ChatAdapter: Sendable {
         do {
             let frame = try Wire.decode(line)
             if provider == .claudeCode {
-                if try !draft.observeClaudeChild(frame, into: &exchange) {
+                if try !draft.observeClaudeChild(frame, line: line, into: &exchange) {
                     try draft.receiveClaude(frame, into: &exchange)
                 }
             } else {
@@ -143,6 +150,7 @@ public struct ChatAdapter: Sendable {
         if var turn = active {
             try turn.finish(.unknown, reason: reason, into: &exchange)
         }
+        flushClaudeUnattributed(into: &exchange)
         children.disconnected(into: &exchange)
         active = nil
         pending = nil
@@ -231,6 +239,8 @@ public struct ChatAdapter: Sendable {
         case .antigravity:
             try request(.send, "session/prompt", ["sessionId": session, "prompt": [content]], into: &exchange)
         }
+        if provider == .claudeCode { lastClaudeTurnID = turn.id }
+        children.pruneClosedChildren()
         usedTurns.insert(turn.id)
         usedUserMessages.insert(turn.userMessageID)
         active = ActiveTurn(turn: turn)
@@ -249,14 +259,24 @@ public struct ChatAdapter: Sendable {
         exchange.events.append(.sessionOpened(nativeID: id))
     }
 
+    mutating func flushClaudeUnattributed(into exchange: inout ChatExchange) {
+        if !claudeUnattributed.isEmpty, let turn = active?.turn {
+            exchange.events.append(.unattributedSubagentActivity(turnID: turn.id))
+        }
+        claudeUnattributed.removeAll()
+        claudeUnattributedBytes = 0
+        claudeDroppedCalls.removeAll()
+    }
+
     mutating func complete(
         _ state: ChatTurn.State, reason: ChatTurn.FailureReason? = nil, into exchange: inout ChatExchange
     ) throws(ChatError) {
         try active?.finish(state, reason: reason, into: &exchange)
+        flushClaudeUnattributed(into: &exchange)
         children.endObservationAtParentBoundary(into: &exchange)
         let permissions = active.map { turn in turn.permissionOrder.compactMap { turn.permissions[$0] } } ?? []
         for permission in permissions {
-            if permission.model.subagentID != nil && !permission.sent {
+            if (permission.model.subagentID != nil || permission.sourceThread != nil) && !permission.sent {
                 do { try refuse(permission.id, using: permission.refusal, into: &exchange) }
                 catch { throw .invalidAction }
             }

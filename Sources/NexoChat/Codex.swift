@@ -25,11 +25,15 @@ extension ChatAdapter {
         _ method: String, _ params: WireObject, line: Data, into exchange: inout ChatExchange
     ) throws {
         if method == "serverRequest/resolved" {
-            guard let session = params["threadId"] as? String, session == nativeSessionID || children.byID[session] != nil,
+            guard let session = try? Wire.id(params["threadId"]),
                   let id = WireID(params["requestId"]) else { return }
             let request = active?.permissions.values.first { $0.id == id }
             let owner = children.byID[session]?.model.id
-            guard request?.model.subagentID == owner else { return }
+            if let source = request?.sourceThread {
+                guard source == session else { return }
+            } else {
+                guard session == nativeSessionID || owner != nil, request?.model.subagentID == owner else { return }
+            }
             if let active, active.nativeID == nil, serverRequests.contains(id) {
                 try deferCodexControl(.resolved(id))
             } else {
@@ -208,9 +212,10 @@ extension ChatAdapter {
             return
         }
         let session = try? Wire.id(params["threadId"])
-        let child = session.flatMap { children.byID[$0] }
-        guard let session, session == nativeSessionID || child != nil, let active,
-              let turnID = try? Wire.id(params["turnId"]), !nativeTurns.contains(turnID) || active.nativeID == turnID else {
+        let child = session.flatMap { children.edit($0) }
+        guard let session, let active,
+              let turnID = try? Wire.id(params["turnId"]),
+              !nativeTurns.contains(turnID) || (session == nativeSessionID && active.nativeID == turnID) else {
             try refuse(id, using: refusal, into: &exchange)
             return
         }
@@ -238,14 +243,19 @@ extension ChatAdapter {
         let details = ChatPermissionRequest.Details(
             toolName: params["toolName"] as? String, command: command, changeSummary: params["reason"] as? String,
             workingDirectory: cwd ?? params["grantRoot"] as? String,
-            options: options, isIncomplete: !complete
+            options: options, isIncomplete: !complete || (session != nativeSessionID && child == nil)
         )
-        if let child {
-            guard child.run == turnID else {
+        if var child {
+            guard adoptCodexRun(turnID, child: &child), !child.model.state.isTerminal else {
                 try refuse(id, using: refusal, into: &exchange)
                 return
             }
+            children.save(child, into: &exchange)
             try registerPermission(id, kind: kind, refusal: refusal, item: item, details: details, child: child, into: &exchange)
+            return
+        }
+        if session != nativeSessionID {
+            try registerPermission(id, kind: kind, refusal: refusal, item: nil, details: details, sourceThread: session, into: &exchange)
             return
         }
         let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: refusal, item: item, details: details)

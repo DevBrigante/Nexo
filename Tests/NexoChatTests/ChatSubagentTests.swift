@@ -82,6 +82,9 @@ import Testing
         let wait = #"{"method":"item/started","params":{"threadId":"root","turnId":"turn-1","item":{"type":"collabAgentToolCall","id":"wait","senderThreadId":"root","receiverThreadIds":["child"],"agentsStates":{},"status":"inProgress","tool":"wait"}}}"#
         _ = try adapter.read(wait)
         #expect(adapter.awaitedSubagentIDs.count == 1)
+        let childFinished = #"{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-run","status":"completed"}}}"#
+        #expect(try adapter.read(childFinished).children.first?.state == .completed)
+        #expect(adapter.awaitedSubagentIDs.isEmpty)
         let endWait = wait.replacingOccurrences(of: "item/started", with: "item/completed")
             .replacingOccurrences(of: "inProgress", with: "completed")
         _ = try adapter.read(endWait)

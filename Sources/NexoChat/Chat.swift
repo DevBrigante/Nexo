@@ -160,7 +160,7 @@ public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public enum Role: String, Codable, Sendable {
-        case user, assistant, delegator, agentPeer
+        case user, assistant, delegator
     }
 
     public let id: UUID

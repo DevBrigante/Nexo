@@ -25,7 +25,7 @@ public struct ChatSubagent: Codable, Equatable, Identifiable, Sendable {
     /// Current session setting, when reported separately from actual output.
     public internal(set) var configuredModel: String?
     public internal(set) var configuredReasoningEffort: String?
-    public internal(set) var accountID: String?
+    public internal(set) var transcriptIncomplete = false
     public internal(set) var task: String?
     public internal(set) var result: String?
     public internal(set) var isBackground: Bool?
@@ -60,7 +60,7 @@ public struct ChatSubagent: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    private var fields: [String] { [name, agentType, model, configuredModel, configuredReasoningEffort, accountID, task, result].compactMap { $0 } }
+    private var fields: [String] { [name, agentType, model, configuredModel, configuredReasoningEffort, task, result].compactMap { $0 } }
 }
 
 public struct ChatSubagentConversation: Equatable, Identifiable, Sendable {

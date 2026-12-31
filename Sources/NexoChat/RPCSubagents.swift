@@ -36,29 +36,30 @@ extension ChatAdapter {
 
     mutating func observeCodexChild(_ method: String, _ params: WireObject, into exchange: inout ChatExchange) -> Bool {
         let thread = params["thread"] as? WireObject
-        guard let id = try? Wire.id(params["threadId"] ?? thread?["id"]), var child = children.byID[id] else { return false }
+        guard let id = try? Wire.id(params["threadId"] ?? thread?["id"]), id != nativeSessionID else { return false }
+        let parentID = try? Wire.id(thread?["parentThreadId"])
+        let parent = parentID.flatMap { children.byID[$0] }
+        let announced = method == "thread/started" && parentID != nil && (parentID == nativeSessionID || parent != nil)
+        if method == "thread/started", let existing = children.byID[id], let parentID,
+           existing.model.parentID != parent?.model.id || (parent == nil && parentID != nativeSessionID) { return true }
+        guard var child = children.edit(id) ?? (announced ? children.announce(
+            id, parent: parent, turn: active?.turn, provider: .codex
+        ) : nil) else { return false }
         let turn = params["turn"] as? WireObject
         let turnID = try? Wire.id(params["turnId"] ?? turn?["id"])
         switch method {
         case "thread/started":
             guard thread?["id"] as? String == id else { break }
-            child.model.name = ChatSubagent.preview(thread?["agentNickname"] ?? thread?["name"], limit: 256)
+            child.model.name = ChatSubagent.preview(thread?["agentNickname"], limit: 256) ?? ChatSubagent.preview(thread?["name"], limit: 256)
             child.model.agentType = ChatSubagent.preview(thread?["agentRole"], limit: 256)
             child.model.configuredModel = ChatSubagent.preview(thread?["model"], limit: 256)
             child.model.configuredReasoningEffort = ChatSubagent.preview(thread?["reasoningEffort"], limit: 256)
-            if case .number(let seconds) = WireID(thread?["createdAt"]), seconds > 0 {
-                child.model.startedAt = Date(timeIntervalSince1970: Double(seconds))
-            }
         case "turn/started":
-            guard let turnID, turn?["status"] as? String == "inProgress", child.run != turnID,
-                  !child.seen.contains("turn:" + turnID), child.retain(bytes: turnID.utf8.count) else { break }
-            child.seen.insert("turn:" + turnID)
-            for key in child.drafts.keys.sorted() { child.finishDraft(key, into: &exchange) }
-            child.run = turnID
-            child.model.nativeRunID = turnID
-            child.model.state = .running
-            child.model.result = nil
-            child.model.endedAt = nil
+            guard let turnID, turn?["status"] as? String == "inProgress" else { break }
+            let changesRun = child.run != turnID
+            if adoptCodexRun(turnID, child: &child, startsNew: true), changesRun {
+                child.finishDrafts(into: &exchange)
+            }
         case "thread/status/changed":
             let status = params["status"] as? WireObject
             if status?["type"] as? String == "active", !child.model.state.isTerminal {
@@ -66,7 +67,8 @@ extension ChatAdapter {
                 child.model.state = flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput") ? .waiting : .running
             }
         case "turn/completed":
-            guard let turnID, child.run == turnID, !child.model.state.isTerminal else { break }
+            guard let turnID, let status = turn?["status"] as? String, ["completed", "failed", "interrupted"].contains(status),
+                  adoptCodexRun(turnID, child: &child), !child.model.state.isTerminal else { break }
             switch turn?["status"] as? String {
             case "completed": child.model.state = .completed
             case "failed": child.model.state = .failed
@@ -74,18 +76,18 @@ extension ChatAdapter {
             default: break
             }
         case "item/agentMessage/delta":
-            guard let turnID, turnID == child.run, !child.model.state.isTerminal,
-                  let item = try? Wire.id(params["itemId"]), let text = try? Wire.displayText(params["delta"]) else { break }
-            child.delta("item:" + item, text: text, into: &exchange)
+            guard let turnID, let item = try? Wire.id(params["itemId"]), params["delta"] is String,
+                  adoptCodexRun(turnID, child: &child), !child.model.state.isTerminal else { break }
+            child.delta("item:" + turnID + ":" + item, text: SubagentObserver.displayText(params["delta"]), into: &exchange)
         case "item/started", "item/completed":
             guard let turnID, let item = params["item"] as? WireObject, let key = try? Wire.id(item["id"]),
-                  child.run == nil || child.run == turnID else { break }
+                  let type = item["type"] as? String,
+                  ["agentMessage", "collabAgentToolCall", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"].contains(type),
+                  adoptCodexRun(turnID, child: &child) else { break }
             let completed = method == "item/completed"
             switch item["type"] as? String {
             case "agentMessage" where completed:
-                if let text = try? Wire.displayText(item["text"]) {
-                    child.snapshot("item:" + key, text: text, role: .assistant, into: &exchange)
-                }
+                child.snapshot("item:" + turnID + ":" + key, text: SubagentObserver.displayText(item["text"]), role: .assistant, into: &exchange)
             case "collabAgentToolCall":
                 observeCodexCollaboration(item, sender: id, turn: nil, into: &exchange)
             case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch":
@@ -100,6 +102,16 @@ extension ChatAdapter {
         default: return false
         }
         children.save(child, into: &exchange)
+        return true
+    }
+
+    func adoptCodexRun(_ id: String, child: inout SubagentObserver.Child, startsNew: Bool = false) -> Bool {
+        if child.run == id { return true }
+        guard child.run == nil || startsNew, child.startRun(id) else { return false }
+        child.model.state = .running
+        child.model.result = nil
+        child.model.startedAt = nil
+        child.model.endedAt = nil
         return true
     }
 
@@ -130,7 +142,7 @@ extension ChatAdapter {
                     case "cancelled": child.model.state = .stopped
                     default: child.model.state = .idle
                     }
-                    for key in child.drafts.keys.sorted() { child.finishDraft(key, into: &exchange) }
+                    child.finishDrafts(into: &exchange)
                     child.acpMessage = nil
                 case "unknown": child.model.state = .unknown
                 default: break
@@ -139,7 +151,7 @@ extension ChatAdapter {
             children.save(child, into: &exchange)
             return true
         }
-        guard var child = owner else { return session != root }
+        guard var child = children.edit(session) else { return session != root }
         switch update["sessionUpdate"] as? String {
         case "agent_message_chunk":
             let text = SubagentObserver.text([update["content"] as? WireObject ?? [:]])
@@ -155,34 +167,10 @@ extension ChatAdapter {
             if let previous = child.acpMessage, previous != key { child.finishDraft(previous, into: &exchange) }
             child.acpMessage = key
             child.delta(key, text: text, into: &exchange)
-        case "session_message":
-            guard let id = try? Wire.id(update["messageId"]) else { break }
-            let key = "directed:" + id
-            let sender = update["senderSessionId"] as? String
-            let recipient = update["recipientSessionId"] as? String
-            if sender == session {
-                child.rememberDirectedRole(.assistant, for: key)
-            } else if recipient == session {
-                child.rememberDirectedRole(.delegator, for: key)
-            }
-            let text = SubagentObserver.text(update["content"])
-            child.snapshot(key, text: text, role: child.directedRoles[key] ?? .agentPeer, into: &exchange)
-            let parent = children.byID.first { $0.value.model.id == child.model.parentID }?.key ?? root
-            if sender == parent, recipient == session, child.model.task == nil {
-                child.model.task = ChatSubagent.preview(text.isEmpty ? nil : text)
-            }
-            if sender == session, recipient == parent, !text.isEmpty {
-                child.model.result = ChatSubagent.preview(text)
-            }
-        case "session_message_chunk":
-            guard let id = try? Wire.id(update["messageId"]) else { break }
-            let key = "directed:" + id
-            let text = SubagentObserver.text([update["content"] as? WireObject ?? [:]])
-            child.delta(key, text: text, role: child.directedRoles[key] ?? .agentPeer, into: &exchange)
         case "tool_call", "tool_call_update":
             guard let key = try? Wire.id(update["toolCallId"]) else { break }
             let starts = update["sessionUpdate"] as? String == "tool_call"
-            if starts, let previous = child.acpMessage {
+            if starts, let previous = child.acpMessage, previous.hasPrefix("chunk:") {
                 child.finishDraft(previous, into: &exchange)
                 child.acpMessage = nil
             }
@@ -195,7 +183,14 @@ extension ChatAdapter {
             default: state = nil
             }
             if let state {
-                child.tool(key, kind: nil, label: ChatSubagent.preview(update["title"], limit: 256), state: state, into: &exchange)
+                let kind: ChatActivity.Kind
+                switch update["kind"] as? String {
+                case "execute": kind = .command
+                case "edit", "delete", "move": kind = .fileEdit
+                case "search", "fetch": kind = .search
+                default: kind = .tool
+                }
+                child.tool(key, kind: kind, label: nil, state: state, into: &exchange)
             }
         case "config_option_update":
             if let options = update["configOptions"] as? [WireObject], options.count <= 64 {

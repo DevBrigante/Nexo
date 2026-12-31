@@ -1,7 +1,7 @@
 import Foundation
 
 extension ChatAdapter {
-    mutating func observeClaudeChild(_ frame: WireObject, into exchange: inout ChatExchange) throws -> Bool {
+    mutating func observeClaudeChild(_ frame: WireObject, line: Data, into exchange: inout ChatExchange) throws -> Bool {
         guard let session = nativeSessionID, frame["session_id"] as? String == session else { return false }
         if frame["type"] as? String == "system", let subtype = frame["subtype"] as? String,
            ["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"].contains(subtype) {
@@ -9,15 +9,40 @@ extension ChatAdapter {
                 observeClaudeBackgroundTasks(frame, into: &exchange)
             } else {
                 claudeTask(frame, subtype: subtype, into: &exchange)
+                if subtype == "task_started", let call = try? Wire.id(frame["tool_use_id"]), children.claudeCalls[call] != nil {
+                    let pending = claudeUnattributed.filter { $0.call == call }
+                    claudeUnattributed.removeAll { $0.call == call }
+                    for entry in pending {
+                        claudeUnattributedBytes -= entry.line.count
+                        if let buffered = try? Wire.decode(entry.line) {
+                            _ = try observeClaudeChild(buffered, line: entry.line, into: &exchange)
+                        }
+                    }
+                }
             }
             return true
         }
         guard let call = try? Wire.id(frame["parent_tool_use_id"]),
-              let id = children.claudeCalls[call], var child = children.byID[id],
-              let message = frame["message"] as? WireObject else { return false }
+              let type = frame["type"] as? String, ["assistant", "user", "stream_event"].contains(type) else { return false }
+        if children.retiredClaudeCalls.contains(call) { return true }
+        guard let id = children.claudeCalls[call], var child = children.edit(id) else {
+            if let turn = active?.turn, turn.state != .submitted {
+                if claudeUnattributed.count < 128, line.count <= (512 << 10) - claudeUnattributedBytes {
+                    claudeUnattributed.append((call, line))
+                    claudeUnattributedBytes += line.count
+                } else {
+                    if claudeDroppedCalls.count < ActiveTurn.maximumItems { claudeDroppedCalls.insert(call) }
+                    exchange.events.append(.unattributedSubagentActivity(turnID: turn.id))
+                }
+            } else if active == nil, let turnID = lastClaudeTurnID {
+                exchange.events.append(.unattributedSubagentActivity(turnID: turnID))
+            }
+            return true
+        }
+        guard let message = frame["message"] as? WireObject else { return true }
         if let claimed = frame["agent_id"], claimed as? String != id { return true }
         let role: ChatMessage.Role = frame["type"] as? String == "assistant" ? .assistant : .delegator
-        guard frame["type"] as? String == "assistant" || frame["type"] as? String == "user" else { return true }
+        guard type != "stream_event" else { return true }
         if role == .assistant {
             child.model.model = ChatSubagent.preview(message["model"], limit: 256) ?? child.model.model
         }
@@ -64,23 +89,33 @@ extension ChatAdapter {
         guard let id = try? Wire.id(frame["task_id"]), Wire.flag(frame["ambient"]) != true else { return }
         let run = try? Wire.id(frame["run_id"])
         if subtype == "task_started" {
+            let existing = children.byID[id]
             guard frame["task_type"] as? String == "local_agent",
-                  let call = try? Wire.id(frame["tool_use_id"]),
-                  children.claudeCalls[call].map({ $0 == id }) != false else { return }
-            let parentID = try? Wire.id(frame["parent_task_id"])
-            let parent = parentID.flatMap { children.byID[$0] }
-            if let rawParent = frame["parent_task_id"], !(rawParent is NSNull), parent == nil { return }
-            if parent == nil {
-                guard let active, active.turn.state != .submitted, active.activities[call]?.kind == .subagent,
-                      active.activities[call]?.parentID == nil else { return }
+                  let call = (try? Wire.id(frame["tool_use_id"])) ?? existing?.claudeCall,
+                  !children.retiredClaudeCalls.contains(call), children.claudeCalls[call].map({ $0 == id }) != false else { return }
+            let parent: SubagentObserver.Child?
+            if let rawParent = frame["parent_task_id"], !(rawParent is NSNull) {
+                guard let parentID = try? Wire.id(rawParent), let known = children.byID[parentID] else { return }
+                parent = known
+            } else {
+                parent = existing?.model.parentID.flatMap { id in children.byID.values.first { $0.model.id == id } }
+            }
+            if existing == nil {
+                if let parent {
+                    guard parent.tools[call]?.state == .running else { return }
+                } else {
+                    guard let active, active.turn.state != .submitted,
+                          let tool = active.activities[call], tool.state == .running, tool.parentID == nil else { return }
+                }
             }
             guard var child = children.announce(id, parent: parent, turn: active?.turn, provider: .claudeCode) else { return }
-            if let previous = child.run {
-                guard let run, run > previous else { return }
-            } else if child.claudeCall == call { return }
-            child.run = run
-            child.model.nativeRunID = run
+            if let run {
+                guard child.startRun(run) else { return }
+            } else {
+                guard child.claudeCall != call, child.run == nil else { return }
+            }
             child.claudeCall = call
+            if claudeDroppedCalls.remove(call) != nil { child.model.transcriptIncomplete = true }
             child.model.name = ChatSubagent.preview(frame["description"])
             child.model.agentType = ChatSubagent.preview(frame["subagent_type"], limit: 256)
             child.model.task = ChatSubagent.preview(frame["prompt"])
@@ -93,8 +128,9 @@ extension ChatAdapter {
             return
         }
 
-        guard var child = children.byID[id], run == nil || child.run == run else { return }
+        guard var child = children.edit(id), run == nil || child.run == run else { return }
         if subtype == "task_notification", frame["reason"] as? String == "unfinished_at_resume" {
+            guard !child.model.state.isTerminal else { return }
             // This notification explicitly says the provider did not observe the outcome.
             child.model.state = .unknown
             child.model.endedAt = nil

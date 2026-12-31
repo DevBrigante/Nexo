@@ -8,6 +8,12 @@ public enum ChatLimits {
     /// Of all the text of a turn: what an adapter lets in, and the message of the person.
     public static let turnBytes = ChatAdapter.maximumTurnBytes + messageBytes
     public static let entriesPerTurn = 8192
+    public static let subagentsPerTurn = 128
+    static let subagentTailBytes = 8 << 10
+    static let subagentHistoryBytes = 2 << 20
+    static let subagentHistoryEntries = 4096
+    static let subagentTurnBytes = subagentHistoryBytes + subagentsPerTurn * ((16 << 10) + subagentTailBytes)
+    static let subagentTurnEntries = subagentHistoryEntries + subagentsPerTurn * 2
     public static let turnsPerChat = 10_000
     public static let chatsPerWorkspace = 5_000
     public static let attachmentsPerMessage = 32
