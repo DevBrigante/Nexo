@@ -15,13 +15,13 @@ enum PrivateText {
     /// The same, but these and `-key` also say other things, as in `auth:login` or `--tls-key /etc/server.key`.
     private static let looseNames = ["auth", "sig", "signature"]
     private static let openKeys: Set<String> = ["public", "primary", "foreign", "sort", "partition", "cache"]
-    /// With these before `key`, what looks like `ABC` or `ABC-1` names a place in Jira or Confluence.
+    /// With these before `key`, and nothing else besides whose it is, `ABC` or `ABC-1` names a place in Jira or Confluence.
     private static let placeKeys: Set<String> = ["project", "space", "issue"]
-    /// They tell how to sign in, and not with what.
-    private static let plainValues: Set<String> = [
-        "", "null", "none", "true", "false", "yes", "no", "basic", "bearer", "token", "oauth", "oauth2",
-        "browser",
-    ]
+    private static let placeOwners: Set<String> = ["jira", "confluence", "atlassian", "default"]
+    /// They tell that there is nothing, whatever the name.
+    private static let emptyValues: Set<String> = ["", "null", "none", "true", "false"]
+    /// They tell how to sign in, and not with what, but only in `auth`. In a password they are the password.
+    private static let authModes: Set<String> = ["yes", "no", "basic", "bearer", "token", "oauth", "oauth2", "browser"]
     /// How an option that takes no value starts, as in `--no-auth`.
     private static let switches: Set<String> = ["no", "skip", "disable", "enable", "require", "allow"]
     private static let reference = "\u{FFFC}"
@@ -65,18 +65,22 @@ enum PrivateText {
 
     /// Whether this is the value itself, and not where it is.
     static func isSecret(_ value: String, of name: String) -> Bool {
-        let value = withoutReferences(value).replacing(reference, with: "").trimming { $0.isWhitespace || ",;\\".contains($0) }
-        guard isSecretName(name), !plainValues.contains(value.lowercased()) else { return false }
+        let value = withoutReferences(value, by: reference).replacing(/(?i)\b(bearer|basic|token)\s+(?=\u{FFFC})/, with: "")
+            .replacing(reference, with: "").trimming { $0.isWhitespace || ",;\\".contains($0) }
+        guard isSecretName(name), !emptyValues.contains(value.lowercased()) else { return false }
         let words = words(of: name)
+        if words.last == "auth", authModes.contains(value.lowercased()) { return false }
         if words.last == "key", words.count > 1, placeKeys.contains(words[words.count - 2]),
+           words.dropLast(2).allSatisfy(placeOwners.contains),
            value.wholeMatch(of: /[A-Z][A-Z0-9]{1,9}(-[0-9]{1,9})?/) != nil { return false }
         return !(["key", "credential", "credentials"].contains(words.last) && isKeyFile(value))
     }
 
-    /// By how the name of the file ends. A `/` tells nothing, because base64 has it too, but never a `.` or a `_` with it.
+    /// By a folder and how the name of the file ends. Either one alone tells nothing: base64 has `/` too, and a password may
+    /// end in `.key`. For a file without a folder, the person writes `./` before it.
     private static func isKeyFile(_ value: String) -> Bool {
-        value.wholeMatch(of: /(?i)~?[\w.@\/-]*\.(pem|key|json|p12|pfx|p8|ppk|crt|cer|der|jks|pub)/) != nil
-            || value.wholeMatch(of: /(~?[\w.@\/-]*\/)?id_(rsa|dsa|ecdsa|ed25519)/) != nil
+        value.wholeMatch(of: /(?i)~?[\w.@\/-]*\/[\w.@-]+\.(pem|key|json|p12|pfx|p8|ppk|crt|cer|der|jks|pub)/) != nil
+            || value.wholeMatch(of: /~?[\w.@\/-]*\/id_(rsa|dsa|ecdsa|ed25519)/) != nil
     }
 
     private static func isSecretName(_ name: String) -> Bool {

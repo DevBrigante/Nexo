@@ -140,7 +140,12 @@ struct RestorePoints {
     /// The person removed this account, and `returnAccounts` must not bring it back. False when it still may.
     func removeAccount(_ id: String) -> Bool {
         // All of them, also after one that fails.
-        stages()?.map { accountsFolder(in: $0).removeSubfolder(id) }.allSatisfy(\.self) ?? false
+        stages()?.map { accountsFolder(in: $0).eraseSubfolder(id) }.allSatisfy(\.self) ?? false
+    }
+
+    /// What `removeAccount` did not finish.
+    func removeLeftoverAccounts() {
+        for stage in stages() ?? [] { accountsFolder(in: stage).removeRemovedSubfolders() }
     }
 
     /// What the restores left. `nil` when the system refuses to tell.
@@ -155,7 +160,9 @@ struct RestorePoints {
     }
 
     private func accountsFolder(in data: URL) -> PrivateFolder {
-        PrivateFolder(data).subfolder("service").subfolder(ChatPlace.accounts)
+        var folder = PrivateFolder(data)
+        folder.disk = disk
+        return folder.subfolder("service").subfolder(ChatPlace.accounts)
     }
 
     /// One at a time, and never over one that is already there with something in it.

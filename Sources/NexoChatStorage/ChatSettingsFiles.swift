@@ -139,16 +139,20 @@ public struct ChatAccountFolders: Sendable {
         }
     }
 
-    /// False when it is still there, or may be.
+    /// False when a copy of the sign-in is still on the disk, or may be, also without the name of the account or in what an
+    /// interrupted restore left. Calling it again tries again.
     @discardableResult
     public func remove(_ account: ChatAccount) -> Bool {
         guard account.kind == .isolated else { return false }
         let isHeldGone = DataStore.removeHeldAccount(account.id, service: service)
-        return folder.removeSubfolder(account.id) && isHeldGone
+        return folder.eraseSubfolder(account.id) && isHeldGone
     }
 
     /// What an interrupted removal left behind.
-    public func removeLeftovers() { folder.removeRemovedSubfolders() }
+    public func removeLeftovers() {
+        DataStore.removeHeldLeftovers(service: service)
+        folder.removeRemovedSubfolders()
+    }
 }
 
 extension ChatFileResult {

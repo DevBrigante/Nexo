@@ -279,10 +279,19 @@ public struct PrivateFolder: Sendable {
         for name in names() where name.hasPrefix(Self.temporaryPrefix) && name.hasSuffix(Self.temporarySuffix) { remove(name) }
     }
 
-    /// The same, for what `removeSubfolder` did not finish.
-    public func removeRemovedSubfolders() {
-        guard !isLinked else { return }
-        for name in names() where name.hasPrefix(Self.removedPrefix) { try? FileManager.default.removeItem(atPath: path(name)) }
+    /// The same, for what `removeSubfolder` did not finish. False when some of it is still there, or may be.
+    @discardableResult
+    public func removeRemovedSubfolders() -> Bool {
+        guard let names = readNames() else { return false }
+        for name in names where name.hasPrefix(Self.removedPrefix) { try? FileManager.default.removeItem(atPath: path(name)) }
+        return readNames()?.contains { $0.hasPrefix(Self.removedPrefix) } == false
+    }
+
+    /// `removeSubfolder` for what cannot stay on the disk even without its name. False when something of it is there, or of
+    /// another that was removed before: nobody knows any more which one it was.
+    public func eraseSubfolder(_ name: String) -> Bool {
+        let hasLostItsName = removeSubfolder(name)
+        return removeRemovedSubfolders() && hasLostItsName
     }
 
     // MARK: Links and permissions

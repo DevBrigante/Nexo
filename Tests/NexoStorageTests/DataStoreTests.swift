@@ -670,4 +670,30 @@ private struct DataFixture {
         let stages = PrivateFolder(f.backups).names().filter { $0.hasPrefix(".restore-") }
         #expect(stages.count == 1)
     }
+
+    /// The process ends after the folder of the account lost its name, and before what is in it was deleted.
+    @Test func aRemovalThatIsKilledIsFinishedLater() async throws {
+        let f = DataFixture()
+        try f.seed()
+        try PrivateFolder(f.backups).prepare()
+        let held = PrivateFolder(f.backups).subfolder(".restore-\(UUID().uuidString)").subfolder("service").subfolder("accounts")
+        for name in ["one", "two"] { try held.subfolder(name).write("auth.json", Data("signed in: \(name)".utf8)) }
+        setenv("NEXO_TEST_DATA_SET", f.base.path, 1)
+        defer { unsetenv("NEXO_TEST_DATA_SET") }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            var disk = PrivateFolder.Disk()
+            disk.rename = { from, to in
+                _ = Darwin.rename(from, to)
+                kill(getpid(), SIGKILL)
+                return -1
+            }
+            let path = try #require(ProcessInfo.processInfo.environment["NEXO_TEST_DATA_SET"])
+            _ = RestorePoints(base: URL(filePath: path), disk: disk).removeAccount("one")
+        }
+        #expect(held.names().contains { $0.hasPrefix(".removed-") } && !held.names().contains("one"))
+        #expect(f.savedSignIns.count == 2)
+        #expect(RestorePoints(base: f.base, disk: .init()).removeAccount("one"))
+        #expect(held.names() == ["two"])
+        #expect(f.savedSignIns.count == 1)
+    }
 }

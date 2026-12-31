@@ -141,6 +141,36 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
+    /// The folder loses its name and what is in it stays, in the place of the account or in what a restore left.
+    @Test(arguments: [false, true]) func anAccountIsOnlyGoneWithoutAnyCopy(isHeld: Bool) throws {
+        defer { fixture.cleanUp() }
+        let base = fixture.service.deletingLastPathComponent(), folders = ChatAccountFolders(service: fixture.service)
+        let backups = base.deletingLastPathComponent().appending(path: base.lastPathComponent + " Backups")
+        defer { try? FileManager.default.removeItem(at: backups) }
+        try PrivateFolder(backups).prepare()
+        let account = try ChatAccount(provider: .codex, kind: .isolated, name: "Work")
+        let data = isHeld ? backups.appending(path: ".restore-\(UUID().uuidString)/service") : fixture.service
+        let accounts = PrivateFolder(data).subfolder("accounts")
+        try accounts.subfolder(account.id).subfolder("closed").write("auth.json", Data("signed in".utf8))
+        func close(_ name: String, _ mode: mode_t) { chmod(data.appending(path: "accounts/\(name)/closed").path, mode) }
+        close(account.id, 0o500)
+
+        #expect(!folders.remove(account))
+        let left = try #require(accounts.names().first)
+        #expect(left.hasPrefix(".removed-") && accounts.names().count == 1)
+        // Asking again changes nothing while it is there.
+        #expect(!folders.remove(account))
+        close(left, 0o700)
+        folders.removeLeftovers()
+        #expect(accounts.names().isEmpty)
+        #expect(folders.remove(account))
+
+        // The same once it can be deleted, without the cleaning of the start.
+        try accounts.subfolder(".removed-\(UUID().uuidString)").write("auth.json", Data("signed in".utf8))
+        #expect(folders.remove(account))
+        #expect(accounts.names().isEmpty)
+    }
+
     @Test func aRemovedAccountDoesNotComeBackFromAnInterruptedRestore() throws {
         defer { fixture.cleanUp() }
         let base = fixture.service.deletingLastPathComponent(), folders = ChatAccountFolders(service: fixture.service)

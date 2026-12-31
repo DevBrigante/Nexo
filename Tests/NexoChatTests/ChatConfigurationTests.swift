@@ -16,6 +16,8 @@ private let keyName = "api" + "_key"
 private let fakeHeader = "X-Api-Key" + ": " + "short"
 private let fakeKeyOption = keyName + "=" + "short"
 private let variable = "GITHUB" + "_TOKEN"
+private let tokenHeader = "X-Auth" + "-Token"
+private let passwordName = "pass" + "word"
 private let jsonName = "api" + "Key"
 private let fileName = "private" + "Key"
 
@@ -120,6 +122,9 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         ("example", [#"{"\#(jsonName)":"${EXAMPLE_KEY}","maxTokens":100,"auth":null,"signature":""}"#]),
         ("npm", ["run", "auth:login"]),
         ("example", ["--jira-project-key", "ABC", "--space-key", "DOC", "-e", "JIRA_PROJECT_KEY=ABC", "--jql=issueKey=ABC-1"]),
+        ("example", ["--default-project-key=ABC", "--confluence-space-key", "DOC", "--ssh-key", "./dev.pem", "--ssh-key=./id_rsa"]),
+        ("example", ["--auth=basic", "--auth", "oauth2", "--password=none", #"{"\#(jsonName)":false}"#]),
+        ("example", ["--header=\(tokenHeader): Bearer ${EXAMPLE_TOKEN}", "--header", "\(tokenHeader): Token ${EXAMPLE_TOKEN}"]),
         ("example", ["--auth=browser", "--ssh-key", "keys/dev.pem", "--private-key", "/etc/key.pem", "--ssh-key=~/.ssh/id_ed25519"]),
         ("example", ["-e", "GOOGLE_APPLICATION_CREDENTIALS=/opt/sa.json", "--credentials", "../sa.json", #"{"\#(fileName)":"a/b.key"}"#]),
         ("npx", ["mcp-remote", "https://example.com/mcp?author=me&auth=none&size=2"]),
@@ -163,6 +168,10 @@ private func remote(_ url: String) throws(ChatConfigurationError) -> ChatMCPServ
         ["--password=,short"], ["--password=\"short"],
         ["--use-token", "short"], ["--with-api-key", "short"], ["--project-key", "short"], ["PROJECT_KEY=ABCDEFGHIJKL"],
         ["--openai-key", "/ab+cd/ef0123=="], ["--openai-key=/abcd/ef0123"], ["--private-key", "ab/cd/ef0123"], ["--ssh-key", "~/abcd"],
+        ["--\(keyName)=abc123.key"], ["--credentials=abc123.json"], ["--ssh-key", "id_rsa"], ["--ssh-key", "dev.pem"],
+        ["--signing-project-key=ABC-1"], ["--secret-space-key", "DOC"], ["API_PROJECT_KEY=ABC"],
+        ["--\(passwordName)=browser"], ["--token", "browser"], ["--openai-key", "browser"], ["--\(passwordName)=oauth2"],
+        ["--\(passwordName)", "token"], ["--\(passwordName)=basic"], ["--token", "bearer"], ["--\(passwordName)", "yes"],
         ["--credentials", "/abcd/ef0123"], ["OPENAI_KEY=short /etc/key.pem"], ["--password", "keys/dev.pem"], ["--ssh-key", "ab+cd/ef.pem"],
     ])
     func refusesSecretsInArguments(_ arguments: [String]) {
