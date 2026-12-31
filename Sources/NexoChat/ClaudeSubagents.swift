@@ -158,7 +158,9 @@ extension ChatAdapter {
         }
 
         guard var child = children.edit(id), run == nil || child.run == run else {
-            if subtype == "task_updated", active != nil, earlyClaudeEnds.count < 128,
+            let taskType = frame["task_type"] as? String
+            if subtype == "task_updated", (taskType == nil || taskType == "local_agent"),
+               active != nil, earlyClaudeEnds.count < 128,
                run.map({ children.byID[id]?.seenRuns.contains($0) != true }) != false,
                let patch = frame["patch"] as? WireObject, let state = Self.claudeTerminalState(patch["status"]) {
                 let key = ClaudeTaskRun(task: id, run: run)

@@ -69,7 +69,7 @@ import Testing
         let event = try sendClaude(message("overflow", call: "call", agent: "owner", text: large + "\u{1b}Final"), to: &adapter)
         #expect(children(event).first?.transcriptIncomplete == true)
         #expect(event.messages.isEmpty)
-        #expect(event.events.contains { if case .subagentTail(let tail) = $0 { tail.text.hasSuffix("Final") && !tail.text.contains("\u{1b}") } else { false } })
+        #expect(event.events.contains { if case .subagentTail(let tail, _) = $0 { tail.text.hasSuffix("Final") && !tail.text.contains("\u{1b}") } else { false } })
         let final = try sendClaude(message("last", call: "call", agent: "owner", text: "\u{1b}Done"), to: &adapter)
         #expect(final.messages.first?.text == "Done")
     }
@@ -334,18 +334,70 @@ import Testing
         #expect(exchange.messages.first?.text.utf8.count == Wire.textLimit)
     }
 
-    @Test func clippedStreamCompletesItsOriginalDraftBeforeTheNextTool() throws {
+    @Test func interleavedDraftsKeepTheirPositionAndAuthoritativeText() throws {
         var adapter = try codexAdapter()
-        _ = try codex("thread/started", ["thread": ["id": "child", "parentThreadId": "root"]], to: &adapter)
-        let partial = try codex("item/agentMessage/delta", ["threadId": "child", "turnId": "first", "itemId": "message",
-                                "delta": String(repeating: "x", count: Wire.textLimit + 1)], to: &adapter)
+        let announcement = try codex("thread/started", ["thread": ["id": "child", "parentThreadId": "root"]], to: &adapter)
+        let child = try #require(children(announcement).first)
+        var chat = ChatConversation(record: ChatRecord(id: sampleChat, workspaceID: UUID(), worktreePath: sampleFolder,
+                                                       provider: .codex, title: "Sample", createdAt: date))
+        let draft = ChatDraft(id: sampleMessage, chatID: sampleChat, text: "Read", updatedAt: date)
+        _ = try chat.send(draft, turnID: child.turnID, at: date) { _ in nil }
+        try chat.apply(.subagentUpdated(child), at: date)
+        func send(_ method: String, _ fields: WireObject) throws -> ChatExchange {
+            var fields = fields
+            fields["threadId"] = "child"
+            fields["turnId"] = "first"
+            let result = try codex(method, fields, to: &adapter)
+            for event in result.events { try chat.apply(event, at: date) }
+            return result
+        }
+        let partial = try send("item/agentMessage/delta", ["itemId": "first", "delta": "Hel"])
         let event = try #require(partial.events.first)
-        guard case .messageDelta(_, let draftID, _, _) = event else { Issue.record("Expected partial message"); return }
-        let tool = try codex("item/started", ["threadId": "child", "turnId": "first",
-                             "item": ["id": "tool", "status": "inProgress", "type": "commandExecution"]], to: &adapter)
-        #expect(tool.events.first == .messageCompleted(try #require(tool.messages.first)))
-        #expect(tool.messages.first?.id == draftID)
-        #expect(tool.activities.count == 1)
+        guard case .messageDelta(_, let firstID, _, _) = event else { Issue.record("Expected partial message"); return }
+        let tool = try send("item/started", ["item": ["id": "tool", "status": "inProgress", "type": "commandExecution"]])
+        #expect(tool.messages.isEmpty)
+        _ = try send("item/agentMessage/delta", ["itemId": "second", "delta": "Second partial"])
+        let full = try send("item/completed", ["item": ["id": "first", "text": "Hello world", "type": "agentMessage"]])
+        #expect(full.messages.first?.id == firstID)
+        #expect(full.messages.first?.text == "Hello world")
+        let ended = try send("turn/completed", ["turn": ["id": "first", "status": "completed"]])
+        #expect(ended.messages.map(\.text) == ["Second partial"])
+        let entries = try #require(chat.subagentConversations.first?.entries)
+        #expect(entries.count == 3)
+        #expect(entries.first?.item == .message(try #require(full.messages.first)))
+        #expect(entries.last?.item == .message(try #require(ended.messages.first)))
+        if entries.count == 3, case .activity(let storedTool) = entries[1].item {
+            #expect(storedTool.id == tool.activities.first?.id)
+            #expect(storedTool.state == .unknown)
+        } else {
+            Issue.record("Expected the tool between the two messages")
+        }
+        #expect(chat.turns.first?.isValid(in: chat.id) == true)
+    }
+
+    @Test func clippedDraftUsesReserveWithoutChangingMessageID() throws {
+        for sendsSnapshot in [true, false] {
+            let observer = SubagentObserver()
+            var child = try #require(observer.announce("child", parent: nil, turn: sampleTurn(), provider: .codex))
+            child.byteLimit = 40
+            var exchange = ChatExchange()
+            child.delta("message", text: String(repeating: "a", count: 100), into: &exchange)
+            let started = try #require(exchange.events.first)
+            guard case .messageDelta(_, let id, _, _) = started else { Issue.record("Expected draft"); return }
+            let ending = String(repeating: "b", count: 9000) + "Conclusion"
+            child.delta("message", text: ending, into: &exchange)
+            if sendsSnapshot {
+                child.snapshot("message", text: String(repeating: "a", count: 100) + ending, role: .assistant, into: &exchange)
+            } else {
+                child.finishDrafts(into: &exchange)
+            }
+            let completion = try #require(exchange.events.last)
+            guard case .subagentTail(let reserved, _) = completion else { Issue.record("Expected reserve"); return }
+            #expect(reserved.id == id)
+            #expect(reserved.text.hasSuffix("Conclusion"))
+            #expect(reserved.text.utf8.count == ChatLimits.subagentTailBytes)
+            #expect(exchange.messages.isEmpty)
+        }
     }
 
     @Test func capsChildEntriesWithoutLosingIdentityOfNestedCall() throws {

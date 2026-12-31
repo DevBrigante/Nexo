@@ -15,7 +15,8 @@ struct SubagentObserver: Sendable {
         var claudeCall: String?
         var seen: Set<String> = []
         var tools: [String: ChatActivity] = [:]
-        var draft: Draft?
+        var drafts: [Draft] = []
+        var suffix: (key: String, text: String)?
         var activeClaudeTools: Set<String> = []
         var acpMessage: String?
         var nextAnonymousMessage = 0
@@ -24,7 +25,7 @@ struct SubagentObserver: Sendable {
         var byteLimit = Wire.textLimit * 2
         var itemLimit = ActiveTurn.maximumItems
         // One replaceable record keeps the latest message visible after the ordinary history budget fills.
-        let tailID = UUID()
+        var tailID: UUID?
         var lastReservedKey: String?
         var seenRuns: Set<String> = []
 
@@ -47,24 +48,25 @@ struct SubagentObserver: Sendable {
 
         mutating func snapshot(_ key: String, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
             guard !text.isEmpty, !seen.contains(key), lastReservedKey != key else { return }
-            if draft?.key != key { finishDrafts(into: &exchange) }
-            let previous = draft
-            draft = nil
-            let message: String
+            let previous = removeDraft(key)
+            let count = min(text.utf8.count, Wire.textLimit)
             if let previous, !previous.usesReserve {
                 bytes -= previous.text.utf8.count
-                let clipped = ChatLimits.cut(text, toBytes: min(Wire.textLimit, byteLimit - bytes))
-                if clipped.isEmpty, previous.text.isEmpty {
-                    writeReserved(key, text: text, role: role, into: &exchange)
+                guard count <= byteLimit - bytes else {
+                    seen.insert(key)
+                    writeReserved(key, id: previous.id, text: text, role: role, into: &exchange)
                     return
                 }
-                message = clipped.isEmpty ? previous.text : clipped
-                bytes += message.utf8.count
-            } else if previous == nil, retain(bytes: key.utf8.count + min(text.utf8.count, Wire.textLimit)) {
-                message = ChatLimits.cut(text, toBytes: Wire.textLimit)
-                bytes -= min(text.utf8.count, Wire.textLimit) - message.utf8.count
-            } else {
-                writeReserved(key, text: text, role: role, into: &exchange)
+                bytes += count
+            } else if previous != nil || !retain(bytes: key.utf8.count + count) {
+                writeReserved(key, id: previous?.id ?? UUID(), text: text, role: role, into: &exchange)
+                return
+            }
+            let message = ChatLimits.cut(text, toBytes: Wire.textLimit)
+            bytes -= count - message.utf8.count
+            if message.isEmpty {
+                seen.insert(key)
+                writeReserved(key, id: previous?.id ?? UUID(), text: text, role: role, into: &exchange)
                 return
             }
             if message != text { model.transcriptIncomplete = true }
@@ -77,59 +79,84 @@ struct SubagentObserver: Sendable {
 
         mutating func delta(_ key: String, text: String, into exchange: inout ChatExchange) {
             guard !text.isEmpty, !seen.contains(key), lastReservedKey != key else { return }
-            if draft?.key != key { finishDrafts(into: &exchange) }
-            let reserve = draft == nil && !retain(bytes: key.utf8.count)
-            var current = draft ?? Draft(key: key, usesReserve: reserve)
-            if current.usesReserve {
-                current.text = Self.tailText(current.text + text)
+            let index: Int
+            let starts: Bool
+            if let existing = drafts.firstIndex(where: { $0.key == key }) {
+                index = existing
+                starts = false
             } else {
-                let accepted = ChatLimits.cut(text, toBytes: min(Wire.textLimit - current.text.utf8.count, byteLimit - bytes))
-                if accepted != text { model.transcriptIncomplete = true }
-                if !accepted.isEmpty {
-                    current.text += accepted
-                    bytes += accepted.utf8.count
-                    exchange.events.append(.messageDelta(
-                        turnID: model.turnID, messageID: current.id, parentActivityID: model.id, text: accepted
-                    ))
-                }
+                let reserve = !retain(bytes: key.utf8.count)
+                guard !reserve || !drafts.contains(where: \.usesReserve) else { return }
+                index = drafts.count
+                starts = true
+                drafts.append(Draft(key: key, usesReserve: reserve))
             }
-            draft = current
+
+            let current = drafts[index]
+            let accepted = current.usesReserve ? "" : ChatLimits.cut(
+                text, toBytes: min(Wire.textLimit - current.text.utf8.count, byteLimit - bytes)
+            )
+            drafts[index].text += accepted
+            bytes += accepted.utf8.count
+            if accepted != text || suffix?.key == key {
+                model.transcriptIncomplete = true
+                let prior = suffix?.key == key ? suffix?.text ?? "" : current.text
+                suffix = (key, Self.tailText(prior + text))
+            }
+            if starts || !accepted.isEmpty {
+                exchange.events.append(.messageDelta(
+                    turnID: model.turnID, messageID: current.id, parentActivityID: model.id, text: accepted
+                ))
+            }
         }
 
         mutating func finishDrafts(into exchange: inout ChatExchange) {
-            guard let current = draft else { return }
-            draft = nil
-            if current.usesReserve {
-                writeReserved(current.key, text: current.text, role: .assistant, into: &exchange)
-            } else {
-                seen.insert(current.key)
+            for key in drafts.map(\.key) { finishDraft(key, into: &exchange) }
+        }
+
+        mutating func finishDraft(_ key: String, into exchange: inout ChatExchange) {
+            let reserved = suffix?.key == key ? suffix?.text : nil
+            guard let current = removeDraft(key) else { return }
+            if let reserved, !reserved.isEmpty {
+                if !current.usesReserve {
+                    bytes -= current.text.utf8.count
+                    seen.insert(key)
+                }
+                writeReserved(key, id: current.id, text: reserved, role: .assistant, into: &exchange)
+            } else if !current.text.isEmpty {
+                seen.insert(key)
                 exchange.events.append(.messageCompleted(ChatMessage(
                     id: current.id, turnID: model.turnID, role: .assistant, text: current.text, parentActivityID: model.id
                 )))
             }
         }
 
-        mutating func finishDraft(_ key: String, into exchange: inout ChatExchange) {
-            if draft?.key == key { finishDrafts(into: &exchange) }
+        private mutating func removeDraft(_ key: String) -> Draft? {
+            if suffix?.key == key { suffix = nil }
+            guard let index = drafts.firstIndex(where: { $0.key == key }) else { return nil }
+            return drafts.remove(at: index)
         }
 
-        private mutating func writeReserved(_ key: String, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
+        private mutating func writeReserved(_ key: String, id: UUID, text: String, role: ChatMessage.Role, into exchange: inout ChatExchange) {
             model.transcriptIncomplete = true
+            let preview = Self.tailText(text)
+            guard !preview.isEmpty else { return }
             lastReservedKey = key
             exchange.events.append(.subagentTail(ChatMessage(
-                id: tailID, turnID: model.turnID, role: role, text: Self.tailText(text), parentActivityID: model.id
-            )))
+                id: id, turnID: model.turnID, role: role, text: preview, parentActivityID: model.id
+            ), replacing: tailID))
+            tailID = id
         }
 
         private static func tailText(_ text: String) -> String {
             var remainder = ChatLimits.subagentTailBytes
             var tail = ""
-            for character in text.reversed() {
-                remainder -= character.utf8.count
+            for scalar in text.unicodeScalars.reversed() {
+                remainder -= scalar.utf8.count
                 guard remainder >= 0 else { break }
-                tail.append(character)
+                tail.unicodeScalars.append(scalar)
             }
-            return String(tail.reversed())
+            return String(String.UnicodeScalarView(tail.unicodeScalars.reversed()))
         }
 
         mutating func tool(

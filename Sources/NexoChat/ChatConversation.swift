@@ -54,6 +54,7 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     package let mayLackTurns: Bool
     /// The turns with something the disk does not have.
     package var unsavedTurns: Set<UUID> = []
+    private var childMessageSequences: [UUID: UInt64] = [:]
 
     public var id: UUID { record.id }
 
@@ -220,35 +221,40 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
                   message.mentions.isEmpty, message.attachments.isEmpty else { throw .invalidAction }
             guard !hasMessage(message.id) else { return false }
             guard message.text.utf8.count <= turns[index].remainingBytes(forChild: message.parentActivityID != nil) else { throw .limitExceeded }
-            try append(.message(message), to: index)
+            try appendMessage(message, to: index)
             changed(message.turnID, at: date)
             return true
-        case .subagentTail(let message):
+        case .subagentTail(let message, let previousID):
             let index = try index(of: message.turnID)
             guard let parent = message.parentActivityID, message.role != .user,
-                  message.attachments.isEmpty, message.mentions.isEmpty, message.text.utf8.count <= ChatLimits.subagentTailBytes,
+                  message.attachments.isEmpty, message.mentions.isEmpty, !message.text.isEmpty,
+                  !hasMessage(message.id), message.text.utf8.count <= ChatLimits.subagentTailBytes,
                   turns[index].entries.contains(where: {
                       if case .subagent(let child) = $0.item { child.id == parent } else { false }
                   })
             else { throw .invalidAction }
             if let place = turns[index].entries.firstIndex(where: {
-                if case .message(let old) = $0.item { old.id == message.id } else { false }
+                if case .message(let old) = $0.item { old.id == previousID } else { false }
             }), case .message(let old) = turns[index].entries[place].item {
                 guard old.parentActivityID == parent, old != message else { return false }
                 guard message.text.utf8.count - old.text.utf8.count <= turns[index].remainingBytes(forChild: true)
                 else { throw .limitExceeded }
-                let sequence = try advance()
-                turns[index].entries.remove(at: place)
-                turns[index].entries.append(Entry(sequence: sequence, changedAt: sequence, item: .message(message)))
+                try appendMessage(message, to: index, replacing: place)
             } else {
                 guard message.text.utf8.count <= turns[index].remainingBytes(forChild: true) else { throw .limitExceeded }
-                try append(.message(message), to: index)
+                try appendMessage(message, to: index)
             }
             changed(message.turnID, at: date)
             return true
         case .activityUpdated(let activity):
             return try update(activity, at: date)
-        case .sessionRejected, .unattributedSubagentActivity, .messageDelta, .permissionRequested, .permissionResponseSent, .permissionResolved,
+        case .messageDelta(let turnID, let messageID, let parent, _):
+            if parent != nil, childMessageSequences[messageID] == nil, childMessageSequences.count < ChatLimits.entriesPerTurn,
+               turns.contains(where: { $0.id == turnID }) {
+                childMessageSequences[messageID] = try advance()
+            }
+            return false
+        case .sessionRejected, .unattributedSubagentActivity, .permissionRequested, .permissionResponseSent, .permissionResolved,
              .oversizedLineDiscarded, .interruptionRejected, .historyMatch:
             return false
         }
@@ -304,6 +310,24 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     private func index(of turn: UUID) throws(ChatError) -> Int {
         guard let index = turns.lastIndex(where: { $0.id == turn }) else { throw .invalidAction }
         return index
+    }
+
+    private mutating func appendMessage(_ message: ChatMessage, to index: Int, replacing: Int? = nil) throws(ChatError) {
+        let reserved = childMessageSequences[message.id]
+        if reserved == nil, replacing == nil {
+            try append(.message(message), to: index)
+            return
+        }
+        if replacing == nil {
+            guard turns[index].entries.lazy.filter({ $0.item.isChild }).prefix(ChatLimits.subagentTurnEntries).count
+                < ChatLimits.subagentTurnEntries else { throw .limitExceeded }
+        }
+        let changedAt = try advance()
+        childMessageSequences.removeValue(forKey: message.id)
+        if let replacing { turns[index].entries.remove(at: replacing) }
+        let sequence = reserved ?? changedAt
+        let place = turns[index].entries.firstIndex { $0.sequence > sequence } ?? turns[index].entries.endIndex
+        turns[index].entries.insert(Entry(sequence: sequence, changedAt: changedAt, item: .message(message)), at: place)
     }
 
     private mutating func append(_ item: Entry.Item, to index: Int) throws(ChatError) {

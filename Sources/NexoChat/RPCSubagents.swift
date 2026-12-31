@@ -86,7 +86,6 @@ extension ChatAdapter {
                   ["agentMessage", "collabAgentToolCall", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"].contains(type),
                   adoptCodexRun(turnID, child: &child) else { break }
             let completed = method == "item/completed"
-            if !completed, type != "agentMessage" { child.finishDrafts(into: &exchange) }
             switch item["type"] as? String {
             case "agentMessage" where completed:
                 child.snapshot("item:" + turnID + ":" + key, text: SubagentObserver.displayText(item["text"]), role: .assistant, into: &exchange)
