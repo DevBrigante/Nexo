@@ -28,18 +28,22 @@ public enum CanvasMetrics {
 
     public static func isNarrow(_ width: CGFloat) -> Bool { width < narrowWidth }
 
-    /// The part of the canvas where the elements show, in view points. Around it there is only the window.
-    public static func desk(in viewport: CGSize) -> CGRect {
+    /// The part of the canvas where the elements show, in view points. Around it there is only the window. With `start`, only
+    /// from there on: something is over what comes before.
+    public static func desk(in viewport: CGSize, from start: CGFloat? = nil) -> CGRect {
         let isNarrow = isNarrow(viewport.width)
         let left: CGFloat = isNarrow ? 12 : 96, top: CGFloat = isNarrow ? narrowHeader : 72, margin: CGFloat = isNarrow ? 12 : 16
-        return CGRect(
+        let desk = CGRect(
             x: left, y: top, width: max(0, viewport.width - left - margin), height: max(0, viewport.height - top - margin)
         )
+        guard let start, start > desk.minX else { return desk }
+        let open = min(start, desk.maxX)
+        return CGRect(x: open, y: desk.minY, width: desk.maxX - open, height: desk.height)
     }
 
     /// The part of the desk that takes what has to be whole in view, clear of the button that creates.
-    static func fitArea(in viewport: CGSize) -> CGRect {
-        let desk = desk(in: viewport), left = isNarrow(viewport.width) ? 72 : fitMargin
+    static func fitArea(in viewport: CGSize, from start: CGFloat? = nil) -> CGRect {
+        let desk = desk(in: viewport, from: start), left = isNarrow(viewport.width) ? 72 : fitMargin
         return CGRect(
             x: desk.minX + left, y: desk.minY + fitMargin, width: max(0, desk.width - left - fitMargin),
             height: max(0, desk.height - fitMargin * 2)
@@ -163,19 +167,20 @@ public final class CanvasModel {
     static func union(_ frames: [CGRect]) -> CGRect? { frames.reduce(nil) { $0?.union($1) ?? $1 } }
 
     /// The saved camera, unless this canvas is too small for it: with an item that was in view now completely out, shows
-    /// them all. Without a saved camera, that goes for every item.
-    public func reopeningCamera(in viewport: CGSize) -> Camera {
+    /// them all. Without a saved camera, that goes for every item. What is over the desk from its edge to `start` only counts
+    /// for where they are shown: it comes and goes, and the camera of the person stays.
+    public func reopeningCamera(in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
         let expected = items.filter { frame in
             document.camera.map { $0.camera.shows(frame, in: CanvasMetrics.desk(in: $0.viewport)) } ?? true
         }
         let desk = CanvasMetrics.desk(in: viewport)
         if expected.allSatisfy({ camera.shows($0, in: desk) }) { return camera }
-        return cameraShowingAll(in: viewport) ?? camera
+        return cameraShowingAll(in: viewport, from: start) ?? camera
     }
 
-    /// `nil` when there is nothing to show.
-    public func cameraShowingAll(in viewport: CGSize) -> Camera? {
-        contentBounds().map { Camera.fitting($0, in: CanvasMetrics.fitArea(in: viewport)) }
+    /// `nil` when there is nothing to show. `start` is the one of `CanvasMetrics.desk`, here and in the next ones.
+    public func cameraShowingAll(in viewport: CGSize, from start: CGFloat? = nil) -> Camera? {
+        contentBounds().map { Camera.fitting($0, in: CanvasMetrics.fitArea(in: viewport, from: start)) }
     }
 
     // MARK: Elements
@@ -540,29 +545,29 @@ public final class CanvasModel {
 
     /// The same camera while the whole area is in view, with its name. Otherwise it moves only as far as it takes, and gets
     /// farther only when the area does not fit.
-    public func cameraShowing(_ area: UUID?, in viewport: CGSize) -> Camera {
-        bounds(of: area).map { cameraShowing(areaIn: $0, in: viewport) } ?? camera
+    public func cameraShowing(_ area: UUID?, in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
+        bounds(of: area).map { cameraShowing(areaIn: $0, in: viewport, from: start) } ?? camera
     }
 
     /// For an area with this place, even if it is still to come.
-    public func cameraShowing(areaIn place: CGRect, in viewport: CGSize) -> Camera {
-        cameraShowing(Self.labelled(place), in: viewport)
+    public func cameraShowing(areaIn place: CGRect, in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
+        cameraShowing(Self.labelled(place), in: viewport, from: start)
     }
 
     /// The same camera while this element is whole in view. Otherwise it moves only as far as it takes, and gets farther
     /// only when it does not fit.
-    public func cameraShowing(terminal id: UUID, in viewport: CGSize) -> Camera {
+    public func cameraShowing(terminal id: UUID, in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
         guard let frame = shownNodes.first(where: { $0.id == id })?.frame else { return camera }
-        return cameraShowing(frame, in: viewport)
+        return cameraShowing(frame, in: viewport, from: start)
     }
 
     /// The same camera while `content` is whole in view. Otherwise it moves only as far as it takes, and gets farther
     /// only when `content` does not fit.
-    public func cameraShowing(_ content: CGRect, in viewport: CGSize) -> Camera {
-        let desk = CanvasMetrics.desk(in: viewport)
+    public func cameraShowing(_ content: CGRect, in viewport: CGSize, from start: CGFloat? = nil) -> Camera {
+        let desk = CanvasMetrics.desk(in: viewport, from: start)
         // Half a point is more than any rounding error, and too little for anyone to see.
         if desk.insetBy(dx: -0.5, dy: -0.5).contains(camera.toView(content)) { return camera }
-        let space = CanvasMetrics.fitArea(in: viewport)
+        let space = CanvasMetrics.fitArea(in: viewport, from: start)
         let fits = min(space.width / content.width, space.height / content.height)
         let middle = CGPoint(x: desk.midX, y: desk.midY)
         let near = fits < camera.scale ? camera.zoomed(to: fits, at: middle) : camera

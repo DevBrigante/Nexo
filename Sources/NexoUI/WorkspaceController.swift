@@ -732,9 +732,12 @@ final class WorkspaceController {
         canvasView.show(sidebar: nil)
     }
 
-    /// The folders may be others since it opened: another disk is there, or the person gave access to one.
+    /// Another project is on the screen. The folders may be others since it opened: another disk is there, or the person gave
+    /// access to one.
     private func refreshSidebar() {
         guard let model = sidebarReading?.model else { return }
+        // It was for finding the project that is now on the screen.
+        if !model.query.isEmpty { model.clearFilter() }
         let reading = PanelReading(model)
         sidebarReading = reading
         look(atFoldersFor: reading)
@@ -1143,6 +1146,7 @@ final class WorkspaceController {
             if terminal.program != nil { running.insert(terminal.project) }
         }
         panelModel.terminalCounts = counts
+        panelModel.knowsTerminals = connection.client != nil
         panelModel.runningProjects = running
         if isShowingProject, case .repository(let items, let extent)? = active.worktrees.report {
             panelModel.worktrees = WorktreePresentation.beyondMain(items)

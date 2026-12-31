@@ -141,7 +141,9 @@ private struct WorkspaceSidebarRow: View {
                 .truncationMode(.tail)
             HStack(spacing: 0) {
                 if let descriptor = parts.descriptor { Text(descriptor).truncationMode(.middle) }
-                Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count).fixedSize()
+                if let count = parts.count {
+                    Text(parts.descriptor == nil ? count : WorkspacePanelModel.subtitleSeparator + count).fixedSize()
+                }
             }
             .font(Fonts.sidebarDetail.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)

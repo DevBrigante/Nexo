@@ -113,6 +113,43 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         #expect(abs(shown.minX - 84) < 0.01 && abs(shown.maxX - 604) < 0.01 && shown.minY > 84 && shown.maxY < 444)
     }
 
+    /// As beside the sidebar.
+    @Test func whatIsBroughtIntoViewGoesToWhereTheDeskIsNotCovered() throws {
+        let start: CGFloat = 440, open = CanvasMetrics.desk(in: window, from: start)
+        #expect(open == CGRect(x: 440, y: 72, width: 664, height: 692))
+        #expect(CanvasMetrics.desk(in: window, from: 20) == CanvasMetrics.desk(in: window))
+        #expect(CanvasMetrics.desk(in: window, from: 5000).width == 0)
+
+        let covered = CGRect(x: 110, y: 140, width: 300, height: 200), other = CGRect(x: 800, y: 300, width: 200, height: 200)
+        let m = model([covered, other], SavedCamera(camera: Camera(), viewport: window))
+        let id = m.document.nodes[0].id
+        // All of it is on the desk, and only without what covers it is it in view.
+        #expect(m.cameraShowing(terminal: id, in: window) == m.camera && m.cameraShowing(areaIn: covered, in: window) == m.camera)
+        for camera in [
+            m.cameraShowing(terminal: id, in: window, from: start), m.cameraShowing(areaIn: covered, in: window, from: start),
+            try #require(m.cameraShowingAll(in: window, from: start)),
+        ] {
+            #expect(open.contains(camera.toView(covered)))
+        }
+        let all = try #require(m.cameraShowingAll(in: window, from: start)).toView(covered.union(other))
+        #expect(isClose(all.midX, open.midX) && isClose(all.midY, open.midY))
+
+        // The keyboard starts with one that can be seen.
+        let front = model([other, covered], SavedCamera(camera: Camera(), viewport: window)), nodes = front.document.nodes
+        #expect(front.neighbor(of: nil, to: .left, viewport: window) == nodes[1].id)
+        #expect(front.neighbor(of: nil, to: .left, viewport: window, from: start) == nodes[0].id)
+        #expect(front.next(after: nil, forward: true, viewport: window, from: start) == nodes[0].id)
+    }
+
+    @Test func aProjectReopensWithItsCameraAlsoWithSomethingOverTheDesk() {
+        let start: CGFloat = 440, saved = SavedCamera(camera: Camera(), viewport: window)
+        let covered = CGRect(x: 110, y: 100, width: 300, height: 200), far = CGRect(x: 5000, y: 100, width: 300, height: 200)
+        #expect(model([covered], saved).reopeningCamera(in: window, from: start) == saved.camera)
+        // Without a camera all has to show, and then it is where nothing covers it.
+        let shown = model([covered, far]).reopeningCamera(in: window, from: start).toView(covered.union(far))
+        #expect(CanvasMetrics.desk(in: window, from: start).contains(shown))
+    }
+
     @Test func aTerminalThatWasOutOfViewDoesNotCount() {
         let saved = SavedCamera(camera: Camera(), viewport: window)
         let m = model([terminal(100, 100), terminal(5000, 5000)], saved)

@@ -80,6 +80,8 @@ final class WorkspacePanelModel {
     var activeID: UUID?
     let home: String
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
+    /// Without the service nobody knows how many there are, and none in the list does not mean that a project is empty.
+    var knowsTerminals = true
     var runningProjects: Set<UUID> = []
     /// What the project on the screen says in place of its branch, when the area in use is of another worktree.
     var activeAreaLabel: String?
@@ -231,17 +233,23 @@ final class WorkspacePanelModel {
     }
 
     /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.
-    /// The first may have any length, and gives way to the second.
-    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String) {
-        let count = terminalCount(of: workspace.id)
-        let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
+    /// The first may have any length, and gives way to the second, which is `nil` while nobody knows.
+    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
+        let countText = knowsTerminals ? terminalsText(of: workspace.id) : nil
         if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
         if style == .sidebar || isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
-        guard !unconfirmed.contains(workspace.id) else { return (nil, countText) }
+        // The line always says something.
+        guard !unconfirmed.contains(workspace.id) else { return (countText == nil ? path(of: workspace) : nil, countText) }
         let areaLabel = workspace.id == activeID ? activeAreaLabel : nil
-        return (areaLabel ?? Self.branchLabel(of: workspace), countText)
+        let label = areaLabel ?? Self.branchLabel(of: workspace)
+        return (label ?? (countText == nil ? path(of: workspace) : nil), countText)
+    }
+
+    private func terminalsText(of id: UUID) -> String {
+        let count = terminalCount(of: id)
+        return count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
     }
 
     private func path(of workspace: Workspace) -> String {
@@ -744,8 +752,10 @@ private struct WorkspacePanelView: View {
                     Text(descriptor)
                         .truncationMode(.middle)
                 }
-                Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count)
-                    .fixedSize()
+                if let count = parts.count {
+                    Text(parts.descriptor == nil ? count : WorkspacePanelModel.subtitleSeparator + count)
+                        .fixedSize()
+                }
             }
         } ending: {
             if isRunning {

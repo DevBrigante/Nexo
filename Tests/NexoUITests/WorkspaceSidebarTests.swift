@@ -99,6 +99,101 @@ struct WorkspaceSidebarTests {
         #expect(frameView.frame == before.frame && canvas.camera == before.camera && frameView.isFocused)
     }
 
+    /// All that takes the person to something on the desk.
+    enum Route: CaseIterable { case fitAll, element, enlargedElement, search, area, worktree, keyboard, undo }
+
+    @Test(arguments: Route.allCases)
+    func `what is brought into view goes beside it, and closing it moves nothing`(route: Route) async throws {
+        let scene = await start([try project("app")]), canvas = scene.canvas
+        let frameView = try await scene.open(at: 460, 283), id = frameView.elementID
+        _ = try await openSidebar(scene)
+        let project = try #require(scene.window.controller), open = canvas.openDesk
+        /// Puts this part of the document there, with the pointer on the empty desk below everything.
+        func move(_ frame: CGRect, to x: CGFloat) {
+            scene.scroll(x - canvas.camera.toView(frame).minX, 0, at: CGPoint(x: 700, y: 750))
+        }
+        func isBeside(_ frame: CGRect) -> Bool {
+            open.insetBy(dx: -1, dy: -1).contains(canvas.camera.toView(frame))
+        }
+
+        if route == .worktree {
+            let worktree = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: String(repeating: "a", count: 40))
+            project.choose(worktree)
+            let area = try #require(scene.controller.document.areas.first { $0.folder == worktree.path }).frame
+            move(area, to: 110)
+            try #require(!isBeside(area))
+            project.choose(worktree)
+            #expect(isBeside(area))
+        } else {
+            // It has the keyboard, and not the filter.
+            scene.click(frameView.surface)
+            if route == .undo {
+                let before = frameView.frame, top = CGPoint(x: 730, y: 283 + frameView.headerHeight / 2)
+                scene.mouse(.leftMouseDown, top.x, top.y)
+                scene.mouse(.leftMouseDragged, top.x + 40, top.y + 40)
+                scene.mouse(.leftMouseUp, top.x + 40, top.y + 40)
+                try #require(frameView.frame != before && project.canUndoLayout)
+                // Its end is still on the desk, below the sidebar.
+                move(before, to: -200)
+            } else {
+                move(frameView.frame, to: 110)
+            }
+            try #require(!isBeside(frameView.frame))
+            switch route {
+            case .fitAll: scene.window.fitAll(nil)
+            case .element: project.bringIntoUse(id)
+            case .enlargedElement:
+                project.toggleEnlargedFocused()
+                try #require(canvas.enlarged === frameView && !canvas.isSidebarShown)
+                project.bringIntoUse(id)
+                project.toggleEnlargedFocused()
+                try #require(canvas.enlarged == nil && canvas.isSidebarShown)
+            case .search: project.openElementFromSearch(id)
+            case .area: project.chooseArea(nil)
+            case .keyboard:
+                scene.click(at: CGPoint(x: 700, y: 750))
+                project.focusNeighbor(.right)
+            case .undo: project.undoLayout()
+            case .worktree: break
+            }
+            #expect(isBeside(frameView.frame), "\(canvas.camera.toView(frameView.frame))")
+        }
+        let camera = canvas.camera
+        scene.click(canvas.spacesButton)
+        #expect(canvas.sidebar == nil && canvas.camera == camera)
+    }
+
+    @Test(arguments: [1120, 900, 640] as [CGFloat])
+    func `what an empty desk says is in the middle of what shows of it`(width: CGFloat) async throws {
+        let scene = await start([try project("app")], size: CGSize(width: width, height: 780)), canvas = scene.canvas
+        let empty = canvas.emptyCanvasView
+        func check(_ area: CGRect) {
+            scene.window.layoutIfNeeded()
+            #expect(!empty.isHidden && empty.frame == area)
+            for label in [empty.title, empty.path, empty.hint] {
+                let shown = canvas.convert(label.frame, from: empty)
+                #expect(abs(shown.midX - area.midX) <= 1 && area.contains(shown), "\(label.text)")
+            }
+            #expect(empty.hint.frame.width >= empty.hint.naturalWidth)
+        }
+        check(canvas.desk)
+        if canvas.isNarrow {
+            // There is no sidebar, and nothing covers the desk.
+            scene.controller.openSidebar()
+            #expect(canvas.sidebar == nil)
+            return check(canvas.desk)
+        }
+        let sidebar = try await openSidebar(scene)
+        #expect(canvas.openDesk.minX > sidebar.frame.maxX)
+        check(canvas.openDesk)
+        scene.window.setContentSize(CGSize(width: 640, height: 780))
+        check(canvas.desk)
+        scene.window.setContentSize(CGSize(width: width, height: 780))
+        check(canvas.openDesk)
+        scene.controller.closeSidebar()
+        check(canvas.desk)
+    }
+
     @Test func `a click or a scroll on it does not get to the desk`() async throws {
         let scene = await start([try project("app")]), canvas = scene.canvas
         try await scene.open(at: 460, 283)
@@ -185,6 +280,39 @@ struct WorkspaceSidebarTests {
         sidebar.focusFilter()
         scene.esc()
         #expect(scene.canvas.sidebar == nil && !scene.canvas.workspaceStrip.isHidden)
+    }
+
+    @Test(arguments: [true, false])
+    func `going to another project clears the filter`(byReturn: Bool) async throws {
+        let app = try project("app"), blog = try project("blog")
+        let scene = await start([app, blog]), sidebar = try await openSidebar(scene), model = sidebar.model
+        for letter in "blog" { scene.key(String(letter)) }
+        try #require(await waitUntil { model.query == "blog" && model.results.map(\.id) == [blog.id] })
+        // The button of a row does the same as the click.
+        if byReturn { scene.key("\r", code: 36) } else { model.onSelect(blog.id) }
+        try #require(await waitUntil { scene.controller.document.id == blog.id })
+        #expect(model.query.isEmpty && model.results.map(\.id) == [app.id, blog.id] && model.selectedID == blog.id)
+        #expect(scene.canvas.sidebar === sidebar && !sidebar.hasKeyboard)
+        #expect(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return sidebar.filterField?.stringValue == ""
+        })
+    }
+
+    @Test func `while the service is away a row says only the folder`() async throws {
+        let app = try project("app"), service = RestartingService()
+        let scene = Scene(projects: [app], connect: service.connect), connection = scene.controller.connection
+        await scene.controller.start()
+        let model = try await openSidebar(scene).model
+        let path = try #require(model.subtitleParts(of: app).descriptor)
+        #expect(path.hasSuffix("/app") && model.subtitle(of: app) == path + "  ·  Vazio")
+        service.isDown = true
+        service.crash()
+        try #require(await waitUntil { connection.client == nil })
+        #expect(model.subtitleParts(of: app).count == nil && model.subtitle(of: app) == path)
+        service.isDown = false
+        try #require(await waitUntil { connection.client != nil })
+        #expect(model.subtitle(of: app) == path + "  ·  Vazio")
     }
 
     @Test func `a row says the folder and the terminals, or what is wrong with the folder`() async throws {

@@ -37,7 +37,7 @@ struct WorkspaceDialogTests {
         #expect(dialog.title.text == "Novo espaço" && dialog.closeButton.isHidden)
         #expect(dialog.backButton.label.text == "Cancelar" && dialog.confirmButton.label.text == "Criar espaço")
         #expect(dialog.pages.cells.compactMap { $0.accessibilityLabel() } == ["Emoji", "Ícones"])
-        #expect(dialog.folder.value.text == "Escolha uma pasta…" && dialog.folder.action.text == "Trocar")
+        #expect(dialog.folder.value.text == "Sem pasta" && dialog.folder.action.text == "Escolher")
         for grid in [dialog.emojis, dialog.icons] {
             #expect(grid.cells.count == 12 && grid.frame.size == CGSize(width: 294, height: 94))
             #expect(grid.cells.allSatisfy { $0.frame.size == CGSize(width: 44, height: 44) })
@@ -271,7 +271,7 @@ struct WorkspaceDialogTests {
         // The person gave up on choosing.
         scene.click(dialog.folder)
         try #require(await waitUntil { folders.count == 2 })
-        #expect(dialog.draft.folder == nil && dialog.folder.value.text == "Escolha uma pasta…")
+        #expect(dialog.draft.folder == nil && dialog.folder.value.text == "Sem pasta")
         // One that is already a project.
         try #require(await waitUntil {
             if folders.count == 2 { dialog.folder.onClick?() }
@@ -288,6 +288,36 @@ struct WorkspaceDialogTests {
         scene.click(dialog.confirmButton)
         dialog.confirmButton.onClick?()
         #expect(answers.all == [WorkspaceDialog.Draft(folder: "/tmp/outra", look: WorkspaceLook(displayName: "outra"))])
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `the field says that there is no folder, and a long path ends before its button`(size: CGSize) async throws {
+        scene.window.setContentSize(size)
+        let dialog = show(), folder = dialog.folder, long = "/tmp/" + String(repeating: "nome-comprido/", count: 12) + "loja"
+        func isWhole(_ label: TextLabel) -> Bool {
+            folder.bounds.contains(label.frame) && label.frame.width >= label.naturalWidth
+        }
+        #expect(folder.value.text == "Sem pasta" && folder.action.text == "Escolher")
+        #expect(isWhole(folder.value) && isWhole(folder.action) && folder.value.frame.maxX < folder.action.frame.minX)
+        #expect(folder.accessibilityValue() as? String == "Sem pasta")
+
+        dialog.chooseFolder = { long }
+        scene.click(folder)
+        try #require(await waitUntil { dialog.confirmButton.isEnabled })
+        scene.window.layoutIfNeeded()
+        #expect(folder.value.text == long && folder.action.text == "Trocar" && isWhole(folder.action))
+        #expect(folder.value.frame.width > 0 && folder.value.frame.width < folder.value.naturalWidth)
+        #expect(folder.value.frame.maxX < folder.action.frame.minX)
+    }
+
+    @Test(arguments: [("/tmp/loja/", "/tmp/loja"), ("/tmp/loja", "/tmp/loja"), ("/", "/")])
+    func `a path has no slash at the end, in a new one and in one that is there`(path: String, shown: String) async throws {
+        let dialog = show()
+        dialog.chooseFolder = { path }
+        scene.click(dialog.folder)
+        try #require(await waitUntil { dialog.confirmButton.isEnabled })
+        #expect(dialog.folder.value.text == shown)
+        #expect(show(.edit, .init(folder: path)).folder.value.text == shown)
     }
 
     @Test func `a name the person wrote stays when the folder changes`() async throws {

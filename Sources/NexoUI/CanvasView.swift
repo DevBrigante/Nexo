@@ -273,6 +273,8 @@ final class CanvasView: NSView {
     /// What the camera moves is cut at the edges of the desk, and the four corners go over it.
     private func placeDesk() {
         let desk = desk
+        // The sidebar takes a part of it, and the desk itself stays.
+        emptyCanvasView.frame = openDesk
         guard framesLayer.frame != desk || deskCorners[0].canvas != bounds else { return }
         for world in worlds {
             world.frame = desk
@@ -291,7 +293,6 @@ final class CanvasView: NSView {
             )
             corner.place(at: place, of: desk, in: bounds)
         }
-        emptyCanvasView.frame = desk
         loading?.frame = desk
         needsDisplay = true
     }
@@ -669,13 +670,16 @@ final class CanvasView: NSView {
     var isSidebarShown: Bool { sidebar?.isHidden == false }
     var sidebarHasKeyboard: Bool { sidebar?.hasKeyboard == true }
 
-    /// The desk without what the sidebar covers. What is on the desk does not move because of it, only what is over the desk.
-    var openDesk: CGRect {
-        let desk = desk
-        guard isSidebarShown else { return desk }
-        let start = min(WorkspaceSidebarHostView.frame(in: bounds).maxX + Metrics.WorkspaceSidebar.gapAfter, desk.maxX)
-        return CGRect(x: start, y: desk.minY, width: desk.maxX - start, height: desk.height)
+    /// Where the desk starts to show beside the sidebar. `nil` without one. An enlarged element hides the sidebar, and what is
+    /// brought into view meanwhile has to be clear of it once the canvas is back.
+    var openDeskStart: CGFloat? {
+        guard sidebar != nil, !isNarrow else { return nil }
+        return WorkspaceSidebarHostView.frame(in: bounds).maxX + Metrics.WorkspaceSidebar.gapAfter
     }
+
+    /// The desk without what the sidebar covers. What is on the desk does not move because of it, only what is over the desk.
+    /// What the person asks to see goes here.
+    var openDesk: CGRect { isSidebarShown ? CanvasMetrics.desk(in: bounds.size, from: openDeskStart) : desk }
 
     func show(sidebar replacement: WorkspaceSidebarHostView?) {
         guard replacement !== sidebar else { return }

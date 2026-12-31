@@ -141,7 +141,7 @@ final class WorkspaceDialog: WorktreeCardView {
         showAccent()
         show(icons.chosen == nil ? .emojis : .icons)
         if let path = draft.folder {
-            folder.text = describe(path)
+            showFolder(path)
             automaticName = CleanName.clean(Workspace.name(of: path))
         }
         name.text = look.displayName ?? automaticName ?? ""
@@ -185,9 +185,12 @@ final class WorkspaceDialog: WorktreeCardView {
         }
     }
 
+    /// macOS gives the folders that the person chooses with a slash at the end.
+    private func showFolder(_ path: String) { folder.text = describe(AgentTextSanitizer.stripTrailingSlash(path)) }
+
     private func choose(_ path: String) {
         draft.folder = path
-        folder.text = describe(path)
+        showFolder(path)
         tell(nil)
         let new = CleanName.clean(Workspace.name(of: path))
         // A name the person wrote stays.
@@ -293,7 +296,8 @@ final class WorkspaceDialog: WorktreeCardView {
 
 /// The folder of a project, and the way to choose another. All of it takes the click.
 final class FolderField: Clickable {
-    static let empty = "Escolha uma pasta…"
+    static let empty = "Sem pasta"
+    static let choose = "Escolher"
     static let change = "Trocar"
 
     let value: TextLabel
@@ -343,6 +347,7 @@ final class FolderField: Clickable {
 
     private func showText() {
         value.text = text ?? Self.empty
+        action.text = text == nil ? Self.choose : Self.change
         value.color = (text == nil ? tokens.secondary : tokens.text).ns
         setAccessibilityValue(value.text)
         needsLayout = true
