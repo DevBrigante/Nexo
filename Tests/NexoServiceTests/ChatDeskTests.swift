@@ -50,7 +50,10 @@ final class FakeChatCLI: ChatTransport {
         return .queued
     }
 
-    func stop() { end() }
+    func stop() {
+        guard !state.withLock({ $0.behavior.staysAfterStop }) else { return }
+        end()
+    }
 
     /// What it says last, and its end.
     func end(saying lines: [String] = [], code: Int32 = 0) {
@@ -245,6 +248,8 @@ final class FakeChatRuntime: ChatRuntime {
         var failsPrompt = false
         /// Never says that it opened.
         var staysSilent = false
+        /// Is told to stop and goes on, until the test ends it.
+        var staysAfterStop = false
         /// Says this much before whoever starts it has it in hands.
         var flood = 0
         /// Opens with more than what was asked for.
