@@ -4,8 +4,8 @@ import NexoProtocol
 import Testing
 
 struct ChatAnnouncementsTests {
-    private func request(_ state: ChatRequest.State) -> ChatItem {
-        ChatItem(id: "p", body: .request(ChatRequest(
+    private func request(_ state: ChatQuestion.State) -> ChatItem {
+        ChatItem(id: "p", body: .request(ChatQuestion(
             id: "1", agent: .claudeCode, kind: .command, lines: [.text("npm test")],
             options: [.init(id: "n", kind: .refuse), .init(id: "s", kind: .allowOnce)], state: state
         )))

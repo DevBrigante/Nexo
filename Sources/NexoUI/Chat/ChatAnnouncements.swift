@@ -30,8 +30,8 @@ enum ChatAnnouncements {
         return isBack ? ["Resposta parada. A mensagem voltou para o campo."] : []
     }
 
-    private static func requests(_ state: ChatViewState) -> [String: (request: ChatRequest, place: Int)] {
-        var requests: [String: (request: ChatRequest, place: Int)] = [:]
+    private static func requests(_ state: ChatViewState) -> [String: (request: ChatQuestion, place: Int)] {
+        var requests: [String: (request: ChatQuestion, place: Int)] = [:]
         for (place, item) in state.items.enumerated() {
             if case .request(let request) = item.body { requests[request.id] = (request, place) }
         }

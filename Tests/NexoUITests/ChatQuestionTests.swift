@@ -3,17 +3,17 @@ import NexoProtocol
 @testable import NexoUI
 import Testing
 
-struct ChatRequestTests {
-    private typealias Option = ChatRequest.Option
+struct ChatQuestionTests {
+    private typealias Option = ChatQuestion.Option
     private let refuse = Option(id: "no", kind: .refuse), once = Option(id: "yes", kind: .allowOnce)
     private let scoped = Option(id: "chat", kind: .allowScope, scope: "Permitir npm test neste chat")
     private let stop = Option(id: "stop", kind: .stop)
 
     private func request(
-        _ lines: [ChatRequest.Line] = [.text("npm test")], kind: ChatRequest.Kind = .command, isIncomplete: Bool = false,
-        options: [Option]? = nil, state: ChatRequest.State = .waiting
-    ) -> ChatRequest {
-        ChatRequest(
+        _ lines: [ChatQuestion.Line] = [.text("npm test")], kind: ChatQuestion.Kind = .command, isIncomplete: Bool = false,
+        options: [Option]? = nil, state: ChatQuestion.State = .waiting
+    ) -> ChatQuestion {
+        ChatQuestion(
             id: "1", agent: .codex, kind: kind, lines: lines, place: "~/app-pedidos", isIncomplete: isIncomplete,
             options: options ?? [once, refuse], state: state
         )
@@ -28,14 +28,14 @@ struct ChatRequestTests {
     }
 
     @Test func `what is not whole cannot be allowed`() {
-        for lines: [ChatRequest.Line] in [
-            [], [.text(" ")], Array(repeating: .text("a"), count: ChatRequest.lineLimit + 1),
-            [.text(String(repeating: "a", count: ChatRequest.textLimit + 1))],
-            [.text(String(repeating: "\n", count: ChatRequest.lineLimit + 1))],
+        for lines: [ChatQuestion.Line] in [
+            [], [.text(" ")], Array(repeating: .text("a"), count: ChatQuestion.lineLimit + 1),
+            [.text(String(repeating: "a", count: ChatQuestion.textLimit + 1))],
+            [.text(String(repeating: "\n", count: ChatQuestion.lineLimit + 1))],
         ] {
             let request = request(lines)
             #expect(request.isIncomplete && !request.canBeAllowed)
-            #expect(request.options.map(\.id) == ["no"] && request.lines.count <= ChatRequest.lineLimit)
+            #expect(request.options.map(\.id) == ["no"] && request.lines.count <= ChatQuestion.lineLimit)
             #expect(request.note == "Para fazer esse pedido de novo, use o Codex no terminal.")
         }
         #expect(!request(isIncomplete: true).canBeAllowed)
@@ -53,7 +53,7 @@ struct ChatRequestTests {
         #expect(request(kind: .change("Pedidos.tsx")).title == "Codex quer mudar Pedidos.tsx")
         #expect(request(kind: .internet).title == "Codex quer acesso a toda a internet")
         #expect(request(kind: .internet).placeText == "Qualquer site")
-        func ending(_ state: ChatRequest.State) -> String {
+        func ending(_ state: ChatQuestion.State) -> String {
             let ending = request(state: state).ending
             return [ending?.text, ending?.subject, ending?.detail].compactMap(\.self).joined(separator: "|")
         }
@@ -67,7 +67,7 @@ struct ChatRequestTests {
     }
 
     @Test func `a short one is allowed only while all of it shows`() {
-        var reading = ChatRequestReading()
+        var reading = ChatQuestionReading()
         reading.show(0...100, height: 100)
         #expect(reading.canAllow(0...100, height: 100, lines: 6))
         #expect(!reading.canAllow(30...100, height: 100, lines: 6))
@@ -77,7 +77,7 @@ struct ChatRequestTests {
     }
 
     @Test func `a long one is allowed only open and read to its end`() {
-        var reading = ChatRequestReading()
+        var reading = ChatQuestionReading()
         #expect(reading.isFolded(lines: 7) && !reading.isFolded(lines: 6))
         reading.show(0...90, height: 90)
         #expect(!reading.canAllow(0...90, height: 90, lines: 7))

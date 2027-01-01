@@ -67,8 +67,8 @@ private final class ChatStage {
         actions.compactMap { if case .send(let message, _) = $0 { message } else { nil } }
     }
 
-    func requestRow(_ item: String = "pedido") throws -> ChatRequestRow {
-        try #require(view.list.views.first { $0.key.item == item }?.value as? ChatRequestRow)
+    func requestRow(_ item: String = "pedido") throws -> ChatQuestionRow {
+        try #require(view.list.views.first { $0.key.item == item }?.value as? ChatQuestionRow)
     }
 
     func button(_ title: String, in view: NSView) throws -> ActionButton {
@@ -89,9 +89,9 @@ private func conversation(_ count: Int) -> [ChatItem] {
     }
 }
 
-private func request(_ lines: Int = 1, state: ChatRequest.State = .waiting) -> ChatItem {
-    let command = (0..<lines).map { ChatRequest.Line.text("npm run etapa-\($0)") }
-    return ChatItem(id: "pedido", body: .request(ChatRequest(
+private func request(_ lines: Int = 1, state: ChatQuestion.State = .waiting) -> ChatItem {
+    let command = (0..<lines).map { ChatQuestion.Line.text("npm run etapa-\($0)") }
+    return ChatItem(id: "pedido", body: .request(ChatQuestion(
         id: "r1", agent: .claudeCode, kind: .command, lines: command, place: "~/app-pedidos",
         options: [.init(id: "nao", kind: .refuse), .init(id: "sim", kind: .allowOnce)], state: state
     )))
@@ -526,7 +526,7 @@ struct ChatPermissionRequestTests {
 
     @Test(arguments: ["Parar resposta", "Parar"])
     func `stopping from a question says that it is stopping`(title: String) throws {
-        let only = ChatItem(id: "pedido", body: .request(ChatRequest(
+        let only = ChatItem(id: "pedido", body: .request(ChatQuestion(
             id: "r1", agent: .claudeCode, kind: .command, lines: [.text("npm test")],
             options: [.init(id: "parar", kind: .stop)]
         )))

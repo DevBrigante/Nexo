@@ -41,7 +41,7 @@ class ChatRowView: NSView {
         case .item(.person): ChatPersonRow(context)
         case .item(.activity), .item(.stop): ChatLineRow(context)
         case .item(.change): ChatChangeRow(context)
-        case .item(.request): ChatRequestRow(context)
+        case .item(.request): ChatQuestionRow(context)
         case .item(.notice): ChatNoticeRow(context)
         // `ChatRows` makes other rows of these.
         case .item(.agent), .item(.thinking): ChatTextRow(context)

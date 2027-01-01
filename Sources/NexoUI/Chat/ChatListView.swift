@@ -192,7 +192,7 @@ final class ChatListView: NSView {
         let row = rows[index], view = ChatRowView.make(row.content, context)
         view.onAction = { [weak self] in self?.onAction?($0) }
         view.show(row, context)
-        if let request = view as? ChatRequestRow {
+        if let request = view as? ChatQuestionRow {
             request.onResize = { [weak self] in self?.resized(row.id) }
             request.onReveal = { [weak self] in self?.reveal($0, of: row.id) }
         }
@@ -263,7 +263,7 @@ final class ChatListView: NSView {
     func reveal(_ view: NSView) {
         guard let row = views.first(where: { view.isDescendant(of: $0.value) }) else { return }
         // Of a question, all of it: nobody answers what they do not see.
-        reveal(row.value is ChatRequestRow ? row.value.bounds : row.value.convert(view.bounds, from: view), of: row.key)
+        reveal(row.value is ChatQuestionRow ? row.value.bounds : row.value.convert(view.bounds, from: view), of: row.key)
     }
 
     func scrollByPage(_ direction: CGFloat) {
@@ -281,8 +281,8 @@ final class ChatListView: NSView {
 
     /// The first question that waits is where Tab goes from the field.
     var stops: [NSView] {
-        let mounted = content.order, open = mounted.filter { ($0 as? ChatRequestRow)?.isOpen == true }
-        let rest = mounted.filter { ($0 as? ChatRequestRow)?.isOpen != true }
+        let mounted = content.order, open = mounted.filter { ($0 as? ChatQuestionRow)?.isOpen == true }
+        let rest = mounted.filter { ($0 as? ChatQuestionRow)?.isOpen != true }
         return (open + rest).flatMap(\.stops)
     }
 

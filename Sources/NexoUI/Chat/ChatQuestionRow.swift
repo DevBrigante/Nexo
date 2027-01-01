@@ -2,7 +2,7 @@ import AppKit
 
 /// A question of the CLI about what it may do. It never takes the keyboard by itself, and nothing is allowed before all of it
 /// was on the screen.
-final class ChatRequestRow: ChatRowView {
+final class ChatQuestionRow: ChatRowView {
     private let face: SurfaceView
     private let icon: ChatIconView
     private let title: TextLabel
@@ -20,12 +20,12 @@ final class ChatRequestRow: ChatRowView {
     private let place: TextLabel
     private let seeButton: ActionButton
     private let note: TextLabel
-    private var answers: [(option: ChatRequest.Option, button: ActionButton)] = []
+    private var answers: [(option: ChatQuestion.Option, button: ActionButton)] = []
     private let ending: ChatTextPiece
-    private var request: ChatRequest?
+    private var request: ChatQuestion?
     /// The question as it came, before an answer.
-    private var given: ChatRequest?
-    private var reading = ChatRequestReading()
+    private var given: ChatQuestion?
+    private var reading = ChatQuestionReading()
     private var visible: ClosedRange<CGFloat>?
     /// Something is over the conversation.
     private var isObscured = false
@@ -92,7 +92,7 @@ final class ChatRequestRow: ChatRowView {
         let request = new == given ? self.request ?? new : new
         given = new
         if request.id != self.request?.id || request.lines != self.request?.lines {
-            reading = ChatRequestReading()
+            reading = ChatQuestionReading()
             // Of the other one. Nothing of this one was on the screen yet.
             visible = nil
         }
@@ -118,7 +118,7 @@ final class ChatRequestRow: ChatRowView {
         showState()
     }
 
-    private func showLines(_ request: ChatRequest) {
+    private func showLines(_ request: ChatQuestion) {
         let tokens = context.tokens, text = NSMutableAttributedString()
         for (index, line) in request.lines.enumerated() {
             let color = switch line {
@@ -136,7 +136,7 @@ final class ChatRequestRow: ChatRowView {
         piece.view.setAccessibilityLabel("Pedido")
     }
 
-    private func showAnswers(_ request: ChatRequest) {
+    private func showAnswers(_ request: ChatQuestion) {
         if answers.map(\.option) != request.options {
             answers.forEach { $0.button.removeFromSuperview() }
             answers = request.options.map { option in
@@ -154,7 +154,7 @@ final class ChatRequestRow: ChatRowView {
         answers.forEach { $0.button.apply(context.theme) }
     }
 
-    private func showEnding(_ request: ChatRequest) {
+    private func showEnding(_ request: ChatQuestion) {
         guard let end = request.ending else { return ending.text = NSAttributedString() }
         let tokens = context.tokens, pitch = Metrics.Chat.Request.titlePitch, text = NSMutableAttributedString()
         text.append(ChatStyle.text(end.text, font: Fonts.chatActivity, color: tokens.secondary.ns, pitch: pitch))
@@ -174,7 +174,7 @@ final class ChatRequestRow: ChatRowView {
         return reading.canAllow(visible, height: box.frame.height, lines: piece.lineCount(forWidth: textWidth(bounds.width)))
     }
 
-    private func answer(_ option: ChatRequest.Option) {
+    private func answer(_ option: ChatQuestion.Option) {
         guard let request, request.state == .waiting, request.options.contains(option), !option.kind.allows || canAllow
         else { return }
         guard option.kind != .stop else { return stop() }
@@ -298,7 +298,7 @@ final class ChatRequestRow: ChatRowView {
         y += R.boxGap
         let isFolded = isFolded(width)
         places.text = isFolded
-            ? CGFloat(ChatRequestReading.foldedLines) * R.pitch : piece.height(forWidth: textWidth(width))
+            ? CGFloat(ChatQuestionReading.foldedLines) * R.pitch : piece.height(forWidth: textWidth(width))
         places.box = CGRect(
             x: R.leading, y: y, width: inside, height: R.boxY * 2 + places.text + (isFolded ? R.moreRow : 0)
         )
@@ -390,7 +390,7 @@ final class ChatRequestRow: ChatRowView {
     private func layoutFold(_ places: Places) {
         typealias R = Metrics.Chat.Request
         guard !divider.isHidden else { return }
-        let hidden = piece.lineCount(forWidth: textWidth(bounds.width)) - ChatRequestReading.foldedLines
+        let hidden = piece.lineCount(forWidth: textWidth(bounds.width)) - ChatQuestionReading.foldedLines
         more.text = "Mais \(ChatTexts.count(hidden, "linha", "linhas")). Veja tudo para poder permitir."
         let top = places.box.maxY - R.moreRow
         divider.frame = CGRect(x: places.box.minX, y: top, width: places.box.width, height: R.line)

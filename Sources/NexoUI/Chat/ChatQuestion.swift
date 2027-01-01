@@ -2,7 +2,7 @@ import Foundation
 import NexoProtocol
 
 /// What a CLI asks the person to allow. All of it is text of the CLI: it is shown letter by letter, and becomes nothing else.
-struct ChatRequest: Equatable, Sendable {
+struct ChatQuestion: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case command
         /// The name of the file.
@@ -210,7 +210,7 @@ struct ChatRequest: Equatable, Sendable {
     }
 }
 
-extension ChatRequest.Line {
+extension ChatQuestion.Line {
     var text: String {
         switch self {
         case .text(let text), .added(let text), .removed(let text): text
@@ -236,7 +236,7 @@ extension ChatRequest.Line {
 }
 
 /// How much of a request the person had in front of them. Nothing can be allowed before all of it was.
-struct ChatRequestReading: Equatable {
+struct ChatQuestionReading: Equatable {
     /// More lines than these on the screen start folded.
     static let foldLimit = 6
     static let foldedLines = 4

@@ -86,7 +86,7 @@ struct ChatItem: Equatable, Identifiable, Sendable {
         case thinking(String)
         case activity(ChatActivityLine)
         case change(ChatFileChange)
-        case request(ChatRequest)
+        case request(ChatQuestion)
         case notice(ChatNotice)
         case stop(ChatStop)
     }
