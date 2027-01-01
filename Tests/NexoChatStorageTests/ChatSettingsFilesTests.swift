@@ -32,7 +32,7 @@ import Testing
         let text = try String(contentsOf: url, encoding: .utf8)
         #expect(!text.contains(fixture.service.path) && !text.contains("accounts/"))
         let content = try #require((JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])?["content"] as? [String: Any])
-        #expect(Set(content.keys) == ["accounts", "favorites", "defaultPermissionMode"])
+        #expect(Set(content.keys) == ["accounts", "favorites", "defaultPermissionMode", "stamp", "directory"])
         let accounts = try #require(content["accounts"] as? [[String: Any]])
         #expect(accounts.allSatisfy { Set($0.keys) == ["id", "provider", "kind", "name", "isEnabled", "allowsStatusLine"] })
     }
@@ -57,8 +57,9 @@ import Testing
         #expect(recovered.defaultPermissionMode == .ask)
         #expect(recovered.accounts.map(\.name) == ["Work", "Home"])
         #expect(recovered.accounts.allSatisfy { !$0.allowsStatusLine && !$0.isEnabled })
-        try file.update { $0 = recovered }
-        #expect(file.read() == .current(recovered))
+        let saved = try file.update { $0 = recovered }
+        #expect(file.read() == .current(saved))
+        #expect(saved.accounts.allSatisfy { $0.bindingID != nil })
         #expect(try Data(contentsOf: URL(filePath: url.path + ".corrupted")) == Data("{".utf8))
         for name in ["", ".previous"] { try Data([0xff]).write(to: URL(filePath: url.path + name)) }
         #expect(file.read() == .damaged)
@@ -75,8 +76,8 @@ import Testing
         let damaged = try Data(contentsOf: url)
         guard case .partial(let settings) = file.read() else { return #expect(Bool(false)) }
         #expect(settings.accounts.map(\.name) == ["Work"] && settings.favorites.count == 1)
-        try file.update { $0 = settings }
-        #expect(file.read() == .current(settings))
+        let saved = try file.update { $0 = settings }
+        #expect(file.read() == .current(saved))
         #expect(try Data(contentsOf: URL(filePath: url.path + ".corrupted")) == damaged)
     }
 
@@ -98,6 +99,42 @@ import Testing
             }
         }
         #expect(try Data(contentsOf: url) == before)
+    }
+
+    @Test(arguments: [false, true]) func bothSettingsAPIsRespectRevisionsAndDirectoryRecovery(legacyFile: Bool) throws {
+        defer { fixture.cleanUp() }
+        let settingsFile = file
+        let initial = try sample()
+        try settingsFile.update { $0 = initial }
+        let old = settingsFile.snapshot()
+        #expect(old.revision.source == .current && old.settings == initial)
+        let revised = try settingsFile.update(expecting: old.revision) { try $0.setDefaultPermissionMode(.ask) }
+        #expect(settingsFile.read() == .current(revised.settings))
+        #expect(throws: ChatStorageError.outdated) {
+            try settingsFile.update(expecting: old.revision) { _ in }
+        }
+
+        let restoredFixture = ChatFixture()
+        defer { restoredFixture.cleanUp() }
+        let restored = ChatSettingsFile(service: restoredFixture.service)
+        try restored.update { _ in }
+        let restoredURL = restoredFixture.service.appending(path: "chat-settings.json")
+        try Data(contentsOf: url).write(to: restoredURL)
+        if legacyFile {
+            try edit(restoredURL) {
+                $0.removeValue(forKey: "stamp")
+                $0.removeValue(forKey: "directory")
+            }
+        }
+
+        let recovered = restored.snapshot()
+        #expect(recovered.revision.source == .recovered)
+        #expect(restored.read() == .recovered(recovered.settings))
+        #expect(recovered.settings.accounts.allSatisfy { !$0.isEnabled && !$0.allowsStatusLine })
+        let saved = try restored.update { $0 = recovered.settings }
+        #expect(restored.snapshot().settings == saved)
+        #expect(restored.read() == .current(saved))
+        #expect(saved.accounts.allSatisfy { !$0.isEnabled && $0.bindingID != nil })
     }
 
     @Test func aLinkOrANewerFileStays() throws {

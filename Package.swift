@@ -36,7 +36,7 @@ let package = Package(
         .target(
             name: "NexoService",
             dependencies: [
-                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoHandoff", "NexoTerminal",
+                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoHandoff", "NexoTerminal", "NexoChat", "NexoChatStorage",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),
@@ -70,7 +70,7 @@ let package = Package(
             name: "NexoServiceTests",
             dependencies: [
                 "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
-                "nexo-mcp", "nexo-cli", "fake-agent", "fake-codex", "fake-peer",
+                "nexo-mcp", "nexo-cli", "fake-agent", "fake-codex", "fake-peer", "NexoChat", "NexoChatStorage",
             ],
             resources: [.copy("V1")]
         ),
