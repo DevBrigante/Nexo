@@ -5,9 +5,13 @@ import NexoProtocol
 @MainActor
 protocol Clipboard: AnyObject {
     var text: String? { get set }
+    /// Another number each time something else is put there.
+    var changeCount: Int { get }
 }
 
 final class SystemClipboard: Clipboard {
+    var changeCount: Int { NSPasteboard.general.changeCount }
+
     var text: String? {
         get { NSPasteboard.general.string(forType: .string) }
         set {
