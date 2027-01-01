@@ -684,7 +684,11 @@ final class WorkspaceController {
         case .firstLaunch: if !canvasView.elementViews.isEmpty { leaveWelcome() }
         case .recentOnly(let shown):
             guard shown != list.workspaces else { return }
-            if list.workspaces.isEmpty { return showWelcome(nil) }
+            if list.workspaces.isEmpty {
+                showWelcome(nil)
+                resumeUpdates()
+                return
+            }
             welcome.model.mode = .recentOnly(list.workspaces)
             canvasView.placePanelAndNotice()
         }
@@ -2454,7 +2458,7 @@ extension WorkspaceController: UpdateWindow {
     var canReviewUpdate: Bool {
         guard dataAccess != nil, !canvasView.isOpeningData, !active.awaitingRestoreChoice,
               questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
-              canvasView.window?.attachedSheet == nil, canvasView.welcomeView == nil,
+              canvasView.window?.attachedSheet == nil,
               canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil,
               canvasView.sidePanel == nil
@@ -2482,7 +2486,7 @@ extension WorkspaceController: UpdateWindow {
 
     private func resumeUpdates() {
         guard let updates, canReviewUpdate else { return }
-        if isShowingProject, active.isOnScreen, canvasView.modal == nil { updates.projectOpened() }
+        if isShowingProject, active.isOnScreen, canvasView.welcomeView == nil, canvasView.modal == nil { updates.projectOpened() }
         updates.resume()
         presentUpdateIfPossible()
     }
@@ -2500,7 +2504,7 @@ extension WorkspaceController: UpdateWindow {
                 showUpdateDialog(busy: programs?.isEmpty == false)
             }
         case .ask:
-            if canvasView.modal == nil { showUpdateDialog() }
+            if canvasView.modal == nil, canvasView.welcomeView == nil { showUpdateDialog() }
         case .confirm, .details, .notSaved: showUpdateDialog()
         default: break
         }

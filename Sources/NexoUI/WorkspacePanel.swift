@@ -337,7 +337,13 @@ final class WorkspacePanelModel {
         selection = chosen
         // The end of the list fades, and the one before the next row is out of that. The last one is out of what scrolls.
         if chosen != items.last {
-            scroll(to: ListMove.target(from: index.map { items[$0] }, to: chosen, in: Array(items.dropLast())))
+            let scrollable = Array(items.dropLast())
+            let target = if index == nil, let end = scrollable.firstIndex(of: chosen), scrollable.indices.contains(end + 1) {
+                scrollable[end + 1]
+            } else {
+                ListMove.target(from: index.map { items[$0] }, to: chosen, in: scrollable)
+            }
+            scroll(to: target)
         }
         if isAnother || enteredList, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
