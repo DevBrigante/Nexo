@@ -266,7 +266,8 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
                 childMessageSequences[messageID] = try advance()
             }
             return false
-        case .sessionRejected, .unattributedSubagentActivity, .permissionRequested, .permissionResponseSent, .permissionResolved,
+        case .sessionRejected, .capabilitiesChanged, .selectionConfirmed, .selectionRejected,
+             .unattributedSubagentActivity, .permissionRequested, .permissionResponseSent, .permissionResolved,
              .oversizedLineDiscarded, .interruptionRejected, .historyMatch:
             return false
         }

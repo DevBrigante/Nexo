@@ -1,15 +1,26 @@
 import Foundation
 
 enum PermissionRefusal: Sendable {
-    case unknown, command, fileEdit, access, elicitation, claude, acp(String?)
+    case unknown, command, fileEdit, codexDecision(String?), access, elicitation, claude, acp(String?)
 }
 
 struct PendingPermission: Sendable {
     let model: ChatPermissionRequest
     let id: WireID
     let refusal: PermissionRefusal
-    var sent = false
+    var codexFileItem: String?
+    var input: Data?
+    var sentOption: ChatPermissionRequest.Option.Kind?
     var sourceThread: String?
+
+    var sent: Bool { sentOption != nil }
+
+    var bytes: Int {
+        let details = model.details
+        let fields = [details.command, details.workingDirectory, details.toolName, details.changeSummary, details.input]
+        let choices = details.options.reduce(0) { $0 + $1.id.utf8.count + ($1.label?.utf8.count ?? 0) }
+        return 256 + fields.compactMap { $0 }.reduce(0) { $0 + $1.utf8.count } + choices + (input?.count ?? 0)
+    }
 }
 
 extension ChatAdapter {
@@ -66,6 +77,8 @@ extension ChatAdapter {
             if error != nil { exchange.events.append(.interruptionRejected(turnID: turnID)) }
         case .probe(let probe):
             try finishHistoryPage(result, probe: probe, into: &exchange)
+        case .acpSelection(let step):
+            try finishACPSelection(step, result: result, into: &exchange)
         }
     }
 
@@ -75,13 +88,15 @@ extension ChatAdapter {
         case .codex:
             _ = try Wire.field(result["userAgent"], limit: 4096)
             try write(["method": "initialized"], into: &exchange)
-            if opening.resume, let id = opening.expectedID {
-                try request(.openSession, "thread/resume", [
-                    "threadId": id, "cwd": opening.cwd, "excludeTurns": true,
-                ], into: &exchange)
-            } else {
-                try request(.openSession, "thread/start", ["cwd": opening.cwd], into: &exchange)
+            var params: WireObject = ["cwd": opening.cwd]
+            if let requestedSelection {
+                params.merge(codexThreadSettings(requestedSelection)) { _, value in value }
             }
+            if let id = opening.expectedID {
+                params["threadId"] = id
+                params["excludeTurns"] = true
+            }
+            try request(.openSession, opening.resume ? "thread/resume" : "thread/start", params, into: &exchange)
         case .antigravity:
             guard WireID(result["protocolVersion"]) == .number(1) else {
                 exchange.append(try disconnect())
@@ -113,29 +128,33 @@ extension ChatAdapter {
             id = try Wire.id(result["sessionId"])
         }
         try sessionOpened(id, into: &exchange)
+        if provider == .codex, let requestedSelection, let workingDirectory {
+            finishSelection(codexEffectiveSelection(result, requested: requestedSelection, cwd: workingDirectory), into: &exchange)
+        } else if provider == .antigravity {
+            acpConfiguration = ACPConfiguration(result["configOptions"])
+        }
     }
 
-    func hasSeenRequest(_ id: WireID) -> Bool {
-        serverRequests.contains(id) || recentServerReplies.contains(id)
-    }
-
-    mutating func trackServerRequest(_ id: WireID) -> Bool {
-        guard serverRequests.contains(id) || serverRequests.count < Self.maximumConnectionIDs else { return false }
+    mutating func trackServerRequest(_ id: WireID) throws {
+        // Reusing an ID could let a delayed confirmation settle a different request.
+        guard serverRequests.count + retiredServerRequests.count < Self.maximumConnectionIDs * 4 else {
+            throw ChatError.limitExceeded
+        }
         serverRequests.insert(id)
-        return true
     }
 
-    /// Keep a bounded replay window without charging settled requests against the live limit.
     mutating func retireServerRequest(_ id: WireID) {
         serverRequests.remove(id)
-        guard recentServerReplies.insert(id).inserted else { return }
-        if serverReplyOrder.count == Self.maximumConnectionIDs {
-            recentServerReplies.remove(serverReplyOrder[serverReplyCursor])
-            serverReplyOrder[serverReplyCursor] = id
-            serverReplyCursor = (serverReplyCursor + 1) % Self.maximumConnectionIDs
-        } else {
-            serverReplyOrder.append(id)
+        ambiguousServerRequests.remove(id)
+        retiredServerRequests.insert(id)
+    }
+
+    mutating func isRepeatedServerRequest(_ id: WireID) -> Bool {
+        if serverRequests.contains(id) {
+            ambiguousServerRequests.insert(id)
+            return true
         }
+        return retiredServerRequests.contains(id)
     }
 
     mutating func resolveServerPermission(
@@ -149,7 +168,8 @@ extension ChatAdapter {
     private mutating func receiveServerRequest(
         _ method: String, id: WireID, params: WireObject, into exchange: inout ChatExchange
     ) throws {
-        guard !hasSeenRequest(id) else { return }
+        guard !isRepeatedServerRequest(id) else { return }
+        try trackServerRequest(id)
         if provider == .antigravity, method == "session/request_permission" {
             try acpPermission(id, params: params, into: &exchange)
         } else if provider == .codex {
@@ -161,9 +181,14 @@ extension ChatAdapter {
 
     mutating func registerPermission(
         _ id: WireID, kind: ChatPermissionRequest.Kind, refusal: PermissionRefusal, item: String?,
-        details: ChatPermissionRequest.Details, child: SubagentObserver.Child? = nil, sourceThread: String? = nil, into exchange: inout ChatExchange
+        details: ChatPermissionRequest.Details, input: Data? = nil, codexFileItem: String? = nil, child: SubagentObserver.Child? = nil,
+        sourceThread: String? = nil, into exchange: inout ChatExchange
     ) throws {
-        guard let active, active.permissions.count < ActiveTurn.maximumItems, trackServerRequest(id) else {
+        guard let active, !active.interruptionRequested, active.permissions.count < ActiveTurn.maximumItems else {
+            if provider == .antigravity, active?.interruptionRequested == true {
+                try refuse(id, using: .acp(nil), into: &exchange)
+                return
+            }
             try refuse(id, using: refusal, into: &exchange)
             return
         }
@@ -171,8 +196,81 @@ extension ChatAdapter {
             if let child { return child.tools[key]?.id }
             return active.activities[key]?.id
         }
-        let model = ChatPermissionRequest(turnID: active.turn.id, activityID: activityID, subagentID: child?.model.id, kind: kind, details: details)
-        self.active?.addPermission(PendingPermission(model: model, id: id, refusal: refusal, sourceThread: sourceThread), into: &exchange)
+        let displayed = configurationRequired ? ChatPermissionRequest.Details(
+            toolName: details.toolName, command: details.command, changeSummary: details.changeSummary,
+            workingDirectory: details.workingDirectory, options: details.options.filter { option in
+                switch option.kind {
+                case .rejectAlways, .allowAlways:
+                    false
+                case .allowOnce:
+                    !details.isIncomplete && capabilities.allowOnce.contains(kind) && child == nil && sourceThread == nil
+                        && kind != .access && kind != .elicitation
+                case .rejectOnce, .cancel:
+                    capabilities.interactivePermissions
+                }
+            }, isIncomplete: details.isIncomplete, input: details.input
+        ) : details
+        let model = ChatPermissionRequest(
+            turnID: active.turn.id, activityID: activityID, subagentID: child?.model.id, kind: kind, details: displayed
+        )
+        let permission = PendingPermission(model: model, id: id, refusal: refusal, codexFileItem: codexFileItem,
+                                           input: input, sourceThread: sourceThread)
+        guard permission.bytes <= Self.maximumTurnBytes - active.retainedPermissionBytes else {
+            try refuse(id, using: refusal, into: &exchange)
+            return
+        }
+        self.active?.addPermission(permission, into: &exchange)
+    }
+
+    mutating func replyToPermission(turnID: UUID, id: UUID, optionID: String, into exchange: inout ChatExchange) throws {
+        guard capabilities.interactivePermissions else { throw ChatError.unsupported }
+        guard let active, active.turn.id == turnID, !active.interruptionRequested,
+              let permission = active.permissions[id], !permission.sent,
+              let option = permission.model.details.options.first(where: { $0.id == optionID }) else {
+            throw ChatError.invalidAction
+        }
+        switch option.kind {
+        case .rejectAlways, .allowAlways:
+            throw ChatError.unsupported
+        case .allowOnce:
+            guard capabilities.allowOnce.contains(permission.model.kind) else { throw ChatError.unsupported }
+            guard confirmedSelection != nil, !permission.model.details.isIncomplete, !ambiguousServerRequests.contains(permission.id),
+                  permission.sourceThread == nil, permission.model.subagentID == nil,
+                  permission.model.kind != .access, permission.model.kind != .elicitation else { throw ChatError.invalidAction }
+            if let item = permission.codexFileItem {
+                guard let changes = active.codexFileChanges[item], changes == permission.model.details.input else {
+                    throw ChatError.invalidAction
+                }
+            }
+        case .rejectOnce, .cancel:
+            break
+        }
+        switch permission.refusal {
+        case .command, .fileEdit, .codexDecision:
+            try reply(permission.id, result: ["decision": option.id], into: &exchange)
+        case .acp:
+            try reply(permission.id, result: ["outcome": ["outcome": "selected", "optionId": option.id]], into: &exchange)
+        case .claude where option.kind == .allowOnce:
+            guard let input = permission.input, let arguments = try JSONSerialization.jsonObject(with: input) as? WireObject else {
+                throw ChatError.invalidAction
+            }
+            try write(["type": "control_response", "response": [
+                "subtype": "success", "request_id": permission.id.value,
+                "response": ["behavior": "allow", "updatedInput": arguments] as WireObject,
+            ] as WireObject], into: &exchange)
+        default:
+            try refuse(permission.id, using: permission.refusal, into: &exchange)
+        }
+        permissionResponseSent(id, option: option.kind, into: &exchange)
+    }
+
+    mutating func permissionResponseSent(_ id: UUID, option: ChatPermissionRequest.Option.Kind, into exchange: inout ChatExchange) {
+        active?.permissions[id]?.sentOption = option
+        exchange.events.append(.permissionResponseSent(id: id))
+    }
+
+    private func reply(_ id: WireID, result: WireObject, into exchange: inout ChatExchange) throws {
+        try write(["id": id.value, "result": result], into: &exchange)
     }
 
     func permissionOption(
@@ -198,6 +296,12 @@ extension ChatAdapter {
         switch refusal {
         case .command, .fileEdit:
             result = ["decision": "decline"]
+        case .codexDecision(let decision):
+            guard let decision else {
+                try refuse(id, using: .unknown, into: &exchange)
+                return
+            }
+            result = ["decision": decision]
         case .access:
             result = ["permissions": WireObject(), "scope": "turn"]
         case .elicitation:

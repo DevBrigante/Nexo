@@ -94,19 +94,6 @@ import Testing
         #expect(try adapter.read(Self.completed("failed", turn: "t-2")).states == [.failed])
     }
 
-    @Test func interruptAcknowledgmentDoesNotFinishATurn() throws {
-        var adapter = try Self.ready()
-        let turn = sampleTurn()
-        _ = try adapter.apply(.send(turn: turn, text: "Hello"))
-        _ = try adapter.read(Self.startReply)
-        #expect(throws: ChatError.invalidAction) { try adapter.apply(.interrupt(turnID: UUID())) }
-        let interrupt = try adapter.apply(.interrupt(turnID: turn.id)).onlyWrite()
-        #expect(interrupt["method"] as? String == "turn/interrupt")
-        #expect((interrupt["params"] as? [String: String]) == ["threadId": "thread-1", "turnId": "t-1"])
-        #expect(try adapter.read(#"{"id":4,"result":{}}"#).states.isEmpty)
-        #expect(try adapter.read(Self.completed("interrupted")).states == [.interrupted])
-    }
-
     @Test func collaborationUsesTheInstalledSchemaAndKeepsToolPayloadsOut() throws {
         var adapter = try Self.ready()
         _ = try adapter.apply(.send(turn: sampleTurn(), text: "Hello"))

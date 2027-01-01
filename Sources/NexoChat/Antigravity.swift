@@ -1,12 +1,144 @@
 import Foundation
 
+enum ACPSelectionStep: String, Sendable {
+    case mode, model, effort = "thought_level"
+}
+
+struct ACPConfiguration: Sendable {
+    struct Option: Sendable {
+        let id: String
+        let current: String
+        let values: Set<String>
+    }
+
+    private var options: [ACPSelectionStep: Option] = [:]
+
+    init(_ raw: Any? = nil) {
+        guard let fields = raw as? [WireObject], fields.count <= 32 else { return }
+        var seenIDs: Set<String> = []
+        var seenCategories: Set<ACPSelectionStep> = []
+        for field in fields {
+            guard let id = try? Wire.id(field["id"]), seenIDs.insert(id).inserted else {
+                options = [:]
+                return
+            }
+            guard let category = field["category"] as? String, let step = ACPSelectionStep(rawValue: category) else { continue }
+            guard seenCategories.insert(step).inserted else {
+                options = [:]
+                return
+            }
+            guard field["type"] as? String == "select", let current = try? Wire.id(field["currentValue"]),
+                  let choices = field["options"] as? [WireObject], let values = Self.choiceValues(choices),
+                  values.contains(current) else { continue }
+            options[step] = Option(id: id, current: current, values: values)
+        }
+    }
+
+    private static func choiceValues(_ choices: [WireObject]) -> Set<String>? {
+        guard choices.count <= 128 else { return nil }
+        var values: Set<String> = []
+        for choice in choices {
+            let entries: [WireObject]
+            if let nested = choice["options"] as? [WireObject] {
+                guard choice["value"] == nil else { return nil }
+                entries = nested
+            } else {
+                entries = [choice]
+            }
+            guard entries.count <= 128 - values.count else { return nil }
+            for entry in entries {
+                guard let value = try? Wire.id(entry["value"]), values.insert(value).inserted else { return nil }
+            }
+        }
+        return values
+    }
+
+    var model: Option? { options[.model] }
+    var effort: Option? { options[.effort] }
+    subscript(step: ACPSelectionStep) -> Option? { options[step] }
+
+    var permissionModes: Set<ChatPermissionMode> {
+        let values = options[.mode]?.values ?? []
+        var modes: Set<ChatPermissionMode> = []
+        if values.contains("default") { modes.insert(.ask) }
+        if values.contains("accept-edits") { modes.insert(.acceptEdits) }
+        return modes
+    }
+
+    func modeID(_ mode: ChatPermissionMode) -> String? {
+        switch mode {
+        case .ask: "default"
+        case .acceptEdits: "accept-edits"
+        case .fullAccess: nil
+        }
+    }
+}
+
 extension ChatAdapter {
+    var supportedACPModes: Set<ChatPermissionMode> {
+        guard let controlEvidence else { return [] }
+        // This version let write_file run in default without a permission request.
+        if controlEvidence.version == "1.6.5" { return [] }
+        return controlEvidence.permissionModes.intersection([.ask, .acceptEdits])
+    }
+
+    mutating func advanceACPSelection(after completed: ACPSelectionStep? = nil, into exchange: inout ChatExchange) throws {
+        guard let requestedSelection, let session = nativeSessionID,
+              let mode = acpConfiguration.modeID(requestedSelection.permissionMode) else { throw ChatError.invalidAction }
+        let desired: [(ACPSelectionStep, String?)] = [
+            (.model, requestedSelection.modelID), (.effort, requestedSelection.effort), (.mode, mode),
+        ]
+        var alreadyApplied = completed != nil
+        for (step, value) in desired {
+            if let value {
+                guard let option = acpConfiguration[step], option.values.contains(value) else {
+                    finishSelection(nil, into: &exchange)
+                    return
+                }
+                if option.current != value {
+                    guard !alreadyApplied else {
+                        finishSelection(nil, into: &exchange)
+                        return
+                    }
+                    try request(.acpSelection(step), "session/set_config_option", [
+                        "sessionId": session, "configId": option.id, "value": value,
+                    ], into: &exchange)
+                    return
+                }
+            }
+            if step == completed { alreadyApplied = false }
+        }
+        let effective = ChatSelection(modelID: acpConfiguration.model?.current, effort: acpConfiguration.effort?.current,
+                                      permissionMode: requestedSelection.permissionMode)
+        finishSelection(effective.isValid ? effective : nil, into: &exchange)
+    }
+
+    mutating func finishACPSelection(_ step: ACPSelectionStep, result: WireObject?, into exchange: inout ChatExchange) throws {
+        acpConfiguration = ACPConfiguration(result?["configOptions"])
+        guard acpConfiguration[step] != nil else {
+            finishSelection(nil, into: &exchange)
+            return
+        }
+        try advanceACPSelection(after: step, into: &exchange)
+    }
+
     mutating func acpNotification(_ method: String, _ params: WireObject, into exchange: inout ChatExchange) throws {
-        // session/load can replay prompts and raw tool results. Only updates during our own prompt are used.
-        guard method == "session/update", active != nil, let session = nativeSessionID,
+        guard method == "session/update", let session = nativeSessionID,
               try Wire.id(params["sessionId"]) == session else { return }
         guard let update = params["update"] as? WireObject else { throw ChatError.malformedLine }
-        switch try Wire.id(update["sessionUpdate"]) {
+        let type = try Wire.id(update["sessionUpdate"])
+        if type == "config_option_update" {
+            guard requestedSelection == nil else { return }
+            acpConfiguration = ACPConfiguration(update["configOptions"])
+            if let current = confirmedSelection, !acpMatches(current) {
+                confirmedSelection = nil
+                exchange.events.append(.selectionRejected(current))
+            }
+            return
+        }
+        // session/load can replay prompts and raw tool results. Only updates during our own prompt are used.
+        guard active != nil else { return }
+        switch type {
         case "agent_message_chunk":
             guard let content = update["content"] as? WireObject else { throw ChatError.malformedLine }
             guard try Wire.id(content["type"]) == "text" else { return }
@@ -29,6 +161,11 @@ extension ChatAdapter {
         default:
             break
         }
+    }
+
+    private func acpMatches(_ selection: ChatSelection) -> Bool {
+        acpConfiguration[.mode]?.current == acpConfiguration.modeID(selection.permissionMode)
+            && acpConfiguration.model?.current == selection.modelID && acpConfiguration.effort?.current == selection.effort
     }
 
     private mutating func acpActivity(_ update: WireObject, into exchange: inout ChatExchange) throws {
@@ -98,23 +235,32 @@ extension ChatAdapter {
         case .fileEdit: kind = .fileEdit
         default: kind = .tool
         }
-        let input = tool["rawInput"] as? WireObject ?? [:]
+        let rawInput = tool["rawInput"] as? WireObject
+        let input = rawInput ?? [:]
         let command = input["command"] as? String
         let cwd = input["cwd"] as? String
-        let complete = kind == .command && tool["kind"] as? String == "execute"
-            && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+        let server = try? Wire.id(input["ServerName"])
+        let mcpTool = try? Wire.id(input["ToolName"])
+        let mcp = kind == .tool && server != nil && mcpTool != nil && input["Arguments"] is WireObject
+            && Wire.hasOnlyFields(input, ["ServerName", "ToolName", "Arguments"])
+        let knownCommand = kind == .command && tool["kind"] as? String == "execute"
+            && command?.isEmpty == false && cwd?.hasPrefix("/") == true && cwd.map(ChatLimits.isPlain) == true
+            && Wire.hasOnlyFields(input, ["command", "cwd"])
+        let complete = (knownCommand || mcp)
             && Wire.hasOnlyFields(params, ["sessionId", "toolCall", "options"])
             && Wire.hasOnlyFields(tool, ["toolCallId", "kind", "title", "toolName", "rawInput", "status"])
-            && Wire.hasOnlyFields(input, ["command", "cwd"])
             && Wire.isOptionalText(tool["title"]) && Wire.isOptionalText(tool["toolName"])
             && !choices.isEmpty && choices.count == options.count && options.allSatisfy {
                 Wire.hasOnlyFields($0, ["optionId", "kind", "name"])
                     && ($0["name"] as? String)?.isEmpty == false
                     && !Wire.permissionPreview($0["name"] as? String, limit: 256).wasCut
             }
+        let arguments = rawInput.flatMap {
+            try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes])
+        }.map { String(decoding: $0, as: UTF8.self) }
         let details = ChatPermissionRequest.Details(
             toolName: tool["toolName"] as? String, command: command, changeSummary: tool["title"] as? String,
-            workingDirectory: cwd, options: choices, isIncomplete: !complete
+            workingDirectory: cwd, options: choices, isIncomplete: !complete || arguments == nil, input: arguments
         )
         let rejection = choices.first { $0.kind == .rejectOnce }?.id
         try registerPermission(id, kind: kind, refusal: .acp(rejection), item: item, details: details, child: child, into: &exchange)
