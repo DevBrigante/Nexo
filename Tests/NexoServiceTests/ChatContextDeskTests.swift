@@ -355,22 +355,24 @@ import Testing
         #expect(try await hold(scene, chat, "First\n\nSecond", id).revision != waiting.revision)
     }
 
+    private final class HeldReply: Sendable { let value = Mutex<ChatReply?>(nil) }
+
     @Test func `what waited can still come back while it is being checked`() async throws {
         let scene = try scene(), (chat, cli, _) = try await compacting(scene), id = UUID()
-        let waiting = try await hold(scene, chat, "And now", id), answer = Mutex<ChatReply?>(nil)
+        let waiting = try await hold(scene, chat, "And now", id), answer = HeldReply()
         scene.runtime.whenLooking {
-            guard answer.withLock({ $0 == nil }) else { return }
+            guard answer.value.withLock({ $0 == nil }) else { return }
             let isDone = DispatchSemaphore(value: 0)
             Task {
                 let reply = try? await scene.ask(.cancelWaiting(chat, message: id, expecting: waiting.revision))
-                answer.withLock { $0 = reply }
+                answer.value.withLock { $0 = reply }
                 isDone.signal()
             }
             _ = isDone.wait(timeout: .now() + 10)
         }
         cli.endCompaction()
-        #expect(await scene.until { answer.withLock { $0 != nil } })
-        guard case .draftSaved = answer.withLock({ $0 }) else { return #expect(Bool(false)) }
+        #expect(await scene.until { answer.value.withLock { $0 != nil } })
+        guard case .draftSaved = answer.value.withLock({ $0 }) else { return #expect(Bool(false)) }
         #expect(await scene.until { scene.desk.live.isEmpty })
         #expect(try await draft(scene, chat)?.id == id)
         #expect(try scene.saved(chat).turns.count == 1 && cli.prompts.count == 1)
