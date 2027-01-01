@@ -123,7 +123,7 @@ final class ChatPersonRow: ChatRowView {
     private func measure(_ width: CGFloat) -> Places {
         typealias B = Metrics.Chat.Bubble
         typealias A = Metrics.Chat.Attachment
-        let cards = ChatFlow.placeAtEnd(self.cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
+        let cards = ChatAttachmentFlow.placeAtEnd(self.cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
         var bubble = CGRect(x: 0, y: cards.height > 0 ? cards.height + B.gap : 0, width: 0, height: 0)
         if !piece.isHidden {
             let room = (width * B.share).rounded(.down) - B.paddingX * 2

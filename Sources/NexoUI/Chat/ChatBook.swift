@@ -114,9 +114,10 @@ final class ChatBook {
         reading[project] = number
         let task = Task { [weak self, ask] in
             defer {
-                guard let self, self.reading[project] == number else { return }
-                self.reading[project] = nil
-                self.readTasks[project] = nil
+                if let self, self.reading[project] == number {
+                    self.reading[project] = nil
+                    self.readTasks[project] = nil
+                }
             }
             var chats: [ChatDTO.Summary] = [], after: UUID?, lost = 0
             for page in 0..<Self.pageLimit {

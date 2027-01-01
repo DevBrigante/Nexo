@@ -312,7 +312,7 @@ final class ChatComposerView: NSView {
     private func filesPlace(_ width: CGFloat) -> (frames: [CGRect], height: CGFloat, shown: CGFloat) {
         typealias A = Metrics.Chat.Attachment
         guard !cards.isEmpty else { return ([], 0, 0) }
-        let place = ChatFlow.place(cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
+        let place = ChatAttachmentFlow.place(cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
         let rows = Metrics.Chat.Field.attachmentRows
         // A part of the next row says that there are more.
         let most = A.height * rows + A.spacing * rows + A.padding

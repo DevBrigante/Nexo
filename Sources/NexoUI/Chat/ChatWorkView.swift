@@ -12,7 +12,7 @@ final class ChatWorkView: NSView {
     private let label: TextLabel
     private let details: ActionButton
     private let stopButton: ActionButton
-    private var rows: [ChatWaitingRow] = []
+    private var rows: [ChatWorkWaitingRow] = []
     private let more: TextLabel
     private var work = ChatWork.idle
     private var theme: Theme
@@ -66,7 +66,7 @@ final class ChatWorkView: NSView {
         if rows.map(\.waiting) != waiting || rows.first?.theme != theme {
             rows.forEach { $0.removeFromSuperview() }
             rows = waiting.prefix(Metrics.Chat.Work.itemRows).map { item in
-                let row = ChatWaitingRow(item, theme: theme)
+                let row = ChatWorkWaitingRow(item, theme: theme)
                 row.onClick = { [weak self] in self?.onAction?(.openWaiting(item.id)) }
                 addSubview(row)
                 return row
@@ -172,7 +172,7 @@ private extension ChatWork {
 }
 
 /// A chat, a command or a subagent that the agent waits for. A click goes to it.
-private final class ChatWaitingRow: Clickable {
+private final class ChatWorkWaitingRow: Clickable {
     let waiting: ChatWork.Waiting
     let theme: Theme
     private let icon: ChatIconView

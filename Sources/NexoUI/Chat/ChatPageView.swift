@@ -47,7 +47,6 @@ final class ChatPageView: NSView {
         title = TextLabel(font: Fonts.chatTitle(isNarrow: false), color: tokens.text.ns)
         branch = TextLabel(font: Fonts.worktreeBar, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         super.init(frame: .zero)
-        backButton.isFilled = true
         moreButton.isHidden = true
         for view in [chat, art, title, branchIcon, branch, backButton, canvasButton, moreButton] { addSubview(view) }
         backButton.onClick = { [weak self] in self?.onLeave?() }
