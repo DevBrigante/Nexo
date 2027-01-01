@@ -24,7 +24,7 @@ final class OpenTerminalFlow {
     private(set) lazy var preset = file.read()
     /// How the home folder is written: as macOS gives it, and as it is on the disk.
     private lazy var homeComponentPaths = [environment().home, FolderIdentity.withoutLinks(environment().home)]
-        .map(Self.components(of:))
+        .map { Self.components(of: $0) }
     /// The home folder and each of its direct ancestors, as the disk knows them.
     private lazy var homeAndAncestors: [String] = {
         var seen: Set<String> = []
