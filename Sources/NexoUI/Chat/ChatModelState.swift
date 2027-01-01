@@ -209,7 +209,8 @@ struct ChatModelMenuState: Equatable {
     private mutating func keepLevel() {
         let levels = levels
         guard !levels.contains(where: { $0.id == reasoning }) else { return }
-        let start = marked == models.choice?.key ? models.choice?.reasoning : models.model(marked)?.defaultLevel
+        let chosen = marked == models.choice?.key ? models.choice?.reasoning : nil
+        let start = chosen ?? models.model(marked)?.defaultLevel
         reasoning = levels.first { $0.id == start }?.id ?? levels.first?.id
     }
 
