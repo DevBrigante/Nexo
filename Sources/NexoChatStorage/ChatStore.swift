@@ -34,6 +34,18 @@ public enum ChatReadResult: Equatable, Sendable {
     case newerVersion
 }
 
+public enum ChatRemoval: Equatable, Sendable {
+    /// Nothing of it is on the disk. Also when it was not there.
+    case done
+    /// It does not come back, and the disk still has some of it. The next `removeLeftovers` tries again.
+    case partial
+    /// Nothing was touched, and nothing will be: nobody saw what is in there.
+    case unreadable
+    case newerVersion
+    /// The disk did not take the intention, so nothing was deleted either.
+    case failed
+}
+
 /// Every chat, in `service/chats/<project>/<chat>`: the chat, a file for each turn, the draft and the attachments. A damaged file
 /// takes only itself away.
 ///
@@ -44,7 +56,10 @@ public final class ChatStore: Sendable {
 
     /// `service` is the folder of the service, as for the terminals.
     public init(service: URL, limits: ChatAttachmentLimits = ChatAttachmentLimits()) {
-        files = ChatFiles(folder: PrivateFolder(service).subfolder(ChatPlace.chats), limits: limits)
+        let service = PrivateFolder(service)
+        files = ChatFiles(
+            folder: service.subfolder(ChatPlace.chats), ownFolders: service.subfolder(ChatPlace.folders), limits: limits
+        )
     }
 
     /// The projects with some chat. `nil` when the system refuses to tell.
@@ -64,9 +79,10 @@ public final class ChatStore: Sendable {
         try turnstile.run { () throws(ChatStorageError) in try files.save(&conversation) }
     }
 
-    /// The person deleted the chat, with its draft and its attachments. False when it may still come back.
+    /// The person deleted the chat: with its draft, its attachments and, without a project, the folder that only it had. What is
+    /// in a project or in a worktree is never looked at.
     @discardableResult
-    public func remove(_ chat: UUID, in workspace: UUID) -> Bool { turnstile.run { files.remove(chat, in: workspace) } }
+    public func remove(_ chat: UUID, in workspace: UUID) -> ChatRemoval { turnstile.run { files.remove(chat, in: workspace) } }
 
     /// What interrupted writes and removals left behind, and the attachments that nothing refers to. Call it only when the
     /// service starts, before it writes anything.
@@ -125,10 +141,14 @@ public final class ChatStore: Sendable {
 /// What `ChatStore` does, without waiting for anybody. Only `ChatStore` has one.
 struct ChatFiles: Sendable {
     let folder: PrivateFolder
+    /// Of the chats without a project.
+    let ownFolders: PrivateFolder
     let limits: ChatAttachmentLimits
 
     /// In the name of what was damaged, and stays only for somebody to look at.
     static let aside = ".corrupted"
+    /// Inside the folder of a chat that the person deleted, before anything else of it goes away. From then on nobody reads it.
+    private static let removal = "removed"
 
     static func name(_ id: UUID) -> String { id.uuidString.lowercased() }
 
@@ -207,6 +227,7 @@ struct ChatFiles: Sendable {
 
     /// An older copy may say more than the person allows now.
     private func readHead(_ chat: UUID, in workspace: UUID) -> ChatFileResult<Head> {
+        guard !isRemoved(chat, in: workspace) else { return .missing }
         let result = head(chat, in: workspace).read()
         guard case .recovered(var head) = result else { return result }
         head.record.removeGrants()
@@ -269,6 +290,7 @@ struct ChatFiles: Sendable {
     }
 
     private func checkOrigin(of conversation: ChatConversation, in file: SavedFile<Head>) throws(ChatStorageError) {
+        guard !isRemoved(conversation.record.id, in: conversation.record.workspaceID) else { throw .missing }
         let current = file.examine(), previous = file.examinePrevious()
         switch (current, previous) {
         case (.newer, _), (_, .newer): throw .newerVersion
@@ -287,19 +309,44 @@ struct ChatFiles: Sendable {
         }
     }
 
-    func remove(_ chat: UUID, in workspace: UUID) -> Bool {
-        switch head(chat, in: workspace).read() {
-        // Nobody saw what is in there.
-        case .unreadable, .newerVersion: false
-        case .missing, .current, .partial, .recovered, .damaged: workspaceFolder(workspace).removeSubfolder(Self.name(chat))
+    // MARK: Removing
+
+    /// Also when it was written by half: the person had asked by then.
+    func isRemoved(_ chat: UUID, in workspace: UUID) -> Bool {
+        chatFolder(chat, in: workspace).readSize(of: Self.removal) != nil
+    }
+
+    func remove(_ chat: UUID, in workspace: UUID) -> ChatRemoval {
+        if !isRemoved(chat, in: workspace) {
+            switch head(chat, in: workspace).read() {
+            case .unreadable: return .unreadable
+            case .newerVersion: return .newerVersion
+            case .missing, .current, .partial, .recovered, .damaged: break
+            }
+            guard let chats = Self.ids(in: workspaceFolder(workspace)) else { return .unreadable }
+            // Some of it may still be there without its name.
+            guard chats.contains(chat) else { return workspaceFolder(workspace).removeRemovedSubfolders() ? .done : .partial }
+            do { try chatFolder(chat, in: workspace).write(Self.removal, Data()) } catch { return .failed }
         }
+        return finishRemoval(of: chat, in: workspace) ? .done : .partial
+    }
+
+    /// The folder of the chat goes last: without it, nobody would know that the other one has to go.
+    private func finishRemoval(of chat: UUID, in workspace: UUID) -> Bool {
+        if workspace == ChatPlace.noProject, !ownFolders.eraseSubfolder(Self.name(chat)) { return false }
+        return workspaceFolder(workspace).eraseSubfolder(Self.name(chat))
     }
 
     func removeLeftovers() {
+        ownFolders.removeRemovedSubfolders()
         for workspace in workspaces() ?? [] {
             let chats = workspaceFolder(workspace)
             chats.removeRemovedSubfolders()
             for chat in Self.ids(in: chats) ?? [] {
+                guard !isRemoved(chat, in: workspace) else {
+                    _ = finishRemoval(of: chat, in: workspace)
+                    continue
+                }
                 let folder = chatFolder(chat, in: workspace)
                 for folder in [folder, folder.subfolder(ChatPlace.turns), attachmentsFolder(chat, in: workspace)] {
                     folder.removeLeftovers()

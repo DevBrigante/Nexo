@@ -2145,7 +2145,7 @@ final class WorkspaceController {
             end: { confirmed, saving in
                 guard self.dataAccess != nil else { return .silent }
                 return await self.connection.end(within: self.environment.timeout) { client, deadline in
-                    try await client.quit(confirmed: confirmed, saving: saving, before: deadline)
+                    try await client.quit(confirmed: confirmed.terminals, chats: confirmed.chats, saving: saving, before: deadline)
                 }
             },
             ask: { question in
@@ -2505,14 +2505,14 @@ extension WorkspaceController: UpdateWindow {
             guard updatePresentation == nil else { return }
             updatePresentation = Task { [weak self] in
                 guard let self else { return }
-                let programs = await connection.inspectProgramsForUpdate(within: environment.timeout)
+                let running = await connection.inspectRunningForUpdate(within: environment.timeout)
                 updatePresentation = nil
                 guard case .found = updates.state, canReviewUpdate else { return }
-                showUpdateDialog(busy: programs?.isEmpty == false)
+                showUpdateDialog(busy: running?.isEmpty == false)
             }
         case .ask:
             if canvasView.modal == nil, canvasView.welcomeView == nil { showUpdateDialog() }
-        case .confirm, .details, .notSaved: showUpdateDialog()
+        case .confirm, .details, .notSaved, .chatNotSaved: showUpdateDialog()
         default: break
         }
     }
@@ -2543,8 +2543,9 @@ extension WorkspaceController: UpdateWindow {
 
     func inspectUpdateLoss() async -> UpdateLoss? {
         guard dataAccess != nil else { return nil }
-        guard let programs = await connection.inspectProgramsForUpdate(within: environment.timeout) else { return nil }
-        return UpdateLoss(programs: programs, conflicts: conflictsForUpdate())
+        guard var loss = await connection.inspectRunningForUpdate(within: environment.timeout) else { return nil }
+        loss.conflicts = conflictsForUpdate()
+        return loss
     }
 
     var dataVolumeIsLow: Bool {

@@ -59,7 +59,7 @@ final class FakeChatCLI: ChatTransport {
             onEvent(.exited(code))
             lines.forEach { onEvent(.line(Data($0.utf8))) }
             onEvent(.outputClosed)
-            onEvent(.finished(observedProcessesGone: true))
+            onEvent(.finished(observedProcessesGone: !state.withLock { $0.behavior.leavesDoubt }))
         }
     }
 
@@ -175,6 +175,20 @@ final class FakeChatCLI: ChatTransport {
         say(#"{"id":\#(number),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"\#(turn)","itemId":"cmd-1","approvalId":"ask-\#(number)","command":"echo fixture","cwd":"/workspace/example","commandActions":[{"type":"unknown","command":"echo fixture"}],"availableDecisions":["accept","cancel"]}}"#)
     }
 
+    /// It gives some work to a subagent.
+    func startChild() {
+        say(item("started", #""item":{"id":"c-1","type":"collabAgentToolCall","tool":"spawnAgent","status":"inProgress","prompt":"Look","senderThreadId":"thread-1","receiverThreadIds":["child-1"],"agentsStates":{"child-1":{"status":"running"}}}"#))
+    }
+
+    /// Also after the answer that started it is over.
+    func childWorks() {
+        say(#"{"method":"thread/status/changed","params":{"threadId":"child-1","status":{"type":"active","activeFlags":[]}}}"#)
+    }
+
+    func childEnds() {
+        say(#"{"method":"turn/completed","params":{"threadId":"child-1","turn":{"id":"ct-1","items":[],"status":"completed"}}}"#)
+    }
+
     func confirmAnswer(_ number: Int = 70) {
         say(#"{"method":"serverRequest/resolved","params":{"threadId":"thread-1","requestId":\#(number)}}"#)
     }
@@ -189,6 +203,8 @@ final class FakeChatRuntime: ChatRuntime {
         var flood = 0
         /// Opens with more than what was asked for.
         var opensWider = false
+        /// The system does not say that everything it started is gone.
+        var leavesDoubt = false
         /// What it answers about the last turn.
         var history: (message: String, status: String)?
     }
@@ -312,9 +328,18 @@ final class ChatScene: Sendable {
         timing.save = .milliseconds(5)
         timing.retry = .milliseconds(30)
         timing.interruption = .milliseconds(200)
+        timing.lastInterruption = .milliseconds(200)
         timing.probe = .seconds(2)
         timing.ending = .seconds(2)
         timing.lastEnding = .seconds(2)
+        return timing
+    }
+
+    /// For a CLI that says that it stopped, however late this test gets its turn.
+    static var patientTiming: ChatTiming {
+        var timing = timing
+        timing.interruption = .seconds(30)
+        timing.lastInterruption = .seconds(30)
         return timing
     }
 
@@ -800,7 +825,7 @@ final class ChatScene: Sendable {
     // MARK: Stopping and questions
 
     @Test func `a stop waits for the CLI to confirm it`() async throws {
-        let scene = try ChatScene(), chat = try await scene.chat()
+        let scene = try ChatScene(timing: ChatScene.patientTiming), chat = try await scene.chat()
         let (receipt, cli) = try await scene.send("Hello", to: chat)
         cli.accept()
         #expect(try await scene.until { try await scene.state(chat) == .running })
@@ -1314,7 +1339,7 @@ final class ChatScene: Sendable {
 
     @Test func `a chat that is gone does not come back`() async throws {
         let scene = try ChatScene(), chat = try await scene.chat()
-        #expect(scene.store.remove(chat.id, in: scene.project))
+        #expect(scene.store.remove(chat.id, in: scene.project) == .done)
         #expect(try await scene.ask(.rename(chat, title: "Back")) == .refused(.storageFailed))
         #expect(scene.store.read(chat.id, in: scene.project) == .missing)
         #expect(try await scene.ask(.attach(.init(id: UUID(), project: scene.project))) == .refused(.unknownChat))

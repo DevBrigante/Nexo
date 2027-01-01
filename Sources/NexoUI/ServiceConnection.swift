@@ -941,10 +941,12 @@ final class ServiceConnection {
             do {
                 switch try await request(client, deadline) {
                 case .ended: return .ended
-                case .busy(let programs): return .busy(programs)
+                case .busy(let programs, let chats): return .busy(programs, chats: chats)
                 }
             } catch NexoError.storageFailed {
                 return .notSaved
+            } catch NexoError.chatNotSaved {
+                return .chatNotSaved
             } catch NexoError.channelClosed, NexoError.serviceUnavailable {
                 // It stopped by itself. The next one brings the terminals back, and is the one to end.
                 if self.client === client { lost() }

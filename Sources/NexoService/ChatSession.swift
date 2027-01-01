@@ -64,6 +64,8 @@ struct ChatTiming: Sendable {
     var retry = Duration.seconds(10)
     /// For the CLI to confirm a stop. After this its process ends, and the turn stays unknown.
     var interruption = Duration.seconds(10)
+    /// The same, with the little time that the service has when it leaves.
+    var lastInterruption = Duration.milliseconds(700)
     /// For the CLI to tell what it knows of a turn.
     var probe = Duration.seconds(10)
     /// Of a CLI that takes more than one turn, or that was resumed.
@@ -82,30 +84,108 @@ struct ChatTiming: Sendable {
     var pageBytes = 2 << 20
 }
 
-/// Tells, from any thread, what the chats are up to.
+/// Tells, from any thread, what the chats are up to. It is the one that says which are working: who ends the service, and who takes
+/// a worktree away, looks here and closes the door in the same turn.
 final class ChatGauge: Sendable {
+    struct Live: Equatable, Sendable {
+        let chat: RunningChat
+        /// `Worktree.identity`, as in `ChatSessionFile`.
+        let worktree: String?
+    }
+
+    /// A worktree that may leave.
+    struct Place: Hashable, Sendable {
+        /// `nil` when nobody could tell which one it is.
+        let worktree: String?
+        let folder: String
+
+        func has(worktree: String?, folder: String) -> Bool {
+            worktree != nil && worktree == self.worktree || FolderPlace.writtenRest(of: folder, in: self.folder) != nil
+        }
+    }
+
+    enum Start {
+        case started
+        /// The service is leaving.
+        case closed
+        /// Its worktree is.
+        case placeLeaving
+    }
+
     private struct State {
-        var busy: Set<ChatKey> = []
+        var live: [ChatKey: Live] = [:]
+        var occupied: Set<ChatKey> = []
         var connected: Set<ChatKey> = []
         var requests = 0
+        var turns = 0
+        var isClosed = false
+        /// A worktree may be asked to leave twice at the same time.
+        var leaving: [Place: Int] = [:]
+        var tell: (@Sendable () -> Void)?
+
+        func isLeaving(_ worktree: String?, _ folder: String) -> Bool { leaving.keys.contains { $0.has(worktree: worktree, folder: folder) } }
     }
 
     private let state = Mutex(State())
 
-    func set(_ chat: ChatKey, isBusy: Bool, isConnected: Bool) {
-        state.withLock { state in
-            if isBusy { state.busy.insert(chat) } else { state.busy.remove(chat) }
+    func onTurn(_ tell: @escaping @Sendable () -> Void) { state.withLock { $0.tell = tell } }
+
+    func set(_ chat: ChatKey, live: Live?, isOccupied: Bool, isConnected: Bool) {
+        let tell = state.withLock { state in
+            let isChange = (state.live[chat] == nil) != (live == nil)
+            if isChange { state.turns += 1 }
+            state.live[chat] = live
+            if isOccupied { state.occupied.insert(chat) } else { state.occupied.remove(chat) }
             if isConnected { state.connected.insert(chat) } else { state.connected.remove(chat) }
+            return isChange ? state.tell : nil
+        }
+        tell?()
+    }
+
+    /// Before a new turn goes to the disk. What is refused never was.
+    func start(_ chat: ChatKey, _ live: Live) -> Start {
+        let (start, tell): (Start, (@Sendable () -> Void)?) = state.withLock { state in
+            if state.isClosed { return (.closed, nil) }
+            if state.isLeaving(live.worktree, live.chat.folder) { return (.placeLeaving, nil) }
+            let isChange = state.live[chat] == nil
+            if isChange { state.turns += 1 }
+            state.live[chat] = live
+            return (.started, isChange ? state.tell : nil)
+        }
+        tell?()
+        return start
+    }
+
+    /// No turn starts after this. Nothing closes when one of them is working and was not `seen`.
+    func close(seen: Set<RunningChat.Identity>) -> Bool {
+        state.withLock { state in
+            guard state.live.values.allSatisfy({ seen.contains($0.chat.identity) }) else { return false }
+            state.isClosed = true
+            return true
         }
     }
+
+    func startLeaving(_ place: Place) { state.withLock { $0.leaving[place, default: 0] += 1 } }
+    func endLeaving(_ place: Place) {
+        state.withLock { state in state.leaving[place] = state.leaving[place].flatMap { $0 > 1 ? $0 - 1 : nil } }
+    }
+    func isLeaving(worktree: String?, folder: String) -> Bool { state.withLock { $0.isLeaving(worktree, folder) } }
 
     func startRequest() { state.withLock { $0.requests += 1 } }
     func endRequest() { state.withLock { $0.requests -= 1 } }
 
     /// With a process of a CLI.
     var connected: Set<ChatKey> { state.withLock { $0.connected } }
+    /// Always in the same order.
+    var live: [Live] {
+        state.withLock { Array($0.live.values) }.sorted {
+            ($0.chat.title, $0.chat.identity.chat.id.uuidString) < ($1.chat.title, $1.chat.identity.chat.id.uuidString)
+        }
+    }
+    /// Goes up each time that one starts working or ends, so that whoever looks from time to time misses none.
+    var turns: Int { state.withLock { $0.turns } }
     /// Something is going on that the end of the service would cut.
-    var isBusy: Bool { state.withLock { !$0.busy.isEmpty || $0.requests > 0 } }
+    var isBusy: Bool { state.withLock { !$0.live.isEmpty || !$0.occupied.isEmpty || $0.requests > 0 } }
 }
 
 struct ChatEnvironment: Sendable {
@@ -153,12 +233,22 @@ actor ChatSession {
     /// Ended, and its process may still be alive. Never two at the same time for a chat.
     private var leaving: Connection?
     private var departures: [CheckedContinuation<Void, Never>] = []
+    /// The last process that left took all of its own with it, and the system said so.
+    private var didAllLeave = true
+    /// Wait for the turn to end, or for the CLI to say that it does not stop.
+    private var endings: [CheckedContinuation<Void, Never>] = []
+    /// Of the connection that is open. One may go on after the answer of its turn is over.
+    private var workingChildren: Set<UUID> = []
     /// A request that waits for something else is not over.
     private var isOccupied = false { didSet { tellGauge() } }
     /// The turn that the person asked to stop.
     private var stopping: UUID?
     private var turnOfSelection: UUID?
     private var isEnded = false
+    /// The person left without saving, and the disk keeps what it already had.
+    private var leavesDisk = false
+    /// The person deleted it.
+    private var isGone = false
 
     private var hasUnsavedConversation = false { didSet { tellGauge() } }
     private var hasUnsavedFile = false { didSet { tellGauge() } }
@@ -298,15 +388,31 @@ actor ChatSession {
     /// Nobody looks at it, and nothing would be lost without it here.
     nonisolated var isDisposable: Bool { face.withLock { !$0.isBusy && !$0.windows.contains(where: \.isOpen) } }
 
+    /// Nothing may be taken from it without the person knowing.
+    private var isWorking: Bool { conversation.activeTurn != nil || !workingChildren.isEmpty }
+
+    private var working: ChatGauge.Live? {
+        guard isWorking else { return nil }
+        let record = conversation.record, isAsking = questions.contains { $0.answer == nil }
+        return ChatGauge.Live(
+            chat: RunningChat(
+                identity: .init(chat: key.dto, instance: environment.epoch, turn: conversation.turns.last?.id),
+                provider: record.provider.dto, title: record.title, folder: record.worktreePath,
+                activity: conversation.activeTurn == nil ? .subagents : isAsking ? .waiting : .working
+            ),
+            worktree: file.worktree
+        )
+    }
+
     private func tellGauge() {
-        let isActive = conversation.activeTurn != nil
+        let isActive = isWorking
         let isConnected = connection != nil || leaving != nil
         let isBusy = isActive || isOccupied || hasUnsavedConversation || hasUnsavedFile || isConnected
         face.withLock { [summary = conversation.record.summary(isActive: isActive), windows] in
             $0 = Face(summary: summary, isBusy: isBusy, windows: windows)
         }
         // An open process with nothing to do is no reason for the service to stay, nor is a disk that refuses.
-        environment.gauge.set(key, isBusy: isActive || isOccupied, isConnected: isConnected)
+        environment.gauge.set(key, live: working, isOccupied: isOccupied, isConnected: isConnected)
     }
 
     // MARK: Windows
@@ -317,6 +423,7 @@ actor ChatSession {
         choice = await selection.snapshot()
         // It may have left meanwhile.
         guard window.isOpen else { return }
+        guard !isGone else { return window.answer(.refused(.unknownChat), n) }
         var entries = ChatDTO.Limits.pageEntries
         while true {
             if let frame = ChatWindow.frame(.snapshot(snapshot(entries: entries)), n) {
@@ -338,7 +445,7 @@ actor ChatSession {
 
     private func snapshot(entries: Int) -> ChatDTO.Snapshot {
         ChatDTO.Snapshot(
-            epoch: environment.epoch, revision: revision, summary: conversation.record.summary(isActive: conversation.activeTurn != nil),
+            epoch: environment.epoch, revision: revision, summary: conversation.record.summary(isActive: isWorking),
             page: page(before: nil, limit: entries, of: mainEntries), turn: conversation.turns.last.map(describe), live: live,
             questions: questions.map { $0.request.dto(answer: $0.answer) },
             draft: ChatDTO.DraftState(revision: draftRevision, draft: draft?.dto), selection: choice.dto(model: confirmedModel),
@@ -405,7 +512,7 @@ actor ChatSession {
         if let turn = conversation.turns.last(where: { $0.id == id }) { tell(.turn(describe(turn))) }
     }
 
-    private func tellSummary() { tell(.summary(conversation.record.summary(isActive: conversation.activeTurn != nil))) }
+    private func tellSummary() { tell(.summary(conversation.record.summary(isActive: isWorking))) }
     private func tellConnection() { tell(.connection(state, continuity)) }
 
     private var state: ChatDTO.Connection {
@@ -451,6 +558,7 @@ actor ChatSession {
     // MARK: Title, draft and attachments
 
     func rename(_ title: String) -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
         let old = conversation
         var isValid = false
         conversation.update { isValid = $0.rename(title) }
@@ -493,8 +601,8 @@ actor ChatSession {
         _ selected: ChatDTO.Selection, operation: UUID, expecting: UUID, isFullAccessConfirmed: Bool
     ) async -> ChatReply {
         guard !isOccupied, !isEnded else { return .refused(.busy) }
-        // Also while the message is on its way to the CLI: another choice would take the connection from it.
-        guard conversation.activeTurn == nil else { return .refused(.turnActive) }
+        // Also while the message is on its way to the CLI, and with a subagent: another choice would take the connection from it.
+        guard !isWorking else { return .refused(.turnActive) }
         isOccupied = true
         defer { isOccupied = false }
         let wanted = ChatSelection(selected)
@@ -574,6 +682,7 @@ actor ChatSession {
     /// The one that the chat was made in, as the disk has it now.
     private func folder() async -> ChatFolder? {
         let record = conversation.record, places = environment.places
+        if environment.gauge.isLeaving(worktree: file.worktree, folder: record.worktreePath) { return nil }
         let folder = key.workspace == ChatPlaces.noProject
             ? places.ownFolder(of: key.id) : await places.folder(of: key.workspace, worktree: file.worktree)
         guard let folder, folder.path.utf8.elementsEqual(record.worktreePath.utf8) else { return nil }
@@ -619,6 +728,18 @@ actor ChatSession {
         conversation.update { record in
             record.providerVersion = plan.installation.version
             if old.turns.isEmpty, record.title.isEmpty { record.suggest(title: Self.title(from: new.text)) }
+        }
+        // Whoever ends the service, or takes the worktree away, either sees this turn or comes before it.
+        if let working {
+            switch environment.gauge.start(key, working) {
+            case .started: break
+            case .closed:
+                conversation = old
+                return .refused(.serviceUnavailable)
+            case .placeLeaving:
+                conversation = old
+                return .refused(.placeUnavailable)
+            }
         }
         hasUnsavedConversation = true
         guard save() else {
@@ -926,10 +1047,11 @@ actor ChatSession {
         // The last lines come before the end of the output.
         case .exited: break
         case .launchFailed, .outputClosed, .outputFailed: close(connection, .processExited)
-        case .finished:
+        case .finished(let observedProcessesGone):
             close(connection, .processExited)
             guard leaving === connection else { return }
             leaving = nil
+            didAllLeave = observedProcessesGone
             departures.forEach { $0.resume() }
             departures = []
             tellGauge()
@@ -1002,7 +1124,12 @@ actor ChatSession {
         case .subagentTail(let message, let replaced):
             keepEntry(event, message.id, in: message.turnID, replacing: replaced, connection)
         case .activityUpdated(let activity): keepEntry(event, activity.id, in: activity.turnID, connection)
-        case .subagentUpdated(let child): keepEntry(event, child.id, in: child.turnID, connection)
+        case .subagentUpdated(let child):
+            // What the conversation does not take says nothing of what is going on.
+            guard keep(event, connection) else { return }
+            follow(child, connection)
+            saveSoon()
+            tellEntry(child.id, in: child.turnID)
         case .permissionRequested(let request):
             questions.append((request, nil))
             tell(.question(request.dto(answer: nil)))
@@ -1011,6 +1138,7 @@ actor ChatSession {
             guard stopping == id else { return }
             stopping = nil
             connection.timer?.cancel()
+            wakeEndings()
             tellTurn(id)
         case .historyMatch(let messageID, let state):
             if let state, !state.isActive, let turn = conversation.turns.last?.turn, turn.userMessageID == messageID,
@@ -1022,6 +1150,17 @@ actor ChatSession {
             connection.probing = nil
         case .permissionResponseSent, .oversizedLineDiscarded, .unattributedSubagentActivity: break
         }
+    }
+
+    /// After the turn, a subagent that the CLI says is working holds the connection as the turn did.
+    private func follow(_ child: ChatSubagent, _ connection: Connection) {
+        let wasWorking = !workingChildren.isEmpty
+        if child.state.isActive { workingChildren.insert(child.id) } else { workingChildren.remove(child.id) }
+        guard conversation.activeTurn == nil, wasWorking == workingChildren.isEmpty else { return }
+        tellGauge()
+        tellSummary()
+        guard connection.isOpen else { return }
+        if workingChildren.isEmpty { rest(connection) } else { connection.timer?.cancel() }
     }
 
     /// Only the end of a text that is too long stays here. The whole of it comes with the message.
@@ -1056,6 +1195,8 @@ actor ChatSession {
     private func keep(_ event: ChatEvent, _ connection: Connection? = nil) -> Bool {
         do {
             guard try conversation.apply(event, at: environment.now()) else { return false }
+            // With the turn over, nobody knows of its subagents until the CLI says again that one works.
+            if case .turnChanged(let turn) = event, !turn.state.isActive { workingChildren = [] }
             hasUnsavedConversation = true
             return true
         } catch {
@@ -1070,6 +1211,7 @@ actor ChatSession {
         // An answer that nobody confirmed may have been taken. Without one, nothing was allowed.
         for question in questions { settle(question.request.id, question.answer == nil ? .expired : .unconfirmed) }
         if stopping == id { stopping = nil }
+        wakeEndings()
         save()
         tellTurn(id)
         tellSummary()
@@ -1087,6 +1229,8 @@ actor ChatSession {
         opened(nil, connection)
         connection.probing?.resume()
         connection.probing = nil
+        let hadChildren = !workingChildren.isEmpty
+        workingChildren = []
         connection.outgoing = []
         connection.transport.stop()
         if self.connection === connection {
@@ -1094,6 +1238,10 @@ actor ChatSession {
             leaving = connection
         }
         confirmedModel = nil
+        if hadChildren {
+            tellGauge()
+            tellSummary()
+        }
         tellConnection()
         tell(.capabilities(capabilities))
         Task { await lost(connection.id) }
@@ -1117,7 +1265,11 @@ actor ChatSession {
     }
 
     private func rest(_ connection: Connection) {
-        expire(connection, after: environment.timing.idle) { $0.conversation.activeTurn == nil }
+        guard workingChildren.isEmpty else {
+            connection.timer?.cancel()
+            return
+        }
+        expire(connection, after: environment.timing.idle) { !$0.isWorking }
     }
 
     /// False when the process of before is still there.
@@ -1133,23 +1285,112 @@ actor ChatSession {
         return leaving == nil
     }
 
-    /// Another chat needs the place. False when this one is using it.
+    var place: (worktree: String?, folder: String) { (file.worktree, conversation.record.worktreePath) }
+
+    /// Another chat needs the place, or its worktree is leaving. False when this one is using it.
     func giveRoom() async -> Bool {
-        guard !isOccupied, conversation.activeTurn == nil else { return false }
+        guard !isOccupied, !isWorking else { return false }
         if let connection { close(connection, .other) }
         return await departure(within: environment.timing.ending)
     }
 
-    /// The service is leaving. What the CLI was doing stays unknown, unless it never got it.
-    func end() async {
+    /// The service is leaving. What the CLI does not say that it stopped stays unknown, unless it never got it.
+    func end(saving: Bool) async {
         isEnded = true
+        leavesDisk = !saving
+        // There may be no time for what comes next.
+        save()
+        if let turn = conversation.activeTurn?.id, connection?.turn == turn {
+            _ = interrupt(turn)
+            let limit = Task {
+                guard (try? await Task.sleep(for: environment.timing.lastInterruption, clock: .suspending)) != nil else { return }
+                wakeEndings()
+            }
+            if conversation.activeTurn?.id == turn, stopping == turn { await withCheckedContinuation { endings.append($0) } }
+            limit.cancel()
+        }
         if let connection { close(connection, .processExited) }
         if let turn = conversation.activeTurn { endTurn(turn.id, .failed, .processExited) }
         save()
         _ = await departure(within: environment.timing.lastEnding)
     }
 
+    // MARK: Putting away and deleting
+
+    func archive(_ isArchived: Bool, isConfirmed: Bool) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard conversation.record.isArchived != isArchived else { return .chat(summary) }
+        if isArchived, let refusal = await halt(isConfirmed: isConfirmed) { return .refused(refusal) }
+        let old = conversation
+        conversation.update { $0.isArchived = isArchived }
+        hasUnsavedConversation = true
+        guard save() else {
+            restore(old)
+            return .refused(.storageFailed)
+        }
+        tellSummary()
+        return .chat(summary)
+    }
+
+    /// Nothing of it goes to the disk from here on, unless the chat stays. `nil` when it is over and may be deleted.
+    func retire(isConfirmed: Bool) async -> ChatDTO.Refusal? {
+        guard !isGone else { return nil }
+        if let refusal = await halt(isConfirmed: isConfirmed) { return refusal }
+        isEnded = true
+        saving?.cancel()
+        saving = nil
+        return nil
+    }
+
+    /// The disk kept it whole.
+    func stay() {
+        isEnded = false
+        if hasUnsavedConversation || hasUnsavedFile { saveLater(environment.timing.retry) }
+    }
+
+    /// Who is looking at it asks again, and hears that it is not here.
+    func leave() {
+        isGone = true
+        tell(.resync)
+        windows = []
+        tellGauge()
+    }
+
+    /// The conversation in the CLI itself.
+    var native: (provider: ChatProvider, id: String)? {
+        conversation.record.nativeSessionID.map { (conversation.record.provider, $0) }
+    }
+
+    /// Ends the turn, the subagents and the process. `nil` only when the CLI said how the turn ended and the system saw everything
+    /// that it had started go away: any doubt is a refusal.
+    private func halt(isConfirmed: Bool) async -> ChatDTO.Refusal? {
+        guard !isOccupied, !isEnded else { return .busy }
+        let wasWorking = isWorking
+        guard !wasWorking || isConfirmed else { return .confirmationRequired }
+        isOccupied = true
+        defer { isOccupied = false }
+        // What an earlier process left in doubt is not of this turn.
+        if leaving == nil { didAllLeave = true }
+        if let turn = conversation.activeTurn?.id {
+            _ = interrupt(turn)
+            while conversation.activeTurn?.id == turn, stopping == turn { await withCheckedContinuation { endings.append($0) } }
+            guard let last = conversation.turns.last(where: { $0.id == turn })?.turn, !last.state.isActive, last.state != .unknown
+            else { return .stopUnconfirmed }
+        }
+        if let connection { close(connection, .other) }
+        guard await departure(within: environment.timing.ending), !wasWorking || didAllLeave else { return .stopUnconfirmed }
+        return isEnded ? .serviceUnavailable : nil
+    }
+
+    private func wakeEndings() {
+        endings.forEach { $0.resume() }
+        endings = []
+    }
+
     // MARK: Disk
+
+    /// What is only here. False when some of it stays here.
+    func saveAll() -> Bool { isEnded || !(hasUnsavedConversation || hasUnsavedFile) || save() }
 
     private func saveSoon() {
         guard saving == nil else { return }
@@ -1170,6 +1411,7 @@ actor ChatSession {
     private func save() -> Bool {
         saving?.cancel()
         saving = nil
+        guard !leavesDisk else { return true }
         var failure: ChatStorageError?
         if hasUnsavedConversation {
             failure = write()

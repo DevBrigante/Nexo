@@ -25,7 +25,9 @@ import Testing
 
 #if os(macOS)
 import Darwin
+import CNexoPosix
 import NexoChat
+import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
 import Synchronization
@@ -397,6 +399,33 @@ struct ChatProcessTests {
             }
         }
         return nil
+    }
+
+    /// A window of another build asks the system what is open, and the CLI has no terminal to be found by.
+    @Test func theSystemListsTheCLIOfAChat() async throws {
+        let events = Events()
+        let chat = try start("echo $$; exec /bin/sleep 60", events: events)
+        defer { chat.stop() }
+        try await until { childRun(events.all) != nil }
+        let cli = try #require(childRun(events.all)).pid
+        try await until { ProgramName.systemName(cli) == "sleep" }
+        #expect(RunningShells.chat(keptBy: nexo_parent(cli)) == .init(program: "sleep", folder: "/"))
+        #expect(RunningShells.chat(keptBy: cli) == nil)
+    }
+
+    /// The same argument, and a program that is not the one of Nexo.
+    @Test func anotherProgramAskedToKeepAChatIsNotOne() async throws {
+        let folder = TestFolder.new("keeper")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("/bin/sleep 60 & wait\n".utf8).write(to: folder.appending(path: "keep-chat"))
+        let other = try ChildProcess(URL(filePath: "/bin/sh"), ["-c", "cd \"$1\" && exec /bin/sh keep-chat", "test", folder.path])
+        defer {
+            kill(-other.pid, SIGKILL)
+            _ = other.exitCode()
+        }
+        var children = [pid_t](repeating: 0, count: 8)
+        try await until { ProgramName.firstArgument(other.pid) == "keep-chat" && nexo_children(other.pid, &children, 8) > 0 }
+        #expect(RunningShells.chat(keptBy: other.pid) == nil)
     }
 
     @Test func supervisorCleansUpWhenItsParentIsKilled() async throws {

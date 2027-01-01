@@ -92,7 +92,7 @@ extension ChatRecord {
     func summary(isActive: Bool) -> ChatDTO.Summary {
         ChatDTO.Summary(
             chat: key.dto, provider: provider.dto, title: title, isTitleManual: isTitleManual, createdAt: createdAt,
-            updatedAt: updatedAt, isActive: isActive
+            updatedAt: updatedAt, isActive: isActive, isArchived: isArchived
         )
     }
 }

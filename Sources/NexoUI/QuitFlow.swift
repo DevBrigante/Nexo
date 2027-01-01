@@ -6,17 +6,19 @@ import NexoProtocol
 struct QuitFlow {
     enum EndResult: Equatable {
         case ended
-        case busy([RunningProgram])
+        case busy([RunningProgram], chats: [RunningChat] = [])
         case notSaved
+        case chatNotSaved
         case silent
         /// There is no service to end, or it is not ours to end.
         case noService
     }
 
     enum Question: Equatable {
-        case running([RunningProgram])
+        case running([RunningProgram], chats: [RunningChat] = [])
         case layoutNotSaved
         case textNotSaved
+        case chatNotSaved
         case notesNotSaved
         /// These files did not get what the person wrote, and may still get it.
         case filesLate([String])
@@ -40,8 +42,14 @@ struct QuitFlow {
 
     /// False when it could not be saved.
     var saveLayout: () -> Bool
-    /// Ends the shells and the service, unless a program is running in a terminal that is not in `confirmed`.
-    var end: (_ confirmed: [TerminalID], _ saving: Bool) async -> EndResult
+    /// What the person agreed to end. A chat that started another turn since then is not in it.
+    struct Confirmed: Equatable {
+        var terminals: [TerminalID] = []
+        var chats: [RunningChat.Identity] = []
+    }
+
+    /// Ends the shells, the chats and the service, unless something is running that is not in `confirmed`.
+    var end: (_ confirmed: Confirmed, _ saving: Bool) async -> EndResult
     var ask: (Question) async -> Answer
     /// The same as `saveLayout`, of what the person wrote in the notes. They take nothing else from here on, unless the person
     /// stays: what is on the disk now is all that there will be when `end` comes back.
@@ -86,18 +94,19 @@ struct QuitFlow {
             }
         }
 
-        var confirmed: [TerminalID] = []
+        var confirmed = Confirmed()
         while true {
-            switch await end(confirmed, saving) {
+            let result = await end(confirmed, saving)
+            switch result {
             case .ended, .noService: return true
-            case .busy(let programs):
-                switch await ask(.running(programs)) {
-                case .endAll: confirmed = programs.map(\.id)
+            case .busy(let programs, let chats):
+                switch await ask(.running(programs, chats: chats)) {
+                case .endAll: confirmed = Confirmed(terminals: programs.map(\.id), chats: chats.map(\.identity))
                 case .leaveRunning: return true
                 default: return false
                 }
-            case .notSaved:
-                switch await ask(.textNotSaved) {
+            case .notSaved, .chatNotSaved:
+                switch await ask(result == .notSaved ? .textNotSaved : .chatNotSaved) {
                 case .retry: break
                 case .leaveWithoutSaving: saving = false
                 default: return false
@@ -114,7 +123,7 @@ extension QuitFlow.Question {
     var answers: [QuitFlow.Answer] {
         switch self {
         case .running: [.cancel, .leaveRunning, .endAll]
-        case .layoutNotSaved, .textNotSaved, .notesNotSaved: [.cancel, .leaveWithoutSaving, .retry]
+        case .layoutNotSaved, .textNotSaved, .chatNotSaved, .notesNotSaved: [.cancel, .leaveWithoutSaving, .retry]
         case .filesLate: [.cancel, .saveAndLeave]
         case .filesUndecided: [.cancel, .leaveWithoutSaving]
         case .silentService: [.cancel, .leaveAnyway]

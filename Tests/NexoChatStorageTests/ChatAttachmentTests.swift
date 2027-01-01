@@ -134,7 +134,7 @@ import Testing
         try store.save(ChatDraft(chatID: chat.id, text: "", attachments: [other], updatedAt: at(4)), of: chat)
         #expect(store.removeDraft(of: chat))
         #expect(f.names(chat.id).count == 1)
-        #expect(store.remove(chat.id, in: sampleWorkspace))
+        #expect(store.remove(chat.id, in: sampleWorkspace) == .done)
         #expect(!FileManager.default.fileExists(atPath: f.chats.folder(chat.id).path))
         #expect(throws: ChatAttachmentError.noChat) { try store.attach(path: f.file("a.txt"), mediaType: "text/plain", to: chat.record) }
         #expect(!FileManager.default.fileExists(atPath: f.chats.folder(chat.id).path))
@@ -281,7 +281,7 @@ import Testing
         try FileManager.default.createSymbolicLink(
             at: f.chats.folder(chat.id).appending(path: "attachments/link"), withDestinationURL: f.source
         )
-        #expect(f.chats.store.remove(chat.id, in: sampleWorkspace))
+        #expect(f.chats.store.remove(chat.id, in: sampleWorkspace) == .done)
         #expect(FileManager.default.fileExists(atPath: path))
     }
 }

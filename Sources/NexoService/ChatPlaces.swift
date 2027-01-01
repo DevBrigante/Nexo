@@ -14,8 +14,7 @@ struct ChatFolder: Equatable, Sendable {
 
 /// Finds the folder of each chat in what the person registered. What the window asks is never taken for a path.
 struct ChatPlaces: Sendable {
-    /// Where the chats without a project are kept, next to the ones of each project. It is no id that `UUID()` makes.
-    static let noProject = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    static let noProject = ChatPlace.noProject
 
     private let projects: PrivateFolder
     private let ownFolders: PrivateFolder

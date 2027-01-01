@@ -85,7 +85,7 @@ struct LegacyService: OtherService {
         let until = try await client.serviceClock(at: deadline)
         // Without any terminal, it ends only if nothing is running, and otherwise tells where each program is.
         guard mayAsk() else { return .kept }
-        if case .busy(let running) = try await client.request(.quit(confirmed: [], until: until), as: QuitResult.self) {
+        if case .busy(let running, _) = try await client.request(.quit(confirmed: [], until: until), as: QuitResult.self) {
             guard running.map(\.summary) == accepted.filter({ $0.program != nil }) else { return .changed(nil) }
             guard mayAsk() else { return .kept }
             let confirmed = Request.quit(confirmed: running.map(\.id), until: until)

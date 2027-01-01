@@ -60,6 +60,8 @@ struct UpdateScreenTests {
             (.details(offer, .installation), false, "O Nexo 1.2 não foi instalado", "O Nexo continua na versão 1.1.", retry, 203, 176),
             (.notSaved(package, noSpace: true), false, "Não foi possível salvar os terminais",
              "A atualização parou, e nada foi encerrado.", ["Voltar", "Tentar de novo"], 203, 176),
+            (.chatNotSaved(package, noSpace: false), false, "Não foi possível salvar os chats",
+             "A atualização parou, e nada foi encerrado.", ["Voltar", "Tentar de novo"], 203, 176),
         ]
         for size in [Metrics.window, Metrics.minWindow] {
             scene.window.setContentSize(size)

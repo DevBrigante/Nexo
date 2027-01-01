@@ -306,7 +306,13 @@ struct UpdateFlowTests {
         window.result = .failed
         flow.answer(true)
         try #require(await waitUntil { if case .notSaved(_, true) = flow.state { true } else { false } })
-        #expect(engine.installed.isEmpty)
+        window.dataVolumeIsLow = false
+        window.result = .chatNotSaved
+        flow.answer(true)
+        try await confirm(UpdateLoss(conflicts: changed.conflicts))
+        flow.answer(true)
+        try #require(await waitUntil { if case .chatNotSaved(_, false) = flow.state { true } else { false } })
+        #expect(engine.installed.isEmpty && !window.finished)
         window.result = .ended
         flow.answer(true)
         try await confirm(UpdateLoss(conflicts: changed.conflicts))

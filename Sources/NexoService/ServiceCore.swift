@@ -98,8 +98,12 @@ public actor ServiceCore {
     private var tended: Set<HandoffAsker> = []
     /// Since when each one has a question and does nothing.
     private var idleSince: [HandoffAsker: ContinuousClock.Instant] = [:]
-    /// Since when nothing the shells started is alive, with no window.
+    /// Since when nothing the shells started is alive and no chat works, with no window.
     private var quietSince: SuspendingClock.Instant?
+    /// `ChatDesk.turns`, as last seen with no window.
+    private var seenTurns = 0
+    /// Some chat worked since the last window left. The service then waits as it does for a shell.
+    private var hasChatWorkedAlone = false
 
     private enum Phase {
         /// The last session is still on the disk, and nothing may be saved over it.
@@ -121,8 +125,10 @@ public actor ServiceCore {
         var exitDelay = Duration.seconds(3)
         /// Programs have 2 s to exit before being killed, and only the service can do that.
         var endLimit = Duration.milliseconds(2500)
-        /// Without a window and without programs, the shells are saved and closed after this long.
+        /// Without a window, without programs and without a chat that works, everything is saved and closed after this long.
         var quietLimit = Duration.seconds(30 * 60)
+        /// Stops while the Mac sleeps. Only the tests have another one.
+        var quietClock: @Sendable () -> SuspendingClock.Instant = { .now }
         var quietCheck = Duration.seconds(60)
         /// How long the list waits for the folders of the terminals without a shell. The window gives the service 5 s in all.
         var listLimit = Duration.seconds(2)
@@ -152,7 +158,7 @@ public actor ServiceCore {
     /// Without a `store`, everything stays in memory.
     ///
     /// `onFinish` is called when the service has to exit: a window asked, it spent `idleTimeout` with no shell and no
-    /// window, or half an hour with no program and no window. A terminal on its way counts as one that is open.
+    /// window, or half an hour with no program, no chat that works and no window. A terminal on its way counts as one that is open.
     /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
     init(
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
@@ -206,6 +212,8 @@ public actor ServiceCore {
         power.monitorSource(on: queue) { [weak self] isPluggedIn in
             self?.assumeIsolated { $0.powerSourceChanged(isPluggedIn) }
         }
+        // Nothing looks at the chats from time to time when there is no terminal.
+        chats?.onTurn { [weak self] in Task { await self?.updatePower() } }
     }
 
     /// Starts counting idle time. Without this, a service no window ever reaches would stay forever.
@@ -315,6 +323,10 @@ public actor ServiceCore {
         window.cancelFileCount()
         localFiles.cancel(channel)
         windows[key] = nil
+        if windows.isEmpty {
+            seenTurns = chats?.turns ?? 0
+            hasChatWorkedAlone = false
+        }
         comparer.cancel(connection: key)
         if !hasWindowToAsk { settle(desk.endQuestions(), as: .noWindow) }
         lookAtWindows()
@@ -344,9 +356,23 @@ public actor ServiceCore {
                 HelloResponse.Summary(program: isOther ? programToEnd(in: $0) : $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
-            send(end(saving: true).map { _ in Done() }, call.n, window)
-        case .quit(let confirmed, let saving, let until):
-            send(quit(Set(confirmed), saving, until), call.n, window)
+            guard let desk = self.chats else { return send(end(saving: true).map { _ in Done() }, call.n, window) }
+            Task {
+                let isSaved = await desk.save()
+                send(isSaved ? end(saving: true).map { _ in Done() } : .failure(.chatNotSaved), call.n, window)
+            }
+        case .quit(let confirmed, let chats, let saving, let until):
+            let confirmed = Confirmed(terminals: Set(confirmed), chats: Set(chats))
+            guard saving, let desk = self.chats, busy(besides: confirmed) == nil else {
+                return send(quit(confirmed, saving, until), call.n, window)
+            }
+            // Away from the queue of the terminals, which goes on. All is looked at again after this.
+            Task {
+                let isSaved = await desk.save()
+                // Nobody is left to hear that it did not end.
+                guard window.chats.isOpen else { return }
+                send(isSaved ? quit(confirmed, saving, until) : .failure(.chatNotSaved), call.n, window)
+            }
         case .clock:
             send(.success(clock), call.n, window)
         case .systemExit:
@@ -1204,9 +1230,12 @@ public actor ServiceCore {
         }
         startChange()
         Task {
-            let request = confirmed.request
+            let request = confirmed.request, place = ChatGauge.Place(worktree: request.claim.identity, folder: request.folder)
+            // The CLI of a chat with nothing to do is still in the folder.
+            let isFree = await chats?.startLeaving(place) { [maker] in await maker.isInside($0, place.folder) != false } ?? true
+            defer { chats?.endLeaving(place) }
             let removal = await maker.remove(
-                confirmed.found, request.folder, request.claim, occupation(for: request), deleting: branch
+                confirmed.found, request.folder, request.claim, occupation(for: request, isFree: isFree), deleting: branch
             )
             let outcome: RemovalOutcome
             var deletion: BranchDeletionOutcome?
@@ -1264,10 +1293,11 @@ public actor ServiceCore {
         StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown), mayBeInTrash: folder.mayBeInTrash)
     }
 
-    private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {
+    /// Without `isFree`, some chat did not leave the folder, and there is a reason to stay even when it is not working anymore.
+    private func occupation(for request: RemovalRequest, isFree: Bool = true) -> WorktreeMaker.Occupation {
         { [weak self] folder in
             guard let self else { return .terminalsUnknown }
-            return await occupation(of: folder, request)
+            return await occupation(of: folder, request) ?? (isFree ? nil : .inUse)
         }
     }
 
@@ -1312,6 +1342,20 @@ public actor ServiceCore {
             isUnknown = isOfWorktree ? true : await isAnywhere(folders, in: folder) != false
         }
         if count > 0 { return .terminals(count) }
+        // The last one to be looked at. A turn that starts after this finds that the worktree is leaving.
+        var working = 0
+        for live in chats?.live ?? [] {
+            if let worktree = live.worktree, worktree == identity {
+                working += 1
+                continue
+            }
+            switch await isAnywhere([live.chat.folder], in: folder) {
+            case true?: working += 1
+            case nil: isUnknown = true
+            case false?: break
+            }
+        }
+        if working > 0 { return .chats(working) }
         if isUnknown { return .terminalsUnknown }
         // One that lost its terminal, also in an earlier service, or that never had one.
         return switch await maker.isInUse(folder) {
@@ -1405,13 +1449,16 @@ public actor ServiceCore {
         return name ?? ""
     }
 
-    /// Where a program is running now: the folder it is in, and the one of the worktree its terminal was opened in. Never from
-    /// the queue of the terminals, which it waits for.
+    /// Where a program is running now: the folder it is in, and the one of the worktree its terminal was opened in. The CLI of a
+    /// chat that works is one too. Never from the queue of the terminals, which it waits for.
     private nonisolated func busyPrograms() -> [BranchCheckout.RunningProgram] {
         queue.sync {
             assumeIsolated { core in
                 core.check(core.terminals.keys)
-                return core.terminals.values.flatMap { terminal -> [BranchCheckout.RunningProgram] in
+                let chats = (core.chats?.live ?? []).map {
+                    BranchCheckout.RunningProgram(folder: $0.chat.folder, name: $0.chat.provider.displayName)
+                }
+                return chats + core.terminals.values.flatMap { terminal -> [BranchCheckout.RunningProgram] in
                     guard let name = core.programToEnd(in: terminal) else { return [] }
                     let shown = CleanName.clean(name)
                     let folders = [terminal.state.folder] + (terminal.origin.map { [$0.folder] } ?? [])
@@ -2598,13 +2645,16 @@ public actor ServiceCore {
     // MARK: Power
 
     private func updatePower() {
-        power.update(isBusy: terminals.values.contains { $0.state.program != nil })
+        // A chat that ends with the service holds nothing.
+        let hasChat = phase != .ending && chats?.live.isEmpty == false
+        power.update(isBusy: hasChat || terminals.values.contains { $0.state.program != nil })
     }
 
     private func powerSourceChanged(_ isPluggedIn: Bool) {
         power.isPluggedIn = isPluggedIn
         // Without a window, nobody looked at the programs while on battery.
         check(terminals.keys)
+        updatePower()
         pollProcesses()
     }
 
@@ -2797,7 +2847,7 @@ public actor ServiceCore {
         for terminal in terminals.values { refresh(terminal) }
         _ = saveEverything()
         retryRemovalsBeforeClosing()
-        closeShells()
+        closeShells(saving: true)
         await waitToExit()
     }
 
@@ -2839,9 +2889,11 @@ public actor ServiceCore {
         }
 
         let terminals: [TerminalID: Terminal]
+        /// The ones that worked. Another turn is another one.
+        var chats: Set<RunningChat.Identity> = []
 
         func permits(_ current: ReplacementSnapshot) -> Bool {
-            current.terminals.allSatisfy { id, terminal in terminals[id]?.permits(terminal) == true }
+            current.chats.isSubset(of: chats) && current.terminals.allSatisfy { id, terminal in terminals[id]?.permits(terminal) == true }
         }
     }
 
@@ -2852,7 +2904,7 @@ public actor ServiceCore {
             return ReplacementSnapshot.Terminal(
                 order: terminal.order, occupant: occupant, jobs: jobs(of: terminal.process, with: occupant)
             )
-        })
+        }, chats: liveChats)
     }
 
     private func jobs(
@@ -2878,17 +2930,22 @@ public actor ServiceCore {
 
     /// For a window of another build. `snapshots` are asked for twice, because saving may take a while: a program may start
     /// meanwhile, and the window may give up.
-    func endForReplacement(authorizedBy snapshots: @Sendable () -> [ReplacementSnapshot]) -> ReplacementResult {
+    func endForReplacement(authorizedBy snapshots: @Sendable () -> [ReplacementSnapshot]) async -> ReplacementResult {
         guard phase != .ending else { return .ended }
         guard mayEnd(authorizedBy: snapshots) else { return .notAuthorized }
+        let areChatsSaved = await chats?.save() ?? true
+        // Another one may have ended it meanwhile.
+        guard phase != .ending else { return .ended }
         forgetExited(Array(exited.keys))
         check(terminals.keys)
         // Beside the session of a newer version nothing is saved, and these terminals would not come back.
-        let saved = (phase != .readOnly || terminals.isEmpty) && saveEverything()
+        let saved = areChatsSaved && (phase != .readOnly || terminals.isEmpty) && saveEverything()
         // It goes to the disk too, so it comes before the last look.
         if saved { retryRemovalsBeforeClosing() }
         guard mayEnd(authorizedBy: snapshots) else { return .notAuthorized }
         guard saved else { return .notSaved }
+        // The ones of now were all seen. One that started since then is not among them.
+        guard chats?.close(seen: seen(in: snapshots())) != false else { return .notAuthorized }
         finishEnding()
         return .ended
     }
@@ -2897,28 +2954,45 @@ public actor ServiceCore {
     private func mayEnd(authorizedBy snapshots: @Sendable () -> [ReplacementSnapshot]) -> Bool {
         // One on its way is not in any snapshot.
         guard pendingOpens == 0 else { return false }
-        if terminals.isEmpty { return true }
         let current = replacementSnapshot(), known = snapshots()
+        if current.terminals.isEmpty, current.chats.isEmpty { return true }
         return !known.isEmpty && known.allSatisfy { $0.permits(current) }
     }
+
+    /// The chats that every one of them has.
+    private func seen(in snapshots: [ReplacementSnapshot]) -> Set<RunningChat.Identity> {
+        snapshots.dropFirst().reduce(snapshots.first?.chats ?? []) { $0.intersection($1.chats) }
+    }
+
+    private var liveChats: Set<RunningChat.Identity> { Set((chats?.live ?? []).map(\.chat.identity)) }
 
     private let started = ContinuousClock.now
     private var clock: Int { Int((ContinuousClock.now - started) / .milliseconds(1)) }
 
-    private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool, _ until: Int?) -> Result<QuitResult, NexoError> {
-        if let running = running(besides: confirmed) { return .success(.busy(running)) }
+    /// What the person saw in the question.
+    private struct Confirmed {
+        var terminals: Set<TerminalID> = []
+        var chats: Set<RunningChat.Identity> = []
+    }
+
+    private func quit(_ confirmed: Confirmed, _ saving: Bool, _ until: Int?) -> Result<QuitResult, NexoError> {
+        if let busy = busy(besides: confirmed) { return .success(busy) }
         return end(saving: saving, confirmed: confirmed, until: until)
     }
 
-    /// All the programs alive now, one for each terminal, if any is in a terminal the person did not see in the question.
-    private func running(besides confirmed: Set<TerminalID>) -> [RunningProgram]? {
+    /// All the programs alive now, one for each terminal, and all the chats that work, if the person did not see one of them in the
+    /// question.
+    private func busy(besides confirmed: Confirmed) -> QuitResult? {
         check(terminals.keys)
         let running = inOrder.compactMap { terminal in
             programToEnd(in: terminal).map {
                 RunningProgram(id: terminal.state.id, program: $0.isEmpty ? nil : $0, folder: terminal.state.folder)
             }
         }
-        return running.allSatisfy { confirmed.contains($0.id) } ? nil : running
+        let live = (chats?.live ?? []).map(\.chat)
+        let isSeen = running.allSatisfy { confirmed.terminals.contains($0.id) }
+            && live.allSatisfy { confirmed.chats.contains($0.identity) }
+        return isSeen ? nil : .busy(running, chats: live)
     }
 
     private func retryRemovalsBeforeClosing() {
@@ -2929,7 +3003,7 @@ public actor ServiceCore {
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
     /// back.
-    private func closeShells() {
+    private func closeShells(saving: Bool) {
         phase = .ending
         endHandoffs(as: .serviceEnding) { _ in true }
         endListeners { _ in true }
@@ -2943,7 +3017,7 @@ public actor ServiceCore {
         if let chats, !areChatsEnding {
             areChatsEnding = true
             Task {
-                await chats.end()
+                await chats.end(saving: saving)
                 areChatsEnding = false
             }
         }
@@ -2983,10 +3057,10 @@ public actor ServiceCore {
     }
 
     /// Nothing ends when saving fails, or when the disk takes longer than `until` or gives time for a program to start in a
-    /// terminal that is not `confirmed`. Without `confirmed` there was no question, and programs end too, unless it is
-    /// `onlyIfIdle`.
+    /// terminal that is not `confirmed`, or for a turn in a chat. Without `confirmed` there was no question, and programs and
+    /// chats end too, unless it is `onlyIfIdle`.
     private func end(
-        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil, onlyIfIdle: Bool = false
+        saving: Bool, keepingExited: Bool = false, confirmed: Confirmed? = nil, until: Int? = nil, onlyIfIdle: Bool = false
     ) -> Result<QuitResult, NexoError> {
         guard phase != .ending else { return .success(.ended) }
         if saving {
@@ -2997,15 +3071,19 @@ public actor ServiceCore {
         }
         retryRemovalsBeforeClosing()
         // Nothing waits for the disk from here on, so what these see is still true when it ends.
-        if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
+        if let confirmed, let busy = busy(besides: confirmed) { return .success(busy) }
         if onlyIfIdle, !isIdle() { return .success(.busy([])) }
         if let until, clock >= until { return .failure(.tooLate) }
-        finishEnding()
+        // The chats do not run here: one may start a turn between any two lines above, and none after this.
+        if confirmed != nil || onlyIfIdle, chats?.close(seen: confirmed?.chats ?? []) == false {
+            return .success(busy(besides: confirmed ?? Confirmed()) ?? .busy([]))
+        }
+        finishEnding(saving: saving)
         return .success(.ended)
     }
 
-    private func finishEnding() {
-        closeShells()
+    private func finishEnding(saving: Bool = true) {
+        closeShells(saving: saving)
         Task {
             await waitToExit()
             onFinish()
@@ -3026,19 +3104,27 @@ public actor ServiceCore {
                 // With the Mac asleep no time passes here, so that opening the lid does not end everything.
                 try? await Task.sleep(for: delay, clock: .suspending)
                 if Task.isCancelled { return }
-                if isIdle(), case .success(.ended) = end(saving: true, onlyIfIdle: true) { return }
+                // A chat that the disk refuses keeps the service here, as the text of a terminal does.
+                if isIdle(), await chats?.save() ?? true {
+                    // A window may have come meanwhile, and this is not its countdown anymore.
+                    if Task.isCancelled { return }
+                    if windows.isEmpty, isIdle(), case .success(.ended) = end(saving: true, onlyIfIdle: true) { return }
+                }
                 delay = timing.quietCheck
             }
         }
     }
 
-    /// A chat that is working holds the service as a program does, and one that is only open does not.
+    /// A chat that is working holds the service as a program does, and one that is only open does not. After one worked, the service
+    /// waits as with a shell: the person may come back to it, and the CLI still has the conversation.
     private func isIdle() -> Bool {
-        guard chats?.isBusy != true else {
-            quietSince = nil
-            return false
-        }
-        return !hasShell || isQuiet()
+        let turns = chats?.turns ?? 0, isBusy = chats?.isBusy == true
+        // Also of one that began and ended between two looks.
+        if turns != seenTurns || isBusy && chats?.live.isEmpty == false { hasChatWorkedAlone = true }
+        if turns != seenTurns || isBusy { quietSince = nil }
+        seenTurns = turns
+        guard !isBusy else { return false }
+        return !(hasShell || hasChatWorkedAlone) || isQuiet()
     }
 
     private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
@@ -3049,8 +3135,8 @@ public actor ServiceCore {
             quietSince = nil
             return false
         }
-        let since = quietSince ?? .now
+        let now = timing.quietClock(), since = quietSince ?? now
         quietSince = since
-        return .now - since >= timing.quietLimit
+        return now - since >= timing.quietLimit
     }
 }

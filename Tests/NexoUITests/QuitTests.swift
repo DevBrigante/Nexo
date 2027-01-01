@@ -6,6 +6,7 @@ import NexoCanvas
 @testable import NexoService
 import NexoStorage
 import NexoTestSupport
+import NexoUpdate
 @testable import NexoUI
 import Testing
 
@@ -79,7 +80,7 @@ final class RestartingService: @unchecked Sendable {
     private func note(_ frame: Frame) async {
         guard frame.kind == .control, let request = try? Message.readCall(frame.body).request else { return }
         lock.withLock { _requests.append(request) }
-        if case .quit(_, true, _) = request { while holdsSave { try? await Task.sleep(for: .milliseconds(10)) } }
+        if case .quit(_, _, true, _) = request { while holdsSave { try? await Task.sleep(for: .milliseconds(10)) } }
         if case .list = request { while holdsLists { try? await Task.sleep(for: .milliseconds(10)) } }
     }
 
@@ -181,7 +182,7 @@ struct QuitFlowTests {
         var ends: [QuitFlow.EndResult] = []
         var answers: [QuitFlow.Answer] = []
         var asked: [QuitFlow.Question] = []
-        var requests: [(confirmed: [TerminalID], saving: Bool)] = []
+        var requests: [(confirmed: QuitFlow.Confirmed, saving: Bool)] = []
 
         func run() async -> Bool {
             await QuitFlow(
@@ -217,7 +218,28 @@ struct QuitFlowTests {
         script.answers = [.endAll, .endAll]
         #expect(await script.run())
         #expect(script.asked == [.running([Self.npm]), .running([Self.npm, Self.vim])])
-        #expect(script.requests.map(\.confirmed) == [[], [Self.npm.id], [Self.npm.id, Self.vim.id]])
+        #expect(script.requests.map(\.confirmed.terminals) == [[], [Self.npm.id], [Self.npm.id, Self.vim.id]])
+    }
+
+    @Test func `a chat that started another turn while the person read is asked about again`() async {
+        let chat = RunningChat.sample(), script = Script()
+        var next = chat
+        next.identity.turn = UUID()
+        script.ends = [.busy([Self.npm], chats: [chat]), .busy([Self.npm], chats: [next]), .ended]
+        script.answers = [.endAll, .endAll]
+        #expect(await script.run())
+        #expect(script.asked == [.running([Self.npm], chats: [chat]), .running([Self.npm], chats: [next])])
+        #expect(script.requests.map(\.confirmed) == [
+            .init(), .init(terminals: [Self.npm.id], chats: [chat.identity]), .init(terminals: [Self.npm.id], chats: [next.identity]),
+        ])
+    }
+
+    @Test func `a chat that the disk refuses holds the exit, until the person gives it up`() async {
+        let script = Script()
+        script.ends = [.chatNotSaved, .chatNotSaved, .ended]
+        script.answers = [.retry, .leaveWithoutSaving]
+        #expect(await script.run())
+        #expect(script.asked == [.chatNotSaved, .chatNotSaved] && script.requests.map(\.saving) == [true, true, false])
     }
 
     @Test(arguments: [(.cancel, false), (.leaveRunning, true)] as [(QuitFlow.Answer, Bool)])
@@ -319,7 +341,7 @@ struct QuitFlowTests {
         script.ends = [.busy([Self.npm]), .notSaved, .notSaved, .ended]
         script.answers = [.endAll, .retry, .leaveWithoutSaving]
         #expect(await script.run())
-        #expect(script.requests.map(\.confirmed) == [[], [Self.npm.id], [Self.npm.id], [Self.npm.id]])
+        #expect(script.requests.map(\.confirmed.terminals) == [[], [Self.npm.id], [Self.npm.id], [Self.npm.id]])
         #expect(script.requests.map(\.saving) == [true, true, true, false])
     }
 
@@ -333,7 +355,77 @@ struct QuitFlowTests {
     }
 }
 
+extension RunningChat {
+    static func sample(_ title: String = "Corrigir login", project: UUID? = UUID(), folder: String = "/tmp/api") -> RunningChat {
+        RunningChat(
+            identity: .init(chat: .init(id: UUID(), project: project), instance: UUID(), turn: UUID()), provider: .codex, title: title,
+            folder: folder, activity: .working
+        )
+    }
+}
+
 @Suite struct DialogContentTests {
+    private static var package: UpdateFlow.Package { .init(release: UpdateRelease(version: "1.2")!, id: UUID()) }
+
+    @MainActor @Test func `chats come after the programs, and the texts speak only of what there is`() {
+        let npm = RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/api")
+        let chats = [RunningChat.sample(), .sample("", project: nil, folder: "/tmp/chat-folders/1")]
+        let both = DialogContent.question(.running([npm], chats: chats), home: "/")
+        #expect(both.text == "Em execução  ·  1 programa e 2 chats")
+        #expect(both.programs == [
+            .init(name: "npm", folder: "api", fullFolder: "/tmp/api"),
+            .init(name: "Codex · Corrigir login", folder: "api", fullFolder: "/tmp/api"),
+            .init(name: "Codex", folder: "Sem projeto", fullFolder: "Sem projeto"),
+        ])
+        #expect(both.secondary.hasSuffix("30 minutos depois que tudo terminar."))
+        #expect(both.note?.hasPrefix("Encerrar tudo interrompe os programas e os chats.") == true)
+        let only = DialogContent.question(.running([], chats: [chats[0]]), home: "/")
+        #expect(only.text == "Em execução  ·  1 chat" && only.secondary.hasSuffix("depois que o último chat terminar."))
+        #expect(only.note == "Encerrar tudo interrompe os chats. Ao reabrir, as conversas continuam guardadas. Nada roda de novo sozinho.")
+        #expect(both.buttons.map(\.title) == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
+    }
+
+    @MainActor @Test func `the same chat with another title is not a new loss, and another turn is`() {
+        let chat = RunningChat.sample(), loss = UpdateLoss(chats: [chat])
+        var renamed = chat, next = chat
+        renamed.title = "Outro"
+        renamed.activity = .waiting
+        next.identity.turn = UUID()
+        #expect(!loss.isEmpty && loss == UpdateLoss(chats: [renamed]))
+        #expect(loss != UpdateLoss(chats: [next]) && loss != UpdateLoss())
+    }
+
+    @MainActor @Test func `an update speaks of the terminals only when one is running`() throws {
+        let npm = RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/api"), chat = RunningChat.sample()
+        func note(_ loss: UpdateLoss) throws -> String? {
+            try #require(DialogContent.update(.confirm(Self.package, loss), current: "1.1", folder: "Apps", home: "/", busy: false)).note
+        }
+        #expect(try note(UpdateLoss(chats: [chat])) == "Encerrar tudo e atualizar interrompe os chats. As conversas continuam guardadas. Nada roda de novo sozinho.")
+        let terminals = " Os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho."
+        #expect(try note(UpdateLoss(programs: [npm])) == "Encerrar tudo e atualizar interrompe os programas." + terminals)
+        #expect(try note(UpdateLoss(programs: [npm], chats: [chat])) == "Encerrar tudo e atualizar interrompe os programas e os chats." + terminals)
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func `an update that could not save says what it was`(noSpace: Bool) throws {
+        for (state, title) in [
+            (UpdateFlow.State.notSaved(Self.package, noSpace: noSpace), "Não foi possível salvar os terminais"),
+            (.chatNotSaved(Self.package, noSpace: noSpace), "Não foi possível salvar os chats"),
+        ] {
+            let content = try #require(DialogContent.update(state, current: "1.1", folder: "Apps", home: "/", busy: false))
+            #expect(content.title == title && content.text == "A atualização parou, e nada foi encerrado.")
+            #expect(content.secondary == (noSpace ? "Libere espaço e tente de novo." : "Tente de novo."))
+            #expect(content.buttons.map(\.title) == ["Voltar", "Tentar de novo"])
+        }
+    }
+
+    @MainActor @Test(arguments: [(1, "Há um chat trabalhando em feat/login."), (2, "Há dois chats trabalhando em feat/login.")])
+    func `a chat that works keeps its worktree`(count: Int, text: String) {
+        let content = DialogContent.notRemoved(.blocked(.chats(count), name: "feat/login"))
+        #expect(content.title == "Worktree em uso" && content.text == text)
+        #expect(content.buttons.map(\.title) == ["Voltar"])
+    }
+
     @Test func `the list keeps every terminal, strips controls and names folders`() {
         let home = "/casa/pessoa"
         func items(_ programs: [(String?, String)]) -> [ProgramList.Item] {
@@ -392,7 +484,10 @@ struct QuitFlowTests {
         let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
         for content in [
             DialogContent.closing(TerminalID(), program: "npm", folder: "/tmp", home: "/"), .question(.running(many), home: "/"),
-            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.notesNotSaved, home: "/"),
+            .question(.running(many, chats: [.sample(long, folder: "/tmp/" + long), .sample()]), home: "/"),
+            .question(.running([], chats: [.sample()]), home: "/"), .notRemoved(.blocked(.chats(12), name: "feat/" + long)),
+            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.chatNotSaved, home: "/"),
+            .question(.notesNotSaved, home: "/"),
             .question(.silentService, home: "/"),
             .damagedLayout, .otherVersion(version, home: "/"), .otherVersionNotSaved,
         ] {
