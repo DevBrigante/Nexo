@@ -82,15 +82,18 @@ import Testing
         let parentFrame = #"{"type":"assistant","session_id":"\#(claudeSession)","message":{"id":"msg-1","role":"assistant","content":[{"type":"tool_use","id":"parent-1","name":"Agent","input":{"prompt":"opaque"}}]}}"#
         let parent = try #require(try adapter.read(parentFrame).activities.first)
         #expect(parent.kind == .subagent)
+        let started = #"{"type":"system","subtype":"task_started","session_id":"\#(claudeSession)","task_type":"local_agent","task_id":"agent-1","run_id":"run-1","tool_use_id":"parent-1"}"#
+        let announcement = try #require(try adapter.read(started).events.first)
+        guard case .subagentUpdated(let subagent) = announcement else { Issue.record("Expected subagent"); return }
         let childFrame = #"{"type":"assistant","session_id":"\#(claudeSession)","parent_tool_use_id":"parent-1","message":{"id":"msg-2","role":"assistant","content":[{"type":"tool_use","id":"child-1","name":"Bash","input":{"command":"opaque"}}]}}"#
         #expect(try adapter.read(childFrame.replacingOccurrences(of: "parent-1", with: "foreign")).events.isEmpty)
         let child = try #require(try adapter.read(childFrame).activities.first)
         #expect(child.kind == .command)
-        #expect(child.parentID == parent.id)
+        #expect(child.parentID == subagent.id)
         let toolResult = #"{"type":"user","session_id":"\#(claudeSession)","parent_tool_use_id":"parent-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"child-1","content":"raw output","is_error":true}]}}"#
         let failed = try adapter.read(toolResult)
         #expect(failed.activities.first?.id == child.id)
-        #expect(failed.activities.first?.parentID == parent.id)
+        #expect(failed.activities.first?.parentID == subagent.id)
         #expect(failed.activities.first?.state == .failed)
         #expect(failed.messages.isEmpty)
         #expect(try adapter.read(toolResult).events.isEmpty)

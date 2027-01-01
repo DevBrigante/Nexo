@@ -60,13 +60,13 @@ all=() outsideFeedback=() outsideWindow=() outsideEmulator=() outsideGit=() wind
 while IFS= read -r file; do
     all+=("$file")
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoUpdate/* | Sources/NexoFeedback/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/* | Sources/NexoFeedback/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             outsideWindow+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoUpdate/* | Sources/NexoFeedback/*) outsideEmulator+=("$file") ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/* | Sources/NexoFeedback/*) outsideEmulator+=("$file") ;;
     esac
     case "$file" in
         # Sends a feedback, and only that. No other file of its module may.

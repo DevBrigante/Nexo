@@ -70,7 +70,9 @@ extension ChatAdapter {
     }
 
     mutating func acpPermission(_ id: WireID, params: WireObject, into exchange: inout ChatExchange) throws {
-        guard active != nil, let session = nativeSessionID, params["sessionId"] as? String == session,
+        let session = try? Wire.id(params["sessionId"])
+        let child = session.flatMap { children.byID[$0] }
+        guard active != nil, let session, session == nativeSessionID || child != nil,
               let tool = params["toolCall"] as? WireObject, let item = try? Wire.id(tool["toolCallId"]),
               let options = params["options"] as? [WireObject], options.count <= 32 else {
             try refuse(id, using: .acp(nil), into: &exchange)
@@ -91,7 +93,7 @@ extension ChatAdapter {
             return permissionOption(id, kind, label: option["name"] as? String)
         }
         let kind: ChatPermissionRequest.Kind
-        switch active?.activities[item]?.kind ?? acpKind(tool["kind"] as? String) {
+        switch (child == nil ? active?.activities[item]?.kind : child?.tools[item]?.kind) ?? acpKind(tool["kind"] as? String) {
         case .command: kind = .command
         case .fileEdit: kind = .fileEdit
         default: kind = .tool
@@ -115,7 +117,7 @@ extension ChatAdapter {
             workingDirectory: cwd, options: choices, isIncomplete: !complete
         )
         let rejection = choices.first { $0.kind == .rejectOnce }?.id
-        try registerPermission(id, kind: kind, refusal: .acp(rejection), item: item, details: details, into: &exchange)
+        try registerPermission(id, kind: kind, refusal: .acp(rejection), item: item, details: details, child: child, into: &exchange)
     }
 
     private func acpKind(_ kind: String?) -> ChatActivity.Kind {

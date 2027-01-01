@@ -12,6 +12,7 @@ struct ActiveTurn: Sendable {
 
     var turn: ChatTurn
     var nativeID: String?
+    var codexChildWaits: [String: [String]] = [:]
     var messages: [String: Message] = [:]
     var activities: [String: ChatActivity] = [:]
     var activityOrder: [String] = []

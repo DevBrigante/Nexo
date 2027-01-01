@@ -32,6 +32,18 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
 /// The same, with 0 and 1 on `standard`, for a program that is talked to by them. 2 stays on /dev/null, and nothing is inherited.
 int nexo_spawn_answering(const char *path, char *const argv[], char *const envp[], int standard, pid_t *pid);
 
+/// Launches in the caller's validated cwd, in a new session with only the three supplied standard descriptors.
+/// Returns the errno value on failure.
+int nexo_spawn_chat(const char *path, char *const argv[], char *const envp[], const int standard[3], pid_t *pid);
+
+/// Reads exit evidence without releasing the child's PID. Returns 1 on exit, 0 while running, -1 on error.
+int nexo_chat_exit(pid_t pid, int32_t *status);
+
+/// 1 if the group has a live member, or if membership cannot be determined.
+int nexo_chat_group_live(pid_t group);
+int nexo_chat_snapshot(pid_t *members, int capacity);
+int nexo_chat_same_user(pid_t pid);
+
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
 int nexo_peer_token(int descriptor, audit_token_t *token);
@@ -50,6 +62,9 @@ struct nexo_process {
     /// Of its controlling terminal, and -1 without one.
     int32_t terminal;
 };
+/// Reads the start time of a direct, unreaped chat child, even after it exits.
+int nexo_chat_child_start(pid_t pid, int64_t *seconds, int32_t *microseconds);
+
 /// Works for the processes of any user. With ESRCH the process has exited, even if nobody has noticed it yet.
 int nexo_read_process(pid_t pid, struct nexo_process *found);
 

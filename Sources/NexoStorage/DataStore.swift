@@ -78,11 +78,9 @@ public struct DataStore: Sendable {
             let existing = try readVersion()
             let existingLock = try serviceLock(create: false)
             try advance(from: existing)
-            if let existingLock {
-                try prepareServiceFolder()
-                return existingLock
-            }
-            guard let service = try serviceLock(create: true) else { throw Problem.unreadable }
+            if existingLock != nil { try prepareServiceFolder() }
+            guard let service = try existingLock ?? serviceLock(create: true) else { throw Problem.unreadable }
+            RestorePoints(base: base, disk: disk).returnAccounts()
             return service
         }
     }
@@ -173,6 +171,17 @@ public struct DataStore: Sendable {
 }
 
 extension DataStore {
+    /// For an account that the person removed: an interrupted restore may still hold its sign-in. `service` is the folder of the
+    /// service. False when some of it is still there, or may be.
+    package static func removeHeldAccount(_ id: String, service: URL) -> Bool {
+        RestorePoints(base: service.deletingLastPathComponent(), disk: .init()).removeAccount(id)
+    }
+
+    /// What an interrupted `removeHeldAccount` left behind.
+    package static func removeHeldLeftovers(service: URL) {
+        RestorePoints(base: service.deletingLastPathComponent(), disk: .init()).removeLeftoverAccounts()
+    }
+
     /// Offline only. A point is selected by its name, never by a path supplied by the caller.
     public func restore(_ name: String) throws {
         try serialized {

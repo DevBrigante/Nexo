@@ -36,10 +36,9 @@ import Testing
         let parent = ChatActivity(turnID: turn.id, kind: .subagent, state: .running)
         let child = ChatActivity(turnID: turn.id, parentID: parent.id, kind: .tool, state: .pending)
         let attachment = ChatAttachment(name: "sample.txt", mediaType: "text/plain", sizeBytes: 12, kind: .document)
-        let mention = try ChatMention(
-            targetChatID: UUID(), targetWorkspaceID: workspace, throughSequence: 42,
-            snapshotTitle: "Other sample", utf16Offset: 5
-        )
+        let mention = try ChatMention(target: .chat(ChatMention.Chat(
+            targetChatID: UUID(), targetWorkspaceID: workspace, throughSequence: 42, snapshotTitle: "Other sample"
+        )), utf16Offset: 5)
         let message = ChatMessage(
             id: sampleMessage, turnID: turn.id, role: .user, text: "Read this", attachments: [attachment], mentions: [mention]
         )
@@ -108,7 +107,9 @@ import Testing
 
     @Test func mentionRejectsNegativeOffsetsAndRequiresCharacterBoundaries() throws {
         func mention(_ offset: Int) throws -> ChatMention {
-            try ChatMention(targetChatID: sampleChat, targetWorkspaceID: UUID(), throughSequence: 0, snapshotTitle: "Sample", utf16Offset: offset)
+            try ChatMention(target: .chat(ChatMention.Chat(
+                targetChatID: sampleChat, targetWorkspaceID: UUID(), throughSequence: 0, snapshotTitle: "Sample"
+            )), utf16Offset: offset)
         }
         let text = "e\u{0301}😺"
         #expect(throws: ChatError.invalidMention) { try mention(-1) }

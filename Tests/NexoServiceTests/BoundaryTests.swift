@@ -14,6 +14,8 @@ struct BoundaryTests {
         ("Sources/NexoProcess", "import AppKit"),
         ("Sources/NexoProcess", "import SwiftTerm"),
         ("Sources/NexoHandoff", "import AppKit"),
+        ("Sources/NexoChatStorage", "import AppKit"),
+        ("Sources/NexoChatStorage", "import SwiftTerm"),
         ("Sources/NexoMCP", "import AppKit"),
         ("Sources/NexoMCP", "import SwiftTerm"),
         ("Sources/nexo-mcp", "import AppKit"),

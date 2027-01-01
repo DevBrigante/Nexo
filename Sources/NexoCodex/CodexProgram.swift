@@ -27,6 +27,10 @@ public enum CodexProgram {
         let arguments = CommandLine.arguments
         // A name that no one types.
         if arguments.count > 1, arguments[1] == keep { return runKeeper(Array(arguments.dropFirst(2))) }
+        if arguments.count == 3, arguments[1] == "keep-chat",
+           let milliseconds = Int64(arguments[2]), milliseconds > 0, milliseconds <= 60_000 {
+            return runChatSupervisor(opening: .milliseconds(milliseconds))
+        }
         guard arguments.count > 1, arguments[1] == "codex" else {
             say(usage)
             return EX_USAGE
