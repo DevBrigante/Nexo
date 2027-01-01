@@ -37,6 +37,17 @@ import Testing
         #expect(TerminalPreset.opened(by: line) == preset)
     }
 
+    @Test(arguments: [
+        ("claude", true), ("/usr/local/bin/claude --resume", true), ("\"/opt/bin/codex\"", true),
+        ("env claude", true), ("env -u FOO BAR=1 /usr/local/bin/opencode", true), ("FOO=1 agy", true),
+        ("npx @openai/codex", true), ("npx -y @anthropic-ai/claude-code@latest", true), ("bunx opencode", true),
+        ("", false), ("   ", false), ("ls -la", false), ("claudette", false), ("npm run claude", false),
+        ("echo claude", false), ("npx prettier", false),
+    ] as [(String, Bool)])
+    func `invokesAgent recognizes agents directly, by path, and through env or npx`(line: String, expected: Bool) {
+        #expect(TerminalPreset.invokesAgent(line) == expected)
+    }
+
     @Test(arguments: TerminalPreset.allCases)
     func `the choice comes back from a file that is only of this user`(preset: TerminalPreset) throws {
         let f = Fixture()
