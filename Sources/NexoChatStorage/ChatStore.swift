@@ -72,6 +72,24 @@ public final class ChatStore: Sendable {
     /// service starts, before it writes anything.
     public func removeLeftovers() { turnstile.run { files.removeLeftovers() } }
 
+    // MARK: Session
+
+    /// What the service keeps of the CLI of a chat, apart from the conversation: no mention or export ever has it. Without the
+    /// copy of before, since an older one could tie the chat to an account that the person already left.
+    package func readSession<Session: Codable & Sendable>(
+        _ type: Session.Type, of chat: UUID, in workspace: UUID
+    ) -> ChatFileResult<Session> {
+        turnstile.run { files.session(type, of: chat, in: workspace).read() }
+    }
+
+    /// The chat has to be saved before.
+    package func save<Session: Codable & Sendable>(session: Session, of record: ChatRecord) throws(ChatStorageError) {
+        try turnstile.run { () throws(ChatStorageError) in
+            try files.requireChat(record)
+            try files.session(Session.self, of: record.id, in: record.workspaceID).write(session)
+        }
+    }
+
     // MARK: Draft
 
     /// A draft that is already a message of `conversation` was left by a service that ended between the two writes, and is not
@@ -139,6 +157,13 @@ struct ChatFiles: Sendable {
             $0.record.id == chat && $0.record.workspaceID == workspace && $0.record.isValid
                 && $0.lastSequence <= ChatLimits.lastNumber && (0...ChatLimits.turnsPerChat).contains($0.turns) ? .good : .bad
         }
+    }
+
+    func session<Session: Codable & Sendable>(_: Session.Type, of chat: UUID, in workspace: UUID) -> SavedFile<Session> {
+        SavedFile(
+            folder: chatFolder(chat, in: workspace), name: "session.json", version: StorageFileVersion.chats, limit: 1 << 20,
+            keepsPrevious: false
+        )
     }
 
     private func turn(_ id: UUID, of chat: UUID, in workspace: UUID) -> SavedFile<ChatConversation.Turn> {

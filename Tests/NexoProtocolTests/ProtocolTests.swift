@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 32 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 33 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -67,7 +67,7 @@ import Testing
                 GroupMember(terminal: TerminalID(), agent: .antigravity, isOutside: true),
             ])),
             .joinGroup(UUID(), GroupMember(terminal: id, agent: .claudeCode)), .leaveGroup(UUID(), id), .dissolveGroup(UUID()),
-            .continueGroup(UUID()), .eraseGroup(UUID()),
+            .continueGroup(UUID()), .eraseGroup(UUID()), .chat(.list(project: UUID(), after: nil)),
             .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .branches(folder: "/tmp/naïve folder"),
             .checkWorktree(WorktreePlan(

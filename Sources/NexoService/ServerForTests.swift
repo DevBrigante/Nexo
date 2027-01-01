@@ -13,7 +13,8 @@ extension Server {
     ///
     /// `--trust <hash>` says which program is the window, in the place of the `Nexo` in the same folder.
     /// `--store` keeps the terminals in the folder of `NEXO_HOME`, as the service of the app does. `--plugged-in` does not
-    /// depend on where the Mac is plugged. All of them come before `--shell`.
+    /// depend on where the Mac is plugged. `--chats`, with `--store`, opens the CLIs whose protocol was seen, for a try by hand on
+    /// a Mac with them signed in. All of them come before `--shell`.
     ///
     /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`, and puts `nexo` in the terminals. The
     /// conversations are the ones in `home`, and of the Codex opened with `nexo codex`. The file `known` in the folder of the service
@@ -32,11 +33,12 @@ extension Server {
             return options.contains("--trust") ? listen(expecting: window) : EX_USAGE
         }
 
-        var store: TerminalStore?
+        var store: TerminalStore?, chats: ChatDesk?
         if options.contains("--store") {
             guard let address = ServiceAddress.given() else { return EX_USAGE }
             if let failure = takeLock(address) { return failure }
             store = TerminalStore(folder: address.folder)
+            chats = Self.chats(in: address.folder, proofs: options.contains("--chats") ? ChatProof.measured : ChatProof.released)
         }
         var shell = shell(from: arguments)
         let power = MacPower(assumesPluggedIn: options.contains("--plugged-in"))
@@ -53,7 +55,8 @@ extension Server {
         let core = ServiceCore(
             shell: { [shell] in shell }, store: store, onFinish: { exit(0) }, power: power,
             findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current(),
-            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), lookAtClaude: (finder ?? .ofAccount()).claudeMoments(), codex: finder?.codex
+            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), lookAtClaude: (finder ?? .ofAccount()).claudeMoments(), codex: finder?.codex,
+            chats: chats
         )
         if let finder {
             guard let address = ServiceAddress.given(),

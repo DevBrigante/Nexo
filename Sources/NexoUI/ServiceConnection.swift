@@ -857,6 +857,8 @@ final class ServiceConnection {
         case .groupEnded(let group): end(group)
         case .groupErased(let id): groups.forget(id)
         case .groupQuestion(let question): groups.apply(question)
+        // Whoever shows a chat hears of it in `onNotice`.
+        case .chatUpdate: break
         }
     }
 

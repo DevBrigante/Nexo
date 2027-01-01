@@ -54,6 +54,8 @@ public actor NexoClient {
         lastNumber += 1
         let n = lastNumber
         let frame = try Message.encode(request, n: n)
+        // The service would end the connection, and everything else in it.
+        guard frame.body.count <= Frame.windowToServiceLimit else { throw NexoError.invalidFrame }
         let readAnswer: (@Sendable (Data) async -> Void)?
         if let onAnswer {
             readAnswer = { body in
@@ -150,6 +152,18 @@ public actor NexoClient {
 
     /// What was said in a group that ended.
     public func erase(group id: UUID) async throws { _ = try await request(.eraseGroup(id), as: Done.self) }
+
+    /// After `chatAttach`, take the snapshot in `onAnswer`: the updates that follow it may come before this returns.
+    public func chat(_ request: ChatRequest, onAnswer: (@Sendable (ChatReply) async -> Void)? = nil) async throws -> ChatReply {
+        guard request.isValid else { return .refused(.invalid) }
+        // A draft may have more text than a frame takes.
+        switch request {
+        case .saveDraft, .send:
+            guard try Message.encode(.chat(request), n: .max).body.count <= Frame.windowToServiceLimit else { return .refused(.tooLarge) }
+        default: break
+        }
+        return try await self.request(.chat(request), as: ChatReply.self, onAnswer: onAnswer)
+    }
 
     private func isInTime(_ call: Request) async throws -> Bool {
         do {

@@ -35,7 +35,7 @@ struct ChatLineReader {
     }
 }
 
-enum ChatProcessEvent: Equatable, Sendable {
+package enum ChatProcessEvent: Equatable, Sendable {
     case line(Data)
     case oversizedLine
     case unterminatedLine
@@ -50,17 +50,40 @@ enum ChatProcessEvent: Equatable, Sendable {
     case finished(observedProcessesGone: Bool)
 }
 
-#if os(macOS)
-import CNexoPosix
-import Darwin
-import Synchronization
+package struct ChatLaunch: Codable, Equatable, Sendable {
+    /// Which folder it is, whatever comes to its path later.
+    package struct DirectoryIdentity: Codable, Equatable, Hashable, Sendable {
+        package let device: UInt64
+        package let inode: UInt64
 
-struct ChatLaunch: Codable, Sendable {
-    let executable: String
+        package init(device: UInt64, inode: UInt64) {
+            self.device = device
+            self.inode = inode
+        }
+
+        package init(_ info: stat) {
+            self.init(device: UInt64(truncatingIfNeeded: info.st_dev), inode: UInt64(truncatingIfNeeded: info.st_ino))
+        }
+    }
+
+    package let executable: String
     /// Arguments after argv[0].
-    let arguments: [String]
-    let environment: [String: String]
-    let directory: String
+    package let arguments: [String]
+    package let environment: [String: String]
+    package let directory: String
+    /// The keeper opens `directory`, and starts nothing when it is another one by then.
+    package let directoryIdentity: DirectoryIdentity?
+
+    package init(
+        executable: String, arguments: [String], environment: [String: String], directory: String,
+        directoryIdentity: DirectoryIdentity? = nil
+    ) {
+        self.executable = executable
+        self.arguments = arguments
+        self.environment = environment
+        self.directory = directory
+        self.directoryIdentity = directoryIdentity
+    }
 
     fileprivate var valid: Bool {
         executable.hasPrefix("/") && directory.hasPrefix("/") &&
@@ -71,9 +94,14 @@ struct ChatLaunch: Codable, Sendable {
     }
 }
 
+#if os(macOS)
+import CNexoPosix
+import Darwin
+import Synchronization
+
 /// Owns one CLI. Callbacks run serially on its I/O queue and must return promptly.
-final class ChatProcess: Sendable {
-    enum Failure: Error {
+package final class ChatProcess: Sendable {
+    package enum Failure: Error {
         case invalidLaunch
         case instanceLimit
         case system(Int32)
@@ -84,7 +112,7 @@ final class ChatProcess: Sendable {
         let reason: Int32
     }
 
-    enum Submission: Equatable {
+    package enum Submission: Equatable {
         case queued
         case busy
         case closed
@@ -114,7 +142,7 @@ final class ChatProcess: Sendable {
     private let wakeup: ChatWakeup
 
     /// The helper path comes from the trusted installation. Launch happens on the I/O queue.
-    init(
+    package init(
         _ launch: ChatLaunch, supervisor: String, opening: Duration = .seconds(3), onEvent: @escaping @Sendable (ChatProcessEvent) -> Void
     ) throws {
         guard opening >= .milliseconds(1), opening <= .seconds(60), launch.valid, supervisor.hasPrefix("/"), !supervisor.utf8.contains(0),
@@ -153,7 +181,7 @@ final class ChatProcess: Sendable {
     }
 
     /// Queues a serialized JSON value. The capacity includes the record currently being written.
-    func send(_ json: Data, id: UInt64) -> Submission {
+    package func send(_ json: Data, id: UInt64) -> Submission {
         guard !json.isEmpty, json.count <= ChatLineReader.limit, !json.contains(10),
               (try? JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed])) != nil
         else { return .invalidLine }
@@ -169,7 +197,7 @@ final class ChatProcess: Sendable {
         return submission
     }
 
-    func stop() {
+    package func stop() {
         input.withLock { $0.stopping = true }
         wakeup.ring()
     }
@@ -593,6 +621,14 @@ package func runChatSupervisor(opening: Duration) -> Int32 {
     guard folder >= 0 else {
         _ = report(errno)
         return 1
+    }
+    if let expected = launch.directoryIdentity {
+        var info = stat()
+        guard fstat(folder, &info) == 0, ChatLaunch.DirectoryIdentity(info) == expected else {
+            close(folder)
+            _ = report(ESTALE)
+            return 1
+        }
     }
     let changed = fchdir(folder)
     let folderError = errno
