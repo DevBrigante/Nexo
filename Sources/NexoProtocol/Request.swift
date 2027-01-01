@@ -109,6 +109,8 @@ public enum Request: Equatable, Sendable {
     case continueGroup(UUID)
     /// Erases what was said in a group that ended. Answers `Done`, also when it was already gone.
     case eraseGroup(UUID)
+    /// Of a chat. Each one goes with its own name, as `{"chatList":{}}`. Answers a `ChatReply`.
+    case chat(ChatRequest)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -352,12 +354,15 @@ extension Request: Codable {
             self = .continueGroup(try payload().decode(UUID.self, forKey: Key("id")))
         case "eraseGroup":
             self = .eraseGroup(try payload().decode(UUID.self, forKey: Key("id")))
+        case _ where ChatRequest.names.contains(name):
+            self = .chat(try ChatRequest(from: decoder))
         default:
             throw NexoError.unknownRequest
         }
     }
 
     public func encode(to encoder: any Encoder) throws {
+        if case .chat(let request) = self { return try request.encode(to: encoder) }
         var container = encoder.container(keyedBy: Key.self)
         func payload(_ name: String) -> KeyedEncodingContainer<Key> {
             container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
@@ -535,6 +540,7 @@ extension Request: Codable {
         case .eraseGroup(let id):
             var payload = payload("eraseGroup")
             try payload.encode(id, forKey: Key("id"))
+        case .chat: break
         }
     }
 }

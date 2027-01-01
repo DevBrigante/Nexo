@@ -356,6 +356,18 @@ actor ChatSelectionController {
         return result
     }
 
+    /// Takes back a choice that could not be saved, so that it can be asked again. What the CLI confirmed before still holds, unless
+    /// its connection is gone.
+    func undo(_ id: UUID, to before: ChatSelectionResult) -> ChatSelectionResult {
+        operations.removeAll { $0.id == id }
+        result = before
+        if session == nil {
+            result.lastConfirmed = nil
+            result.state = .pending
+        }
+        return result
+    }
+
     func bind(_ connection: ChatSelectionSession) throws(ChatSelectionFailure) {
         guard activeTurn == nil, result.desired?.accountID == connection.profile.binding.accountID else { throw .sessionUnavailable }
         if session == connection { return }
@@ -427,7 +439,8 @@ actor ChatSelectionController {
         if activeTurn == turnID { activeTurn = nil }
     }
 
-    private static func resolve(_ selection: ChatSelection, in catalog: ChatCatalogSnapshot) -> ChatCLISelection? {
+    /// `nil` when the catalog does not have this choice.
+    static func resolve(_ selection: ChatSelection, in catalog: ChatCatalogSnapshot) -> ChatCLISelection? {
         let modelID: String
         let offer: ChatModelOffer?
         switch selection.model {

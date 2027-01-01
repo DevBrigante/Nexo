@@ -25,6 +25,8 @@ import Testing
 
 #if os(macOS)
 import Darwin
+import NexoChat
+@testable import NexoService
 import NexoTestSupport
 import Synchronization
 
@@ -170,6 +172,40 @@ struct ChatProcessTests {
         defer { chat.stop() }
         try await until { events.all.contains(.finished(observedProcessesGone: false)) }
         #expect(events.all.contains(.launchFailed(error: ELOOP)) || events.all.contains(.launchFailed(error: ENOTDIR)))
+    }
+
+    @Test(arguments: [true, false])
+    func startsOnlyInTheFolderThatWasChecked(_ isSame: Bool) async throws {
+        let folder = TestFolder.new("chat-checked")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var info = stat()
+        try #require(stat(folder.path, &info) == 0)
+        let checked = ChatLaunch.DirectoryIdentity(info)
+        let identity = isSame ? checked : ChatLaunch.DirectoryIdentity(device: checked.device, inode: checked.inode + 1)
+        let supervisor = try #require(builtProgram("nexo-cli"))
+        let events = Events()
+        let chat = try ChatProcess(
+            ChatLaunch(
+                executable: "/bin/sh", arguments: ["-c", "printf 'true\\n'"], environment: [:], directory: folder.path,
+                directoryIdentity: identity
+            ),
+            supervisor: supervisor.path, opening: .seconds(30), onEvent: events.append
+        )
+        defer { chat.stop() }
+        try await until { events.all.contains { if case .finished = $0 { true } else { false } } }
+        #expect(events.all.contains(.line(Data("true".utf8))) == isSame)
+        #expect(events.all.contains(.launchFailed(error: ESTALE)) == !isSame)
+    }
+
+    @Test(arguments: [("printf 'codex-cli 0.180.0\\n'", "0.180.0"), ("printf 'codex-cli 0.180.0\\n'; printf '%070000d\\n' 0", nil)])
+    func readsTheVersionOfACLIThatSaysNoMoreThanThat(_ script: String, _ version: String?) async throws {
+        let home = TestFolder.new("chat-cli"), programs = home.appending(path: ".local/bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        let program = programs.appending(path: "codex")
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
+        try #require(chmod(program.path, 0o700) == 0)
+        let runtime = LocalChatRuntime(keeper: try #require(builtProgram("nexo-cli")), proofs: ChatProof.measured, home: home.path)
+        #expect(await runtime.installation(of: .codex)?.version == version)
     }
 
     @Test func givesTheCLIATerminationWindowToSave() async throws {
