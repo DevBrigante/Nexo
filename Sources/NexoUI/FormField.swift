@@ -31,11 +31,13 @@ final class FormField: NSView, NSTextFieldDelegate {
         didSet { showWrong() }
     }
     private let placeholder: String
+    private let font: NSFont
     private var tokens: Tokens
     private let focusOutline: LayeredFocusOutline
     private let face: SurfaceView
 
-    init(label: String, placeholder: String = "", button: IconButton? = nil, theme: Theme) {
+    init(label: String, placeholder: String = "", font: NSFont = Fonts.fieldText, button: IconButton? = nil, theme: Theme) {
+        self.font = font
         self.placeholder = placeholder
         self.button = button
         tokens = .of(theme)
@@ -49,7 +51,7 @@ final class FormField: NSView, NSTextFieldDelegate {
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.cell?.wraps = false
-        field.font = Fonts.fieldText
+        field.font = font
         field.delegate = self
         field.setAccessibilityLabel(label)
         field.onFocus = { [weak self] in
@@ -85,10 +87,20 @@ final class FormField: NSView, NSTextFieldDelegate {
 
     private func showWrong() { face.warningRing = isWrong ? tokens.error : nil }
 
+    /// What is in it can still be read, and nothing else.
+    var isLocked = false {
+        didSet {
+            guard isLocked != oldValue else { return }
+            field.isEditable = !isLocked
+            field.isSelectable = !isLocked
+            showColors()
+        }
+    }
+
     private func showColors() {
-        field.textColor = tokens.text.ns
+        field.textColor = (isLocked ? tokens.secondary : tokens.text).ns
         field.placeholderAttributedString = NSAttributedString(
-            string: placeholder, attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.secondary.ns]
+            string: placeholder, attributes: [.font: font, .foregroundColor: tokens.secondary.ns]
         )
     }
 
@@ -108,7 +120,7 @@ final class FormField: NSView, NSTextFieldDelegate {
     }
 
     /// A click anywhere in the box is for the text.
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(field) }
+    override func mouseDown(with event: NSEvent) { if !isLocked { window?.makeFirstResponder(field) } }
 
     // MARK: Keyboard
 

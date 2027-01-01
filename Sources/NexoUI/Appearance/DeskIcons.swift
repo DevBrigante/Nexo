@@ -13,6 +13,8 @@ enum DeskIcon: String, CaseIterable, Sendable {
     case tasks, bell, ringing, dots, clock, check, close, pencil, save, trash
     /// In the middle of a wire. The first two point to the right, and the wire turns them.
     case arrow, bothWays, pause
+    /// Sends a feedback, in two tones, and then what its form shows, of a single line.
+    case feedback, picture, camera, shield, warning, offline, page, sent, failed
 
     struct Part {
         let path: CGPath
@@ -137,6 +139,15 @@ enum DeskIcon: String, CaseIterable, Sendable {
         case .arrow: [Part(path: Self.lines([(5, 12), (19, 12)], [(13, 6), (19, 12), (13, 18)]), thickness: 2.4)]
         case .bothWays:
             [Part(path: Self.lines([(4, 12), (20, 12)], [(8, 8), (4, 12), (8, 16)], [(16, 8), (20, 12), (16, 16)]), thickness: 2.4)]
+        case .feedback: Self.feedbackParts
+        case .picture: Self.pictureParts
+        case .camera: Self.cameraParts
+        case .shield: Self.shieldParts
+        case .warning: Self.warningParts
+        case .offline: Self.offlineParts
+        case .page: Self.pageParts
+        case .sent: Self.sentParts
+        case .failed: Self.failedParts
         case .pause: [Part(path: Self.lines([(8.5, 6), (8.5, 18)], [(15.5, 6), (15.5, 18)]), thickness: 2.6)]
         }
     }

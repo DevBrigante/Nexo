@@ -34,12 +34,12 @@ struct NarrowWindowTests {
         }
     }
 
-    @Test func `the menu also has the search and the map, and closes when the rail comes back`() async throws {
+    @Test func `the menu also has the search, the map and the feedback, and closes when the rail comes back`() async throws {
         let scene = await open(notes: true), canvas = scene.canvas
         scene.click(at: Scene.icon)
         var menu = try #require(canvas.createMenu)
-        #expect(menu.items.map(\.text.text) == ["Terminal", "Nota", "Cabo", "Worktree", "Buscar", "Mapa"])
-        #expect(menu.frame == CGRect(x: 10, y: 60, width: 308, height: 348) && canvas.bounds.contains(menu.frame))
+        #expect(menu.items.map(\.text.text) == ["Terminal", "Nota", "Cabo", "Worktree", "Buscar", "Mapa", "Enviar feedback"])
+        #expect(menu.frame == CGRect(x: 10, y: 60, width: 308, height: 404) && canvas.bounds.contains(menu.frame))
         #expect(menu.item(.search)?.isEnabled == true && menu.item(.map)?.isEnabled == true)
 
         resize(scene, Metrics.window)
