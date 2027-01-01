@@ -59,6 +59,7 @@ extension ChatAdapter {
         case .initialize:
             if let result { try initialized(result, into: &exchange) }
             else { exchange.append(try disconnect()) }
+        case .configuration: try codexConfigured(result, into: &exchange)
         case .openSession:
             if let result { try opened(result, into: &exchange) }
             else { exchange.append(try disconnect()) }
@@ -77,6 +78,9 @@ extension ChatAdapter {
             if error != nil { exchange.events.append(.interruptionRejected(turnID: turnID)) }
         case .probe(let probe):
             try finishHistoryPage(result, probe: probe, into: &exchange)
+        case .compact:
+            if let error { finishRequestedCompaction(reason: rpcFailure(error), into: &exchange) }
+            else if let result, provider == .antigravity { acpCompactionResult(result, into: &exchange) }
         case .acpSelection(let step):
             try finishACPSelection(step, result: result, into: &exchange)
         }
@@ -88,15 +92,7 @@ extension ChatAdapter {
         case .codex:
             _ = try Wire.field(result["userAgent"], limit: 4096)
             try write(["method": "initialized"], into: &exchange)
-            var params: WireObject = ["cwd": opening.cwd]
-            if let requestedSelection {
-                params.merge(codexThreadSettings(requestedSelection)) { _, value in value }
-            }
-            if let id = opening.expectedID {
-                params["threadId"] = id
-                params["excludeTurns"] = true
-            }
-            try request(.openSession, opening.resume ? "thread/resume" : "thread/start", params, into: &exchange)
+            if servers == nil { try openCodexThread(servers: [:], into: &exchange) } else { try readCodexServers(into: &exchange) }
         case .antigravity:
             guard WireID(result["protocolVersion"]) == .number(1) else {
                 exchange.append(try disconnect())
@@ -108,12 +104,35 @@ extension ChatAdapter {
                 exchange.append(try disconnect())
                 return
             }
-            var params: WireObject = ["cwd": opening.cwd, "mcpServers": [String]()]
+            acpTakesImages = Wire.flag((advertised?["promptCapabilities"] as? WireObject)?["image"]) == true
+            guard let given = (servers ?? .none).acpServers(advertised: advertised?["mcpCapabilities"] as? WireObject) else {
+                exchange.append(try disconnect())
+                return
+            }
+            var params: WireObject = ["cwd": opening.cwd, "mcpServers": given]
             if let id = opening.expectedID { params["sessionId"] = id }
             try request(.openSession, opening.resume ? "session/load" : "session/new", params, into: &exchange)
         case .claudeCode:
             throw ChatError.invalidAction
         }
+    }
+
+    mutating func openCodexThread(servers: WireObject, into exchange: inout ChatExchange) throws {
+        guard let opening else { throw ChatError.malformedLine }
+        var params: WireObject = ["cwd": opening.cwd]
+        if let requestedSelection {
+            params.merge(codexThreadSettings(requestedSelection)) { _, value in value }
+        }
+        if !servers.isEmpty {
+            var config = params["config"] as? WireObject ?? [:]
+            config["mcp_servers"] = servers
+            params["config"] = config
+        }
+        if let id = opening.expectedID {
+            params["threadId"] = id
+            params["excludeTurns"] = true
+        }
+        try request(.openSession, opening.resume ? "thread/resume" : "thread/start", params, into: &exchange)
     }
 
     private mutating func opened(_ result: WireObject, into exchange: inout ChatExchange) throws {

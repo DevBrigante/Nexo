@@ -41,11 +41,29 @@ import Testing
             ("chatRename", .rename(chat, title: "Filtros \"novos\"")),
             ("chatArchive", .archive(chat, isArchived: true, isConfirmed: false)),
             ("chatArchive", .archive(chat, isArchived: false, isConfirmed: true)), ("chatDelete", .delete(chat, isConfirmed: true)),
+            ("chatContext", .context(chat)), ("chatCompact", .compact(chat, operation: UUID())),
+            ("chatSetAutoCompact", .setAutoCompact(chat, isOn: false)),
+            ("chatCancelWaiting", .cancelWaiting(chat, message: UUID(), expecting: UUID())),
+            ("chatAccountUsage", .accountUsage(UUID(), refresh: true)), ("chatSkills", .skills(chat, refresh: false)),
+            ("chatMCPSettings", .mcpSettings(nil, nil)), ("chatMCPSettings", .mcpSettings(chat, nil)),
+            ("chatMCPSettings", .mcpSettings(nil, .list(.save(server), operation: UUID(), expecting: .init(source: "missing", stamp: nil)))),
+            ("chatMCPSettings", .mcpSettings(chat, .list(.setEnabled(UUID(), true), operation: UUID(), expecting: change.expecting))),
+            ("chatMCPSettings", .mcpSettings(chat, .list(.remove(UUID()), operation: UUID(), expecting: change.expecting))),
+            ("chatMCPSettings", .mcpSettings(chat, .chat(server: UUID(), isOn: false, expecting: UUID()))),
+            ("chatAccounts", .accounts(.init(expecting: change.expecting, kind: .setUsageReading(UUID(), true)))),
         ]
     }
 
-    @Test func `chats are put away and deleted from version 34 on`() throws {
-        #expect(protocolVersion == 34)
+    private var server: ChatDTO.MCPServer {
+        .init(
+            name: "issues", project: UUID(), transport: .http(
+                url: "https://mcp.example.com/v1", headers: [.init(name: "Authorization", value: "Bearer ${ISSUES_TOKEN}")]
+            ), variables: ["ISSUES_REGION"], providers: [.claudeCode, .codex], isEnabled: true
+        )
+    }
+
+    @Test func `chats tell of accounts, skills and servers from version 36 on`() throws {
+        #expect(protocolVersion == 36)
         #expect(Set(requests.map(\.name)) == ChatRequest.names)
     }
 
@@ -64,7 +82,7 @@ import Testing
     }
 
     @Test(arguments: [
-        #"{"chatArchive":{}}"#, #"{"chatAttach":{}}"#, #"{"chatAttach":{"chat":"1"}}"#, #"{"chatList":{},"list":{}}"#,
+        #"{"chatCompact":{}}"#, #"{"chatSetAutoCompact":{"isOn":1}}"#, #"{"chatArchive":{}}"#, #"{"chatAttach":{}}"#, #"{"chatAttach":{"chat":"1"}}"#, #"{"chatList":{},"list":{}}"#,
         #"{"chatOpen":{"id":"x","place":{"noProject":{}},"provider":"codex"}}"#,
         #"{"chatOpen":{"id":"11111111-1111-4111-8111-111111111111","place":{"folder":{"_0":"/tmp"}},"provider":"codex"}}"#,
         #"{"chatOpen":{"id":"11111111-1111-4111-8111-111111111111","place":{"noProject":{}},"provider":"other"}}"#,
@@ -72,6 +90,20 @@ import Testing
     func `what is not a request of chats is unknown, and the connection goes on`(_ body: String) throws {
         let call = try Message.readCall(Data(#"{"n":3,"body":\#(body)}"#.utf8))
         #expect(call.n == 3 && call.request == nil)
+    }
+
+    private var context: ChatDTO.Context {
+        .init(
+            usage: .init(used: 61_234, total: 200_000, threshold: 160_000, readAt: Date(timeIntervalSince1970: 3)), compaction: compaction,
+            waiting: .init(revision: UUID(), message: draft()), autoCompact: false
+        )
+    }
+
+    private var compaction: ChatDTO.Compaction {
+        .init(
+            id: UUID(), turnID: nil, origin: .manual, state: .completed, before: 150_000, after: nil, failure: nil,
+            at: Date(timeIntervalSince1970: 4)
+        )
     }
 
     private var snapshot: ChatDTO.Snapshot {
@@ -102,12 +134,13 @@ import Testing
                         id: UUID(), turnID: turn.id, parentID: nil, kind: .search, state: .running, label: "x"
                     ))),
                     .init(sequence: 3, changedAt: 3, item: .subagent(child)),
+                    .init(sequence: 5, changedAt: 5, item: .compaction(compaction)),
                 ], turns: [turn], hasMore: true, revision: 12
             ), turn: turn, live: [.init(messageID: UUID(), turnID: turn.id, parentID: nil, text: "Blu", isCut: true)], questions: [question],
             draft: .init(revision: UUID(), draft: draft()), selection: .init(
                 revision: UUID(), desired: .init(accountID: UUID()), confirmedModel: "sample-model", confirmedPermission: .ask, status: .confirmed
-            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask]), connection: .ready, continuity: .resumable,
-            isStorageFailing: false, recovery: .init(usedPrevious: true, lostTurns: 2)
+            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask], readsContext: true, compacts: true, readsUsage: true, listsSkills: true, takesServers: true, publishesArtifacts: true), connection: .ready, continuity: .resumable,
+            isStorageFailing: false, recovery: .init(usedPrevious: true, lostTurns: 2), context: context
         )
     }
 
@@ -123,7 +156,18 @@ import Testing
                 revision: .init(source: "missing", stamp: nil), accounts: [.init(id: UUID(), provider: .codex, name: "Studio", isEnabled: true)],
                 favorites: [.init(accountID: UUID(), model: "sample-model")], defaultPermission: .ask, changed: UUID()
             )), .attached(draft().attachments[0]), .done, .refused(.mentionUnavailable),
-            .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed),
+            .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed), .context(context),
+            .context(.init()), .waiting(.init(revision: UUID(), message: draft())),
+            .accountUsage(.init(account: UUID(), freshness: .stale, problem: .failed, windows: [.init(
+                id: "codex.primary", group: "Sample", kind: .fiveHours, minutes: 300, usedPercent: 12.5,
+                resetsAt: Date(timeIntervalSince1970: 1_900_000_000), readAt: Date(timeIntervalSince1970: 1_800_000_000)
+            )])), .accountUsage(.init(account: UUID(), freshness: .unavailable, problem: .signedOut)),
+            .skills(.init(freshness: .current, skills: [.init(
+                name: "review", title: "Review", description: "Looks", argumentHint: "[file]", kind: .skill, source: .project, invocation: "$review"
+            )], isIncomplete: true, readAt: Date(timeIntervalSince1970: 5))), .refused(.serverUnavailable),
+            .mcpSettings(.init(revision: .init(source: "current", stamp: UUID()), servers: [server], chat: .init(
+                revision: UUID(), uses: [.init(server: server.id, isOn: true, problem: .missingVariable), .init(server: UUID(), isOn: false)]
+            ))),
         ]
         for reply in replies {
             let frame = try Message.encode(Result<ChatReply, NexoError>.success(reply), n: 1)
@@ -141,7 +185,7 @@ import Testing
             .resync, .summary(snapshot.summary), .turn(try #require(snapshot.turn)), .entry(snapshot.page.entries[2], replacing: nil),
             .entry(snapshot.page.entries[0], replacing: UUID()), .text(snapshot.live[0]), .question(snapshot.questions[0]),
             .questionSettled(UUID(), .expired), .selection(snapshot.selection), .capabilities(snapshot.capabilities),
-            .connection(.opening, .lost), .draft(revision: UUID()), .storage(isFailing: true),
+            .connection(.opening, .lost), .draft(revision: UUID()), .storage(isFailing: true), .context(context), .entry(snapshot.page.entries[3], replacing: nil),
         ]
         for (place, change) in changes.enumerated() {
             let event = Event.chatUpdate(.init(chat: chat.id, epoch: snapshot.epoch, revision: UInt64(place), change: change))
@@ -165,6 +209,25 @@ import Testing
         #expect(!isValid(.send(chat, ChatDTO.Draft(text: "a", mentions: many))))
         #expect(!isValid(.saveDraft(chat, ChatDTO.Draft(text: "a", mentions: many), expecting: UUID())))
         #expect(isValid(.send(chat, ChatDTO.Draft(text: "a", mentions: Array(many.dropLast())))))
+    }
+
+    @Test func `the value of a variable never leaves the window`() {
+        func isValid(_ transport: ChatDTO.MCPServer.Transport, variables: [String] = []) -> Bool {
+            ChatRequest.mcpSettings(nil, .list(
+                .save(.init(name: "issues", transport: transport, variables: variables, providers: [.codex], isEnabled: true)),
+                operation: UUID(), expecting: .init(source: "missing", stamp: nil)
+            )).isValid
+        }
+        func http(_ value: String, _ url: String = "https://mcp.example.com") -> ChatDTO.MCPServer.Transport {
+            .http(url: url, headers: [.init(name: "Authorization", value: value)])
+        }
+        #expect(isValid(http("Bearer ${TOKEN}")) && isValid(http("${TOKEN}")) && isValid(.stdio(program: "/bin/x", arguments: []), variables: ["A_B"]))
+        #expect(!isValid(http("Bearer " + "sample-value")) && !isValid(http("${TOKEN} sample-value")) && !isValid(http("")))
+        #expect(!isValid(http("${TOKEN}", "https://\("person" + ":" + "sample")@mcp.example.com")))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: []), variables: ["TOKEN=" + "sample-value"]))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: Array(repeating: "a", count: 129))))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: []), variables: (0...64).map { "V\($0)" }))
+        #expect(!ChatRequest.mcpSettings(nil, .chat(server: UUID(), isOn: true, expecting: UUID())).isValid)
     }
 
     @Test func `a message with all the text it may have fits in a frame`() throws {

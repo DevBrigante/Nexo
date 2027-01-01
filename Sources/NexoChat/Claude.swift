@@ -122,6 +122,9 @@ extension ChatAdapter {
         claudeSelectionRequest = nil
         switch step {
         case .initialize:
+            if controlEvidence?.skills == true, let list = ChatSkillList.claude(response["response"] as? WireObject) {
+                exchange.events.append(.skillsAnnounced(list))
+            }
             if let model = requestedSelection.modelID {
                 try requestClaudeSelection(.model, ["subtype": "set_model", "model": model], into: &exchange)
             } else {
@@ -152,6 +155,14 @@ extension ChatAdapter {
         switch try Wire.id(frame["type"]) {
         case "system" where frame["subtype"] as? String == "init" && phase == .opening:
             try sessionOpened(Wire.id(frame["session_id"]), into: &exchange)
+        case "system" where frame["subtype"] as? String == "status":
+            claudeStatus(frame, into: &exchange)
+        case "system" where frame["subtype"] as? String == "compact_boundary":
+            claudeBoundary(frame, into: &exchange)
+        case "rate_limit_event":
+            guard controlEvidence?.usage == true, let session = nativeSessionID, frame["session_id"] as? String == session,
+                  let window = (frame["rate_limit_info"] as? WireObject).flatMap(ChatUsageReader.claude) else { return }
+            exchange.events.append(.usageObserved(window))
         case "control_request":
             try claudeRequest(frame, into: &exchange)
         case "control_cancel_request":
@@ -166,6 +177,8 @@ extension ChatAdapter {
             let subtype = response["subtype"] as? String
             if let selection = claudeSelectionRequest, id == selection.id {
                 try handleClaudeSelection(selection.step, response: response, into: &exchange)
+            } else if id == claudeContextRequest {
+                claudeContext(response, into: &exchange)
             } else if let active, id == active.claudeInterruptRequestID {
                 if subtype == "error" { exchange.events.append(.interruptionRejected(turnID: active.turn.id)) }
                 if subtype == "success" || subtype == "error" { self.active?.claudeInterruptRequestID = nil }
@@ -180,7 +193,7 @@ extension ChatAdapter {
             }
         case "result":
             let session = nativeSessionID ?? (confirmedSelection == nil ? nil : opening?.expectedID)
-            guard let session, active != nil, try Wire.id(frame["session_id"]) == session else { return }
+            guard let session, active != nil || compaction != nil, try Wire.id(frame["session_id"]) == session else { return }
             try claudeResult(frame, into: &exchange)
         case "user", "assistant", "stream_event":
             guard let session = nativeSessionID, active != nil,
@@ -348,7 +361,7 @@ extension ChatAdapter {
     private func claudeFailure(_ error: Any?) -> ChatTurn.FailureReason? {
         switch error as? String {
         case "authentication_failed": .authentication
-        case "context_window_exceeded": .contextFull
+        case "context_window_exceeded", "prompt_too_long": .contextFull
         case "billing_error", "usage_limit": .quota
         case "rate_limit", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries": .limit
         default: nil
@@ -361,7 +374,12 @@ extension ChatAdapter {
         let isError = Wire.flag(frame["is_error"])
         if frame["is_error"] != nil, isError == nil { throw ChatError.malformedLine }
         let subtype = try Wire.id(frame["subtype"])
-        let documentedFailure = claudeFailure(subtype)
+        let documentedFailure = claudeFailure(subtype) ?? claudeFailure(frame["terminal_reason"])
+        if compaction?.isRequested == true {
+            finishRequestedCompaction(reason: documentedFailure, into: &exchange)
+            try requestClaudeContext(into: &exchange)
+            return
+        }
         if frame["terminal_reason"] as? String == "aborted_streaming", active?.interruptionRequested == true {
             try active?.accept(into: &exchange)
             try complete(.interrupted, into: &exchange)
@@ -376,6 +394,7 @@ extension ChatAdapter {
         } else {
             throw ChatError.malformedLine
         }
+        if active == nil { try requestClaudeContext(into: &exchange) }
     }
 
     private mutating func claudeRequest(_ frame: WireObject, into exchange: inout ChatExchange) throws {

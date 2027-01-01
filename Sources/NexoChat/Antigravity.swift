@@ -123,10 +123,25 @@ extension ChatAdapter {
     }
 
     mutating func acpNotification(_ method: String, _ params: WireObject, into exchange: inout ChatExchange) throws {
-        guard method == "session/update", let session = nativeSessionID,
-              try Wire.id(params["sessionId"]) == session else { return }
+        guard method == "session/update" else { return }
+        // The commands may come before the answer that opens the session.
+        if let update = params["update"] as? WireObject, update["sessionUpdate"] as? String == "available_commands_update",
+           let session = params["sessionId"] as? String, session == nativeSessionID ?? opening?.expectedID {
+            acpCommands(update)
+            if controlEvidence?.skills == true, let list = ChatSkillList.acp(update) { exchange.events.append(.skillsAnnounced(list)) }
+            return
+        }
+        guard let session = nativeSessionID, try Wire.id(params["sessionId"]) == session else { return }
         guard let update = params["update"] as? WireObject else { throw ChatError.malformedLine }
         let type = try Wire.id(update["sessionUpdate"])
+        if type == "usage_update" {
+            readUsage(used: update["used"], total: update["size"], into: &exchange)
+            return
+        }
+        if type == "compaction_update" {
+            acpCompaction(update, into: &exchange)
+            return
+        }
         if type == "config_option_update" {
             guard requestedSelection == nil else { return }
             acpConfiguration = ACPConfiguration(update["configOptions"])

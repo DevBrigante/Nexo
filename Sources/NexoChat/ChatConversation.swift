@@ -34,8 +34,18 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
         public var id: UUID { turn.id }
     }
 
+    /// Where the CLI compacted what it knows. It is apart from the turns, which stay as they were said.
+    public struct CompactionMark: Codable, Equatable, Identifiable, Sendable {
+        public let sequence: UInt64
+        public let at: Date
+        public let compaction: ChatCompaction
+        public var id: UUID { compaction.id }
+    }
+
     public private(set) var record: ChatRecord
     public private(set) var turns: [Turn]
+    /// Only the ones that the CLI confirmed, the oldest first.
+    public private(set) var compactions: [CompactionMark]
     /// Only grows, also when what had the last one is lost.
     public private(set) var lastSequence: UInt64
 
@@ -61,15 +71,18 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     public init(record: ChatRecord) {
         self.record = record
         turns = []
+        compactions = []
         lastSequence = 0
         mayLackTurns = false
     }
 
     /// From the disk. The turns come in the order they started.
-    package init(record: ChatRecord, turns: [Turn], lastSequence: UInt64, origin: Origin, mayLackTurns: Bool = false) {
+    package init(record: ChatRecord, turns: [Turn], lastSequence: UInt64, origin: Origin, mayLackTurns: Bool = false,
+                 compactions: [CompactionMark] = []) {
         self.record = record
         self.turns = turns.sorted { ($0.entries.first?.sequence ?? 0, $0.startedAt) < ($1.entries.first?.sequence ?? 0, $1.startedAt) }
-        self.lastSequence = max(lastSequence, turns.flatMap(\.entries).map(\.changedAt).max() ?? 0)
+        self.compactions = compactions
+        self.lastSequence = max(lastSequence, turns.flatMap(\.entries).map(\.changedAt).max() ?? 0, compactions.last?.sequence ?? 0)
         self.origin = origin
         self.mayLackTurns = mayLackTurns
         savedSequence = self.lastSequence
@@ -127,6 +140,14 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
     public func hasMessage(_ id: UUID) -> Bool { messages.contains { $0.id == id } }
 
     private var messages: some Sequence<ChatMessage> { turns.lazy.flatMap(\.messages) }
+
+    /// What the store takes, and gives back.
+    package static func areValid(_ compactions: [CompactionMark], through lastSequence: UInt64) -> Bool {
+        compactions.count <= ChatLimits.compactionsPerChat
+            && compactions.allSatisfy { $0.compaction.isMark && $0.sequence > 0 && $0.sequence <= lastSequence }
+            && zip(compactions, compactions.dropFirst()).allSatisfy { $0.sequence < $1.sequence }
+            && Set(compactions.map(\.id)).count == compactions.count
+    }
 
     // MARK: Changing
 
@@ -266,9 +287,18 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
                 childMessageSequences[messageID] = try advance()
             }
             return false
+        case .compactionUpdated(let compaction):
+            guard compaction.state == .completed, !compactions.contains(where: { $0.id == compaction.id }) else { return false }
+            guard compaction.isMark else { throw .invalidAction }
+            if let turn = compaction.turnID { _ = try index(of: turn) }
+            if compactions.count >= ChatLimits.compactionsPerChat { compactions.removeFirst() }
+            compactions.append(CompactionMark(sequence: try advance(), at: date, compaction: compaction))
+            record.updatedAt = max(record.updatedAt, date)
+            return true
         case .sessionRejected, .capabilitiesChanged, .selectionConfirmed, .selectionRejected,
              .unattributedSubagentActivity, .permissionRequested, .permissionResponseSent, .permissionResolved,
-             .oversizedLineDiscarded, .interruptionRejected, .historyMatch:
+             .oversizedLineDiscarded, .interruptionRejected, .historyMatch, .contextUsageUpdated, .usageObserved,
+             .skillsAnnounced:
             return false
         }
     }

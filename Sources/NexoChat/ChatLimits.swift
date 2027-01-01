@@ -21,6 +21,8 @@ public enum ChatLimits {
     /// Of the path of a mentioned file, inside the worktree.
     public static let pathBytes = 1024
     public static let titleBytes = 200
+    /// Of the ones that are kept. The oldest ones give their place.
+    static let compactionsPerChat = 1000
     public static let fileNameBytes = 255
 
     /// Of a sequence. Far from the end of `UInt64`, so that one from a tampered file never overflows.

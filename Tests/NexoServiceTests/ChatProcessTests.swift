@@ -287,7 +287,7 @@ struct ChatProcessTests {
         let events = Events()
         defer { chats.forEach { $0.stop() } }
         let until = SuspendingClock.now + .seconds(30)
-        while chats.count < 4, SuspendingClock.now < until {
+        while chats.count < 5, SuspendingClock.now < until {
             do {
                 chats.append(try start("""
                     i=3
@@ -302,17 +302,17 @@ struct ChatProcessTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
-        try #require(chats.count == 4)
+        try #require(chats.count == 5)
         do {
-            let fifth = try start("exit 0", events: events)
-            fifth.stop()
-            Issue.record("Accepted a fifth chat")
+            let sixth = try start("exit 0", events: events)
+            sixth.stop()
+            Issue.record("Accepted a sixth process")
         } catch ChatProcess.Failure.instanceLimit {}
-        try await self.until { events.all.filter { $0 == .line(Data("true".utf8)) }.count == 4 }
+        try await self.until { events.all.filter { $0 == .line(Data("true".utf8)) }.count == 5 }
         let pending = Data(("\"" + String(repeating: "x", count: 1024 * 1024) + "\"").utf8)
         #expect(chats[0].send(pending, id: 9) == .queued)
         chats.forEach { $0.stop() }
-        try await self.until { events.all.filter { $0 == .finished(observedProcessesGone: true) }.count == 4 }
+        try await self.until { events.all.filter { $0 == .finished(observedProcessesGone: true) }.count == 5 }
     }
 
     @Test(arguments: [false, true])

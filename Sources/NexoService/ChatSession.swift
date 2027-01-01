@@ -27,6 +27,9 @@ struct ChatSessionFile: Codable, Equatable, Sendable {
     var desired: ChatSelection?
     var attempt: Attempt?
     var reply: Reply?
+    var context: ChatContextDesk.Saved?
+    /// `nil` when nothing was ever chosen.
+    var options: ChatSessionOptions?
 }
 
 /// A window, as the chats see it. What is sent after it left goes nowhere.
@@ -66,6 +69,10 @@ struct ChatTiming: Sendable {
     var interruption = Duration.seconds(10)
     /// The same, with the little time that the service has when it leaves.
     var lastInterruption = Duration.milliseconds(700)
+    /// For the CLI to end a compaction. After this its process ends, and nobody knows if it did it.
+    var compaction = Duration.seconds(600)
+    /// For a CLI that takes only one turn to say how full its window is, after it.
+    var contextReading = Duration.seconds(3)
     /// For the CLI to tell what it knows of a turn.
     var probe = Duration.seconds(10)
     /// Of a CLI that takes more than one turn, or that was resumed.
@@ -156,6 +163,16 @@ final class ChatGauge: Sendable {
         return start
     }
 
+    /// One that started and could not go to the disk never was.
+    func takeBack(_ chat: ChatKey) {
+        let tell = state.withLock { state in
+            guard state.live.removeValue(forKey: chat) != nil else { return nil as (@Sendable () -> Void)? }
+            state.turns -= 1
+            return state.tell
+        }
+        tell?()
+    }
+
     /// No turn starts after this. Nothing closes when one of them is working and was not `seen`.
     func close(seen: Set<RunningChat.Identity>) -> Bool {
         state.withLock { state in
@@ -163,6 +180,14 @@ final class ChatGauge: Sendable {
             state.isClosed = true
             return true
         }
+    }
+
+    /// The service is leaving, whatever is going on.
+    func close() { state.withLock { $0.isClosed = true } }
+
+    /// The last look before a process that only answers a question. `place` is where it runs, when it is of some chat.
+    func mayAsk(in place: (worktree: String?, folder: String)?) -> Bool {
+        state.withLock { state in !state.isClosed && place.map { !state.isLeaving($0.worktree, $0.folder) } ?? true }
     }
 
     func startLeaving(_ place: Place) { state.withLock { $0.leaving[place, default: 0] += 1 } }
@@ -215,6 +240,21 @@ actor ChatSession {
     private let recovery: ChatRecovery
     private var draft: ChatDraft?
     private var draftRevision = UUID()
+    /// What is in `saved` goes to the disk with the file of the session.
+    private var context: ChatContextDesk {
+        didSet {
+            guard context.saved != oldValue.saved else { return }
+            // As in a file that never had anything of it.
+            file.context = context.saved == ChatContextDesk.Saved() ? nil : context.saved
+            hasUnsavedFile = true
+        }
+    }
+    /// Of the next session.
+    private var options: ChatSessionOptions
+    /// The servers that the CLI already had with the same name, the last time that it tried to open.
+    private var takenNames: Set<String> = []
+    /// A connection is opening for it, and nothing else.
+    private var compactionOpening: UUID?
 
     private var revision: UInt64 = 0
     private var windows: [ChatWindow] = []
@@ -252,6 +292,8 @@ actor ChatSession {
 
     private var hasUnsavedConversation = false { didSet { tellGauge() } }
     private var hasUnsavedFile = false { didSet { tellGauge() } }
+    /// Something came back to it. What the window writes is on the disk before it is here.
+    private var hasUnsavedDraft = false { didSet { tellGauge() } }
     private var isStorageFailing = false
     private var saving: Task<Void, Never>?
 
@@ -275,7 +317,11 @@ actor ChatSession {
         var turns = 0
         /// The last one that was given to it.
         var turn: UUID?
+        /// The same, of a compaction that the person asked for.
+        var compaction: UUID?
         var hasEndedTurn = false
+        /// The turn is over, and the CLI was asked how much of the window it left.
+        var isMeasuring = false
         var delivery = Delivery.none
         var outgoing: [(id: UInt64, json: Data)] = []
         var inFlight: UInt64?
@@ -302,28 +348,34 @@ actor ChatSession {
         let evidence: ChatControlEvidence
         let folder: ChatFolder
         let catalog: ChatCatalogResult
+        let tools: ChatSessionTools
     }
 
     // MARK: Opening
 
     private init(
-        key: ChatKey, environment: ChatEnvironment, conversation: ChatConversation, file: ChatSessionFile, recovery: ChatRecovery,
-        isSaved: Bool
+        key: ChatKey, environment: ChatEnvironment, conversation: ChatConversation, file: ChatSessionFile, context: ChatContextDesk,
+        draft: ChatDraft?, recovery: ChatRecovery, isSaved: Bool, isFileSaved: Bool, isDraftSaved: Bool
     ) {
         self.key = key
         self.environment = environment
         self.conversation = conversation
         self.file = file
+        self.context = context
+        options = file.options ?? ChatSessionOptions()
+        self.draft = draft
         self.recovery = recovery
         let account = conversation.record.providerAccountId
         // A chat that came from the copy of before has no account: the person chooses again.
         let desired = file.desired.flatMap { Self.name($0.accountID) == account ? $0 : nil }
         selection = ChatSelectionController(desired: desired, timeout: environment.timing.opening)
         choice = ChatSelectionResult()
+        let isAllSaved = isSaved && isFileSaved && isDraftSaved
         hasUnsavedConversation = !isSaved
-        isStorageFailing = !isSaved
-        face = Mutex(Face(summary: conversation.record.summary(isActive: false), isBusy: !isSaved))
-        draft = environment.store.readDraft(of: conversation).value
+        hasUnsavedFile = !isFileSaved
+        hasUnsavedDraft = !isDraftSaved
+        isStorageFailing = !isAllSaved
+        face = Mutex(Face(summary: conversation.record.summary(isActive: false), isBusy: !isAllSaved))
     }
 
     /// From the disk, where nothing is going on anymore: whoever had those turns is gone.
@@ -335,7 +387,7 @@ actor ChatSession {
         case .unreadable: return .failure(.unreadable)
         case .newerVersion: return .failure(.newerVersion)
         case .loaded(var conversation, let recovery):
-            let file: ChatSessionFile, isFileCurrent: Bool
+            var file: ChatSessionFile, isFileCurrent: Bool
             switch store.readSession(ChatSessionFile.self, of: key.id, in: key.workspace) {
             case .current(let found):
                 file = found
@@ -361,17 +413,47 @@ actor ChatSession {
             let isChanged = conversation != before
             var isSaved = true
             if isChanged { isSaved = (try? store.save(&conversation)) != nil }
+            var context = ChatContextDesk(file.context, marks: conversation.compactions, at: environment.now())
+            let found = store.readDraft(of: conversation)
+            var draft = found.value, isDraftSaved = true
+            if let waiting = context.waiting {
+                // The compaction went with the service, and the message was not sent: it is in the field again, before the draft.
+                if !conversation.hasMessage(waiting.id) {
+                    switch found {
+                    case .unreadable: return .failure(.unreadable)
+                    case .newerVersion: return .failure(.newerVersion)
+                    default: break
+                    }
+                    let message = waiting.recovered(of: key.id)
+                    let joined = draft.map { $0.id == waiting.id ? message : message.followed(by: $0) } ?? message
+                    // Without room for both it goes on waiting, until the person makes some.
+                    if joined.isValid {
+                        draft = joined
+                        isDraftSaved = (try? store.save(joined, of: conversation)) != nil
+                        context.takeWaiting()
+                    }
+                } else {
+                    context.takeWaiting()
+                }
+            }
+            var isFileSaved = true
+            if let saved = file.context, context.saved != saved {
+                file.context = context.saved
+                // Never before the draft: until then only this file has the message.
+                isFileSaved = isDraftSaved && (try? store.save(session: file, of: conversation.record)) != nil
+            }
             let session = ChatSession(
-                key: key, environment: environment, conversation: conversation, file: file, recovery: recovery, isSaved: isSaved
+                key: key, environment: environment, conversation: conversation, file: file, context: context, draft: draft,
+                recovery: recovery, isSaved: isSaved, isFileSaved: isFileSaved, isDraftSaved: isDraftSaved
             )
-            if !isSaved { Task { await session.tryAgainToSave() } }
+            if !(isSaved && isFileSaved && isDraftSaved) { Task { await session.tryAgainToSave() } }
             return .success(session)
         }
     }
 
     /// The chat knows from the start that the disk refused. A request may have saved it, or asked for this, before.
     private func tryAgainToSave() {
-        guard hasUnsavedConversation, saving == nil, !isEnded else { return }
+        guard hasUnsaved, saving == nil, !isEnded else { return }
         saveLater(environment.timing.retry)
     }
 
@@ -389,16 +471,20 @@ actor ChatSession {
     nonisolated var isDisposable: Bool { face.withLock { !$0.isBusy && !$0.windows.contains(where: \.isOpen) } }
 
     /// Nothing may be taken from it without the person knowing.
-    private var isWorking: Bool { conversation.activeTurn != nil || !workingChildren.isEmpty }
+    private var isWorking: Bool { conversation.activeTurn != nil || !workingChildren.isEmpty || context.isActive }
+    private var hasUnsaved: Bool { hasUnsavedConversation || hasUnsavedFile || hasUnsavedDraft }
 
-    private var working: ChatGauge.Live? {
-        guard isWorking else { return nil }
+    private var working: ChatGauge.Live? { isWorking ? live(with: context) : nil }
+
+    /// Also of a compaction that did not start yet.
+    private func live(with context: ChatContextDesk) -> ChatGauge.Live {
         let record = conversation.record, isAsking = questions.contains { $0.answer == nil }
+        let compaction = conversation.activeTurn == nil ? context.activeID : nil
         return ChatGauge.Live(
             chat: RunningChat(
-                identity: .init(chat: key.dto, instance: environment.epoch, turn: conversation.turns.last?.id),
+                identity: .init(chat: key.dto, instance: environment.epoch, turn: compaction ?? conversation.turns.last?.id),
                 provider: record.provider.dto, title: record.title, folder: record.worktreePath,
-                activity: conversation.activeTurn == nil ? .subagents : isAsking ? .waiting : .working
+                activity: compaction != nil ? .working : conversation.activeTurn == nil ? .subagents : isAsking ? .waiting : .working
             ),
             worktree: file.worktree
         )
@@ -407,7 +493,7 @@ actor ChatSession {
     private func tellGauge() {
         let isActive = isWorking
         let isConnected = connection != nil || leaving != nil
-        let isBusy = isActive || isOccupied || hasUnsavedConversation || hasUnsavedFile || isConnected
+        let isBusy = isActive || isOccupied || hasUnsaved || isConnected
         face.withLock { [summary = conversation.record.summary(isActive: isActive), windows] in
             $0 = Face(summary: summary, isBusy: isBusy, windows: windows)
         }
@@ -451,25 +537,50 @@ actor ChatSession {
             draft: ChatDTO.DraftState(revision: draftRevision, draft: draft?.dto), selection: choice.dto(model: confirmedModel),
             capabilities: capabilities, connection: state, continuity: continuity, isStorageFailing: isStorageFailing,
             recovery: recovery.isComplete
-                ? nil : ChatDTO.Recovery(usedPrevious: recovery.usedPrevious, lostTurns: recovery.lostTurns.count + recovery.missingTurns)
+                ? nil : ChatDTO.Recovery(usedPrevious: recovery.usedPrevious, lostTurns: recovery.lostTurns.count + recovery.missingTurns),
+            context: contextState
         )
     }
 
     private func describe(_ turn: ChatConversation.Turn) -> ChatDTO.Turn { turn.dto(isStopping: stopping == turn.id) }
 
     /// What the person sees first, and the subagents, each with a page of its own.
-    private var mainEntries: [ChatConversation.Entry] {
+    private var mainEntries: [PageItem] {
         let children = conversation.turns.flatMap(\.entries).filter { if case .subagent = $0.item { true } else { false } }
-        return (conversation.entries() + children).sorted { $0.sequence < $1.sequence }
+        return ((conversation.entries() + children).map(PageItem.entry) + conversation.compactions.map(PageItem.mark))
+            .sorted { $0.sequence < $1.sequence }
+    }
+
+    /// The marks are of no turn, and come between the entries.
+    private enum PageItem {
+        case entry(ChatConversation.Entry)
+        case mark(ChatConversation.CompactionMark)
+
+        var sequence: UInt64 {
+            switch self {
+            case .entry(let entry): entry.sequence
+            case .mark(let mark): mark.sequence
+            }
+        }
+
+        var textBytes: Int { if case .entry(let entry) = self { entry.textBytes } else { 0 } }
+        var turnID: UUID? { if case .entry(let entry) = self { entry.turnID } else { nil } }
+
+        var dto: ChatDTO.Entry {
+            switch self {
+            case .entry(let entry): entry.dto
+            case .mark(let mark): mark.dto
+            }
+        }
     }
 
     func page(before: UInt64?, limit: Int, parent: UUID?) -> ChatReply {
         guard let parent else { return .page(page(before: before, limit: limit, of: mainEntries)) }
         guard let child = conversation.subagentConversations.first(where: { $0.id == parent }) else { return .refused(.invalid) }
-        return .page(page(before: before, limit: limit, of: child.entries))
+        return .page(page(before: before, limit: limit, of: child.entries.map(PageItem.entry)))
     }
 
-    private func page(before: UInt64?, limit: Int, of entries: [ChatConversation.Entry]) -> ChatDTO.Page {
+    private func page(before: UInt64?, limit: Int, of entries: [PageItem]) -> ChatDTO.Page {
         let older = entries.prefix { before == nil || $0.sequence < before! }
         var first = older.endIndex, bytes = 0
         while first > older.startIndex, older.endIndex - first < limit {
@@ -477,7 +588,7 @@ actor ChatSession {
             if bytes > environment.timing.pageBytes, first < older.endIndex { break }
             first -= 1
         }
-        let page = older[first...], turns = Set(page.map(\.turnID))
+        let page = older[first...], turns = Set(page.compactMap(\.turnID))
         return ChatDTO.Page(
             entries: page.map(\.dto), turns: conversation.turns.filter { turns.contains($0.id) }.map(describe),
             hasMore: first > older.startIndex, revision: revision
@@ -514,6 +625,7 @@ actor ChatSession {
 
     private func tellSummary() { tell(.summary(conversation.record.summary(isActive: isWorking))) }
     private func tellConnection() { tell(.connection(state, continuity)) }
+    private func tellContext() { tell(.context(contextState)) }
 
     private var state: ChatDTO.Connection {
         guard let connection else { return .closed }
@@ -540,18 +652,26 @@ actor ChatSession {
     /// Of a connection that is not open, by what was proven with what is installed.
     private func readCapabilities() async {
         knownCapabilities = nil
+        guard let (installation, evidence, account) = await proof() else { return }
+        knownCapabilities = adapter(for: installation, evidence, account).capabilities.dto
+    }
+
+    private func proof() async -> (ChatInstallation, ChatControlEvidence, account: UUID)? {
         guard let account = file.binding?.accountID, conversation.record.providerAccountId == Self.name(account),
               let installation = await environment.runtime.installation(of: conversation.record.provider),
-              let evidence = environment.runtime.evidence(for: installation, account: account) else { return }
-        knownCapabilities = adapter(for: installation, evidence, account).capabilities.dto
+              let evidence = environment.runtime.evidence(for: installation, account: account) else { return nil }
+        return (installation, evidence, account)
     }
 
     private static func name(_ account: UUID) -> String { account.uuidString.lowercased() }
 
-    private func adapter(for installation: ChatInstallation, _ evidence: ChatControlEvidence, _ account: UUID) -> ChatAdapter {
+    /// Without `servers`, one that has none: also then the ones of the project stay out.
+    private func adapter(
+        for installation: ChatInstallation, _ evidence: ChatControlEvidence, _ account: UUID, servers: ChatSessionServers = .none
+    ) -> ChatAdapter {
         ChatAdapter(
             chatID: key.id, provider: conversation.record.provider, version: installation.version, accountID: Self.name(account),
-            evidence: evidence
+            evidence: evidence, servers: servers
         )
     }
 
@@ -576,12 +696,18 @@ actor ChatSession {
         guard expecting == draftRevision else { return .refused(.outdated) }
         if let new {
             guard let new = ChatDraft(new, chat: key.id, at: environment.now()) else { return .refused(.invalid) }
+            if let waiting = context.waiting {
+                // With this id it would be taken for the message that waits, which may still come back and needs room for both.
+                guard new.id != waiting.id else { return .refused(.alreadySent) }
+                guard waiting.recovered(of: key.id).followed(by: new).isValid else { return .refused(.limitExceeded) }
+            }
             do { try environment.store.save(new, of: conversation) } catch { return .refused(ChatDTO.Refusal(error)) }
             draft = new
         } else {
             guard environment.store.removeDraft(of: conversation) else { return .refused(.storageFailed) }
             draft = nil
         }
+        hasUnsavedDraft = false
         draftRevision = UUID()
         tell(.draft(revision: draftRevision))
         return .draftSaved(revision: draftRevision)
@@ -646,12 +772,17 @@ actor ChatSession {
             return .refused(.storageFailed)
         }
         choice = staged
+        // They were in the configuration of the other account.
+        if !isSame { takenNames = [] }
+        // Another model has another window.
+        context.forgetUsage()
         // The next turn opens with what was chosen.
         if let connection { close(connection, .other) }
         await readCapabilities()
         let answer = choice.dto(model: confirmedModel)
         tell(.selection(answer))
         tell(.capabilities(capabilities))
+        tellContext()
         tellConnection()
         return .selection(answer)
     }
@@ -675,8 +806,11 @@ actor ChatSession {
         guard offered.provenPermissionModes.contains(desired.permission),
               ChatSelectionController.resolve(desired, in: offered) != nil else { return .failure(.unsupported) }
         guard let folder = await folder() else { return .failure(.placeUnavailable) }
+        guard let tools = chooseTools(evidence).tools else { return .failure(.serverUnavailable) }
         guard await environment.makeRoom(key) else { return .failure(.limitExceeded) }
-        return .success(Plan(profile: profile, installation: installation, evidence: evidence, folder: folder, catalog: catalog))
+        return .success(Plan(
+            profile: profile, installation: installation, evidence: evidence, folder: folder, catalog: catalog, tools: tools
+        ))
     }
 
     /// The one that the chat was made in, as the disk has it now.
@@ -689,20 +823,125 @@ actor ChatSession {
         return folder
     }
 
+    // MARK: Options
+
+    /// From what the disk and the environment have now.
+    private func chooseTools(_ evidence: ChatControlEvidence?) -> ChatSessionTools.Choice {
+        ChatSessionTools.choose(
+            from: environment.profiles.servers.snapshot(), options, in: key.workspace, for: conversation.record.provider,
+            proven: evidence?.serverTransports ?? [], variable: environment.runtime.variable
+        )
+    }
+
+    func readServers() async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        let evidence = await proof()?.1, list = environment.profiles.servers.snapshot()
+        let taken = Set(list.servers.servers.filter { takenNames.contains($0.name) }.map(\.id))
+        return .mcpSettings(list.dto(chat: ChatDTO.ChatServers(
+            revision: options.revision, uses: chooseTools(evidence).uses.map { use in
+                let problem = use.problem ?? (use.isOn && taken.contains(use.server) ? .nameTaken : nil)
+                return .init(server: use.server, isOn: use.isOn, problem: problem?.dto)
+            }
+        )))
+    }
+
+    /// Also in the middle of a turn: what is running stays as it is, and the next session has it.
+    func setServer(_ server: UUID, isOn: Bool, expecting: UUID) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard !isEnded else { return .refused(.busy) }
+        guard expecting == options.revision else { return .refused(.outdated) }
+        let list = environment.profiles.servers.snapshot().servers
+        guard list.enabled(in: key.workspace, for: conversation.record.provider).contains(where: { $0.id == server }) else {
+            return .refused(.invalid)
+        }
+        let oldOptions = options, oldFile = file.options
+        options.set(server, isOn: isOn, known: Set(list.servers.map(\.id)))
+        file.options = options
+        hasUnsavedFile = true
+        guard save() else {
+            options = oldOptions
+            file.options = oldFile
+            return .refused(.storageFailed)
+        }
+        return await readServers()
+    }
+
+    func readSkills(refresh: Bool) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard let binding = file.binding, conversation.record.providerAccountId == Self.name(binding.accountID) else {
+            return .refused(.accountRequired)
+        }
+        let profiles = environment.profiles, runtime = environment.runtime
+        let profile: ChatLaunchProfile
+        switch await profiles.profile(binding.accountID, matching: binding) {
+        case .ready(let found): profile = found
+        case .unavailable(let state): return .skills(.init(ChatProbeResult.unavailable(.account(state))))
+        }
+        guard let installation = await runtime.installation(of: binding.provider) else {
+            return .skills(.init(.unavailable(.account(.notInstalled))))
+        }
+        guard let evidence = runtime.evidence(for: installation, account: binding.accountID) else {
+            return .skills(.init(.unavailable(.account(.incompatibleVersion))))
+        }
+        guard evidence.skills else { return .skills(.init(.unavailable(.unsupported))) }
+        guard let folder = await folder() else { return .refused(.placeUnavailable) }
+        let gauge = environment.gauge, place = place
+        return .skills(.init(await profiles.skills(of: profile, installation, in: folder, refresh: refresh, runtime) {
+            gauge.mayAsk(in: place)
+        }))
+    }
+
     // MARK: Sending
 
     func send(_ message: ChatDTO.Draft) async -> ChatReply {
         guard let new = ChatDraft(message, chat: key.id, at: environment.now()) else { return .refused(.invalid) }
         if let answer = repeated(new) { return answer }
+        if let waiting = context.waiting {
+            guard waiting.id == new.id else { return .refused(.busy) }
+            return new.isSame(as: waiting) ? .waiting(waiting.dto(of: key.id)) : .refused(.conflict)
+        }
+        guard !context.knows(new.id) else { return .refused(.conflict) }
+        return context.running == nil ? await submit(new) : hold(new)
+    }
+
+    /// Why the message cannot be sent, whatever the CLI is doing.
+    private func refusal(of new: ChatDraft) -> ChatDTO.Refusal? {
+        guard new.text.contains(where: { !$0.isWhitespace }) else { return .invalid }
+        return new.text.utf8.count <= ChatLimits.messageBytes ? nil : .tooLarge
+    }
+
+    /// What the CLI gets of each one. Nexo sends its own copy, and never what is in the place of the file now.
+    private func contents(of new: ChatDraft, for provider: ChatProvider) -> Result<[ChatAttachmentContent], ChatDTO.Refusal> {
+        guard new.attachments.allSatisfy({ ChatAttachmentContent.imageTypes.contains($0.mediaType) }) else {
+            return .failure(.attachmentUnsupported)
+        }
+        var contents: [ChatAttachmentContent] = [], room = ChatAttachmentContent.maximumBytes
+        for attachment in new.attachments {
+            guard attachment.sizeBytes <= UInt64(room) else { return .failure(.tooLarge) }
+            room -= Int(attachment.sizeBytes)
+            let store = environment.store, record = conversation.record
+            guard let file = store.location(of: attachment, in: record),
+                  let data = store.contents(of: attachment, in: record, limit: Int(attachment.sizeBytes)) else {
+                return .failure(.fileUnavailable)
+            }
+            // Codex opens the file by itself.
+            contents.append(ChatAttachmentContent(mediaType: attachment.mediaType, file: file, data: provider == .codex ? Data() : data))
+        }
+        return .success(contents)
+    }
+
+    /// `waiting` is the revision of the one that waited for a compaction. It leaves there in the same write as it gets here.
+    private func submit(_ new: ChatDraft, waiting: UUID? = nil) async -> ChatReply {
         guard !isOccupied, !isEnded else { return .refused(.busy) }
         guard conversation.activeTurn == nil else { return .refused(.turnActive) }
-        // No provider has proof of how it takes one.
-        guard new.attachments.isEmpty else { return .refused(.attachmentUnsupported) }
-        guard new.text.contains(where: { !$0.isWhitespace }) else { return .refused(.invalid) }
-        guard new.text.utf8.count <= ChatLimits.messageBytes else { return .refused(.tooLarge) }
+        if let refusal = refusal(of: new) { return .refused(refusal) }
         guard !isStorageFailing || save() else { return .refused(.storageFailed) }
         isOccupied = true
         defer { isOccupied = false }
+        if !new.attachments.isEmpty {
+            await readCapabilities()
+            guard capabilities.takesAttachments else { return .refused(.attachmentUnsupported) }
+        }
 
         let plan: Plan
         switch await makePlan() {
@@ -710,8 +949,15 @@ actor ChatSession {
         case .failure(let refusal): return .refused(refusal)
         }
         guard !isEnded else { return .refused(.serviceUnavailable) }
+        let attachments: [ChatAttachmentContent]
+        switch contents(of: new, for: plan.installation.provider) {
+        case .success(let found): attachments = found
+        case .failure(let refusal): return .refused(refusal)
+        }
+        // The person may have taken it back meanwhile.
+        guard context.waiting?.revision == waiting else { return .refused(.outdated) }
 
-        let old = conversation, store = environment.store, reader = ChatMentionReader(folder: plan.folder), turn: ChatTurn
+        let old = conversation, oldContext = context, store = environment.store, reader = ChatMentionReader(folder: plan.folder), turn: ChatTurn
         do {
             turn = try conversation.send(new, at: environment.now(), point: { mentioned in
                 // From the disk: what is only in the memory may never get there.
@@ -742,22 +988,30 @@ actor ChatSession {
             }
         }
         hasUnsavedConversation = true
+        context.takeWaiting()
         guard save() else {
+            context = oldContext
             restore(old)
             return .refused(.storageFailed)
         }
-        if draft?.id == new.id {
-            environment.store.removeDraft(of: conversation)
-            draft = nil
-            draftRevision = UUID()
-            tell(.draft(revision: draftRevision))
-        }
+        leaveDraft(new.id)
+        if waiting != nil { tellContext() }
         tellEntry(sent.id, in: turn.id)
         tellTurn(turn.id)
         tellSummary()
         // From here on the answer is only that it is on the disk.
-        Task { await deliver(turn, prompt, plan) }
+        Task { await deliver(turn, prompt, attachments, plan) }
         return .sent(ChatDTO.Receipt(messageID: sent.id, turnID: turn.id, isRepeated: false))
+    }
+
+    /// It is somewhere else by now.
+    private func leaveDraft(_ id: UUID) {
+        guard draft?.id == id else { return }
+        environment.store.removeDraft(of: conversation)
+        draft = nil
+        hasUnsavedDraft = false
+        draftRevision = UUID()
+        tell(.draft(revision: draftRevision))
     }
 
     /// The answer of before to a message that is already in the chat.
@@ -776,7 +1030,7 @@ actor ChatSession {
         return words.count > 60 ? words.prefix(59).trimmingCharacters(in: .whitespaces) + "…" : words
     }
 
-    private func deliver(_ turn: ChatTurn, _ prompt: String, _ plan: Plan) async {
+    private func deliver(_ turn: ChatTurn, _ prompt: String, _ attachments: [ChatAttachmentContent], _ plan: Plan) async {
         guard let connection = await connect(plan), isWaiting(turn), await environment.profiles.isCurrent(plan.profile),
               connection.isOpen, isWaiting(turn), await selection.beginTurn(turn.id, on: connection.id) != nil else {
             return giveUp(turn)
@@ -786,7 +1040,9 @@ actor ChatSession {
         // After the last wait, and before the first byte.
         file.attempt = .init(turnID: turn.id, messageID: turn.userMessageID, connectionID: connection.id)
         hasUnsavedFile = true
-        guard save(), let exchange = try? connection.adapter.apply(.send(turn: turn, text: prompt)) else { return giveUp(turn) }
+        guard save(), let exchange = try? connection.adapter.apply(.send(turn: turn, text: prompt, attachments: attachments)) else {
+            return giveUp(turn)
+        }
         connection.timer?.cancel()
         connection.turns += 1
         connection.turn = turn.id
@@ -814,6 +1070,218 @@ actor ChatSession {
         finish(id)
     }
 
+    // MARK: Context
+
+    private var contextState: ChatDTO.Context {
+        context.dto(
+            session: conversation.record.nativeSessionID, choosesAutoCompact: capabilities.choosesAutoCompact, chat: key.id
+        )
+    }
+
+    func readContext() async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        await readCapabilities()
+        return .context(contextState)
+    }
+
+    /// Only in what the service opens from here on. The configuration of the CLI is not touched.
+    func setAutoCompact(_ isOn: Bool) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard !isOccupied, !isEnded else { return .refused(.busy) }
+        guard !isWorking else { return .refused(.turnActive) }
+        isOccupied = true
+        defer { isOccupied = false }
+        await readCapabilities()
+        guard capabilities.choosesAutoCompact else { return .refused(.unsupported) }
+        guard context.autoCompact != isOn else { return .context(contextState) }
+        let old = context
+        context.choose(autoCompact: isOn)
+        guard save() else {
+            restore(old)
+            return .refused(.storageFailed)
+        }
+        if let connection { close(connection, .other) }
+        tellContext()
+        return .context(contextState)
+    }
+
+    /// Between turns, and only when the person asks. The answer is only that it is on the disk.
+    func compact(_ operation: UUID) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        if context.knows(operation) || conversation.compactions.contains(where: { $0.id == operation }) { return .context(contextState) }
+        guard !conversation.hasMessage(operation), context.waiting?.id != operation else { return .refused(.conflict) }
+        guard !isOccupied, !isEnded, context.waiting == nil else { return .refused(.busy) }
+        guard !isWorking else { return .refused(context.isActive ? .busy : .turnActive) }
+        guard canResume, !conversation.turns.isEmpty else { return .refused(.nothingToResume) }
+        guard !isStorageFailing || save() else { return .refused(.storageFailed) }
+        isOccupied = true
+        defer { isOccupied = false }
+        await readCapabilities()
+        let plan: Plan
+        switch await makePlan() {
+        case .success(let made): plan = made
+        case .failure(let refusal): return .refused(refusal)
+        }
+        guard plan.evidence.compaction else { return .refused(.unsupported) }
+        guard !isEnded else { return .refused(.serviceUnavailable) }
+        let old = context
+        var next = context
+        next.start(operation, at: environment.now())
+        // What is refused here never was: nothing of the chat changed yet.
+        switch environment.gauge.start(key, live(with: next)) {
+        case .started: break
+        case .closed: return .refused(.serviceUnavailable)
+        case .placeLeaving: return .refused(.placeUnavailable)
+        }
+        context = next
+        guard save() else {
+            environment.gauge.takeBack(key)
+            restore(old)
+            return .refused(.storageFailed)
+        }
+        tellContext()
+        tellSummary()
+        Task { await deliverCompaction(operation, plan) }
+        return .context(contextState)
+    }
+
+    private func deliverCompaction(_ id: UUID, _ plan: Plan) async {
+        compactionOpening = id
+        let connection = await connect(plan)
+        compactionOpening = nil
+        guard let connection, isCompacting(id), await environment.profiles.isCurrent(plan.profile), connection.isOpen, isCompacting(id),
+              await selection.beginTurn(id, on: connection.id) != nil else { return giveUpCompaction(id) }
+        turnOfSelection = id
+        guard connection.isOpen, isCompacting(id) else { return giveUpCompaction(id) }
+        // After the last wait, and before the first byte. Tried on a copy: what the CLI cannot do was never an attempt.
+        var adapter = connection.adapter
+        guard let exchange = try? adapter.apply(.compact(id: id)) else { return giveUpCompaction(id) }
+        context.attempt()
+        guard save() else { return giveUpCompaction(id) }
+        connection.adapter = adapter
+        connection.timer?.cancel()
+        connection.turns += 1
+        connection.turn = nil
+        connection.compaction = id
+        connection.hasEndedTurn = false
+        connection.delivery = .waiting(write: connection.lastWrite + 1)
+        take(exchange, from: connection)
+        guard connection.isOpen, isCompacting(id) else { return }
+        expire(connection, after: environment.timing.compaction) { $0.isCompacting(id) }
+    }
+
+    private func isCompacting(_ id: UUID) -> Bool { context.running == id && !isEnded }
+
+    /// Nothing of it went out, and that is known.
+    private func giveUpCompaction(_ id: UUID) {
+        guard context.running == id else { return }
+        settle(ChatCompaction(id: id, origin: .manual, state: .failed, failureReason: .other))
+        if let connection, connection.turns == 0 { close(connection, .other) }
+    }
+
+    private func observe(_ said: ChatCompaction, _ connection: Connection) {
+        let isRequested = context.running == said.id
+        var compaction = said
+        if isRequested, said.state == .unknown, case .waiting(let write) = connection.delivery, connection.inFlight != write {
+            // The bytes are still here. This one is not a doubt.
+            compaction.state = .failed
+            compaction.failureReason = .processExited
+        }
+        if compaction.state == .completed {
+            // What the conversation does not take is not true for anybody.
+            guard keep(.compactionUpdated(compaction), connection) else { return }
+            if let mark = conversation.compactions.last { tell(.entry(mark.dto, replacing: nil)) }
+        }
+        guard isRequested, compaction.state != .running else {
+            context.update(compaction, at: environment.now())
+            saveSoon()
+            return tellContext()
+        }
+        connection.hasEndedTurn = true
+        settle(compaction)
+    }
+
+    /// The one that the person asked for is over. What waits for it goes to the CLI only when it was done.
+    private func settle(_ compaction: ChatCompaction) {
+        context.update(compaction, at: environment.now())
+        if compaction.state == .completed, context.waiting != nil, !isEnded, !isOccupied {
+            Task { await sendWaiting() }
+        } else {
+            giveBack()
+        }
+        save()
+        tellContext()
+        tellSummary()
+    }
+
+    // MARK: The message that waits
+
+    private func hold(_ new: ChatDraft) -> ChatReply {
+        guard !isOccupied, !isEnded else { return .refused(.busy) }
+        // What waits is only text.
+        guard new.attachments.isEmpty else { return .refused(.attachmentUnsupported) }
+        if let refusal = refusal(of: new) { return .refused(refusal) }
+        // It may have to come back to where something else is by then.
+        guard draft?.id == new.id || new.followed(by: draft).isValid else { return .refused(.limitExceeded) }
+        guard !isStorageFailing || save() else { return .refused(.storageFailed) }
+        let old = context
+        guard context.hold(new), let waiting = context.waiting else { return .refused(.busy) }
+        guard save() else {
+            restore(old)
+            return .refused(.storageFailed)
+        }
+        leaveDraft(new.id)
+        tellContext()
+        return .waiting(waiting.dto(of: key.id))
+    }
+
+    private func sendWaiting() async {
+        guard let waiting = context.waiting, context.running == nil else { return }
+        if case .sent = await submit(waiting.draft(of: key.id), waiting: waiting.revision) { return }
+        guard context.waiting?.revision == waiting.revision else { return }
+        giveBack()
+        tellContext()
+        tellSummary()
+    }
+
+    func cancelWaiting(_ message: UUID, expecting: UUID) -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard let waiting = context.waiting, waiting.id == message else {
+            // The answer of before may have been lost.
+            if conversation.hasMessage(message) { return .refused(.alreadySent) }
+            return draft?.id == message ? .draftSaved(revision: draftRevision) : .refused(.outdated)
+        }
+        guard waiting.revision == expecting else { return .refused(.outdated) }
+        guard giveBack() else { return .refused(.limitExceeded) }
+        tellContext()
+        tellSummary()
+        return .draftSaved(revision: draftRevision)
+    }
+
+    /// What waited is in the field again. It never went to the CLI. False when the field has no room for it.
+    @discardableResult
+    private func giveBack() -> Bool {
+        guard let waiting = context.waiting else { return true }
+        guard putInDraft(waiting.recovered(of: key.id)) else {
+            context.stopSending()
+            return false
+        }
+        context.takeWaiting()
+        save()
+        return true
+    }
+
+    /// Before what the person wrote there meanwhile. False when both do not fit, and then nothing changes.
+    private func putInDraft(_ message: ChatDraft) -> Bool {
+        let joined = draft?.id == message.id ? message : message.followed(by: draft)
+        guard joined.isValid else { return false }
+        draft = joined
+        hasUnsavedDraft = true
+        draftRevision = UUID()
+        tell(.draft(revision: draftRevision))
+        return true
+    }
+
     // MARK: Stopping and resuming
 
     func interrupt(_ id: UUID) -> ChatReply {
@@ -838,7 +1306,7 @@ actor ChatSession {
 
     func resume() async -> ChatReply {
         guard !isOccupied, !isEnded else { return .refused(.busy) }
-        guard conversation.activeTurn == nil else { return .refused(.turnActive) }
+        guard conversation.activeTurn == nil, !context.isActive else { return .refused(.turnActive) }
         guard canResume, !conversation.turns.isEmpty else { return .refused(.nothingToResume) }
         guard !isStorageFailing || save() else { return .refused(.storageFailed) }
         isOccupied = true
@@ -915,7 +1383,8 @@ actor ChatSession {
         turnOfSelection = nil
         if let connection, connection.isReady, connection.isOpen, connection.choice == choice.revision,
            connection.plan.profile == plan.profile, connection.plan.installation == plan.installation,
-           connection.plan.folder == plan.folder, connection.turns == 0 || connection.adapter.capabilities.multipleTurnsPerConnection {
+           connection.plan.folder == plan.folder, connection.plan.tools == plan.tools,
+           connection.turns == 0 || connection.adapter.capabilities.multipleTurnsPerConnection {
             return connection
         }
         if let connection { close(connection, .other) }
@@ -963,13 +1432,16 @@ actor ChatSession {
     }
 
     private func open(_ selected: ChatCLISelection, as id: UUID, _ plan: Plan) async -> ChatCLISelectionReply {
-        guard connection == nil, leaving == nil, !isEnded, stopping == nil || stopping != conversation.activeTurn?.id else {
+        guard connection == nil, leaving == nil, !isEnded, stopping == nil || stopping != conversation.activeTurn?.id,
+              compactionOpening == nil || compactionOpening == context.running else {
             return .refused(.sessionUnavailable)
         }
+        // What the person took away meanwhile does not start.
+        guard chooseTools(plan.evidence).tools == plan.tools else { return .refused(.sessionUnavailable) }
         let provider = conversation.record.provider, resumes = canResume, known = resumes ? conversation.record.nativeSessionID : nil
         // Claude Code takes the name of a new session from here, and says it back once it has the first message.
         let session = known ?? (provider == .claudeCode ? UUID().uuidString.lowercased() : nil)
-        var adapter = adapter(for: plan.installation, plan.evidence, plan.profile.binding.accountID)
+        var adapter = adapter(for: plan.installation, plan.evidence, plan.profile.binding.accountID, servers: plan.tools.servers)
         let wanted = Self.native(selected)
         let exchange: ChatExchange, transport: any ChatTransport, inbox = ChatInbox(limit: environment.timing.processBacklog)
         do {
@@ -978,12 +1450,15 @@ actor ChatSession {
                 _ = try adapter.apply(.applySelection(wanted, fullAccessConfirmed: wanted.permissionMode == .fullAccess))
             }
             guard let arguments = ChatCommandLine.arguments(
-                for: provider, selection: adapter.claudeSelectionArguments, sessionID: session, resumes: resumes
+                for: provider, selection: adapter.claudeSelectionArguments, sessionID: session, resumes: resumes, servers: plan.tools.servers
             ) else { return .refused(.unsupported) }
             exchange = try adapter.apply(.open(cwd: plan.folder.path, sessionID: session, resume: resumes))
             let starting = Mutex<(any ChatTransport)?>(nil)
             transport = try environment.runtime.start(ChatLaunch(
-                executable: plan.installation.executable, arguments: arguments, environment: plan.profile.environment,
+                executable: plan.installation.executable, arguments: arguments,
+                environment: plan.tools.environment(
+                    over: plan.profile.environment.merging(adapter.contextEnvironment(autoCompact: context.autoCompact)) { $1 }
+                ),
                 directory: plan.folder.path, directoryIdentity: plan.folder.identity
             )) { event in
                 if !inbox.take(event) { starting.withLock { $0 }?.stop() }
@@ -1069,7 +1544,11 @@ actor ChatSession {
         guard !connection.isBroken, connection.outgoing.count <= 256 else { return close(connection, .protocolViolation) }
         pump(connection)
         guard connection.hasEndedTurn, connection.isOpen else { return }
-        if connection.adapter.capabilities.multipleTurnsPerConnection { rest(connection) } else { close(connection, .other) }
+        if connection.adapter.capabilities.multipleTurnsPerConnection { return rest(connection) }
+        guard connection.adapter.isReadingContext else { return close(connection, .other) }
+        guard !connection.isMeasuring else { return }
+        connection.isMeasuring = true
+        expire(connection, after: environment.timing.contextReading) { _ in true }
     }
 
     private func pump(_ connection: Connection) {
@@ -1087,6 +1566,7 @@ actor ChatSession {
     private func handle(_ event: ChatEvent, _ connection: Connection) {
         switch event {
         case .sessionOpened:
+            takenNames = []
             keep(event, connection)
             save()
             tellConnection()
@@ -1130,6 +1610,16 @@ actor ChatSession {
             follow(child, connection)
             saveSoon()
             tellEntry(child.id, in: child.turnID)
+        case .contextUsageUpdated(let usage):
+            context.read(usage, at: environment.now())
+            tellContext()
+        case .compactionUpdated(let compaction): observe(compaction, connection)
+        case .usageObserved(let window):
+            let plan = connection.plan, date = environment.now(), profiles = environment.profiles
+            Task { await profiles.observe(window, of: plan.profile, version: plan.installation.version, at: date) }
+        case .skillsAnnounced(let list):
+            let plan = connection.plan, date = environment.now(), profiles = environment.profiles
+            Task { await profiles.observe(list, of: plan.profile, version: plan.installation.version, in: plan.folder, at: date) }
         case .permissionRequested(let request):
             questions.append((request, nil))
             tell(.question(request.dto(answer: nil)))
@@ -1212,9 +1702,18 @@ actor ChatSession {
         for question in questions { settle(question.request.id, question.answer == nil ? .expired : .unconfirmed) }
         if stopping == id { stopping = nil }
         wakeEndings()
+        keepWhatDidNotFit(id)
         save()
         tellTurn(id)
         tellSummary()
+    }
+
+    /// With the window full, what the person wrote did nothing. It is also in the field, for after a compaction or for another chat.
+    private func keepWhatDidNotFit(_ id: UUID) {
+        guard let last = conversation.turns.last(where: { $0.id == id }), last.turn.state == .failed,
+              last.turn.failureReason == .contextFull,
+              case .message(let message)? = last.entries.first?.item else { return }
+        _ = putInDraft(ChatDraft(again: message, chat: key.id, at: environment.now()))
     }
 
     private func close(_ connection: Connection, _ reason: ChatTurn.FailureReason) {
@@ -1222,10 +1721,12 @@ actor ChatSession {
         connection.isOpen = false
         connection.isReady = false
         connection.timer?.cancel()
+        if !connection.adapter.serverNamesTaken.isEmpty { takenNames = connection.adapter.serverNamesTaken }
         if let exchange = try? connection.adapter.disconnect(reason: reason) {
             for event in exchange.events { handle(event, connection) }
         }
         if let turn = conversation.activeTurn, connection.turn == turn.id { endTurn(turn.id, .unknown, reason) }
+        if let id = connection.compaction, context.running == id { settle(ChatCompaction(id: id, origin: .manual, state: .unknown)) }
         opened(nil, connection)
         connection.probing?.resume()
         connection.probing = nil
@@ -1299,6 +1800,7 @@ actor ChatSession {
         isEnded = true
         leavesDisk = !saving
         // There may be no time for what comes next.
+        giveBack()
         save()
         if let turn = conversation.activeTurn?.id, connection?.turn == turn {
             _ = interrupt(turn)
@@ -1311,6 +1813,7 @@ actor ChatSession {
         }
         if let connection { close(connection, .processExited) }
         if let turn = conversation.activeTurn { endTurn(turn.id, .failed, .processExited) }
+        if let compaction = context.running { giveUpCompaction(compaction) }
         save()
         _ = await departure(within: environment.timing.lastEnding)
     }
@@ -1345,7 +1848,7 @@ actor ChatSession {
     /// The disk kept it whole.
     func stay() {
         isEnded = false
-        if hasUnsavedConversation || hasUnsavedFile { saveLater(environment.timing.retry) }
+        if hasUnsaved { saveLater(environment.timing.retry) }
     }
 
     /// Who is looking at it asks again, and hears that it is not here.
@@ -1377,7 +1880,9 @@ actor ChatSession {
             guard let last = conversation.turns.last(where: { $0.id == turn })?.turn, !last.state.isActive, last.state != .unknown
             else { return .stopUnconfirmed }
         }
+        giveBack()
         if let connection { close(connection, .other) }
+        if let compaction = context.running { giveUpCompaction(compaction) }
         guard await departure(within: environment.timing.ending), !wasWorking || didAllLeave else { return .stopUnconfirmed }
         return isEnded ? .serviceUnavailable : nil
     }
@@ -1390,7 +1895,7 @@ actor ChatSession {
     // MARK: Disk
 
     /// What is only here. False when some of it stays here.
-    func saveAll() -> Bool { isEnded || !(hasUnsavedConversation || hasUnsavedFile) || save() }
+    func saveAll() -> Bool { isEnded || !hasUnsaved || save() }
 
     private func saveSoon() {
         guard saving == nil else { return }
@@ -1416,6 +1921,15 @@ actor ChatSession {
         if hasUnsavedConversation {
             failure = write()
             if failure == nil { hasUnsavedConversation = false }
+        }
+        // Before the file of the session, which has what came back until the draft does.
+        if failure == nil, hasUnsavedDraft {
+            do throws(ChatStorageError) {
+                if let draft { try environment.store.save(draft, of: conversation) }
+                hasUnsavedDraft = false
+            } catch {
+                failure = error
+            }
         }
         if failure == nil, hasUnsavedFile {
             do throws(ChatStorageError) {
@@ -1456,6 +1970,9 @@ actor ChatSession {
     private func reconcile() -> Bool {
         guard case .loaded(let disk, let recovery) = environment.store.read(key.id, in: key.workspace),
               disk.record.provider == conversation.record.provider, disk.lastSequence <= conversation.lastSequence else { return false }
+        // The oldest marks leave when there are too many.
+        let firstMark = conversation.compactions.first?.sequence ?? 0
+        guard disk.compactions.allSatisfy({ $0.sequence < firstMark || conversation.compactions.contains($0) }) else { return false }
         let here = Dictionary(uniqueKeysWithValues: conversation.turns.map { ($0.id, $0) })
         for turn in disk.turns {
             guard let mine = here[turn.id] else { return false }
@@ -1474,6 +1991,15 @@ actor ChatSession {
             conversation.unsavedTurns.insert(turn.id)
         }
         return true
+    }
+
+    /// The same. When the disk still has what it had, there is nothing left to write.
+    private func restore(_ old: ChatContextDesk) {
+        context = old
+        if case .current(let disk) = environment.store.readSession(ChatSessionFile.self, of: key.id, in: key.workspace), disk == file {
+            hasUnsavedFile = false
+        }
+        save()
     }
 
     /// Takes back what could not be saved. Some of it may be on the disk by now, and the next write puts this in its place.

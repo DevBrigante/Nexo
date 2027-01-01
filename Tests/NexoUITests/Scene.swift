@@ -313,7 +313,8 @@ final class Record<Item: Sendable>: Sendable {
 }
 
 final class FakeClipboard: Clipboard {
-    var text: String?
+    var text: String? { didSet { changeCount += 1 } }
+    private(set) var changeCount = 0
 }
 
 /// Counts what the real one would ask of macOS.

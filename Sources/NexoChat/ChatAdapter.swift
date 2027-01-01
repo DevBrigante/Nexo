@@ -12,7 +12,7 @@ public struct ChatAdapter: Sendable {
     }
 
     enum Request: Sendable {
-        case initialize, openSession, send, interrupt(UUID), probe(HistoryProbe), acpSelection(ACPSelectionStep)
+        case initialize, configuration, openSession, send, interrupt(UUID), probe(HistoryProbe), acpSelection(ACPSelectionStep), compact
     }
 
     struct HistoryProbe: Sendable {
@@ -59,6 +59,18 @@ public struct ChatAdapter: Sendable {
     var serverRequests: Set<WireID> = []
     var ambiguousServerRequests: Set<WireID> = []
     var retiredServerRequests: Set<WireID> = []
+    var compaction: ActiveCompaction?
+    var hasCompacted = false
+    var seenCompactions: Set<String> = []
+    var lastUsage: ChatContextUsage?
+    var contextReadings = 0
+    var claudeContextRequest: String?
+    var acpCanCompact = false
+    /// `nil` only without a service: it always says which ones there are, also when there is none.
+    let servers: ChatSessionServers?
+    /// Why the session did not open: the configuration of the CLI already has these.
+    package internal(set) var serverNamesTaken: Set<String> = []
+    var acpTakesImages = false
 
     /// Unconfigured stream translator. Service sessions use the installation-bound initializer.
     public init(chatID: UUID, provider: ChatProvider, observeACPSubagents: Bool = false) {
@@ -67,15 +79,17 @@ public struct ChatAdapter: Sendable {
         self.observeACPSubagents = observeACPSubagents
         configurationRequired = false
         controlEvidence = nil
+        servers = nil
     }
 
     package init(
         chatID: UUID, provider: ChatProvider, version: String, accountID: String,
-        evidence: ChatControlEvidence? = nil, observeACPSubagents: Bool = false
+        evidence: ChatControlEvidence? = nil, observeACPSubagents: Bool = false, servers: ChatSessionServers? = nil
     ) {
         self.chatID = chatID
         self.provider = provider
         self.observeACPSubagents = observeACPSubagents
+        self.servers = servers
         configurationRequired = true
         if let evidence, Wire.isID(version), Wire.isID(accountID), evidence.provider == provider,
            evidence.version == version, evidence.accountID == accountID {
@@ -101,12 +115,24 @@ public struct ChatAdapter: Sendable {
             allowOnce: evidence?.permissionReplies == true ? evidence?.allowOnce ?? [] : [],
             permissionModes: provider == .antigravity ? supportedACPModes.intersection(acpConfiguration.permissionModes) : modes,
             modelSelection: evidence?.modelSelection == true && (provider != .antigravity || acpConfiguration.model != nil),
-            effortSelection: evidence?.effortSelection == true && (provider != .antigravity || acpConfiguration.effort != nil)
+            effortSelection: evidence?.effortSelection == true && (provider != .antigravity || acpConfiguration.effort != nil),
+            contextUsage: evidence?.contextUsage == true,
+            compaction: evidence?.compaction == true && (provider != .antigravity || acpCanCompact),
+            // Only Claude Code has a way that is of one process.
+            autoCompactControl: evidence?.autoCompactControl == true && provider == .claudeCode,
+            // What only the open session of Antigravity tells is not known before.
+            imageAttachments: evidence?.images == true && (provider != .antigravity || phase == .fresh || acpTakesImages),
+            usage: evidence?.usage == true,
+            skills: evidence?.skills == true,
+            serverTransports: evidence?.serverTransports ?? [],
+            artifacts: evidence?.artifacts == true
         )
     }
 
     package var canOpenControlledSession: Bool {
         guard phase != .closed, capabilities.interactivePermissions else { return false }
+        // It has no known way to keep the servers of the project out. Without a proof that they stay there, nothing opens.
+        guard provider != .antigravity || servers == nil || controlEvidence?.isolatesServers == true else { return false }
         let modes = provider == .antigravity ? supportedACPModes : capabilities.permissionModes
         return modes.contains(.ask)
     }
@@ -193,11 +219,13 @@ public struct ChatAdapter: Sendable {
         if var turn = active {
             try turn.finish(.unknown, reason: reason, into: &exchange)
         }
+        abandonCompaction(into: &exchange)
         flushClaudeUnattributed(into: &exchange)
         children.disconnected(into: &exchange)
         active = nil
         pending = nil
         claudeSelectionRequest = nil
+        claudeContextRequest = nil
         opening = nil
         confirmedSelection = nil
         requestedSelection = nil
@@ -213,8 +241,8 @@ public struct ChatAdapter: Sendable {
         switch action {
         case .open(let cwd, let sessionID, let resume):
             try open(cwd: cwd, sessionID: sessionID, resume: resume, into: &exchange)
-        case .send(let turn, let text):
-            try send(turn: turn, text: text, into: &exchange)
+        case .send(let turn, let text, let attachments):
+            try send(turn: turn, text: text, attachments: attachments, into: &exchange)
         case .interrupt(let turnID):
             try interrupt(turnID, into: &exchange)
         case .denyPermission(let id):
@@ -225,9 +253,11 @@ public struct ChatAdapter: Sendable {
             try replyToPermission(turnID: turnID, id: id, optionID: optionID, into: &exchange)
         case .applySelection(let selection, let fullAccessConfirmed):
             try applySelection(selection, fullAccessConfirmed: fullAccessConfirmed, into: &exchange)
+        case .compact(let id):
+            try compact(id, into: &exchange)
         case .probeTurn(let messageID):
             guard capabilities.reconcile else { throw ChatError.unsupported }
-            guard phase == .ready, active == nil, pending == nil else { throw ChatError.invalidAction }
+            guard phase == .ready, active == nil, compaction == nil, pending == nil else { throw ChatError.invalidAction }
             try requestHistory(HistoryProbe(messageID: messageID), cursor: nil, into: &exchange)
         }
         return exchange
@@ -258,7 +288,7 @@ public struct ChatAdapter: Sendable {
     private mutating func applySelection(
         _ selection: ChatSelection, fullAccessConfirmed: Bool, into exchange: inout ChatExchange
     ) throws {
-        guard selection.isValid, phase == .fresh || phase == .ready, active == nil, pending == nil,
+        guard selection.isValid, phase == .fresh || phase == .ready, active == nil, compaction == nil, pending == nil,
               selection.permissionMode != .fullAccess || fullAccessConfirmed else { throw ChatError.invalidAction }
         let replacing = confirmedSelection != nil || requestedSelection != nil
         confirmedSelection = nil
@@ -317,14 +347,17 @@ public struct ChatAdapter: Sendable {
         case .codex:
             try request(.initialize, "initialize", ["clientInfo": client, "capabilities": ["experimentalApi": false]], into: &exchange)
         case .antigravity:
-            let capabilities: WireObject = observeACPSubagents ? ["subagents": WireObject()] : [:]
+            var capabilities = acpCompactionCapability
+            if observeACPSubagents { capabilities["subagents"] = WireObject() }
             try request(.initialize, "initialize", ["protocolVersion": 1, "clientInfo": client, "clientCapabilities": capabilities], into: &exchange)
         }
     }
 
-    private mutating func send(turn: ChatTurn, text: String, into exchange: inout ChatExchange) throws {
+    private mutating func send(
+        turn: ChatTurn, text: String, attachments: [ChatAttachmentContent], into exchange: inout ChatExchange
+    ) throws {
         let waitingForClaudeInit = phase == .opening && provider == .claudeCode
-        guard phase == .ready || waitingForClaudeInit, pending == nil, active == nil,
+        guard phase == .ready || waitingForClaudeInit, pending == nil, active == nil, compaction == nil,
               let session = nativeSessionID ?? (waitingForClaudeInit ? opening?.expectedID : nil),
               turn.chatID == chatID, turn.state == .submitted, !usedTurns.contains(turn.id),
               !usedUserMessages.contains(turn.userMessageID), !text.isEmpty, !text.utf8.contains(0) else {
@@ -332,28 +365,36 @@ public struct ChatAdapter: Sendable {
         }
         guard !configurationRequired || confirmedSelection != nil else { throw ChatError.invalidAction }
         // Claude results and ACP updates have no per-turn ID on their respective streams.
-        guard capabilities.multipleTurnsPerConnection || usedTurns.isEmpty else { throw ChatError.unsupported }
+        guard capabilities.multipleTurnsPerConnection || (usedTurns.isEmpty && !hasCompacted) else { throw ChatError.unsupported }
         guard text.utf8.count <= Wire.textLimit, usedTurns.count < Self.maximumConnectionIDs else { throw ChatError.limitExceeded }
         let messageID = turn.userMessageID.uuidString.lowercased()
+        guard attachments.isEmpty || capabilities.imageAttachments,
+              attachments.allSatisfy({ ChatAttachmentContent.imageTypes.contains($0.mediaType) }) else { throw ChatError.unsupported }
+        guard attachments.count <= ChatLimits.attachmentsPerMessage,
+              attachments.reduce(0, { $0 + $1.data.count }) <= ChatAttachmentContent.maximumBytes else { throw ChatError.limitExceeded }
         let content = ["type": "text", "text": text]
         switch provider {
         case .claudeCode:
             try write([
                 "type": "user", "uuid": messageID, "session_id": session, "parent_tool_use_id": NSNull(),
-                "message": ["role": "user", "content": [content]] as WireObject,
+                "message": ["role": "user", "content": [content] + attachments.map { image in
+                    ["type": "image", "source": ["type": "base64", "media_type": image.mediaType, "data": image.data.base64EncodedString()]]
+                } as [WireObject]] as WireObject,
             ], into: &exchange)
         case .codex:
             var input: WireObject = content
             input["text_elements"] = [String]()
             var params: WireObject = [
-                "threadId": session, "clientUserMessageId": messageID, "input": [input],
+                "threadId": session, "clientUserMessageId": messageID,
+                "input": [input] + attachments.map { ["type": "localImage", "path": $0.file.path] },
             ]
             if let confirmedSelection, let workingDirectory {
                 for (key, value) in codexTurnSettings(confirmedSelection, cwd: workingDirectory) { params[key] = value }
             }
             try request(.send, "turn/start", params, into: &exchange)
         case .antigravity:
-            try request(.send, "session/prompt", ["sessionId": session, "prompt": [content]], into: &exchange)
+            let images = attachments.map { ["type": "image", "mimeType": $0.mediaType, "data": $0.data.base64EncodedString()] }
+            try request(.send, "session/prompt", ["sessionId": session, "prompt": [content] + images], into: &exchange)
         }
         if provider == .claudeCode { lastClaudeTurnID = turn.id }
         children.pruneClosedChildren()
@@ -389,6 +430,8 @@ public struct ChatAdapter: Sendable {
         _ state: ChatTurn.State, reason: ChatTurn.FailureReason? = nil, into exchange: inout ChatExchange
     ) throws(ChatError) {
         try active?.finish(state, reason: reason, into: &exchange)
+        // One that the CLI did by itself does not outlive the turn.
+        abandonCompaction(into: &exchange)
         flushClaudeUnattributed(into: &exchange)
         children.endObservationAtParentBoundary(into: &exchange)
         let permissions = active.map { turn in turn.permissionOrder.compactMap { turn.permissions[$0] } } ?? []

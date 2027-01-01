@@ -36,11 +36,36 @@ package struct ChatControlEvidence: Sendable {
     package let permissionModes: Set<ChatPermissionMode>
     package let modelSelection: Bool
     package let effortSelection: Bool
+    /// The CLI tells how much of the window is in use.
+    package let contextUsage: Bool
+    /// It tells right where it compacts by itself.
+    package let contextThreshold: Bool
+    /// It tells when it compacted.
+    package let compactionMarks: Bool
+    /// It compacts when asked, and says so.
+    package let compaction: Bool
+    /// Its process can be told not to compact by itself, without the configuration of the person.
+    package let autoCompactControl: Bool
+    /// The CLI tells how much of the account was used.
+    package let usage: Bool
+    /// It tells which skills and commands it takes.
+    package let skills: Bool
+    /// The MCP servers that it was seen to take from Nexo, without the value of any variable.
+    package let serverTransports: Set<ChatMCPServer.Transport.Kind>
+    /// The ones of the project stayed out. Only Antigravity needs it: the others have a documented way.
+    package let isolatesServers: Bool
+    /// It took images with the message.
+    package let images: Bool
+    /// It publishes artifacts by itself, in the account of the person.
+    package let artifacts: Bool
 
     package init(
         provider: ChatProvider, version: String, accountID: String, interrupt: Bool = false,
         permissionReplies: Bool = false, allowOnce: Set<ChatPermissionRequest.Kind> = [],
-        permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false
+        permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false,
+        contextUsage: Bool = false, contextThreshold: Bool = false, compactionMarks: Bool = false, compaction: Bool = false,
+        autoCompactControl: Bool = false, usage: Bool = false, skills: Bool = false,
+        serverTransports: Set<ChatMCPServer.Transport.Kind> = [], isolatesServers: Bool = false, images: Bool = false, artifacts: Bool = false
     ) {
         self.provider = provider
         self.version = version
@@ -51,6 +76,17 @@ package struct ChatControlEvidence: Sendable {
         self.permissionModes = permissionModes
         self.modelSelection = modelSelection
         self.effortSelection = effortSelection
+        self.contextUsage = contextUsage
+        self.contextThreshold = contextThreshold
+        self.compactionMarks = compactionMarks
+        self.compaction = compaction
+        self.autoCompactControl = autoCompactControl
+        self.usage = usage
+        self.skills = skills
+        self.serverTransports = serverTransports
+        self.isolatesServers = isolatesServers
+        self.images = images
+        self.artifacts = artifacts
     }
 }
 
@@ -164,6 +200,8 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
     public enum FailureReason: String, Codable, Sendable {
+        /// The window of the model, what the account may spend, and any other limit are three things. What a CLI does not tell apart is
+        /// a `limit`.
         case contextFull, quota, limit, authentication, processExited, protocolViolation, other
     }
 
@@ -473,7 +511,6 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let interrupt: Bool
     public let reconcile: Bool
     public let multipleTurnsPerConnection: Bool
-    public var imageAttachments: Bool { false }
     public var fileAttachments: Bool { false }
     public let subagentCapability: ChatSubagentCapability
     public var subagents: Bool { subagentCapability.evidence == .measured }
@@ -482,6 +519,15 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let permissionModes: Set<ChatPermissionMode>
     public let modelSelection: Bool
     public let effortSelection: Bool
+    public let contextUsage: Bool
+    public let compaction: Bool
+    public let autoCompactControl: Bool
+    public let imageAttachments: Bool
+    public let usage: Bool
+    public let skills: Bool
+    public let serverTransports: Set<ChatMCPServer.Transport.Kind>
+    /// The CLI publishes artifacts by itself. Nexo only says so: it makes and shows none.
+    public let artifacts: Bool
 }
 
 public enum ChatError: Error, Equatable, Sendable {

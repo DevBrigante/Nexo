@@ -5,12 +5,14 @@ public enum ChatAction: Sendable {
     /// Claude can send before the session-open event. Its first message elicits the session ID confirmation.
     /// Codex and ACP take a native session ID when resuming.
     case open(cwd: String, sessionID: String?, resume: Bool)
-    case send(turn: ChatTurn, text: String)
+    case send(turn: ChatTurn, text: String, attachments: [ChatAttachmentContent] = [])
     case interrupt(turnID: UUID)
     case denyPermission(id: UUID)
     case replyToPermission(turnID: UUID, id: UUID, optionID: String)
     /// The caller validates the choices against the account's catalog and attests an explicit full-access choice.
     case applySelection(ChatSelection, fullAccessConfirmed: Bool = false)
+    /// Asks the CLI to compact the conversation. With Claude Code and ACP it takes a connection of its own, as a turn does.
+    case compact(id: UUID)
     /// Checks a bounded page for positive evidence of a client message, without replaying it.
     case probeTurn(userMessageID: UUID)
 }
@@ -37,6 +39,31 @@ public enum ChatEvent: Equatable, Sendable {
     case interruptionRejected(turnID: UUID)
     /// A nil state means that this probe found no usable evidence.
     case historyMatch(userMessageID: UUID, state: ChatTurn.State?)
+    case contextUsageUpdated(ChatContextUsage)
+    /// Each new state of one, by its `id`.
+    case compactionUpdated(ChatCompaction)
+    /// Of the account, and not of this chat.
+    case usageObserved(ChatUsageWindow)
+    /// Takes the place of what was said before in this connection.
+    case skillsAnnounced(ChatSkillList)
+}
+
+/// An attachment as the CLI gets it.
+public struct ChatAttachmentContent: Equatable, Sendable {
+    public static let imageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    /// Of all the ones of a message. With more, the line that carries them would not fit.
+    public static let maximumBytes = 5 << 20
+
+    public let mediaType: String
+    /// The copy of Nexo.
+    public let file: URL
+    public let data: Data
+
+    public init(mediaType: String, file: URL, data: Data) {
+        self.mediaType = mediaType
+        self.file = file
+        self.data = data
+    }
 }
 
 /// Every write is a complete line, including the final LF.

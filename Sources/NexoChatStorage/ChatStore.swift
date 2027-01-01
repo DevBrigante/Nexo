@@ -136,6 +136,11 @@ public final class ChatStore: Sendable {
     public func location(of attachment: ChatAttachment, in record: ChatRecord) -> URL? {
         turnstile.run { files.location(of: attachment, in: record) }
     }
+
+    /// The same, already read, when it has no more than `limit`.
+    package func contents(of attachment: ChatAttachment, in record: ChatRecord, limit: Int) -> Data? {
+        turnstile.run { files.contents(of: attachment, in: record, limit: limit) }
+    }
 }
 
 /// What `ChatStore` does, without waiting for anybody. Only `ChatStore` has one.
@@ -170,11 +175,14 @@ struct ChatFiles: Sendable {
         var turns: Int
         var mayLackTurns: Bool
         var record: ChatRecord
+        /// `nil` in the files of before there were any.
+        var compactions: [ChatConversation.CompactionMark]?
     }
 
     func head(_ chat: UUID, in workspace: UUID) -> SavedFile<Head> {
         SavedFile(folder: chatFolder(chat, in: workspace), name: "chat.json", version: StorageFileVersion.chats, limit: 1 << 20) {
             $0.record.id == chat && $0.record.workspaceID == workspace && $0.record.isValid
+                && ChatConversation.areValid($0.compactions ?? [], through: $0.lastSequence)
                 && $0.lastSequence <= ChatLimits.lastNumber && (0...ChatLimits.turnsPerChat).contains($0.turns) ? .good : .bad
         }
     }
@@ -265,7 +273,7 @@ struct ChatFiles: Sendable {
         recovery.missingTurns = max(0, head.turns - turns.count - recovery.lostTurns.count)
         let conversation = ChatConversation(
             record: head.record, turns: turns, lastSequence: head.lastSequence, origin: origin,
-            mayLackTurns: head.mayLackTurns || !recovery.isComplete
+            mayLackTurns: head.mayLackTurns || !recovery.isComplete, compactions: head.compactions ?? []
         )
         return .loaded(conversation, recovery)
     }
@@ -279,7 +287,8 @@ struct ChatFiles: Sendable {
         // where it was.
         try file.write(Head(
             stamp: stamp, lastSequence: conversation.lastSequence, turns: conversation.turns.count,
-            mayLackTurns: conversation.mayLackTurns, record: record
+            mayLackTurns: conversation.mayLackTurns, record: record,
+            compactions: conversation.compactions.isEmpty ? nil : conversation.compactions
         ))
         conversation.origin = .saved(stamp)
         for turn in conversation.turns where conversation.unsavedTurns.contains(turn.id) {

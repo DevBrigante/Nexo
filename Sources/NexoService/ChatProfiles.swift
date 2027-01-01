@@ -1,6 +1,7 @@
 import Foundation
 import NexoChat
 import NexoChatStorage
+import NexoProcess
 import Synchronization
 
 enum ChatAccountState: Equatable, Sendable {
@@ -48,6 +49,13 @@ enum ChatSettingsChange: Equatable, Sendable {
     case deleteOrphan(accountID: UUID)
     case favorite(ChatFavorite, enabled: Bool)
     case defaultPermission(ChatPermissionMode, confirmed: Bool)
+    case setUsageReading(accountID: UUID, Bool)
+}
+
+enum ChatServersChange: Equatable, Sendable {
+    case save(ChatMCPServer)
+    case setEnabled(UUID, Bool)
+    case remove(UUID)
 }
 
 struct ChatSettingsReceipt: Equatable, Sendable {
@@ -59,13 +67,14 @@ struct ChatSettingsReceipt: Equatable, Sendable {
 actor ChatProfiles {
     private static let owners = Mutex<[String: ChatProfiles]>([:])
 
-    static func forService(_ service: URL) -> ChatProfiles {
+    /// `now` is only for the first one that asks for this folder.
+    static func forService(_ service: URL, now: @escaping @Sendable () -> Date = { Date() }) -> ChatProfiles {
         let service = service.standardizedFileURL
         let parent = service.deletingLastPathComponent().resolvingSymlinksInPath()
         let folder = parent.appendingPathComponent(service.lastPathComponent, isDirectory: true)
         return owners.withLock { owners in
             if let existing = owners[folder.path] { return existing }
-            let owner = ChatProfiles(service: folder)
+            let owner = ChatProfiles(service: folder, now: now)
             owners[folder.path] = owner
             return owner
         }
@@ -75,8 +84,19 @@ actor ChatProfiles {
     nonisolated let servers: ChatMCPServersFile
     private let settings: ChatSettingsFile
     private let folders: ChatAccountFolders
+    private let now: @Sendable () -> Date
     private let systemHome = FileManager.default.homeDirectoryForCurrentUser.path
     private let catalog = ChatCatalog()
+    private nonisolated let usage: ChatAccountUsage
+    private nonisolated let skills: ChatProbeDesk<SkillSlot, ChatSkillList>
+    private nonisolated let probes = ChatProbeLine()
+
+    private struct SkillSlot: Hashable, Sendable {
+        let profile: ChatLaunchProfile
+        let version: String
+        let folder: String
+        let identity: ChatLaunch.DirectoryIdentity
+    }
 
     private struct Operation {
         let id: UUID
@@ -86,8 +106,21 @@ actor ChatProfiles {
     }
 
     private var operations: [Operation] = []
+    /// When the person last let the usage of an account be read, or took it back.
+    private var usageChoices: [UUID: Date] = [:]
 
-    private init(service: URL) {
+    private struct ServersOperation {
+        let id: UUID
+        let expected: ChatSettingsSnapshot.Revision
+        let change: ChatServersChange
+    }
+
+    private var serversOperations: [ServersOperation] = []
+
+    private init(service: URL, now: @escaping @Sendable () -> Date) {
+        self.now = now
+        usage = ChatAccountUsage(now: now)
+        skills = ChatProbeDesk(now: now)
         chats = ChatStore(service: service)
         servers = ChatMCPServersFile(service: service)
         settings = ChatSettingsFile(service: service)
@@ -155,6 +188,11 @@ actor ChatProfiles {
                 if enabled { try settings.add(favorite) } else { settings.remove(favorite) }
             case .defaultPermission(let mode, let confirmed):
                 try settings.setDefaultPermissionMode(mode, confirmed: confirmed)
+            case .setUsageReading(let accountID, let allowed):
+                var account = try Self.account(accountID, in: settings)
+                try account.setStatusLine(allowed: allowed)
+                try settings.update(account)
+                affected = accountID
             }
         }
         let receipt = ChatSettingsReceipt(revision: updated.revision, accountID: affected)
@@ -163,6 +201,12 @@ actor ChatProfiles {
         switch change {
         case .setEnabled(let accountID, _), .remove(let accountID), .recoverProfile(let accountID, _, _):
             await catalog.invalidate(accountID: accountID)
+            await usage.forget(account: accountID)
+            await skills.forget { $0.profile.binding.accountID == accountID }
+        // What was read before the person took it back does not stay either.
+        case .setUsageReading(let accountID, _):
+            usageChoices[accountID] = now()
+            await usage.forget(account: accountID)
         default: break
         }
         return receipt
@@ -217,6 +261,102 @@ actor ChatProfiles {
         let models = await catalog.models(profile: launch, version: version, from: source, refresh: refresh)
         guard settings.snapshot().revision == revision, isCurrent(launch) else { return .unavailable(.unknown) }
         return models
+    }
+
+    // MARK: What the CLIs tell
+
+    /// Of the account as it is when the answer comes: one that changed meanwhile has another.
+    func usage(
+        of launch: ChatLaunchProfile, _ installation: ChatInstallation, isProven: Bool, refresh: Bool, in runtime: any ChatRuntime,
+        mayStart: @escaping @Sendable () -> Bool
+    ) async -> ChatProbeResult<ChatUsageReading> {
+        let reading = await usage.read(
+            .init(profile: launch, version: installation.version), isProven: isProven, isAllowed: allowsUsage(launch), refresh: refresh
+        ) { [probes] discovery, _ in
+            await probes.ask(discovery, ChatLaunch(
+                executable: installation.executable, arguments: ChatCommandLine.arguments(for: discovery), environment: launch.environment,
+                directory: "/"
+            ), in: runtime, mayStart: mayStart)
+        }
+        guard isCurrent(launch) else { return .unavailable(.account(.unknown)) }
+        // The person may have taken it back meanwhile.
+        guard !isProven || launch.binding.provider != .claudeCode || allowsUsage(launch) else { return .unavailable(.notAllowed) }
+        return reading
+    }
+
+    private func allowsUsage(_ launch: ChatLaunchProfile) -> Bool {
+        settings.snapshot().settings.account(Self.name(launch.binding.accountID))?.allowsStatusLine == true
+    }
+
+    /// What Claude Code said in a chat, if the person lets it be read.
+    func observe(_ window: ChatUsageWindow, of launch: ChatLaunchProfile, version: String, at date: Date) async {
+        // What was said before the person let it may only get here now.
+        guard isCurrent(launch), allowsUsage(launch), usageChoices[launch.binding.accountID].map({ $0 <= date }) ?? true else { return }
+        await usage.observe(window, .init(profile: launch, version: version), at: date)
+    }
+
+    func skills(
+        of launch: ChatLaunchProfile, _ installation: ChatInstallation, in folder: ChatFolder, refresh: Bool, _ runtime: any ChatRuntime,
+        mayStart: @escaping @Sendable () -> Bool
+    ) async -> ChatProbeResult<ChatSkillList> {
+        let slot = SkillSlot(profile: launch, version: installation.version, folder: folder.path, identity: folder.identity)
+        let reading: ChatProbeResult<ChatSkillList>
+        if let discovery = ChatDiscovery(provider: launch.binding.provider, question: .skills(folder: folder.path)) {
+            reading = await skills.read(slot, refresh: refresh) { [probes] _ in
+                switch await probes.ask(discovery, ChatLaunch(
+                    executable: installation.executable, arguments: ChatCommandLine.arguments(for: discovery), environment: launch.environment,
+                    directory: folder.path, directoryIdentity: folder.identity
+                ), in: runtime, mayStart: mayStart) {
+                case .skills(let list): .success(list)
+                case .signedOut: .failure(.signedOut)
+                case .unsupported: .failure(.unsupported)
+                case .usage, .failed: .failure(.failed)
+                }
+            }
+        } else {
+            reading = await skills.observed(slot)
+        }
+        guard isCurrent(launch) else { return .unavailable(.account(.unknown)) }
+        return reading
+    }
+
+    func observe(_ list: ChatSkillList, of launch: ChatLaunchProfile, version: String, in folder: ChatFolder, at date: Date) async {
+        guard isCurrent(launch) else { return }
+        await skills.observe(SkillSlot(profile: launch, version: version, folder: folder.path, identity: folder.identity), at: date) { _ in list }
+    }
+
+    /// The ones that some CLI is being asked about now.
+    nonisolated var askedFolders: Set<String> { get async { Set(await skills.asked.map(\.folder)) } }
+
+    /// Without `folders`, all of them, also about the accounts. False when a process stays for longer than `limit`.
+    nonisolated func stopQuestions(about folders: Set<String>? = nil, within limit: Duration) async -> Bool {
+        async let areSkillsOver = skills.stop(within: limit) { folders?.contains($0.folder) ?? true }
+        async let isUsageOver = folders == nil ? usage.stop(within: limit) : true
+        let (skills, usage) = await (areSkillsOver, isUsageOver)
+        return skills && usage
+    }
+
+    // MARK: MCP servers
+
+    /// As `change`. Nothing that is running hears of it: it is for the next session of each chat.
+    func changeServers(_ change: ChatServersChange, id: UUID, expecting revision: ChatSettingsSnapshot.Revision) throws -> ChatServersSnapshot {
+        if let operation = serversOperations.first(where: { $0.id == id }) {
+            guard operation.change == change, operation.expected == revision else { throw ChatStorageError.invalid }
+            return servers.snapshot()
+        }
+        let updated = try servers.update(expecting: revision) { servers in
+            switch change {
+            case .save(let server): try servers.save(server)
+            case .setEnabled(let id, let isEnabled):
+                guard var server = servers.servers.first(where: { $0.id == id }) else { throw ChatConfigurationError.unsupported }
+                server.isEnabled = isEnabled
+                try servers.save(server)
+            case .remove(let id): servers.remove(id)
+            }
+        }
+        serversOperations.append(ServersOperation(id: id, expected: revision, change: change))
+        if serversOperations.count > 128 { serversOperations.removeFirst() }
+        return updated
     }
 
     private static func account(_ id: UUID, in settings: ChatSettings) throws(ChatConfigurationError) -> ChatAccount {

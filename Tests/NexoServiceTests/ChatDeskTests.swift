@@ -8,6 +8,8 @@ import NexoTestSupport
 import Synchronization
 import Testing
 
+let fakeEmail = "person" + "@" + "example.com"
+
 /// Stands for the CLI of a chat and its process. It opens by itself, and the test says the rest.
 final class FakeChatCLI: ChatTransport {
     let launch: ChatLaunch
@@ -23,6 +25,7 @@ final class FakeChatCLI: ChatTransport {
         var hasEnded = false
         var prompts: [(number: Int, id: String, text: String)] = []
         var turns = 0
+        var compactions = 0
         /// What it did not say yet.
         var opened: String?
     }
@@ -37,6 +40,7 @@ final class FakeChatCLI: ChatTransport {
     /// Everything that came in.
     var lines: [String] { state.withLock { $0.lines } }
     var prompts: [String] { state.withLock { $0.prompts.map(\.text) } }
+    var compactions: Int { state.withLock { $0.compactions } }
     var hasEnded: Bool { state.withLock { $0.hasEnded } }
 
     func send(_ json: Data, id: UInt64) -> ChatSubmission {
@@ -46,7 +50,10 @@ final class FakeChatCLI: ChatTransport {
         return .queued
     }
 
-    func stop() { end() }
+    func stop() {
+        guard !state.withLock({ $0.behavior.staysAfterStop }) else { return }
+        end()
+    }
 
     /// What it says last, and its end.
     func end(saying lines: [String] = [], code: Int32 = 0) {
@@ -76,7 +83,7 @@ final class FakeChatCLI: ChatTransport {
             state.lines.append(line)
             return state.behavior
         }
-        let isPrompt = object["method"] as? String == "turn/start" || object["type"] as? String == "user"
+        let isPrompt = ["turn/start", "thread/compact/start"].contains(object["method"] as? String) || object["type"] as? String == "user"
         if isPrompt, behavior.failsPrompt {
             onEvent(.inputFailed(id: id, acceptedBytes: 0, error: EPIPE))
             return onEvent(.outputClosed)
@@ -85,6 +92,14 @@ final class FakeChatCLI: ChatTransport {
         func say(_ line: String) { onEvent(.line(Data(line.utf8))) }
         switch (provider, object["method"] as? String ?? object["type"] as? String) {
         case (.codex, "initialize"): say(#"{"id":\#(object["id"]!),"result":{"userAgent":"codex/0.180.0"}}"#)
+        case (.codex, "config/read"):
+            guard let servers = behavior.configuredServers else { return say(#"{"id":\#(object["id"]!),"error":{"code":-32603,"message":"x"}}"#) }
+            say(#"{"id":\#(object["id"]!),"result":{"config":{"model":"x","mcp_servers":\#(servers)},"origins":{}}}"#)
+        case (.codex, "account/read"): say(#"{"id":\#(object["id"]!),"result":\#(behavior.account)}"#)
+        case (.codex, "account/rateLimits/read"), (.codex, "skills/list"):
+            let answer = object["method"] as? String == "skills/list" ? behavior.skills : behavior.limits
+            guard let answer else { return }
+            say(#"{"id":\#(object["id"]!),"result":\#(answer.replacing("$CWD", with: launch.directory))}"#)
         case (.codex, "thread/start"), (.codex, "thread/resume"):
             let sandbox = behavior.opensWider ? "dangerFullAccess" : "readOnly"
             let opened = #"{"id":\#(object["id"]!),"result":{"thread":{"id":"thread-1"},"approvalPolicy":"untrusted","approvalsReviewer":"user","cwd":"\#(launch.directory)","model":"sample-model","reasoningEffort":"low","sandbox":{"type":"\#(sandbox)"}}}"#
@@ -92,6 +107,9 @@ final class FakeChatCLI: ChatTransport {
         case (.codex, "turn/start"):
             let params = object["params"] as? [String: Any], input = params?["input"] as? [[String: Any]]
             keepPrompt(object["id"] as? Int ?? 0, params?["clientUserMessageId"] as? String, input?.first?["text"] as? String)
+        case (.codex, "thread/compact/start"):
+            state.withLock { $0.compactions += 1 }
+            say(#"{"id":\#(object["id"]!),"result":{}}"#)
         case (.codex, "thread/turns/list"):
             let asked = behavior.history.map { #"{"id":"t-1","status":"\#($0.status)","items":[{"type":"userMessage","id":"u","clientId":"\#($0.message)"}]}"# }
             say(#"{"id":\#(object["id"]!),"result":{"data":[\#(asked ?? "")]}}"#)
@@ -101,8 +119,12 @@ final class FakeChatCLI: ChatTransport {
         case (.antigravity, "session/prompt"): keepPrompt(object["id"] as? Int ?? 0, nil, line)
         case (.claudeCode, "control_request"):
             let request = object["request"] as? [String: Any], id = object["request_id"] as? String ?? ""
-            let payload = request?["subtype"] as? String == "get_settings"
-                ? #"{"applied":{"permissionMode":"default","model":"sample-model","effort":null}}"# : "{}"
+            let payload = switch request?["subtype"] as? String {
+            case "get_settings": #"{"applied":{"permissionMode":"default","model":"sample-model","effort":null}}"#
+            case "get_context_usage": behavior.usage ?? "{}"
+            case "initialize": behavior.commands ?? "{}"
+            default: "{}"
+            }
             say(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(payload)}}"#)
         case (.claudeCode, "user"):
             let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]]
@@ -171,6 +193,33 @@ final class FakeChatCLI: ChatTransport {
         #"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"\#(status)"}}}"#
     }
 
+    /// How much of the window the last call left in use. The sum says another thing.
+    func measure(_ used: Int) {
+        say(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"\#(turn)","tokenUsage":{"total":{"totalTokens":9000000},"last":{"totalTokens":\#(used)},"modelContextWindow":200000}}}"#)
+    }
+
+    /// It ends what it was asked to compact. Without `isDone` it says nothing of having done it.
+    func endCompaction(isDone: Bool = true) {
+        let turn = "k-\(compactions)", item = #""item":{"type":"contextCompaction","id":"\#(turn)"}"#
+        say(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","status":"inProgress","items":[]}}}"#)
+        if isDone {
+            for method in ["started", "completed"] {
+                say(#"{"method":"item/\#(method)","params":{"threadId":"thread-1","turnId":"\#(turn)",\#(item)}}"#)
+            }
+        }
+        say(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"completed"}}}"#)
+    }
+
+    func fail(_ error: String) {
+        say(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"failed","error":{"codexErrorInfo":"\#(error)"}}}}"#)
+    }
+
+    /// It says that it does not take the last message, after it started to answer.
+    func refuseLate(_ error: String) {
+        startText()
+        say(#"{"id":\#(state.withLock { $0.prompts.last?.number ?? 0 }),"error":{"code":-32603,"data":{"codexErrorInfo":"\#(error)"}}}"#)
+    }
+
     func ask(_ number: Int = 70) {
         say(#"{"id":\#(number),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"\#(turn)","itemId":"cmd-1","approvalId":"ask-\#(number)","command":"echo fixture","cwd":"/workspace/example","commandActions":[{"type":"unknown","command":"echo fixture"}],"availableDecisions":["accept","cancel"]}}"#)
     }
@@ -199,32 +248,65 @@ final class FakeChatRuntime: ChatRuntime {
         var failsPrompt = false
         /// Never says that it opened.
         var staysSilent = false
+        /// Is told to stop and goes on, until the test ends it.
+        var staysAfterStop = false
         /// Says this much before whoever starts it has it in hands.
         var flood = 0
         /// Opens with more than what was asked for.
         var opensWider = false
         /// The system does not say that everything it started is gone.
         var leavesDoubt = false
+        /// What Claude Code answers about its window.
+        var usage: String?
         /// What it answers about the last turn.
         var history: (message: String, status: String)?
+        /// The servers in the configuration of Codex. `nil` when it does not tell.
+        var configuredServers: String? = "{}"
+        var account = #"{"account":{"type":"chatgpt","email":"\#(fakeEmail)","planType":"plus"},"requiresOpenaiAuth":true}"#
+        /// Without these, the question stays without an answer.
+        var limits: String?
+        var skills: String?
+        /// Of Claude Code.
+        var commands: String?
+        /// What the person has in the environment.
+        var variables: [String: String] = [:]
     }
 
     let capacity: Int
     private let isProven: Bool
+    /// Of what it tells of its window, and of the ways to compact.
+    private let provesContext: Bool
+    /// Of the usage, the skills, the servers and the images.
+    private let provesOptions: Bool
+    private let isolatesServers: Bool
     private let state = Mutex((behavior: Behavior(), clis: [FakeChatCLI]()))
     /// Before a process starts.
     private let onStart: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
     /// When somebody looks for the CLI.
     private let onLook: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
+    /// After it read a variable of the person.
+    private let onVariable: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
 
-    init(capacity: Int = 4, isProven: Bool = true) {
+    init(
+        capacity: Int = 4, isProven: Bool = true, provesContext: Bool = false, provesOptions: Bool = false, isolatesServers: Bool = true
+    ) {
         self.capacity = capacity
         self.isProven = isProven
+        self.provesContext = provesContext
+        self.provesOptions = provesOptions
+        self.isolatesServers = isolatesServers
+    }
+
+    func variable(_ name: String) -> String? {
+        let value = state.withLock { $0.behavior.variables[name] }
+        onVariable.withLock { $0 }?()
+        return value
     }
 
     var clis: [FakeChatCLI] { state.withLock { $0.clis } }
     func behave(_ change: (inout Behavior) -> Void) { state.withLock { change(&$0.behavior) } }
     func beforeStart(_ action: @escaping @Sendable () -> Void) { onStart.withLock { $0 = action } }
+    func whenVariableIsRead(_ action: @escaping @Sendable () -> Void) { onVariable.withLock { $0 = action } }
     func whenLooking(_ action: @escaping @Sendable () -> Void) { onLook.withLock { $0 = action } }
 
     func installation(of provider: ChatProvider) async -> ChatInstallation? {
@@ -236,7 +318,10 @@ final class FakeChatRuntime: ChatRuntime {
         guard isProven else { return nil }
         return ChatControlEvidence(
             provider: installation.provider, version: installation.version, accountID: account.uuidString.lowercased(), interrupt: true,
-            permissionReplies: true, allowOnce: [.command], permissionModes: [.ask]
+            permissionReplies: true, allowOnce: [.command], permissionModes: [.ask], contextUsage: provesContext,
+            compactionMarks: provesContext, compaction: provesContext, autoCompactControl: provesContext,
+            usage: provesOptions, skills: provesOptions, serverTransports: provesOptions ? [.stdio, .http] : [], isolatesServers: isolatesServers,
+            images: provesOptions, artifacts: provesOptions
         )
     }
 
@@ -279,6 +364,7 @@ final class FakeChatWindow: Sendable {
     }
 
     var isEmpty: Bool { state.withLock { $0.frames.isEmpty } }
+    func hasText(_ text: String) -> Bool { state.withLock { $0.frames }.contains { $0.body.range(of: Data(text.utf8)) != nil } }
 
     func reply(_ n: Int) -> ChatReply? {
         state.withLock { $0.frames }.lazy.filter { (try? Message.readNumber($0.body)) == n }
@@ -321,6 +407,7 @@ final class ChatScene: Sendable {
     var service: URL { base.appending(path: "service", directoryHint: .isDirectory) }
     var folder: URL { base.appending(path: "project", directoryHint: .isDirectory) }
     var store: ChatStore { ChatProfiles.forService(service).chats }
+    var servers: ChatServersSnapshot { ChatProfiles.forService(service).servers.snapshot() }
 
     static var timing: ChatTiming {
         var timing = ChatTiming()
@@ -345,23 +432,24 @@ final class ChatScene: Sendable {
 
     init(
         runtime: FakeChatRuntime = FakeChatRuntime(), timing: ChatTiming = ChatScene.timing, worktrees: WorktreeReport = .noRepository,
-        isStill: Bool = true
+        isStill: Bool = true, now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         self.runtime = runtime
         base = try newFolder("chat-desk")
         try FileManager.default.createDirectory(at: base.appending(path: "service"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: base.appending(path: "project"), withIntermediateDirectories: true)
-        desk = Self.desk(base.appending(path: "service", directoryHint: .isDirectory), runtime, timing, worktrees, isStill)
+        desk = Self.desk(base.appending(path: "service", directoryHint: .isDirectory), runtime, timing, worktrees, isStill, now)
         try register(folder.path)
     }
 
     private static func desk(
-        _ service: URL, _ runtime: FakeChatRuntime, _ timing: ChatTiming, _ worktrees: WorktreeReport, _ isStill: Bool
+        _ service: URL, _ runtime: FakeChatRuntime, _ timing: ChatTiming, _ worktrees: WorktreeReport, _ isStill: Bool,
+        _ now: @escaping @Sendable () -> Date = { Date() }
     ) -> ChatDesk {
         ChatDesk(
-            profiles: .forService(service), places: ChatPlaces(
+            profiles: .forService(service, now: now), places: ChatPlaces(
                 service: service, home: "/fixture/home", readWorktrees: { _ in worktrees }, checkWorktree: { _, _ in isStill }
-            ), runtime: runtime, timing: timing
+            ), runtime: runtime, timing: timing, now: now
         )
     }
 

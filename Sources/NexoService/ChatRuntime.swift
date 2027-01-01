@@ -36,12 +36,15 @@ protocol ChatRuntime: Sendable {
     /// What was proven with this exact version. Without it, the provider stays closed.
     func evidence(for installation: ChatInstallation, account: UUID) -> ChatControlEvidence?
     func catalog(for evidence: ChatControlEvidence?) -> any ChatCatalogSource
+    /// The value of a variable of the person, for a process that they said may have it. It never goes anywhere else.
+    func variable(_ name: String) -> String?
     /// The callback is called in order, and never waits.
     func start(_ launch: ChatLaunch, onEvent: @escaping @Sendable (ChatProcessEvent) -> Void) throws(ChatTransportFailure) -> any ChatTransport
 }
 
 extension ChatRuntime {
     func catalog(for evidence: ChatControlEvidence?) -> any ChatCatalogSource { ChatProvenCatalog(evidence: evidence) }
+    func variable(_ name: String) -> String? { ProcessInfo.processInfo.environment[name] }
 }
 
 /// What somebody saw this exact version do, signed in, on a real Mac.
@@ -50,6 +53,22 @@ struct ChatProof: Sendable {
     let version: String
     var permissionModes: Set<ChatPermissionMode> = [.ask]
     var allowOnce: Set<ChatPermissionRequest.Kind> = [.command, .fileEdit, .tool]
+    /// Each of these has a proof of its own, and stays away without it.
+    var readsContext = false
+    /// It said where it compacts by itself, and did it there, with the models that it offers.
+    var knowsThreshold = false
+    var marksCompactions = false
+    var compacts = false
+    /// It kept everything when it was told so in its process, and only there.
+    var controlsAutoCompact = false
+    var readsUsage = false
+    var listsSkills = false
+    /// The kinds of MCP server that it took from Nexo, with each variable found by its name.
+    var serverTransports: Set<ChatMCPServer.Transport.Kind> = []
+    /// The servers and the hooks of a project stayed out of it. Antigravity does not open without this.
+    var isolatesServers = false
+    var takesImages = false
+    var publishesArtifacts = false
 
     /// None yet: no chat of the app opens a CLI until the whole way, from the window to the process, is tried with that version.
     static let released: [ChatProof] = []
@@ -57,14 +76,18 @@ struct ChatProof: Sendable {
     #if DEBUG
     /// The protocol of these was seen with the CLI alone. Only the service of the tests takes them.
     static let measured = [
-        ChatProof(provider: .claudeCode, version: "2.1.358"), ChatProof(provider: .codex, version: "0.180.0"),
+        ChatProof(provider: .claudeCode, version: "2.1.358", readsContext: true),
+        ChatProof(provider: .codex, version: "0.180.0", readsContext: true),
     ]
     #endif
 
     func evidence(account: UUID) -> ChatControlEvidence {
         ChatControlEvidence(
             provider: provider, version: version, accountID: account.uuidString.lowercased(), interrupt: true, permissionReplies: true,
-            allowOnce: allowOnce, permissionModes: permissionModes
+            allowOnce: allowOnce, permissionModes: permissionModes, contextUsage: readsContext, contextThreshold: knowsThreshold,
+            compactionMarks: marksCompactions, compaction: compacts, autoCompactControl: controlsAutoCompact,
+            usage: readsUsage, skills: listsSkills, serverTransports: serverTransports, isolatesServers: isolatesServers,
+            images: takesImages, artifacts: publishesArtifacts
         )
     }
 }
@@ -88,16 +111,29 @@ struct ChatProvenCatalog: ChatCatalogSource {
 
 /// What each CLI takes to talk by its standard input and output.
 enum ChatCommandLine {
-    static func arguments(for provider: ChatProvider, selection: [String]?, sessionID: String?, resumes: Bool) -> [String]? {
+    static func arguments(
+        for provider: ChatProvider, selection: [String]?, sessionID: String?, resumes: Bool, servers: ChatSessionServers
+    ) -> [String]? {
         switch provider {
         case .claudeCode:
             guard let selection, let sessionID else { return nil }
             return [
                 "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                 "--replay-user-messages", resumes ? "--resume" : "--session-id", sessionID,
-            ] + selection
-        case .codex: return ["app-server"]
+            ] + selection + servers.claudeArguments
+        case .codex: return ["app-server"] + ChatSessionServers.codexArguments
         case .antigravity: return ["acp"]
+        }
+    }
+
+    /// For a process that answers a question and never gets a message.
+    static func arguments(for discovery: ChatDiscovery) -> [String] {
+        switch discovery.provider {
+        case .claudeCode:
+            ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+                + ChatSessionServers.none.claudeArguments
+        case .codex: ["app-server"] + ChatSessionServers.codexArguments
+        case .antigravity: ["usage", "--json"]
         }
     }
 }
