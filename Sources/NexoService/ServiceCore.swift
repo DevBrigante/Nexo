@@ -31,6 +31,9 @@ public actor ServiceCore {
     private let lookAtClaude: ClaudeWatching
     /// `nil` without a folder for them, and then no Codex is linked.
     nonisolated let codex: CodexServers?
+    /// `nil` in a service that keeps nothing on the disk.
+    private let chats: ChatDesk?
+    private var areChatsEnding = false
     /// By name. Each one stays for as long as its terminal, or its server.
     private var codexes: [String: CodexLink] = [:]
     private var openedCodexes = 0
@@ -172,7 +175,8 @@ public actor ServiceCore {
         findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current(),
         lookAtLeft: @escaping LeftAgentLooking = ConversationFinder.ofAccount().leftAgents(),
         lookAtClaude: @escaping ClaudeWatching = ConversationFinder.ofAccount().claudeMoments(),
-        codex: CodexServers? = nil
+        codex: CodexServers? = nil,
+        chats: ChatDesk? = nil
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -192,6 +196,7 @@ public actor ServiceCore {
         self.lookAtLeft = lookAtLeft
         self.lookAtClaude = lookAtClaude
         self.codex = codex
+        self.chats = chats
         desk = HandoffDesk(limits: timing.handoffs)
         wires = WireDesk(limits: timing.wires)
         self.git = git
@@ -207,12 +212,14 @@ public actor ServiceCore {
     public func start() {
         checkIdle()
         Task { await maker.recover() }
+        Task { await chats?.start() }
     }
 
     // MARK: Windows
 
     private final class Window {
         let channel: Channel
+        let chats: ChatWindow
         var attached: Set<TerminalID> = []
         var versionMismatch = false
         /// It asked for the terminals, and shows what is asked about them.
@@ -255,6 +262,7 @@ public actor ServiceCore {
 
         init(channel: Channel) {
             self.channel = channel
+            chats = ChatWindow(send: { channel.send($0) }, queuedBytes: { channel.queuedBytes })
         }
     }
 
@@ -301,6 +309,8 @@ public actor ServiceCore {
         }
 
         channel.close()
+        // What the chats are doing goes on.
+        window.chats.close()
         window.integrations.forEach { $0.ask() }
         window.cancelFileCount()
         localFiles.cancel(channel)
@@ -610,6 +620,10 @@ public actor ServiceCore {
             wires.erase(id)
             tellWires()
             send(.success(Done()), call.n, window)
+        case .chat(let request):
+            guard let chats else { return window.chats.answer(.refused(.serviceUnavailable), call.n) }
+            // Away from the queue of the terminals: a chat waits for the disk and for its CLI.
+            Task { [window = window.chats] in await chats.respond(request, call.n, window) }
         }
     }
 
@@ -2926,6 +2940,13 @@ public actor ServiceCore {
         maker.stop()
         comparer.stop()
         integrator.stop()
+        if let chats, !areChatsEnding {
+            areChatsEnding = true
+            Task {
+                await chats.end()
+                areChatsEnding = false
+            }
+        }
         for window in windows.values {
             window.cancelFileCount()
             localFiles.cancel(window.channel)
@@ -2953,7 +2974,7 @@ public actor ServiceCore {
                 deadline = .now + timing.endLimit
             } else {
                 let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || pendingChanges > 0 || comparer.isWorking
-                    || pendingCodexEnds > 0
+                    || pendingCodexEnds > 0 || areChatsEnding
                     || windows.values.contains { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }
                 guard isWaiting, SuspendingClock.now < deadline else { return }
             }
@@ -3011,7 +3032,14 @@ public actor ServiceCore {
         }
     }
 
-    private func isIdle() -> Bool { !hasShell || isQuiet() }
+    /// A chat that is working holds the service as a program does, and one that is only open does not.
+    private func isIdle() -> Bool {
+        guard chats?.isBusy != true else {
+            quietSince = nil
+            return false
+        }
+        return !hasShell || isQuiet()
+    }
 
     private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
 

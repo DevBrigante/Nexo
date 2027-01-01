@@ -31,7 +31,7 @@ public enum Server {
         let core = ServiceCore(
             shell: { .fromAccount().finding(commandsIn: commands) },
             store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder),
-            codex: codex
+            codex: codex, chats: chats(in: address.folder, proofs: ChatProof.released)
         )
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
         // Before the socket: whoever finds the service may already ask it to end.
@@ -69,6 +69,14 @@ public enum Server {
     static func maker(in folder: URL) -> WorktreeMaker {
         let base = PrivateFolder(folder)
         return WorktreeMaker(git: GitCommand(), journal: base.subfolder("removals"), branchStore: base.subfolder("branches"))
+    }
+
+    static func chats(in folder: URL, proofs: [ChatProof]) -> ChatDesk {
+        ChatDesk(
+            profiles: .forService(folder),
+            places: ChatPlaces(service: folder, readWorktrees: WorktreeReader.local(), checkWorktree: WorktreeReader.localCheck()),
+            runtime: LocalChatRuntime(keeper: programBeside("nexo-cli"), proofs: proofs)
+        )
     }
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.

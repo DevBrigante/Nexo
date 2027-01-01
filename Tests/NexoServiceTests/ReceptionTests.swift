@@ -97,6 +97,7 @@ import Testing
             .startIntegration(integration),
             .readConflict(ConflictQuery(plan: integration, path: Data("a.txt".utf8))),
             .finishIntegration(ResolvedIntegration(plan: integration, choices: [ConflictChoice(path: Data("a.txt".utf8), side: .target)])),
+            .chat(.list(project: nil, after: nil)), .chat(.send(.init(id: UUID(), project: nil), ChatDTO.Draft(text: "echo"))),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

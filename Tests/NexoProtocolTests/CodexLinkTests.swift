@@ -10,7 +10,7 @@ import Testing
             #expect(AgentMessage.isOfCodex(frame) && AgentMessage.readCodexRequest(frame) == .success(request))
             guard case .failure = AgentMessage.readRequest(frame) else { Issue.record("read as of an agent"); continue }
         }
-        #expect(!AgentMessage.isOfCodex(Frame(kind: .control, body: Data(#"{"version":32}"#.utf8))))
+        #expect(!AgentMessage.isOfCodex(Frame(kind: .control, body: Data(#"{"version":33}"#.utf8))))
         #expect(!AgentMessage.isOfCodex(Frame(kind: .control, body: Data("codex".utf8))))
         for answer in [CodexAnswer.opened(name: "0123456789abcdef"), .done, .unchecked, .refused(.unrecognized)] {
             #expect(AgentMessage.readCodexAnswer(try AgentMessage.encode(answer)) == answer)

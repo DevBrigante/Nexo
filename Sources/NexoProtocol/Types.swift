@@ -44,7 +44,10 @@ import Foundation
 /// `group`, `groupEnded`, `groupErased` and `groupQuestion` tell of it. `cancelQuestion` is also of a question in a group.
 /// 31: `open` tells the colors of a terminal that does not follow the theme, and `TerminalState` may say that OpenCode is in front.
 /// 32: local branch overview, checkout, deletion and undo. Worktree comparison and integration accept an unattached source.
-public let protocolVersion = 32
+/// 33: `chatList`, `chatOpen`, `chatAttach`, `chatPage`, `chatDetach`, `chatSaveDraft`, `chatSend`, `chatInterrupt`, `chatResume`,
+/// `chatPermissionReply`, `chatSelect`, `chatCatalog`, `chatAccounts`, `chatAttachFile` and `chatRename` are of chats that the service
+/// keeps, and `chatUpdate` tells of one that the window is attached to.
+public let protocolVersion = 33
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -295,6 +298,8 @@ public enum Event: Codable, Equatable, Sendable {
     /// One is there, or changed. Always whole, with all its receipts. The oldest ones that are over leave without a word when there are
     /// too many.
     case groupQuestion(GroupQuestion)
+    /// Only to the windows attached to this chat, in the order of its revisions.
+    case chatUpdate(ChatDTO.Update)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.
