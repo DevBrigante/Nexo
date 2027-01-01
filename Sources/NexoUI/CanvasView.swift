@@ -84,6 +84,12 @@ final class CanvasView: NSView {
     /// The conversations of the groups that ended, for the menu, and the one that the person picked there.
     var keptConversations: (() -> [(id: UUID, title: String)])?
     var onOpenConversation: ((UUID) -> Void)?
+    /// The person began to create something, which is what the welcome card asks for.
+    var onStartCreating: (() -> Void)?
+    /// The person pressed Esc with nothing over the welcome card.
+    var onDismissWelcome: (() -> Void)?
+    /// What the keyboard is on, for VoiceOver.
+    var onAnnounce: ((String) -> Void)?
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
@@ -131,7 +137,10 @@ final class CanvasView: NSView {
     var focusedGroup: UUID? {
         didSet { groupNodes.forEach { $0.hasRing = $0.group.id == focusedGroup } }
     }
+    /// Over the desk, as the sidebar: the canvas goes on working around it.
     private(set) var welcomeView: WelcomeHostView?
+    private var isWelcomeShown: Bool { welcomeView?.isHidden == false }
+    private var welcomeHasKeyboard: Bool { welcomeView.map { window?.firstResponder === $0 } ?? false }
     private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
     private(set) var loading: LoadingView?
@@ -164,7 +173,6 @@ final class CanvasView: NSView {
     private let deskCorners: [DeskCorner]
     private let overlayLayer = LayerView()
     // What may cover the rest has a level of its own, so that it does not matter which one comes first.
-    private let welcomeLayer = LayerView()
     private let noticeLayer = LayerView()
     private let reminderLayer = LayerView()
     private let loadingLayer = LayerView()
@@ -202,7 +210,7 @@ final class CanvasView: NSView {
         ]
         for view in onDesk + deskCorners { addSubview(view) }
         for layerView in [
-            overlayLayer, welcomeLayer, noticeLayer, reminderLayer, loadingLayer, panelLayer, openingLayer, backdropLayer,
+            overlayLayer, noticeLayer, reminderLayer, loadingLayer, panelLayer, openingLayer, backdropLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -258,7 +266,7 @@ final class CanvasView: NSView {
 
     /// Where the elements show, in view points.
     var desk: CGRect {
-        guard (welcomeView != nil || enlarged != nil), !isNarrow else { return CanvasMetrics.desk(in: bounds.size) }
+        guard enlarged != nil, !isNarrow else { return CanvasMetrics.desk(in: bounds.size) }
         typealias D = Metrics.Desk
         return CGRect(
             x: D.marginWithoutRail, y: D.topWithoutRail, width: max(0, bounds.width - D.marginWithoutRail * 2),
@@ -279,6 +287,7 @@ final class CanvasView: NSView {
         let desk = desk
         // The sidebar takes a part of it, and the desk itself stays.
         emptyCanvasView.frame = openDesk
+        emptyCanvasView.isCompact = Metrics.WelcomeCard.isCompact(in: bounds.size)
         guard framesLayer.frame != desk || deskCorners[0].canvas != bounds else { return }
         for world in worlds {
             world.frame = desk
@@ -604,14 +613,14 @@ final class CanvasView: NSView {
     var isOpeningData = false { didSet { updateChromeVisibility() } }
 
     private func updateChromeVisibility() {
-        let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
+        let showCanvasChrome = !isOpeningData && enlarged == nil
         let hidesRail = !showCanvasChrome || isNarrow
         if toolbar.isHidden != hidesRail { needsDisplay = true }
         toolbar.isHidden = hidesRail
         showSidebar(isHidden: hidesRail)
         // The sidebar says the same, and more.
         workspaceStrip.isHidden = !showCanvasChrome || isSidebarShown
-        worktreeBar.isHidden = !showCanvasChrome
+        worktreeBar.isHidden = !showCanvasChrome || !hasWorktrees
         spacesButton.isHidden = toolbar.isHidden
         searchButton.isHidden = toolbar.isHidden
         createButton.isHidden = !showCanvasChrome
@@ -619,10 +628,22 @@ final class CanvasView: NSView {
         wiresLayer.isHidden = areasLayer.isHidden
         groupsLayer.isHidden = areasLayer.isHidden
         placeDesk()
-        exitButton.isHidden = enlarged == nil || welcomeView != nil
+        exitButton.isHidden = enlarged == nil
         enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !elementViews.isEmpty || !areaViews.isEmpty || isToolActive
-            || dialog?.allowsProjectSwitch == true
+            || dialog?.allowsProjectSwitch == true || welcomeView != nil
+        showWelcome(isHidden: !showCanvasChrome)
+        placeFocusOutline()
+    }
+
+    /// Whether the canvas is of a project, which may have branches and worktrees.
+    var hasWorktrees = true {
+        didSet {
+            guard hasWorktrees != oldValue else { return }
+            show(createMenu: false)
+            updateChromeVisibility()
+            placeHeader()
+        }
     }
 
     private func hideOtherFrames() {
@@ -709,6 +730,7 @@ final class CanvasView: NSView {
         contentChanged()
         elementViews.forEach { $0.findPointer() }
         if hadKeyboard, !hasCard { onUncover?() }
+        restoreWelcomeFocus()
     }
 
     private func showSidebar(isHidden: Bool) {
@@ -724,6 +746,7 @@ final class CanvasView: NSView {
         guard sidebarHasKeyboard else { return }
         window?.makeFirstResponder(self)
         if !hasCard { onUncover?() }
+        restoreWelcomeFocus()
     }
 
     // MARK: Camera
@@ -776,7 +799,7 @@ final class CanvasView: NSView {
         if case .drawing = press { return false }
         // The panel leaves most of the canvas in view.
         return !isOpeningData && !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
-            && welcomeView == nil && window?.attachedSheet == nil
+            && window?.attachedSheet == nil
     }
 
     /// Zoom and fit, also from the menu.
@@ -787,25 +810,25 @@ final class CanvasView: NSView {
         canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil && sidePanel == nil
             && createMenu == nil && !wiring.isChoosing
     }
-    /// Whether there is a project to go to.
+    /// Whether there is another canvas to go to, which is so as soon as the data is open.
     var hasProjects = false
     var canSwitchProject: Bool {
         hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        hasWorktrees && !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenSearchPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenMapPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenAgentConnectionPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var visibleNoticeButton: ActionButton? {
@@ -824,8 +847,8 @@ final class CanvasView: NSView {
     /// What has a list of its own, the one on top first. A question without a list has nothing to scroll.
     private var cards: [NSView] {
         let cards: [NSView?] = [
-            modalCard, openingView, searchPanel, workspacePanel, worktreePanel, sidePanel, createMenu, mapPanel, welcomeView,
-            isSidebarShown ? sidebar : nil,
+            modalCard, openingView, searchPanel, workspacePanel, worktreePanel, sidePanel, createMenu, mapPanel,
+            isSidebarShown ? sidebar : nil, isWelcomeShown ? welcomeView : nil,
         ]
         return cards.compactMap { $0 }
     }
@@ -944,7 +967,7 @@ final class CanvasView: NSView {
         pendingShowItems = nil
         let itemFrames = elementViews.map(\.frame) + areaViews.filter(\.isEmpty).map(\.areaFrame) + groupNodes.map(\.frame)
         let count = itemFrames.count
-        let isAway = welcomeView == nil && enlarged == nil && count > 0
+        let isAway = enlarged == nil && count > 0
             && !itemFrames.contains { camera.shows($0, in: desk) }
         let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
         if isAway, showItems?.label.text == text { return }
@@ -985,7 +1008,7 @@ final class CanvasView: NSView {
     /// of its own.
     var hasCard: Bool {
         modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
-            || sidePanel != nil || createMenu != nil || openingView != nil || welcomeView != nil
+            || sidePanel != nil || createMenu != nil || openingView != nil
     }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for an element; once there is
@@ -995,7 +1018,9 @@ final class CanvasView: NSView {
         if hadCard { ignoresSecondClick = true }
         change()
         cancelGesturesOfGoneCards()
-        if hasCard, elementViews.contains(where: \.isFocused) || sidebarHasKeyboard { window?.makeFirstResponder(self) }
+        if hasCard, elementViews.contains(where: \.isFocused) || sidebarHasKeyboard || welcomeHasKeyboard {
+            window?.makeFirstResponder(self)
+        }
         takeLostKeyboard()
         restoreWelcomeFocus()
         contentChanged()
@@ -1003,9 +1028,114 @@ final class CanvasView: NSView {
     }
 
     private func restoreWelcomeFocus() {
-        guard modal == nil, openingView == nil, loading == nil, searchPanel == nil, workspacePanel == nil,
-              worktreePanel == nil, sidePanel == nil, mapPanel == nil, let welcomeView else { return }
+        guard !hasCard, mapPanel == nil, isWelcomeShown, let welcomeView, welcomeView.wantsKeyboard, !sidebarHasKeyboard,
+              !isKeyboardInElement else { return }
         if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
+    }
+
+    private func showWelcome(isHidden: Bool) {
+        guard let welcomeView, welcomeView.isHidden != isHidden else { return }
+        let hadKeyboard = welcomeHasKeyboard
+        welcomeView.isHidden = isHidden
+        if hadKeyboard { window?.makeFirstResponder(self) }
+        cancelGesturesOfGoneCards()
+        restoreWelcomeFocus()
+    }
+
+    // MARK: Keyboard around the desk
+
+    /// The button around the desk that the keyboard is on. The canvas itself has the keys, and these buttons take none, so
+    /// that they do not take the keyboard from a terminal.
+    private(set) weak var focusedControl: Clickable? {
+        didSet {
+            guard focusedControl !== oldValue else { return }
+            placeFocusOutline()
+            guard let focusedControl else { return }
+            NSAccessibility.post(element: focusedControl, notification: .focusedUIElementChanged)
+            onAnnounce?(SwiftUIButton.spokenName(focusedControl.accessibilityLabel() ?? ""))
+        }
+    }
+    private(set) lazy var controlOutline = FocusOutline(color: Tokens.of(theme).accent.ns, gap: Metrics.Button.ringGap)
+
+    /// The rail from the top to the bottom, then the top, and what the empty canvas offers.
+    private var controls: [Clickable] {
+        let rail = [createButton, spacesButton, searchButton] + toolbar.subviews.compactMap { $0 as? Clickable }
+        let all = rail + workspaceStrip.controls + [worktreeBar, emptyCanvasView.openFolderButton]
+        return all.filter { !$0.isHiddenOrHasHiddenAncestor && $0.isEnabled }
+    }
+
+    /// With the ring, or only where VoiceOver goes on from.
+    func focusCreateButton(withRing: Bool) {
+        guard !createButton.isHidden, !hasCard else { return }
+        guard withRing else { return NSAccessibility.post(element: createButton, notification: .focusedUIElementChanged) }
+        window?.makeFirstResponder(self)
+        focusedControl = createButton
+    }
+
+    /// Past the ends, the keyboard goes to the welcome card. Without one it goes around.
+    private func moveFocusAround(step: Int) {
+        let controls = controls
+        guard let first = controls.first, let last = controls.last else { return }
+        guard let index = controls.firstIndex(where: { $0 === focusedControl }) else {
+            focusedControl = step > 0 ? first : last
+            return
+        }
+        if controls.indices.contains(index + step) {
+            focusedControl = controls[index + step]
+        } else if isWelcomeShown, let welcomeView {
+            focusedControl = nil
+            window?.makeFirstResponder(welcomeView)
+            welcomeView.model.enter(step: step)
+        } else {
+            focusedControl = step > 0 ? first : last
+        }
+    }
+
+    private func placeFocusOutline() {
+        guard let focusedControl, !focusedControl.isHiddenOrHasHiddenAncestor else {
+            if focusedControl != nil { focusedControl = nil }
+            return controlOutline.removeFromSuperview()
+        }
+        let area = focusedControl.isDescendant(of: workspaceStrip)
+            ? focusedControl.bounds.insetBy(dx: 0, dy: Metrics.WorkspaceStrip.padding) : focusedControl.bounds
+        if controlOutline.superview == nil { overlayLayer.addSubview(controlOutline) }
+        controlOutline.surround(overlayLayer.convert(area, from: focusedControl))
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusedControl = nil
+        return super.resignFirstResponder()
+    }
+
+    /// While the canvas has the keyboard and is on one of those buttons, or has nothing of its own to go to.
+    private func takesControlKey(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, !hasCard, mapPanel == nil, enlarged == nil, !isToolActive, !isOpeningData,
+              window?.attachedSheet == nil, event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+        else { return false }
+        let isBack = event.modifierFlags.contains(.shift)
+        switch event.charactersIgnoringModifiers {
+        case "\t", "\u{19}":
+            let step = isBack || event.charactersIgnoringModifiers == "\u{19}" ? -1 : 1
+            if focusedControl == nil {
+                // The person clicked the canvas, and comes back to the card.
+                guard isWelcomeShown, let welcomeView else {
+                    guard !hasWorktrees, elementViews.isEmpty else { return false }
+                    moveFocusAround(step: step)
+                    return true
+                }
+                window?.makeFirstResponder(welcomeView)
+                welcomeView.model.enter(step: step)
+                return true
+            }
+            moveFocusAround(step: step)
+            return true
+        case "\r", "\u{03}", " ":
+            guard let focusedControl else { return false }
+            tookSpace = event.charactersIgnoringModifiers == " "
+            if !event.isARepeat { _ = focusedControl.accessibilityPerformPress() }
+            return true
+        default: return false
+        }
     }
 
     private func toggleCreateMenu() {
@@ -1018,7 +1148,7 @@ final class CanvasView: NSView {
         guard isShown != (createMenu != nil) else { return }
         // Asked before the terminal in use leaves the keyboard.
         let replacement = !isShown ? nil : CreateMenuView(
-            createEntries, theme: theme, isEnabled: { [.wire, .worktree].contains($0) ? canCreate?($0) == true : true },
+            createEntries.filter { hasWorktrees || $0.choice != .worktree }, theme: theme, isEnabled: { [.wire, .worktree].contains($0) ? canCreate?($0) == true : true },
             onChoose: { [weak self] in self?.create($0) }
         )
         changeCards {
@@ -1159,11 +1289,12 @@ final class CanvasView: NSView {
             panelLayer.addSubview(replacement)
             panelLayer.addSubview(zoomControls)
             placePanelAndNotice()
-            if elementViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
+            if elementViews.contains(where: \.isFocused) || welcomeHasKeyboard { window?.makeFirstResponder(self) }
         } else {
             cancelGesturesOfGoneCards()
             placePanelAndNotice()
             if wasOpen, !hasCard, !isKeyboardInElement { onUncover?() }
+            restoreWelcomeFocus()
         }
         takeLostKeyboard()
         contentChanged()
@@ -1176,13 +1307,8 @@ final class CanvasView: NSView {
             if let replacement {
                 cancelArranging()
                 deactivateTool()
-                show(panel: nil)
-                show(worktreePanel: nil)
-                show(searchPanel: nil)
-                show(mapPanel: nil)
-                show(sidePanel: nil)
-                welcomeLayer.addSubview(replacement)
-                replacement.place(in: bounds)
+                // Below the sidebar, the buttons and what opens from them. A panel that is open stays over it.
+                overlayLayer.addSubview(replacement, positioned: .below, relativeTo: sidebar ?? toolbar)
             }
             updateChromeVisibility()
             placePanelAndNotice()
@@ -1258,13 +1384,17 @@ final class CanvasView: NSView {
         contentChanged()
     }
 
-    /// The notice goes lower than usual where it would cover the buttons of the welcome card. A panel that gets to it ends
-    /// sooner.
+    /// The notice goes lower than usual where it would cover the buttons of the welcome card, which goes up if that is not
+    /// enough. A panel that gets to it ends sooner.
     /// With the bar of the selection there, the notice goes above it, and so does the map without room beside it.
     func placePanelAndNotice() {
-        var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, agentEnd = bounds.maxY, welcomeArea = bounds
+        var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, agentEnd = bounds.maxY
+        var welcomeEnd = bounds.maxY
+        func welcomeFrame() -> CGRect? {
+            (welcomeView?.model.mode).map { WelcomeHostView.frame(of: $0, in: bounds, desk: openDesk, end: welcomeEnd) }
+        }
         defer {
-            welcomeView?.place(in: welcomeArea)
+            welcomeView?.place(in: bounds, desk: openDesk, end: welcomeEnd)
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
             mapPanel?.place(in: bounds, endingBefore: mapEnd)
@@ -1285,11 +1415,9 @@ final class CanvasView: NSView {
         let place = openDesk, area = isNarrow ? bounds : CGRect(x: place.minX, y: 0, width: place.width, height: bounds.height)
         let usual = isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset
         notice.place(in: area, bottomInset: bar.map { bounds.maxY - $0.minY + Metrics.SelectionBar.noticeGap } ?? usual)
-        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
+        if let welcome = welcomeFrame(), notice.frame.intersects(welcome) {
             notice.place(in: area, bottomInset: Metrics.Welcome.margin)
-            if notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
-                welcomeArea.size.height = notice.frame.minY
-            }
+            if notice.frame.intersects(welcome) { welcomeEnd = notice.frame.minY }
         }
         guard let panel = workspacePanel?.frame(fitting: bounds)
             ?? worktreePanel?.frame(fitting: bounds)
@@ -1300,9 +1428,6 @@ final class CanvasView: NSView {
         worktreesEnd = notice.frame.minY - Metrics.Notice.abovePanel
         mapEnd = worktreesEnd
         agentEnd = worktreesEnd
-        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: welcomeArea)) {
-            welcomeArea.size.height = notice.frame.minY
-        }
     }
 
     func show(dialog replacement: ModalView?) {
@@ -1452,7 +1577,10 @@ final class CanvasView: NSView {
 
     func toggleTool(_ element: CanvasElement) {
         if tool == element { return deactivateTool() }
-        if takesCommands, !isChangingWorkspace, mayDraw?(element) ?? true { tool = element }
+        if takesCommands, !isChangingWorkspace, mayDraw?(element) ?? true {
+            tool = element
+            onStartCreating?()
+        }
     }
 
     /// The release may never arrive, and what waits for it would be stuck.
@@ -1495,6 +1623,7 @@ final class CanvasView: NSView {
             cancelArranging()
             press = .none
             isContentDrag = false
+            focusedControl = nil
             if event.clickCount < 2 { ignoresSecondClick = false }
             if ignoresSecondClick {
                 press = .cancelled
@@ -1576,7 +1705,8 @@ final class CanvasView: NSView {
                 press = .cancelled
                 return true
             }
-            if welcomeView != nil || isOpeningData { return false }
+            if isOpeningData { return false }
+            if let welcomeView, view(at: point)?.isDescendant(of: welcomeView) == true { return false }
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive, desk.contains(point) {
@@ -1755,7 +1885,7 @@ final class CanvasView: NSView {
             }
             if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
                searchPanel == nil, workspacePanel == nil, worktreePanel == nil, sidePanel == nil,
-               mapPanel == nil, window?.attachedSheet == nil,
+               mapPanel == nil, createMenu == nil, window?.attachedSheet == nil, welcomeHasKeyboard,
                takesWelcomeKey(event, in: welcome) {
                 tookKey = true
                 return true
@@ -1766,6 +1896,10 @@ final class CanvasView: NSView {
             }
             if let panel = mapPanel, modal == nil, !isArranging, !isDrawing, !sidebarHasKeyboard,
                !isForElement, takesMapPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
+            if modal == nil, !isArranging, !isDrawing, takesControlKey(event) {
                 tookKey = true
                 return true
             }
@@ -1912,9 +2046,15 @@ final class CanvasView: NSView {
             welcome.model.moveSelection(delta: -1)
             return true
         case "\t", "\u{19}":
-            welcome.model.toggleFocusSection()
+            let isBack = event.modifierFlags.contains(.shift) || event.charactersIgnoringModifiers == "\u{19}"
+            if !welcome.model.moveFocus(step: isBack ? -1 : 1) {
+                welcome.wantsKeyboard = false
+                window?.makeFirstResponder(self)
+                moveFocusAround(step: isBack ? -1 : 1)
+            }
             return true
-        case "\r", "\u{03}":
+        case "\r", "\u{03}", " ":
+            tookSpace = event.charactersIgnoringModifiers == " "
             if !event.isARepeat { welcome.model.confirmSelection() }
             return true
         default:
@@ -2040,9 +2180,12 @@ final class CanvasView: NSView {
             onDismissMap?()
             return true
         }
-        guard let enlarged, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
-            return false
+        guard event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else { return false }
+        if isWelcomeShown, loading == nil, window?.attachedSheet == nil, !isKeyboardInElement {
+            onDismissWelcome?()
+            return true
         }
+        guard let enlarged else { return false }
         if enlarged.isFocused, enlarged.takesEsc { return false }
         onLeaveEnlarged?()
         return true
@@ -2143,7 +2286,7 @@ final class CanvasView: NSView {
     private func isControl(_ point: CGPoint) -> Bool {
         [
             toolbar, createButton, workspaceStrip, worktreeBar, spacesButton, searchButton, exitButton, showItems, arrange.bar,
-            mapPanel, sidebar, elementTools, dueReminder, isToolActive ? nil : notice,
+            mapPanel, sidebar, welcomeView, elementTools, dueReminder, isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
         } || noticeButton(at: point) != nil
@@ -2317,9 +2460,9 @@ final class CanvasView: NSView {
 
     /// A button drawn in SwiftUI. Only the card on top takes clicks. `found` is what a click at `point` reaches.
     private func isCardButton(_ found: NSView?, at point: CGPoint) -> Bool {
-        guard let card = cards.first(where: { found?.isDescendant(of: $0) == true }), card === cards.first
-            // The two are side by side.
-            || card === sidebar && cards.first === mapPanel else { return false }
+        // The map, the sidebar and the welcome card leave the rest to the person.
+        guard let card = cards.first(where: { found?.isDescendant(of: $0) == true }), card === cards.first || !hasCard
+        else { return false }
         return ClickArea.isShown(at: convert(point, to: nil), in: card)
     }
 
@@ -2388,6 +2531,7 @@ final class CanvasView: NSView {
         spacesButton.apply(newTheme)
         searchButton.apply(newTheme)
         emptyCanvasView.apply(newTheme)
+        controlOutline.color = Tokens.of(newTheme).accent.ns
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
         exitButton.apply(newTheme)
@@ -2434,6 +2578,7 @@ final class CanvasView: NSView {
                 children.append(zoomControls)
                 if !toolbar.isHidden { children.append(toolbar) }
                 if !createButton.isHidden { children.append(createButton) }
+                if isWelcomeShown, let welcomeView { children.append(welcomeView) }
             }
             if let notice { children.append(notice) }
             if let dueReminder { children.append(dueReminder) }
@@ -2487,16 +2632,20 @@ final class CanvasView: NSView {
         placeHeader()
         sidebar?.place(in: bounds)
         placeShowItems()
-        welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
         placePanelAndNotice()
         dueReminder?.place(in: desk)
         placeElementTools()
+        if focusedControl === emptyCanvasView.openFolderButton { emptyCanvasView.layoutSubtreeIfNeeded() }
+        placeFocusOutline()
     }
 
     private func placeHeader() {
         worktreeBar.place(in: bounds)
-        workspaceStrip.place(in: bounds, endingBefore: worktreeBar.frame.minX)
+        let end = hasWorktrees ? worktreeBar.frame.minX
+            : bounds.maxX - (isNarrow ? Metrics.WorktreeBar.narrowMargin : Metrics.WorktreeBar.margin)
+        workspaceStrip.place(in: bounds, endingBefore: end)
+        placeFocusOutline()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -2529,6 +2678,7 @@ final class CanvasView: NSView {
 
     /// Clicking the empty canvas takes the keyboard away from the element.
     override func mouseDown(with event: NSEvent) {
+        welcomeView?.wantsKeyboard = false
         window?.makeFirstResponder(self)
         onEmptyClick?()
     }

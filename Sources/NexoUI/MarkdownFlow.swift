@@ -13,6 +13,8 @@ protocol MarkdownWindow: AnyObject {
     func folder(ofProject id: UUID) -> String?
     /// Where the person is working: the worktree in use, or the folder of the project.
     var folderInUse: String? { get }
+    /// Whether this is the canvas without a project, whose folder is the home one and is never listed.
+    func isWithoutProject(_ project: UUID) -> Bool
     /// Whether the next window finds this project with the same id.
     func isLasting(_ project: UUID) -> Bool
     /// Whether a question may come without the person asking for anything.
@@ -34,6 +36,8 @@ final class MarkdownFlow {
     /// The app is leaving. See `hold`.
     private var isHeld = false
     private var observer: (any NSObjectProtocol)?
+    /// The panel of the Mac is open for a file of the canvas without a project.
+    private var isPickingFile = false
 
     private final class Project {
         enum Drafts {
@@ -290,6 +294,9 @@ final class MarkdownFlow {
     // MARK: What the person does
 
     private var mayAct: Bool { isOpen && !isHeld && !canvasView.isCovered && !questions.isLeaving }
+
+    /// The panel of the Mac may still be on its way out, and it does not count.
+    private var mayAddFile: Bool { isOpen && !isHeld && !canvasView.hasCard && !questions.isLeaving }
 
     private func act(_ action: MarkdownFrameView.Action, on view: MarkdownFrameView, of project: UUID) {
         guard isOpen else { return }
@@ -607,11 +614,22 @@ final class MarkdownFlow {
 
     // MARK: Opening
 
-    /// Lets the person choose a file of the folder in use, or any other.
+    /// Lets the person choose a file of the folder in use, or any other. Without a project there is no list: reading the home
+    /// folder could make macOS ask the person about each of the folders in it.
     func askFile() {
         guard mayAct, let project = window?.projectOnScreen, let folder = window?.folderInUse,
               mayWrite(in: project, telling: true) else { return }
-        askFile(in: folder, of: project)
+        guard window?.isWithoutProject(project) == true else { return askFile(in: folder, of: project) }
+        guard !isPickingFile else { return }
+        isPickingFile = true
+        let picker = environment().folderPicker
+        Task { [weak self] in
+            let path = await picker.pickMarkdown(message: "Escolha uma nota em Markdown.", prompt: "Abrir", startingIn: folder)
+            guard let self else { return }
+            isPickingFile = false
+            guard let path, mayAddFile, window?.projectOnScreen == project else { return }
+            openFile(path, in: project, from: nil)
+        }
     }
 
     private func askFile(in folder: String, of project: UUID) {
@@ -677,20 +695,24 @@ final class MarkdownFlow {
         }
     }
 
+    /// `card` is the list the person chose it from. Without one, what goes wrong is told on the canvas.
     private func openFile(_ path: String, in id: UUID, from card: MarkdownListView?) {
+        let hasCard = card != nil
         let folder = window?.folder(ofProject: id) ?? ""
         Task { [weak self, weak card, disk = environment().markdownDisk] in
             let result = await disk.open(path, project: folder)
             // The person gave up meanwhile.
-            guard let self, let card, canvasView.modal === card, window?.projectOnScreen == id, !isHeld else { return }
+            guard let self, hasCard ? card != nil && canvasView.modal === card : mayAddFile, window?.projectOnScreen == id, !isHeld
+            else { return }
             var note = MarkdownNote()
             note.take(result.map(\.read))
             guard case .success(let (file, reference, read)) = result, note.base != nil else {
                 let name = (path as NSString).lastPathComponent
                 let notice = MarkdownNotice.notOpened(name, note.trouble ?? .unreadable)
+                guard let card else { return tell(notice) }
                 return card.fail(notice.text { ProgramList.short(CleanName.clean($0)) })
             }
-            questions.answer(0, from: card)
+            if let card { questions.answer(0, from: card) }
             // One that was opened just now may not have been read yet.
             let same = projects[id]?.documents.first { $0.value.reference == reference }?.key
             if let open = openNote(of: file, read.identity, in: id) ?? same {

@@ -535,8 +535,13 @@ enum Metrics {
             static func of(_ area: CGRect) -> Look { area.height < Modal.lowWindow ? compact : regular }
 
             var divider: CGFloat { dividerGap * 2 + border }
-            /// Everything but the list.
-            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row * footerRows }
+            /// Everything but the list. Without a project there is nothing to filter either.
+            func aroundList(hasProjects: Bool) -> CGFloat {
+                let filter = hasProjects ? Field.height + fieldGap : 0
+                return padding * 2 + filter + withoutProject(hasProjects: hasProjects) + Menu.row * footerRows
+            }
+            /// The canvas without a project, which stays below the list, with its lines.
+            private func withoutProject(hasProjects: Bool) -> CGFloat { row.height + divider * (hasProjects ? 2 : 1) }
             /// To make a project, and to open a folder or close.
             private var footerRows: CGFloat { 2 }
             /// Of a row about a worktree.
@@ -571,47 +576,6 @@ enum Metrics {
         static let brandSize: CGFloat = 92
         static let brandRadius: CGFloat = 21
         static let pathLetters = 48
-
-        /// What the app says of itself and, beside it, the recent projects. A low or narrow window has the smaller one.
-        struct Look: Equatable, Sendable {
-            let brand, titleTop, titleSize, titleLine: CGFloat
-            let textTop, textSize, textLine: CGFloat
-            /// Where the text beside the recent projects wraps.
-            let textWidth: CGFloat
-            let buttonTop, buttonHeight: CGFloat
-            /// Of what is on the left, of the list and between them.
-            let left, right, gap: CGFloat
-            /// Of the letters of the title of the list, and from it to the first row.
-            let headerSize, header: CGFloat
-            let row: ListRow
-            /// With more than these the list scrolls.
-            let shownRows: Int
-            /// From the middle of each one to the middle of the canvas.
-            let firstAboveMiddle, recentAboveMiddle: CGFloat
-
-            static let regular = Look(
-                brand: 92, titleTop: 22, titleSize: 42, titleLine: 63, textTop: 6, textSize: 17, textLine: 26, textWidth: 226,
-                buttonTop: 30, buttonHeight: Button.height, left: 340, right: 400, gap: 80, headerSize: 13, header: 30,
-                row: .recent, shownRows: 6, firstAboveMiddle: 40, recentAboveMiddle: 12
-            )
-            static let compact = Look(
-                brand: 72, titleTop: 14, titleSize: 32, titleLine: 48, textTop: 4, textSize: 15, textLine: 22, textWidth: 200,
-                buttonTop: 22, buttonHeight: 38, left: 220, right: 316, gap: 22, headerSize: 12.5, header: 27,
-                row: .compact, shownRows: 5, firstAboveMiddle: 0, recentAboveMiddle: -7
-            )
-            static func of(_ area: CGRect) -> Look {
-                area.height < Modal.lowWindow || area.width < regular.recentWidth + margin * 2 ? compact : regular
-            }
-
-            static let firstWidth: CGFloat = 500
-            var recentWidth: CGFloat { left + gap + right }
-
-            func height(textLines: Int) -> CGFloat {
-                brand + titleTop + titleLine + textTop + textLine * CGFloat(textLines) + buttonTop + buttonHeight
-            }
-
-            func listHeight(rows: Int) -> CGFloat { header + row.height * CGFloat(min(rows, shownRows)) }
-        }
     }
 
     enum Opening {

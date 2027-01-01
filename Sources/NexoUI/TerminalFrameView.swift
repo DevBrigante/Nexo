@@ -27,11 +27,14 @@ final class TerminalFrameView: ElementFrameView {
 
     var folder: TextLabel { footer.folder }
     var branch: TextLabel { footer.branch }
+    /// Not in the canvas without a project, which has nothing of Git.
+    private let showsBranch: Bool
 
     init(
         state: TerminalState, theme window: Theme, title: String? = nil, style: TerminalAppearance? = nil, home: String,
-        clipboard: any Clipboard
+        clipboard: any Clipboard, showsBranch: Bool = true
     ) {
+        self.showsBranch = showsBranch
         let theme = style.theme(over: window)
         id = state.id
         self.state = state
@@ -41,7 +44,7 @@ final class TerminalFrameView: ElementFrameView {
         tokens = .of(theme)
         surface = TerminalSurface(grid: state.grid, theme: window, style: style, clipboard: clipboard)
         name = TextLabel(title ?? Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
-        footer = FrameFooter(folder: state.folder, branch: state.branch, home: home, theme: theme)
+        footer = FrameFooter(folder: state.folder, branch: showsBranch ? state.branch : nil, home: home, theme: theme)
         enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.enlarge, label: "Ampliar terminal", theme: theme)
         closeButton = IconButton(.frameClose, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
         super.init(
@@ -112,7 +115,7 @@ final class TerminalFrameView: ElementFrameView {
         surface.resize(to: updated.grid)
         let title = customTitle ?? Self.title(for: updated)
         if name.text != title { name.text = title }
-        footer.update(folder: updated.folder, branch: updated.branch)
+        footer.update(folder: updated.folder, branch: showsBranch ? updated.branch : nil)
         updateAccessibility()
         if iconChanged {
             face.needsDisplay = true

@@ -54,6 +54,8 @@ extension Metrics {
         static let title: CGFloat = 15.5
         static let detail: CGFloat = 12.5
         static let footerGap: CGFloat = 6
+        /// Above and below the line under the list.
+        static let dividerGap: CGFloat = 6
         /// To what else is over the desk.
         static let gapAfter: CGFloat = 12
     }

@@ -148,7 +148,7 @@ struct WorkspaceStripTests {
         let list = try realProjects("app", "blog", "vendas", in: base), scene = Scene(projects: list)
         await scene.controller.start()
         let strip = scene.canvas.workspaceStrip, names = strip.tabs.map(\.name.text)
-        try #require(names == ["app", "blog", "vendas"])
+        try #require(names == ["app", "blog", "vendas", "Sem projeto"])
 
         scene.click(strip.tabs[2])
         #expect(await waitUntil { scene.controller.document.id == list[2].id })

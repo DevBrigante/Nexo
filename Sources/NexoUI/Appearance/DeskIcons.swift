@@ -5,6 +5,8 @@ import AppKit
 enum DeskIcon: String, CaseIterable, Sendable {
     /// In two tones.
     case terminal, note, wire, worktree, find, map, home
+    /// The canvas without a project.
+    case desk
     /// The ones a project may have, in two tones too.
     case box, chart, book, graduation, leaf, fullFolder, star, globe, gear, bolt, heart
     /// Of a single line.
@@ -74,6 +76,12 @@ enum DeskIcon: String, CaseIterable, Sendable {
                 Part(path: Self.card(14.5, 14, 3.8, 3, radius: 1), opacity: 0.75),
             ]
         case .home: Self.homeParts
+        case .desk:
+            [
+                Part(path: Self.card(3.5, 4, 10, 8.5, radius: 2.5), opacity: 0.6),
+                Part(path: Self.card(15.2, 4, 5.3, 8.5, radius: 2.2), opacity: 0.75),
+                Part(path: Self.card(3.5, 14.5, 17, 5.5, radius: 2.2)),
+            ]
         case .box: Self.boxParts
         case .chart: Self.chartParts
         case .book: Self.bookParts

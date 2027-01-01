@@ -75,9 +75,20 @@ final class WorkspaceController {
     /// The results of checking layouts for the list, including the ones that could not give a count.
     private var projectContentsOnDisk: [UUID: ProjectContents] = [:]
     private var isReadingProjectContents = false
-    /// The project on the screen. Until `start` reads the list, the one in the home folder.
-    private lazy var active = canvas(of: Workspace(id: firstProject, folder: environment.home))
-    /// False while `firstLaunch` or `recentOnly` is on the screen instead of a project canvas.
+    /// The project on the screen. Until `start` reads the list, the canvas without one.
+    private lazy var active = canvas(of: noProject)
+    /// The canvas without a project. Never in the list: see `NoProject`.
+    private var noProject: Workspace
+    private let noProjectFile: NoProjectFile
+    private var noProjectState = NoProjectFile.State()
+    /// What is in the file.
+    private var savedNoProjectState = NoProjectFile.State()
+    /// There was no list on the disk, and an empty one is not worth a file: a version from before the canvas without a project
+    /// only looks for what is on it while there is none.
+    private var isListMissing = false
+    /// The canvas without a project came because the list could not be read, and not because the person was there.
+    private var lacksList = false
+    /// False until the first canvas comes to the screen.
     private var isShowingProject = false
     /// Projects whose Git repository has no commits yet.
     private var noCommits: Set<UUID> = []
@@ -128,11 +139,17 @@ final class WorkspaceController {
         self.canvasView = canvasView
         shared = Shared(environment)
         file = WorkspaceFile(base: environment.base)
+        noProjectFile = NoProjectFile(base: environment.base)
+        noProject = NoProject.workspace(firstProject, home: environment.home)
         canvasView.show(tools: environment.elementTypes)
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onChooseProject = { [weak self] in self?.choose(project: $0) }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
+        canvasView.onStartCreating = { [weak self] in self?.leaveWelcome() }
+        canvasView.onDismissWelcome = { [weak self] in self?.dismissWelcome(withKeyboard: true) }
+        canvasView.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        canvasView.emptyCanvasView.openFolderButton.onClick = { [weak self] in Task { await self?.chooseFolder() } }
         canvasView.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         canvasView.onDismissSidebar = { [weak self] in self?.closeSidebar() }
         canvasView.onToggleWorktreePanel = { [weak self] in self?.toggleWorktreePanel() }
@@ -336,42 +353,82 @@ final class WorkspaceController {
         layoutFile(of: firstProject).removeLeftovers()
         let readResult = file.read()
         keepsListFile = false
+        savedNoProjectState = noProjectFile.read()
+        noProjectState = savedNoProjectState
+        // A list that may be there says that the person is not new here.
+        var isNew = false
         switch readResult {
         case .current(let saved):
             list = saved
             savedList = saved
+            isNew = true
         case .recovered(previous: let previous):
             list = previous ?? list
         case .unreadable(previous: let previous):
             list = previous ?? list
             changesBeforeReading = []
+            lacksList = list.workspaces.isEmpty && !noProjectState.isLastOpen
         case .newerVersion:
             keepNewerList()
         case .missing:
-            break
+            isListMissing = true
+            isNew = true
         }
-        // Before there was a list, this was the only project, and its layout is still under this id.
-        if case .missing = readResult, hasLegacyHomeLayout() {
-            list.adopt(firstProject, folder: environment.home)
-        }
+        separateNoProject()
         notes.open()
         files.open()
         active.deactivate()
         // The list may have another folder for the one in the home folder.
         canvases = [:]
-        if let first = list.workspaces.first {
+        if !noProjectState.isLastOpen, let first = list.workspaces.first {
             guard await openInitial(first) else { return }
             _ = await connection.connect()
             await settle()
-        } else {
-            isShowingProject = false
-            showWelcome(.firstLaunch)
-            _ = await connection.connect()
-            if !keepsListFile, let first = list.workspaces.first, await openInitial(first) {
-                await settle()
+            return
+        }
+        let hadList = !list.workspaces.isEmpty, canvas = canvas(of: noProject)
+        // Before the canvas looks for what may be on it.
+        isNew = isNew && !hadList && !noProjectState.isWelcomeSeen && !mayHaveItemsWithoutProject()
+        guard await openInitial(noProject) else { return }
+        if isNew { showWelcome(.firstLaunch) }
+        let choice = choice
+        _ = await connection.connect()
+        // The terminals of a list that was lost bring the projects back, unless the person already went on without them.
+        if !hadList, !keepsListFile, choice == self.choice, active === canvas, isNew == (canvasView.welcomeView != nil),
+           !canvasView.isToolActive, canvas.document.nodes.isEmpty, !hasTerminals(noProject.id), let first = list.workspaces.first {
+            canvas.deactivate()
+            guard await openInitial(first) else { return }
+        }
+        await settle()
+    }
+
+    /// The canvas without a project has the id that the home folder had while it was the only project, and with it what was on
+    /// that canvas. In the list since then, it leaves. The person may have the project of that id in another folder, and then
+    /// it is as any other.
+    private func separateNoProject() {
+        let home = environment.home, first = list.workspaces.first?.id
+        var separated = list
+        guard separated.separate(firstProject, from: home) else {
+            if noProject.id == firstProject {
+                canvases[firstProject]?.hasProject = true
+                noProject = NoProject.workspace(NoProject.otherID, home: home)
             }
+            return
+        }
+        guard separated != list else { return }
+        change { _ = $0.separate(firstProject, from: home) }
+        // This alone is no reason to change the file, which a version from before still has to understand.
+        _ = savedList?.separate(firstProject, from: home)
+        if !savedNoProjectState.isWelcomeSeen {
+            noProjectState.isWelcomeSeen = true
+            if first == firstProject { noProjectState.isLastOpen = true }
         }
     }
+
+    /// `id` is of a project in the list, or of the canvas without one.
+    private func workspace(_ id: UUID) -> Workspace? { id == noProject.id ? noProject : list.workspace(id) }
+
+    private func hasTerminals(_ id: UUID) -> Bool { connection.terminals.contains { $0.project == id } }
 
     private func resumeOpeningOrUpdates() {
         guard questions.canAsk, !isPicking else { return }
@@ -386,7 +443,7 @@ final class WorkspaceController {
     }
 
     /// False when the app is leaving instead.
-    private func openInitial(_ workspace: Workspace) async -> Bool {
+    private func openInitial(_ workspace: Workspace, loading: Bool = true) async -> Bool {
         isShowingProject = true
         canvasView.show(welcome: nil)
         active = canvas(of: workspace)
@@ -395,20 +452,20 @@ final class WorkspaceController {
         let isReady = await active.readLayout(growingWindow: true, keepingDamaged: true)
         isChoosingLayout = false
         guard isReady else {
-            showRecentOnly()
+            if workspace.id != noProject.id { await showRecentOnly() }
             return false
         }
         active.activate()
-        active.beginLoading()
+        if loading { active.beginLoading() }
         syncWorkspaceUI(syncPanels: false)
         return true
     }
 
-    private func hasLegacyHomeLayout() -> Bool {
-        switch layoutFile(of: firstProject).read() {
+    private func mayHaveItemsWithoutProject() -> Bool {
+        switch layoutFile(of: noProject.id).read() {
         case .current(let document), .damaged(previous: let document?): !document.nodes.isEmpty
         case .partial, .unreadable, .newerVersion: true
-        // If a terminal was left in it, the service brings the project back.
+        // If a terminal was left in it, the service brings it back.
         case .missing, .damaged(previous: nil): false
         }
     }
@@ -421,12 +478,16 @@ final class WorkspaceController {
         if !canvas.isSettled, !canvas.awaitingRestoreChoice {
             let isAlive = hasLiveTerminals(workspace.id)
             func isWaiting() -> Bool { isShowingProject && canvas === active && !canvas.isSettled }
-            guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace) { isWaiting() }),
-                  isWaiting() else { return }
-            if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
-                showRecentOnly()
-                return tell(problem, about: workspace)
+            // Without a project nothing depends on the folder.
+            if workspace.id != noProject.id {
+                guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace) { isWaiting() }),
+                      isWaiting() else { return }
+                if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
+                    await showRecentOnly()
+                    return tell(problem, about: workspace)
+                }
             }
+            guard connection.client != nil else { return }
             canvas.showTerminals()
             showedTerminals = true
         }
@@ -490,9 +551,11 @@ final class WorkspaceController {
         readListAgain()
         // Without the service, the same.
         guard await connection.connect() != nil, connection.client != nil, choice == self.choice, !isShowing(id),
-              let workspace = list.workspace(id)
+              let workspace = workspace(id)
         else { return }
-        if !hasLiveTerminals(id) {
+        if id == noProject.id {
+            await wakeTerminals(of: id, choice: choice)
+        } else if !hasLiveTerminals(id) {
             startOpeningIndicator(for: workspace.folder, choice: choice) { $0.tell(.moved, about: workspace) }
             // Whatever comes next may be a question, and the two are never together.
             defer { stopOpeningIndicator(of: choice) }
@@ -500,6 +563,7 @@ final class WorkspaceController {
             guard let report = answer, choice == self.choice else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(id) {
                 stopOpeningIndicator(of: choice)
+                lookAtRecentFolders()
                 return tell(problem, about: workspace)
             }
             await wakeTerminals(of: id, choice: choice)
@@ -512,7 +576,7 @@ final class WorkspaceController {
 
     /// Its layout was already read, and maybe its folder too, in a reading after this one.
     private func show(_ id: UUID, readAfter reading: Int) {
-        guard let workspace = list.workspace(id) else { return }
+        guard let workspace = workspace(id) else { return }
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
@@ -529,8 +593,11 @@ final class WorkspaceController {
             active.showTerminals()
         }
         active.worktrees.refresh()
-        change { $0.touch(id) }
-        refreshGit(of: id, readAfter: reading)
+        remember(isLastOpen: id == noProject.id)
+        if id != noProject.id {
+            change { $0.touch(id) }
+            refreshGit(of: id, readAfter: reading)
+        }
         syncWorkspaceUI(syncPanels: false)
         refreshSidebar()
         saveList()
@@ -540,6 +607,7 @@ final class WorkspaceController {
 
     /// Without a reading after this one, another comes later, and holds nothing.
     private func refreshGit(of id: UUID, readAfter reading: Int) {
+        guard id != noProject.id else { return }
         if let newest = newestReadings[id], newest.number > reading, case .ready(_, let git) = newest.report,
            git != .notChecked { return }
         Task { await readGit(of: id) }
@@ -561,19 +629,68 @@ final class WorkspaceController {
 
     // MARK: Welcome and panel
 
-    private func showRecentOnly() {
-        isShowingProject = false
+    /// No project could open by itself: the canvas without one comes, and the person chooses on a card over it.
+    private func showRecentOnly() async {
         handoffs.projectWillChange()
-        closePanel()
-        closeWorktreePanel()
-        closeSearchPanel()
-        closeMapPanel()
-        closeAgentConnectionPanel()
+        closeAllPanels()
+        isShowingProject = false
         active.deactivate()
-        showWelcome(.recentOnly(list.workspaces))
+        guard await openInitial(noProject, loading: false) else { return }
+        if connection.client != nil { active.showTerminals() }
+        showWelcome(list.workspaces.isEmpty ? nil : .recentOnly(list.workspaces))
+        syncWorkspaceUI()
     }
 
-    private func showWelcome(_ mode: WelcomeMode) {
+    /// What the person did with the canvas without a project. The disk may refuse it, and then the welcome only comes again.
+    private func remember(isLastOpen: Bool) {
+        lacksList = false
+        noProjectState = NoProjectFile.State(isWelcomeSeen: true, isLastOpen: isLastOpen)
+        guard noProjectState != savedNoProjectState, noProjectFile.write(noProjectState) else { return }
+        savedNoProjectState = noProjectState
+    }
+
+    /// The person went on with the canvas without a project, whatever they did to say so.
+    private func leaveWelcome() {
+        guard canvasView.welcomeView != nil else { return }
+        remember(isLastOpen: true)
+        showWelcome(nil)
+        handoffs.resume()
+    }
+
+    private func dismissWelcome(withKeyboard: Bool) {
+        guard canvasView.welcomeView != nil else { return }
+        leaveWelcome()
+        environment.announce("Canvas sem projeto")
+        canvasView.focusCreateButton(withRing: withKeyboard)
+    }
+
+    /// The state of each folder, on the card with the recent projects. Only a quick look: nobody asked for any of them yet.
+    private func lookAtRecentFolders() {
+        guard connection.client != nil, let welcome = canvasView.welcomeView else { return }
+        for workspace in welcome.model.recentProjects {
+            Task { [weak self, weak welcome] in
+                guard let self, let report = await inspect(workspace, .presence), let welcome,
+                      canvasView.welcomeView === welcome else { return }
+                welcome.model.folderBadges[workspace.id] = badge(report, of: workspace.id)
+            }
+        }
+    }
+
+    /// What was on the canvas came after the card, which is only for one with nothing on it.
+    private func syncWelcome() {
+        guard let welcome = canvasView.welcomeView else { return }
+        switch welcome.model.mode {
+        case .firstLaunch: if !canvasView.elementViews.isEmpty { leaveWelcome() }
+        case .recentOnly(let shown):
+            guard shown != list.workspaces else { return }
+            if list.workspaces.isEmpty { return showWelcome(nil) }
+            welcome.model.mode = .recentOnly(list.workspaces)
+            canvasView.placePanelAndNotice()
+        }
+    }
+
+    private func showWelcome(_ mode: WelcomeMode?) {
+        guard let mode else { return canvasView.show(welcome: nil) }
         let model = WelcomeModel(
             mode: mode,
             theme: canvasView.theme,
@@ -583,10 +700,13 @@ final class WorkspaceController {
             },
             onSelectProject: { [weak self] id in
                 Task.immediate { await self?.enter(id) }
-            }
+            },
+            onDismiss: { [weak self] in self?.dismissWelcome(withKeyboard: $0) }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        for id in deniedProjects { model.folderBadges[id] = .denied }
         canvasView.show(welcome: WelcomeHostView(model: model))
+        lookAtRecentFolders()
     }
 
     /// As in the panel of the projects, from the top of the window.
@@ -641,7 +761,8 @@ final class WorkspaceController {
             onSelectWorktree: { [weak self] worktree in
                 self?.closePanel()
                 self?.active.choose(worktree)
-            }
+            },
+            noProject: noProject.id
         )
         connect(model)
         let reading = PanelReading(model)
@@ -723,7 +844,7 @@ final class WorkspaceController {
                 self?.canvasView.leaveSidebar()
                 self?.choose(project: id)
             },
-            onOpenFolder: {}, onClose: { [weak self] in self?.closeSidebar() }, style: .sidebar
+            onOpenFolder: {}, onClose: { [weak self] in self?.closeSidebar() }, style: .sidebar, noProject: noProject.id
         )
         connect(model)
         let reading = PanelReading(model)
@@ -886,7 +1007,7 @@ final class WorkspaceController {
         if canvasView.searchPanel != nil { closeSearchPanel() } else { openSearchPanel() }
     }
 
-    /// Returns whether the search modal opened. Blocked over modal cards, welcome, loading, opening or enlarged terminal.
+    /// Returns whether the search modal opened. Blocked over modal cards, loading, opening or enlarged terminal.
     @discardableResult
     func openSearchPanel() -> Bool {
         guard isShowingProject, canvasView.canOpenSearchPanel else { return false }
@@ -940,7 +1061,9 @@ final class WorkspaceController {
         }
     }
 
-    private var fileSearchScope: ProjectFileSearch.Scope {
+    /// `nil` without a project: going through the home folder could make macOS ask the person about each folder in it.
+    private var fileSearchScope: ProjectFileSearch.Scope? {
+        guard active.workspace.id != noProject.id else { return nil }
         let report = active.worktrees.report
         return ProjectFileSearch.Scope(
             folder: active.workspace.folder, name: active.workspace.name,
@@ -956,8 +1079,10 @@ final class WorkspaceController {
         return (all: worktrees + elements + projects, recent: elements + projects)
     }
 
+    /// Without a project, the search is only of what is on the canvas.
     private func searchProjectItems() -> [SearchItem] {
         let activeID = activeWorkspaceID
+        guard activeID != noProject.id else { return [] }
         let duplicateNames = Set(
             Dictionary(grouping: list.workspaces, by: \.name).filter { $0.value.count > 1 }.keys
         )
@@ -1084,10 +1209,14 @@ final class WorkspaceController {
         isSyncingWorkspace = true
         needsPanelSync = false
         defer { isSyncingWorkspace = false }
-        canvasView.hasProjects = !list.workspaces.isEmpty
+        canvasView.hasProjects = true
         let activeID = activeWorkspaceID
-        if let activeID, let workspace = list.workspace(activeID) {
-            canvasView.workspaceStrip.show(list.workspaces, open: activeID)
+        canvasView.hasWorktrees = activeID != noProject.id
+        if activeID == noProject.id {
+            canvasView.workspaceStrip.show(list.workspaces, open: activeID, last: noProject)
+            canvasView.emptyCanvasView.showWithoutProject()
+        } else if let activeID, let workspace = list.workspace(activeID) {
+            canvasView.workspaceStrip.show(list.workspaces, open: activeID, last: noProject)
             active.syncWorkspace(workspace)
             active.gitLabel = WorkspacePanelModel.branchLabel(of: workspace)
             let gitHint: EmptyCanvasView.GitHint
@@ -1105,9 +1234,6 @@ final class WorkspaceController {
         canvasView.workspaceBar.hasOtherRunning = connection.terminals.contains { terminal in
             terminal.project != activeID && terminal.program != nil
         }
-        if let welcome = canvasView.welcomeView, case .recentOnly = welcome.model.mode {
-            welcome.model.mode = .recentOnly(list.workspaces)
-        }
         syncWorktreeUI()
         let lists: [WorkspaceListHostView?] = [canvasView.workspacePanel, canvasView.sidebar]
         lists.forEach { $0?.updateMenu() }
@@ -1121,6 +1247,7 @@ final class WorkspaceController {
     }
 
     private func syncWorktreeUI() {
+        syncWelcome()
         if isShowingProject {
             canvasView.worktreeBar.label = active.worktreeBarLabel
             if let panel = canvasView.worktreePanel {
@@ -1149,7 +1276,7 @@ final class WorkspaceController {
     /// At most one layout at a time, outside the main actor. Reopening the list reuses the results.
     private func readProjectContents() {
         guard !readings.isEmpty, !isReadingProjectContents else { return }
-        let ids = list.workspaces.map(\.id).filter { projectContentsOnDisk[$0] == nil && canvases[$0]?.isLayoutRead != true }
+        let ids = (list.workspaces.map(\.id) + [noProject.id]).filter { projectContentsOnDisk[$0] == nil && canvases[$0]?.isLayoutRead != true }
         guard !ids.isEmpty else { return }
         let files = ids.map { ($0, layoutFile(of: $0)) }
         let kinds = Set(environment.elementTypes.map(\.element.kind))
@@ -1736,7 +1863,9 @@ final class WorkspaceController {
     /// What the folder of a terminal without a shell says. A question on the screen, or a folder being read, comes first, and
     /// then this waits for the next time.
     private func checkFolder(_ folder: String, ofTerminalIn id: UUID) async -> FolderReport? {
-        guard let workspace = list.workspace(id) else { return await inspect(folder, .git(knownCommit: nil)) }
+        guard let workspace = list.workspace(id) else {
+            return await inspect(folder, id == noProject.id ? .presence : .git(knownCommit: nil))
+        }
         let isOfProject = folder == workspace.folder
         let report = await (
             isOfProject ? inspect(workspace, .git(knownCommit: workspace.firstCommit)) : inspect(folder, .git(knownCommit: nil))
@@ -1769,7 +1898,7 @@ final class WorkspaceController {
     private func canvas(of workspace: Workspace) -> CanvasController {
         if let canvas = canvases[workspace.id] { return canvas }
         let canvas = CanvasController(
-            workspace: workspace, canvasView: canvasView, connection: connection, notices: notices, questions: questions,
+            workspace: workspace, hasProject: workspace.id != noProject.id, canvasView: canvasView, connection: connection, notices: notices, questions: questions,
             opener: opener, secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
         )
         canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id, asked: $0) }
@@ -1823,7 +1952,13 @@ final class WorkspaceController {
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
         canvas.isProjectInPlace = { [weak self] in
-            guard let self, let current = list.workspace(workspace.id) else { return false }
+            guard let self else { return false }
+            // There is no project that could be another one now.
+            if workspace.id == noProject.id {
+                if case .ready? = await inspect(workspace.folder, .presence) { return true }
+                return false
+            }
+            guard let current = list.workspace(workspace.id) else { return false }
             return await isInPlace(current)
         }
         canvases[workspace.id] = canvas
@@ -2066,9 +2201,8 @@ final class WorkspaceController {
 
     private func connected() {
         // No live terminal stays out of reach, even if the list was lost.
-        for terminal in connection.terminals {
-            let folder = terminal.project == firstProject ? environment.home : terminal.folder
-            change { $0.adopt(terminal.project, folder: folder) }
+        for terminal in connection.terminals where terminal.project != noProject.id {
+            change { $0.adopt(terminal.project, folder: terminal.folder) }
         }
         saveList()
         // Otherwise the folder comes first. See `settle`.
@@ -2082,6 +2216,7 @@ final class WorkspaceController {
         }
         canvases.values.forEach { $0.remover.serviceIsBack() }
         syncWorkspaceUI(syncPanels: !showedTerminals)
+        lookAtRecentFolders()
     }
 
     // MARK: List and notices
@@ -2135,12 +2270,15 @@ final class WorkspaceController {
         case .missing, .recovered(previous: nil), .unreadable:
             break
         }
+        separateNoProject()
         // The previous copy may have had an older folder.
         for (id, canvas) in canvases {
             if let folder = list.workspace(id)?.folder, folder != canvas.workspace.folder { canvas.move(to: folder) }
         }
-        if canvasView.welcomeView?.model.mode == .firstLaunch, !list.workspaces.isEmpty {
-            showWelcome(.recentOnly(list.workspaces))
+        if lacksList, !list.workspaces.isEmpty {
+            lacksList = false
+            // Nobody asked for the canvas without a project, and there is nothing on it to go on with.
+            if activeWorkspaceID == noProject.id, active.document.nodes.isEmpty { showWelcome(.recentOnly(list.workspaces)) }
         }
         syncWorkspaceUI()
         return true
@@ -2163,6 +2301,7 @@ final class WorkspaceController {
             return false
         }
         guard !keepsListFile else { return true }
+        if isListMissing, list == WorkspaceList() { return true }
         let list = list.fitting(besides: savedList)
         guard list != savedList else {
             notices.dismiss(.listNotSaved)
@@ -2171,6 +2310,7 @@ final class WorkspaceController {
         do {
             try file.write(list)
             savedList = list
+            isListMissing = false
             notices.dismiss(.listNotSaved)
         } catch .newerVersion {
             keepNewerList()
@@ -2242,17 +2382,20 @@ extension WorkspaceController: WireWindow {
 }
 
 extension WorkspaceController: NoteWindow {
-    var projectsWithNotes: [UUID] { list.workspaces.map(\.id) }
+    var projectsWithNotes: [UUID] { list.workspaces.map(\.id) + [noProject.id] }
 
     /// The ones opened while the list is of a newer version get another id each time.
-    func isLasting(_ project: UUID) -> Bool { !keepsListFile || savedList?.workspace(project) != nil }
+    func isLasting(_ project: UUID) -> Bool {
+        !keepsListFile || project == noProject.id || savedList?.workspace(project) != nil
+    }
 
     func placeName(ofNote id: UUID, in project: UUID) -> String? { canvases[project]?.placeName(ofElement: id) }
 }
 
 extension WorkspaceController: MarkdownWindow {
     func canvas(ofProject id: UUID) -> CanvasController? { canvases[id] }
-    func folder(ofProject id: UUID) -> String? { list.workspace(id)?.folder }
+    func folder(ofProject id: UUID) -> String? { workspace(id)?.folder }
+    func isWithoutProject(_ project: UUID) -> Bool { project == noProject.id }
 
     var folderInUse: String? {
         guard let project = activeWorkspaceID, let folder = folder(ofProject: project) else { return nil }
@@ -2273,7 +2416,7 @@ extension TerminalState {
 extension WorkspaceController: HandoffWindow {
     var projectOnScreen: UUID? { activeWorkspaceID }
 
-    func name(ofProject id: UUID) -> String? { list.workspace(id)?.name }
+    func name(ofProject id: UUID) -> String? { workspace(id)?.name }
 
     var terminalInFocus: TerminalID? { canvasView.frameViews.first(where: \.isFocused)?.id }
 
@@ -2282,7 +2425,8 @@ extension WorkspaceController: HandoffWindow {
     func canAskAboutHandoff(isExpected: Bool) -> Bool {
         guard dataAccess != nil, isShowingProject, !canvasView.isOpeningData, active.isOnScreen, !active.isLoading,
               !active.awaitingRestoreChoice, questions.canAsk, !isPicking, !isChoosingLayout, canvasView.modal == nil,
-              canvasView.loading == nil, canvasView.openingView == nil, canvasView.window?.attachedSheet == nil
+              canvasView.welcomeView == nil, canvasView.loading == nil, canvasView.openingView == nil,
+              canvasView.window?.attachedSheet == nil
         else { return false }
         return isExpected ? !canvasView.isChangingWorkspace : !canvasView.isBusy
     }

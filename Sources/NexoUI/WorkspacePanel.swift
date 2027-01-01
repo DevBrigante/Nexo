@@ -111,6 +111,8 @@ final class WorkspacePanelModel {
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
     let home: String
+    /// The canvas without a project. It is always there, after the list, and nothing can be done to it but going there.
+    let noProject: Workspace
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     /// Without the service nobody knows how many there are, and none in the list does not mean that a project is empty.
     var knowsTerminals = true
@@ -185,8 +187,9 @@ final class WorkspacePanelModel {
     init(
         theme: Theme, list: WorkspaceList, activeID: UUID?, home: String,
         onSelect: @escaping (UUID) -> Void, onOpenFolder: @escaping () -> Void, onClose: @escaping () -> Void,
-        onSelectWorktree: @escaping (Worktree) -> Void = { _ in }, style: Style = .panel
+        onSelectWorktree: @escaping (Worktree) -> Void = { _ in }, style: Style = .panel, noProject: UUID = firstProject
     ) {
+        self.noProject = NoProject.workspace(noProject, home: home)
         self.style = style
         self.theme = theme
         self.list = list
@@ -196,8 +199,14 @@ final class WorkspacePanelModel {
         self.onSelectWorktree = onSelectWorktree
         self.onOpenFolder = onOpenFolder
         self.onClose = onClose
-        selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
+        selection = .project(activeID ?? list.workspaces.first?.id ?? noProject)
+        focus = firstFocus
     }
+
+    /// Without a project there is nothing to look for.
+    var hasFilter: Bool { !list.workspaces.isEmpty }
+    /// Where the keyboard is while the person did not take it anywhere else.
+    var firstFocus: Focus { hasFilter ? .filter : .list }
 
     var isFiltering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -228,7 +237,7 @@ final class WorkspacePanelModel {
         if showsWorktrees {
             items += worktrees.filter(isWorktreeEnabled).map { .worktree($0.path) }
         }
-        return items
+        return items + [.project(noProject.id)]
     }
 
     /// Of the size of the window.
@@ -237,7 +246,7 @@ final class WorkspacePanelModel {
     /// As tall as the rows, the titles and what the filter did not find.
     func listHeight(_ look: Metrics.WorkspacePanel.Look) -> CGFloat {
         typealias P = Metrics.WorkspacePanel
-        var height = results.isEmpty ? look.messageHeight : CGFloat(results.count) * look.row.height
+        var height = results.isEmpty && hasFilter ? look.messageHeight : CGFloat(results.count) * look.row.height
         let background = backgroundProjects.count
         if background > 0 { height += look.divider + P.sectionTitle + CGFloat(background) * look.row.height }
         if showsWorktrees {
@@ -271,6 +280,8 @@ final class WorkspacePanelModel {
     /// The first may have any length, and gives way to the second, which is `nil` while nobody knows.
     func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
         let countText = contentsText(of: workspace.id)
+        // Its folder is not what tells it from the others.
+        if workspace.id == noProject.id { return (countText == nil ? path(of: workspace) : nil, countText) }
         if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
         if style == .sidebar || isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
@@ -324,14 +335,17 @@ final class WorkspacePanelModel {
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen != selection
         selection = chosen
-        // The end of the list fades, and the one before the next row is out of that.
-        scroll(to: ListMove.target(from: index.map { items[$0] }, to: chosen, in: items))
+        // The end of the list fades, and the one before the next row is out of that. The last one is out of what scrolls.
+        if chosen != items.last {
+            scroll(to: ListMove.target(from: index.map { items[$0] }, to: chosen, in: Array(items.dropLast())))
+        }
         if isAnother || enteredList, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
 
     /// With the path, when the name alone does not tell which one it is.
     private func spokenName(of row: Selection) -> String? {
         switch row {
+        case .project(noProject.id): return spokenNoProject
         case .project(let id):
             guard let workspace = list.workspace(id) else { return nil }
             let name = displayName(of: workspace)
@@ -339,6 +353,12 @@ final class WorkspacePanelModel {
         case .worktree(let path):
             return worktrees.first { $0.path == path }.map { WorktreePresentation.spokenName(of: $0, isOnly: false) }
         }
+    }
+
+    /// As VoiceOver reads its row.
+    var spokenNoProject: String {
+        let running = hasRunning(noProject.id) ? "em execução em segundo plano" : nil
+        return [noProject.name, contentsText(of: noProject.id), running].compactMap(\.self).joined(separator: ", ")
     }
 
     /// Opens only what the person sees selected. A selected row out of view just comes back into it.
@@ -353,8 +373,8 @@ final class WorkspacePanelModel {
     }
 
     var focusOrder: [Focus] {
-        var stops: [Focus] = [.filter]
-        if results.isEmpty { stops.append(.clearFilter) }
+        var stops: [Focus] = hasFilter ? [.filter] : []
+        if results.isEmpty, hasFilter { stops.append(.clearFilter) }
         if !navigableItems.isEmpty { stops.append(.list) }
         if let id = selectedID, visibleProjects.contains(where: { $0.id == id }) { stops.append(.options) }
         stops.append(.newWorkspace)
@@ -368,7 +388,7 @@ final class WorkspacePanelModel {
 
     static let closeTitle = "Fechar"
     static let clearTitle = "Limpar filtro"
-    static let openFolderTitle = "Abrir outra pasta…"
+    var openFolderTitle: String { hasFilter ? "Abrir outra pasta…" : WelcomeModel.openFolderTitle }
 
     func moveFocus(step: Int) {
         let stops = focusOrder
@@ -384,9 +404,10 @@ final class WorkspacePanelModel {
                 onAnnounce(SwiftUIButton.spokenName(Self.optionsTitle(of: workspace)))
             }
         case .newWorkspace: onAnnounce(SwiftUIButton.spokenName(Self.newWorkspaceTitle))
-        case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
+        case .openFolder: onAnnounce(SwiftUIButton.spokenName(openFolderTitle))
         case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
         case .list:
+            if selection == nil { selection = navigableItems.first }
             if let name = selection.flatMap(spokenName) { onAnnounce(name) }
         case .filter: break
         }
@@ -396,25 +417,26 @@ final class WorkspacePanelModel {
 
     func clearFilter() {
         query = ""
-        selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
+        selection = .project(activeID ?? list.workspaces.first?.id ?? noProject.id)
     }
 
     private func syncSelection(reset: Bool = false) {
         defer { onRowsChange() }
         let items = navigableItems
         let defaultSelection = activeID.map(Selection.project) ?? items.first
-        if !focusOrder.contains(focus) {
-            focus = .filter
-            onFocusFilter()
-        }
         if reset {
             // Only the arrows get to the projects in the background.
             selection = isFiltering ? results.first.map { Selection.project($0.id) } : defaultSelection
-            return
+        } else if let current = selection, items.contains(current) {
+            // Keep the current row.
+        } else {
+            // No other takes the place of a row that left the filter: a Return already on its way would open it.
+            selection = isFiltering ? nil : defaultSelection
         }
-        if let selection, items.contains(selection) { return }
-        // No other takes the place of a row that left the filter: a Return already on its way would open it.
-        selection = isFiltering ? nil : defaultSelection
+        if !focusOrder.contains(focus) || (focus == .list && selection == nil && hasFilter) {
+            focus = firstFocus
+            onFocusFilter()
+        }
     }
 }
 
@@ -444,7 +466,10 @@ class WorkspaceListHostView: NSView {
     init(model: WorkspacePanelModel) {
         self.model = model
         super.init(frame: .zero)
-        model.onFocusFilter = { [weak self] in self?.focusFilter() }
+        model.onFocusFilter = { [weak self] in
+            guard let self, hasKeyboard else { return }
+            focusFilter()
+        }
         model.onRowsChange = { [weak self] in self?.placeAgain() }
         model.onOpenMenu = { [weak self] in self?.openMenu(of: $0) }
     }
@@ -484,7 +509,14 @@ class WorkspaceListHostView: NSView {
     }
 
     func focusFilter() {
-        model.focus = .filter
+        model.focus = model.firstFocus
+        guard model.hasFilter else {
+            // The rows are all there is.
+            pendingFocus = false
+            model.isFilterFocused = false
+            window?.makeFirstResponder(self)
+            return
+        }
         layoutSubtreeIfNeeded()
         if let filterField {
             pendingFocus = false
@@ -590,7 +622,7 @@ class WorkspaceListHostView: NSView {
 
     /// What is typed on the list or on a button goes on with the text of the field.
     override func keyDown(with event: NSEvent) {
-        guard event.isOfText else { return super.keyDown(with: event) }
+        guard event.isOfText, model.hasFilter else { return super.keyDown(with: event) }
         model.hideFocusRing()
         focusFilter()
         filterField?.typeAtEnd(event)
@@ -622,10 +654,11 @@ final class WorkspacePanelHostView: WorkspaceListHostView {
     /// As tall as its rows. Without room for all of them the list scrolls.
     func frame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.WorkspacePanel
-        let look = P.Look.of(area), room = max(0, area.height - look.y - P.margin - look.aroundList)
+        let look = P.Look.of(area), around = look.aroundList(hasProjects: model.hasFilter)
+        let room = max(0, area.height - look.y - P.margin - around)
         let rows = model.listHeight(look), list = rows > room ? look.row.shown(in: room) : rows
         let width = min(look.width, max(0, area.width - P.margin * 2))
-        return CGRect(x: P.x(in: area, width: width), y: look.y, width: width, height: look.aroundList + list)
+        return CGRect(x: P.x(in: area, width: width), y: look.y, width: width, height: around + list)
     }
 
     func place(in area: CGRect) {
@@ -662,8 +695,13 @@ private struct WorkspacePanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            filterSection
-            listSection
+            if model.hasFilter {
+                filterSection
+                listSection
+                divider
+                    .padding(.horizontal, look.padding)
+            }
+            noProjectRow
             divider
                 .padding(.horizontal, look.padding)
             footer
@@ -807,6 +845,23 @@ private struct WorkspacePanelView: View {
         .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
     }
 
+    /// Out of what scrolls, and in no filter.
+    private var noProjectRow: some View {
+        let workspace = model.noProject, isSelected = model.selectedID == workspace.id
+        return FolderRow(title: workspace.name, isSelected: isSelected, icon: .desk, look: look.row, tokens: tokens) {
+            model.onSelect(workspace.id)
+        } detail: {
+            Text(model.subtitle(of: workspace))
+        } ending: {
+            if model.hasRunning(workspace.id) {
+                RunningDot(tokens: tokens)
+                    .padding(.leading, Metrics.ListRow.dotGap)
+            }
+        }
+        .accessibilityLabel(model.spokenNoProject)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     private var footer: some View {
         VStack(spacing: 0) {
             FooterRow(icon: .plus, title: WorkspacePanelModel.newWorkspaceTitle, tokens: tokens, action: model.onNewWorkspace)
@@ -820,7 +875,7 @@ private struct WorkspacePanelView: View {
     private var lastRow: some View {
         HStack(spacing: 0) {
             FooterRow(
-                icon: .fullFolder, title: WorkspacePanelModel.openFolderTitle, tokens: tokens, action: model.onOpenFolder
+                icon: .fullFolder, title: model.openFolderTitle, tokens: tokens, action: model.onOpenFolder
             )
                 .focusOutline(
                     model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Menu.row / 2, tokens: tokens

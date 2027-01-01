@@ -118,7 +118,8 @@ struct WorkspaceScreensTests {
         await scene.controller.start()
 
         #expect(scene.canvas.welcomeView?.model.mode == .firstLaunch)
-        #expect(scene.canvas.workspaceStrip.isHidden && scene.canvas.toolbar.isHidden && scene.canvas.createButton.isHidden)
+        #expect(!scene.canvas.workspaceStrip.isHidden && !scene.canvas.toolbar.isHidden && !scene.canvas.createButton.isHidden)
+        #expect(scene.canvas.worktreeBar.isHidden)
         #expect(scene.canvas.emptyCanvasView.isHidden)
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
@@ -1398,7 +1399,7 @@ struct WorkspaceScreensTests {
         host.layoutSubtreeIfNeeded()
         let image = try scene.screenshot(host, pixelsPerPoint: scale)
         let look = model.look, row = look.row, top = look.padding + Metrics.Field.height + look.fieldGap
-        try #require(host.bounds.height == look.aroundList + row.height * CGFloat(projects.count))
+        try #require(host.bounds.height == look.aroundList(hasProjects: true) + row.height * CGFloat(projects.count))
         let left = look.padding + row.padding + row.icon + row.iconGap, right = width - look.padding - row.padding
         return projects.indices.map { index in
             let area = CGRect(
@@ -1910,24 +1911,25 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let first = Scene()
         first.canvas.show(welcome: welcomeCard(.firstLaunch))
-        #expect(cursor(first, 560, 470) == .pointingHand && cursor(first, 500, 451) == .pointingHand)
-        #expect(cursor(first, 560, 430) == .arrow && cursor(first, 480, 470) == .arrow)
+        #expect(cursor(first, 775, 548) == .pointingHand && cursor(first, 620, 548) == .pointingHand)
+        #expect(cursor(first, 828, 279) == .pointingHand)
+        #expect(cursor(first, 500, 310) == .arrow && cursor(first, 420, 548) == .arrow)
 
         let recent = Scene()
         recent.canvas.show(welcome: welcomeCard(.recentOnly([makeProject("/tmp/a"), makeProject("/tmp/b")])))
-        for (x, y) in [(213, 511), (700, 287), (700, 350), (573, 258)] as [(CGFloat, CGFloat)] {
+        for (x, y) in [(775, 541), (500, 415), (500, 469), (828, 286)] as [(CGFloat, CGFloat)] {
             #expect(cursor(recent, x, y) == .pointingHand, "\(x), \(y)")
         }
-        for (x, y) in [(213, 440), (400, 511), (700, 240), (700, 400), (540, 300)] as [(CGFloat, CGFloat)] {
+        for (x, y) in [(420, 541), (500, 310), (500, 360)] as [(CGFloat, CGFloat)] {
             #expect(cursor(recent, x, y) == .arrow, "\(x), \(y)")
         }
 
         // Beside the reading, a click does nothing in the card behind it.
         recent.canvas.show(opening: openingCard())
         #expect(cursor(recent, 740, 441) == .pointingHand)
-        #expect(cursor(recent, 500, 441) == .arrow && cursor(recent, 213, 511) == .arrow)
+        #expect(cursor(recent, 500, 441) == .arrow && cursor(recent, 775, 541) == .arrow)
         recent.canvas.show(opening: nil)
-        #expect(cursor(recent, 213, 511) == .pointingHand)
+        #expect(cursor(recent, 775, 541) == .pointingHand)
     }
 
     /// What marks a button for the cursor is behind it, and does not take the click.
@@ -1962,8 +1964,8 @@ struct WorkspaceScreensTests {
             onOpenFolder: { clicked.append("open") }, onSelectProject: { _ in clicked.append("recent") }
         ))
         scene.canvas.show(welcome: welcome)
-        click(welcome.frame.minX + 60, welcome.frame.minY + 223)
-        click(welcome.frame.minX + 400, welcome.frame.minY + 50)
+        click(welcome.frame.maxX - 50, welcome.frame.maxY - 35)
+        click(welcome.frame.midX, welcome.frame.minY + 146)
         scene.canvas.show(welcome: nil)
         let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
             theme: .light, list: WorkspaceList([project]), activeID: nil, home: "/tmp",
@@ -2273,7 +2275,7 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.workspacePanel != nil && scene.canvas.notice == nil)
     }
 
-    @Test func `with a list of a newer version, the panel over the welcome screen leads to what is alive`() async throws {
+    @Test func `with a list of a newer version, welcome is hidden and the panel leads to what is alive`() async throws {
         defer { disk.cleanUp() }
         let a = makeProject(try disk.folder("app-pedidos")), first = makeScene(projects: [a])
         await first.controller.start()
@@ -2281,21 +2283,17 @@ struct WorkspaceScreensTests {
         first.controller.shutDown()
         try Data(#"{"version":99,"groups":[]}"#.utf8).write(to: first.base.appending(path: "workspaces.json"))
         let scene = await first.reopen()
-        try #require(scene.canvas.welcomeView?.model.mode == .firstLaunch && scene.canvas.frameViews.isEmpty)
+        try #require(scene.canvas.welcomeView == nil && scene.canvas.notice?.notice == .newerList && scene.canvas.frameViews.isEmpty)
 
         #expect(scene.window.validateMenuItem(try switchItem()))
         scene.window.switchProject(nil)
         scene.window.layoutIfNeeded()
-        let panel = try #require(scene.canvas.workspacePanel), welcome = try #require(scene.canvas.welcomeView)
+        let panel = try #require(scene.canvas.workspacePanel)
         #expect(panel.model.results.map(\.id) == [a.id])
-        // In the small window the two overlap.
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
-        let shared = panel.frame.intersection(welcome.frame)
-        try #require(!shared.isEmpty)
-        #expect(reaches(panel, scene, middle(shared)))
         scene.click(at: CGPoint(x: panel.frame.maxX + 100, y: panel.frame.midY))
-        #expect(scene.canvas.workspacePanel == nil && scene.canvas.welcomeView != nil)
+        #expect(scene.canvas.workspacePanel == nil && scene.canvas.welcomeView == nil)
 
         scene.window.switchProject(nil)
         scene.key("\r", code: 36)
@@ -2303,13 +2301,16 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.welcomeView == nil && scene.controller.document.id == a.id)
     }
 
-    @Test func `without projects there is nothing to switch to`() async throws {
+    @Test func `without folder projects, the panel opens with Sem projeto and no filter`() async throws {
         defer { disk.cleanUp() }
         let scene = makeScene(projects: nil)
         await scene.controller.start()
-        #expect(!scene.window.validateMenuItem(try switchItem()))
+        #expect(scene.window.validateMenuItem(try switchItem()))
         scene.window.switchProject(nil)
-        #expect(scene.canvas.workspacePanel == nil)
+        let panel = try #require(scene.canvas.workspacePanel)
+        #expect(!panel.model.hasFilter && panel.model.results.isEmpty && panel.model.openFolderTitle == "Abrir pasta…")
+        scene.esc()
+        #expect(scene.canvas.workspacePanel == nil && scene.canvas.welcomeView?.model.mode == .firstLaunch)
         scene.picker.answers = [try disk.folder("app-pedidos")]
         await scene.controller.chooseFolder()
         #expect(scene.window.validateMenuItem(try switchItem()))
@@ -2522,24 +2523,24 @@ struct WorkspaceScreensTests {
         let tokens = Tokens.of(.light), first = Scene(), firstCard = welcomeCard(.firstLaunch)
         first.canvas.show(welcome: firstCard)
         first.window.layoutIfNeeded()
-        #expect(firstCard.frame == CGRect(x: 310, y: 210, width: 500, height: 281))
+        #expect(firstCard.frame == CGRect(x: 334, y: 241, width: 532, height: 354))
         /// From the blue to the violet of the button, and not the light around it.
         func isOfButton(_ color: ColorValue) -> Bool { color.b > 200 && color.r < 140 }
-        var button = try place(in: CGRect(x: 470, y: 435, width: 180, height: 70), first.screenshot(pixelsPerPoint: 2), where: isOfButton)
-        #expect(abs(button.midX - 560) <= 1 && abs(button.midY - 470) <= 1.5)
+        var button = try place(in: CGRect(x: 690, y: 520, width: 160, height: 55), first.screenshot(pixelsPerPoint: 2), where: isOfButton)
+        #expect(abs(button.maxX - 838) <= 1.5 && abs(button.midY - 548) <= 1.5)
         #expect(abs(button.width - 127) <= 3 && abs(button.height - 42) <= 3, "\(button)")
 
         let recent = Scene(), recentCard = welcomeCard(.recentOnly([makeProject("/tmp/a"), makeProject("/tmp/b")]))
         recent.canvas.show(welcome: recentCard)
         recent.window.layoutIfNeeded()
-        #expect(recentCard.frame == CGRect(x: 150, y: 225, width: 820, height: 307))
+        #expect(recentCard.frame == CGRect(x: 334, y: 248, width: 532, height: 340))
         let image = try recent.screenshot(pixelsPerPoint: 2)
-        button = try place(in: CGRect(x: 120, y: 480, width: 200, height: 65), image, where: isOfButton)
-        #expect(abs(button.minX - 150) <= 1 && abs(button.midY - 511) <= 1.5)
-        // Rows start at 570 and at 255 and 319. The front of the folder, 18 points inside, has the whole color.
-        for y in [255, 319] as [CGFloat] {
-            let icon = try place(of: tokens.secondary, in: CGRect(x: 580, y: y, width: 40, height: 64), image)
-            #expect(isAt(icon, 591, y + 31, 16, 7), "\(icon)")
+        button = try place(in: CGRect(x: 690, y: 515, width: 160, height: 55), image, where: isOfButton)
+        #expect(abs(button.maxX - 838) <= 1.5 && abs(button.midY - 541) <= 1.5)
+        // Rows start at 368 and at 388 and 442. The first is selected (blue), the second secondary.
+        for (y, color) in [(388, tokens.blue), (442, tokens.secondary)] as [(CGFloat, ColorValue)] {
+            let icon = try place(of: color, in: CGRect(x: 376, y: y, width: 40, height: 54), image)
+            #expect(icon.minX >= 382 && icon.maxX <= 410 && abs(icon.midY - (y + 27)) <= 4, "\(icon)")
         }
 
         let reading = Scene(), card = openingCard()
@@ -2563,11 +2564,11 @@ struct WorkspaceScreensTests {
             scene.window.layoutIfNeeded()
             let bar = try setScrollBar(alwaysShown: barAlwaysShown, in: card)
             card.model.moveSelection(delta: 0)
-            let area = CGRect(x: 555, y: 240, width: 430, height: 90)
+            let area = CGRect(x: 360, y: 350, width: 480, height: 70)
             return (try place(of: Tokens.of(.light).selectedRowBackground, in: area, scene.screenshot(pixelsPerPoint: 2)), bar)
         }
-        let short = try firstRow(2), long = try firstRow(12)
-        #expect(isAt(short.place, 570, 255, 400, 64), "\(short.place)")
+        let short = try firstRow(3), long = try firstRow(12)
+        #expect(isAt(short.place, 368, 361, 464, 54), "\(short.place)")
         #expect(short.place == long.place, "\(long.bar)")
     }
 
@@ -2607,7 +2608,7 @@ struct WorkspaceScreensTests {
         let tokens = Tokens.of(.light), scene = Scene()
         // The names of the design. A single small letter of this weight may have no pixel with all of the color.
         let panel = showPanel([makeProject("/tmp/app-pedidos"), makeProject("/tmp/biblioteca")], in: scene)
-        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 313))
+        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 394))
         var image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try selectedRow(in: panel, image, tokens), 364, 136, 392, 60))
         let field = try #require(panel.filterField)
@@ -2622,14 +2623,14 @@ struct WorkspaceScreensTests {
         #expect(isInk(nameInk, of: tokens.text, on: tokens.selectedRowBackground), "\(String(describing: nameInk))")
         let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 258, width: 410, height: 16), image)
         #expect(isAt(line, 378, 266, 364, 1), "\(line)")
-        // "Novo projeto…" starts after its plus, and nothing else is in its row.
-        let new = try place(in: CGRect(x: 408, y: 280, width: 346, height: 38), image, where: isInk)
-        #expect(abs(new.minX - 414) <= 2 && abs(new.midY - 299) <= 3 && new.maxX < 540, "\(new)")
+        // "Novo projeto…" starts after its plus, and nothing else is in its row (below "Sem projeto" and its divider).
+        let new = try place(in: CGRect(x: 408, y: 361, width: 346, height: 38), image, where: isInk)
+        #expect(abs(new.minX - 414) <= 2 && abs(new.midY - 380) <= 3 && new.maxX < 540, "\(new)")
         // "Abrir outra pasta…" starts after its folder, and "Esc Fechar" ends where the rows have their menu end.
-        let close = try place(in: CGRect(x: 640, y: 324, width: 114, height: 38), image, where: isInk)
-        #expect(abs(close.maxX - 738) <= 1.5 && abs(close.midY - 343) <= 3, "\(close)")
-        let other = try place(in: CGRect(x: 408, y: 324, width: 200, height: 38), image, where: isInk)
-        #expect(abs(other.minX - 413) <= 1.5 && abs(other.midY - 343) <= 3, "\(other)")
+        let close = try place(in: CGRect(x: 640, y: 405, width: 114, height: 38), image, where: isInk)
+        #expect(abs(close.maxX - 738) <= 1.5 && abs(close.midY - 424) <= 3, "\(close)")
+        let other = try place(in: CGRect(x: 408, y: 405, width: 200, height: 38), image, where: isInk)
+        #expect(abs(other.minX - 413) <= 1.5 && abs(other.midY - 424) <= 3, "\(other)")
 
         // The dot of a running program is before the menu of its row, and the project on the screen has none.
         panel.model.runningProjects = Set(panel.model.list.workspaces.map(\.id))
@@ -2642,7 +2643,7 @@ struct WorkspaceScreensTests {
         // Without results.
         panel.model.query = "zzz"
         scene.window.layoutIfNeeded()
-        #expect(panel.frame.height == 293)
+        #expect(panel.frame.height == 374)
         image = try scene.screenshot(pixelsPerPoint: 2)
         let message = CGRect(x: 366, y: 140, width: 380, height: 44)
         let text = try place(in: message, image, where: isInk)
@@ -2659,11 +2660,11 @@ struct WorkspaceScreensTests {
         let tokens = Tokens.of(.light), scene = Scene()
         let projects = [makeProject("/tmp/x/api"), makeProject("/tmp/y/api"), makeProject("/tmp/z/api"), makeProject("/tmp/other")]
         let panel = showPanel(projects, in: scene)
-        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 433))
+        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 514))
         panel.model.terminalCounts[projects[3].id] = 1
         panel.model.query = "api"
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 484))
+        #expect(panel.frame == CGRect(x: 350, y: 66, width: 420, height: 565))
         var image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try selectedRow(in: panel, image, tokens), 364, 136, 392, 60))
         let line = try place(of: tokens.dialogBorder, in: CGRect(x: 355, y: 318, width: 410, height: 16), image)
@@ -2678,8 +2679,8 @@ struct WorkspaceScreensTests {
 
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
-        // Of the list there is room for four rows and a half.
-        #expect(panel.frame == CGRect(x: 88, y: 60, width: 380, height: 391))
+        // Of the list there is room for three rows and a half above "Sem projeto".
+        #expect(panel.frame == CGRect(x: 88, y: 60, width: 380, height: 404))
     }
 
     @Test(arguments: Theme.allCases)
@@ -2797,8 +2798,8 @@ struct WorkspaceScreensTests {
         let projects = ["/tmp/app-pedidos", "/tmp/São João", "/tmp/loja", "/tmp/x/api", "/tmp/y/api"].map { makeProject($0) }
         let panel = showPanel(projects, in: scene)
         panel.model.terminalCounts = [projects[0].id: 1, projects[1].id: 2, projects[2].id: 1]
-        #expect(panel.frame == CGRect(x: 88, y: 60, width: 380, height: 391))
-        let list = CGRect(x: 90, y: 124, width: 376, height: 216)
+        #expect(panel.frame == CGRect(x: 88, y: 60, width: 380, height: 404))
+        let list = CGRect(x: 90, y: 124, width: 376, height: 168)
 
         func selectedRow() throws -> CGRect? {
             scene.window.layoutIfNeeded()
@@ -2845,7 +2846,7 @@ struct WorkspaceScreensTests {
         panel.model.query = "api"
         for _ in 0..<3 { panel.model.moveSelection(delta: 1) }
         row = try #require(try selectedRow())
-        #expect(row.minY > 230)
+        #expect(row.minY > 180)
         panel.model.query = "ap"
         try expectFirstRow("another filter after the arrows")
     }
@@ -2861,7 +2862,7 @@ struct WorkspaceScreensTests {
         #expect(Fonts.emptyTitle == Fonts.inter(30, weight: 600) && Fonts.emptyHint == Fonts.inter(16, weight: 400))
         typealias W = Metrics.Welcome
         #expect(W.brandSize == 92 && W.brandRadius == 21)
-        #expect(W.Look.regular.titleSize == Fonts.display.pointSize && W.Look.compact.titleSize == 32)
+        #expect(Metrics.WelcomeCard.regular.width == 532 && Metrics.WelcomeCard.compact.width == 464)
     }
 
     @Test func `the questions about a folder are where the design has them`() throws {

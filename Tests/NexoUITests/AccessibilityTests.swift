@@ -267,9 +267,7 @@ struct VoiceOverAccessibilityTests {
         )
         model.onAnnounce = { spoken.append($0) }
 
-        model.toggleFocusSection()
-        #expect(model.selectedID == first.id)
-        #expect(spoken == ["app, ~/work/app"])
+        #expect(model.focus == .list && model.selectedID == first.id)
 
         model.moveSelection(delta: 1)
         #expect(model.selectedID == second.id)
@@ -279,9 +277,13 @@ struct VoiceOverAccessibilityTests {
         #expect(model.selectedID == unique.id)
         #expect(spoken.last == "site")
 
-        model.toggleFocusSection()
-        #expect(model.selectedID == nil)
-        #expect(spoken.last == "Abrir pasta…")
+        #expect(model.moveFocus(step: 1) && model.focus == .close)
+        #expect(spoken.last == "Dispensar, botão")
+        #expect(model.moveFocus(step: 1) && model.focus == .start)
+        #expect(spoken.last == "Começar sem pasta, botão")
+        #expect(model.moveFocus(step: 1) && model.focus == .open)
+        #expect(spoken.last == "Abrir pasta…, botão")
+        #expect(!model.moveFocus(step: 1))
     }
 
     @Test func `panel buttons expose expanded state, running dot is hidden, truncated texts speak full, and tip is hidden`() async throws {
@@ -1230,7 +1232,7 @@ struct KeyboardAccessibilityTests {
         scene.key(down)
         scene.key("\t", code: 48)
         scene.key("\r", code: 36)
-        #expect(welcomeModel.selectedID == nil && openedFolder == 0 && selectedProjects.isEmpty)
+        #expect(welcomeModel.selectedID == a.id && openedFolder == 0 && selectedProjects.isEmpty)
         #expect(scene.canvas.workspacePanel === panel)
 
         // Same while covered by the worktree panel.
@@ -1243,7 +1245,7 @@ struct KeyboardAccessibilityTests {
         scene.key(down)
         scene.key("\t", code: 48)
         scene.key("\r", code: 36)
-        #expect(welcomeModel.selectedID == nil && openedFolder == 0 && selectedProjects.isEmpty)
+        #expect(welcomeModel.selectedID == a.id && openedFolder == 0 && selectedProjects.isEmpty)
     }
 
     @Test func `held Return, Enter, and Esc do not repeat actions or leak behind panels and welcome`() async throws {
@@ -1293,17 +1295,17 @@ struct KeyboardAccessibilityTests {
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.enlarged == nil && frameView.isSelected)
 
         // On the welcome card, held Return triggers once and repeated Esc is swallowed.
-        var openedFolder = 0
+        var selectedProjects: [UUID] = []
         let welcome = WelcomeHostView(model: WelcomeModel(
             mode: .recentOnly([main, other]), theme: .light, home: "/private/tmp",
-            onOpenFolder: { openedFolder += 1 }, onSelectProject: { _ in }
+            onOpenFolder: {}, onSelectProject: { selectedProjects.append($0) }
         ))
         scene.canvas.show(welcome: welcome)
         scene.key("\r", code: 36)
         scene.key("\r", code: 36, isRepeat: true)
         scene.key("\u{03}", code: 76, isRepeat: true)
         scene.key("\u{1B}", code: 53, isRepeat: true)
-        #expect(openedFolder == 1 && scene.canvas.welcomeView === welcome)
+        #expect(selectedProjects == [main.id] && scene.canvas.welcomeView === welcome)
     }
 
     @Test func `search panel supports Tab, Space, focus rings, result announcements, and duplicate paths`() async throws {
@@ -1474,25 +1476,30 @@ struct KeyboardAccessibilityTests {
         var selectedProjects: [UUID] = []
         let scene = Scene(projects: nil)
         let model = WelcomeModel(
-            mode: .recentOnly([a, b]), theme: .light, home: "/Users/none",
+            mode: .recentOnly([a, b]), theme: .light, home: "/private/tmp",
             onOpenFolder: { openedFolder += 1 }, onSelectProject: { selectedProjects.append($0) }
         )
         let welcome = WelcomeHostView(model: model)
         scene.canvas.show(welcome: welcome)
         #expect(scene.window.firstResponder === welcome)
+        #expect(model.focus == .list && model.selectedID == a.id)
 
-        // Return with no recent row selected triggers Open folder.
+        // Return on the list opens the selected recent project; Down arrow moves to the next one.
         scene.key("\r", code: 36)
-        #expect(openedFolder == 1 && selectedProjects.isEmpty)
-
-        // Down arrow selects rows and Return opens the selected project.
+        #expect(selectedProjects == [a.id] && openedFolder == 0)
         let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
-        scene.key(down)
-        #expect(model.selectedID == a.id)
         scene.key(down)
         #expect(model.selectedID == b.id)
         scene.key("\r", code: 36)
-        #expect(selectedProjects == [b.id])
+        #expect(selectedProjects == [a.id, b.id])
+
+        // Tabbing to Open folder lets Return trigger it.
+        for expected in [WelcomeModel.Focus.close, .start, .open] {
+            scene.key("\t", code: 48)
+            #expect(model.focus == expected)
+        }
+        scene.key("\r", code: 36)
+        #expect(openedFolder == 1)
 
         // Opening and dismissing a dialog returns keyboard focus to the welcome card.
         let dialog = DialogView(.damagedLayout, theme: .light) { _ in scene.canvas.show(dialog: nil) }
