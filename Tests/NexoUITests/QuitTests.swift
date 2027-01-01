@@ -267,7 +267,7 @@ struct QuitFlowTests {
         #expect(stuck.asked == [.filesLate(["a.md"]), .filesUndecided(["a.md"])] && stuck.requests.count == 1)
     }
 
-    @Test(arguments: [.late(["a.md"]), .undecided(["a.md", "b.md"]), .lost] as [QuitFlow.FilesLeft])
+    @Test(arguments: [.late(["a.md"]), .undecided(["a.md", "b.md"]), .lost, .chatNotSaved] as [QuitFlow.FilesLeft])
     func `a file without what the person wrote holds the exit, and giving up ends nothing`(left: QuitFlow.FilesLeft) async {
         let script = Script()
         script.files = [left]

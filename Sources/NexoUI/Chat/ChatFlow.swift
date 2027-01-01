@@ -154,9 +154,17 @@ final class ChatFlow {
     }
 
     /// Before the window goes. What was written is then in the service.
-    func saveDraft(within limit: Duration) async {
-        guard book.open != nil else { return }
-        _ = await ServiceConnection.race(limit) { [book] in await book.saveDraft() }
+    @discardableResult
+    func saveDraft(within limit: Duration) async -> Bool {
+        guard book.open != nil else { return true }
+        return await ServiceConnection.race(limit) { [book] in await book.saveDraft() } ?? false
+    }
+
+    /// Stop window-only work after the quit flow has finished.
+    func shutDown() {
+        search?.cancel()
+        report?.task.cancel()
+        Task.immediate { [book] in await book.leave() }
     }
 
     private func tell(_ problem: String) { notices.notifyForAMoment(.chat(problem)) }

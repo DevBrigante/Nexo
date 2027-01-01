@@ -55,6 +55,7 @@ final class ChatController {
     private let timing: Timing
     private var link = ChatLink.connecting
     private var isClosed = false
+    private var isClosing = false
 
     /// Of the connection. What was asked of another one says nothing of this.
     private var session = 0
@@ -66,6 +67,7 @@ final class ChatController {
     /// What came while the state was on its way. It may come before it, and be newer.
     private var early: [ChatDTO.Update] = []
     private static let earlyLimit = 8192
+    private var earlyOverflowed = false
     private var failure: String?
     private var isLoadingOlder = false
 
@@ -120,7 +122,7 @@ final class ChatController {
 
     /// Each connection starts with the whole state again.
     func linkChanged(to link: ChatLink) {
-        guard link != self.link, !isClosed else { return }
+        guard link != self.link, !isClosed, !isClosing else { return }
         self.link = link
         session += 1
         attempt += 1
@@ -176,9 +178,14 @@ final class ChatController {
     }
 
     func receive(_ update: ChatDTO.Update) {
-        guard update.chat == chat.id, !isClosed, link == .connected else { return }
+        guard update.chat == chat.id, !isClosed, !isClosing, link == .connected else { return }
         if isAttaching {
-            if early.count < Self.earlyLimit { early.append(update) } else { early = [] }
+            if early.count < Self.earlyLimit {
+                early.append(update)
+            } else {
+                early.removeAll(keepingCapacity: true)
+                earlyOverflowed = true
+            }
         }
         guard var replica else { return }
         // Only one copy of it, or each letter would cost the whole conversation.
@@ -244,6 +251,8 @@ final class ChatController {
             if isLost { break }
         }
         early = []
+        let needsResync = earlyOverflowed
+        earlyOverflowed = false
         know(new.context)
         var draft = snapshot.draft
         // One of this window that is newer than the state.
@@ -257,7 +266,8 @@ final class ChatController {
         settleSending()
         let open = Set(new.questions.map(\.id))
         answering = answering.filter { open.contains($0.key) }
-        if isLost { attach(isWhole: false) } else if let moved { draftMoved(to: moved) }
+        if needsResync { attach(isWhole: false) }
+        else if isLost { attach(isWhole: false) } else if let moved { draftMoved(to: moved) }
         chooseAccount()
     }
 
@@ -277,11 +287,15 @@ final class ChatController {
 
     /// The chat goes on. What was written is saved first.
     func close() async {
-        guard !isClosed else { return }
+        guard !isClosed, !isClosing else { return }
+        isClosing = true
+        frame?.cancel()
+        saveTimer?.cancel()
         _ = await saveDraft()
         isClosed = true
+        isClosing = false
+        session += 1
         attempt += 1
-        frame?.cancel()
         if link == .connected { _ = try? await ask(.detach(chat)) }
     }
 
@@ -567,9 +581,10 @@ final class ChatController {
         _ request: ChatRequest, isDone: @escaping (ChatReply) -> Bool, otherwise: @escaping (ChatController) -> Void = { _ in }
     ) {
         problem = nil
+        let currentSession = session
         Task { [weak self, ask] in
             let reply = try? await ask(request)
-            guard let self, !isClosed else { return }
+            guard let self, isCurrent(currentSession) else { return }
             if let reply, isDone(reply) { return publish() }
             otherwise(self)
             if case .refused(let refusal)? = reply { problem = ChatTexts.refusal(refusal, scene.agent) }
@@ -624,6 +639,7 @@ final class ChatController {
     /// The service makes a copy of each one. The ones that it refuses stay out, and the reason is on the screen.
     func attach(files chosen: [(path: String, mediaType: String)]) async {
         problem = nil
+        let currentSession = session
         for file in chosen {
             guard link == .connected, !isClosed else { return }
             guard written.attachments.count < ChatComposerState.attachmentLimit else {
@@ -631,7 +647,7 @@ final class ChatController {
                 break
             }
             let reply = try? await ask(.attachFile(chat, path: file.path, mediaType: file.mediaType))
-            guard !isClosed else { return }
+            guard isCurrent(currentSession) else { return }
             switch reply {
             case .attached(let attachment):
                 files.append(attachment)
@@ -650,10 +666,18 @@ final class ChatController {
     private func loadOffers() {
         let session = session
         Task { [weak self, ask] in
-            guard case .accounts(let accounts)? = try? await ask(.accounts(nil)), let self, isCurrent(session) else { return }
+            guard let self, let reply = try? await ask(.accounts(nil)), isCurrent(session) else { return }
+            guard case .accounts(let accounts) = reply else {
+                failure = "Não foi possível ler as contas do Chat. Tente novamente."
+                publish()
+                return
+            }
             offers.accounts = accounts
             publish()
-            let wanted = accounts.accounts.filter { $0.isEnabled || $0.id == self.replica?.selection.desired?.accountID }
+            let desired = self.replica?.selection.desired?.accountID
+            let wanted = accounts.accounts.filter {
+                $0.isEnabled || $0.id == desired || (desired == nil && $0.provider == self.summary.provider)
+            }
             for account in wanted where canChangeAgent || account.provider == summary.provider {
                 let reply = try? await ask(.catalog(account: account.id, refresh: false))
                 guard isCurrent(session) else { return }
@@ -715,6 +739,7 @@ final class ChatController {
 
     private func select(_ wanted: ChatDTO.Selection, isFullAccessConfirmed: Bool = false, permission: ChatPermissionChoice? = nil) {
         guard let revision = replica?.selection.revision, link == .connected, !isChoosing else { return }
+        let currentSession = session
         isChoosing = true
         requested = permission
         problem = nil
@@ -723,7 +748,7 @@ final class ChatController {
         )
         Task { [weak self, ask] in
             let reply = try? await ask(request)
-            guard let self, !isClosed else { return }
+            guard let self, isCurrent(currentSession) else { return }
             isChoosing = false
             requested = nil
             switch reply {

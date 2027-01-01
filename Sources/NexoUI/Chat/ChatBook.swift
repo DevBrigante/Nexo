@@ -42,6 +42,7 @@ final class ChatBook {
     /// The homes whose chats came at least once.
     private var known: Set<UUID?> = []
     private var reading: [UUID?: Int] = [:]
+    private var readTasks: [UUID?: Task<Void, Never>] = [:]
     private var readings = 0
     /// Of the last time that the person asked for a chat. What an older one answers opens nothing.
     private var turn = 0
@@ -64,7 +65,7 @@ final class ChatBook {
     }
 
     func receive(_ update: ChatDTO.Update) {
-        if case .summary(let summary) = update.change { library.know(summary) }
+        if case .summary(let summary) = update.change, homes.contains(summary.chat.project) { library.know(summary) }
         open?.receive(update)
     }
 
@@ -76,6 +77,10 @@ final class ChatBook {
         homes = new
         library.keep(new)
         known.formIntersection(new)
+        if let open, !new.contains(open.chat.project) {
+            self.open = nil
+            Task { await put(away: open) }
+        }
         if isInUse { added.forEach { read($0) } }
         placesChanged()
     }
@@ -100,15 +105,20 @@ final class ChatBook {
 
     @discardableResult
     private func read(_ project: UUID?) -> Task<Void, Never>? {
-        guard link == .connected, reading[project] == nil else { return nil }
+        guard link == .connected else { return nil }
+        if let task = readTasks[project] { return task }
         readings += 1
         let number = readings, old = library
         reading[project] = number
-        return Task { [weak self, ask] in
+        let task = Task { [weak self, ask] in
+            defer {
+                guard let self, self.reading[project] == number else { return }
+                self.reading[project] = nil
+                self.readTasks[project] = nil
+            }
             var chats: [ChatDTO.Summary] = [], after: UUID?, lost = 0
             for page in 0..<Self.pageLimit {
                 guard case .list(let list)? = try? await ask(.list(project: project, after: after)) else {
-                    if self?.reading[project] == number { self?.reading[project] = nil }
                     return
                 }
                 chats += list.chats
@@ -117,11 +127,12 @@ final class ChatBook {
                 if after == nil { break }
             }
             guard let self, reading[project] == number else { return }
-            reading[project] = nil
             guard homes.contains(project) else { return }
             known.insert(project)
             library.take(chats, of: project, since: old, lost: lost)
         }
+        readTasks[project] = task
+        return task
     }
 
     // MARK: Opening

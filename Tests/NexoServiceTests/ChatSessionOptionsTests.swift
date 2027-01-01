@@ -361,6 +361,9 @@ import Testing
         #expect(codex.contains(#""type":"localImage""#) && codex.contains(copy.id.uuidString.lowercased()) && !codex.contains(image.path))
         guard case .sent = try await scene.ask(.send(claude, .init(text: "Look", attachments: [other]))) else { return #expect(Bool(false)) }
         #expect(await scene.until { scene.runtime.clis.last?.lines.last?.contains(#""data":"AQID""#) == true })
+
+        // An image is itself a message; it must not need a second, artificial sentence.
+        guard case .sent = try await scene.ask(.send(chat, .init(attachments: [copy]))) else { return #expect(Bool(false)) }
     }
 
     @Test func `a copy that is gone stops the message`() async throws {

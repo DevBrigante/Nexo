@@ -924,27 +924,27 @@ final class CanvasView: NSView {
     /// Whether there is another canvas to go to, which is so as soon as the data is open.
     var hasProjects = false
     var canSwitchProject: Bool {
-        hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading == nil && window?.attachedSheet == nil
+        hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading?.isHidden != false && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
-        hasWorktrees && !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        hasWorktrees && !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && chatPage == nil && window?.attachedSheet == nil
     }
     var canShowChat: Bool { !isOpeningData && modal == nil && openingView == nil && window?.attachedSheet == nil }
     var canOpenSearchPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenMapPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenAgentConnectionPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var visibleNoticeButton: ActionButton? {
-        guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
+        guard modal == nil, loading?.isHidden != false, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
               sidePanel == nil, createMenu == nil, window?.attachedSheet == nil else { return nil }
         return notice?.button ?? dueReminder?.doneButton
     }
@@ -2703,7 +2703,7 @@ final class CanvasView: NSView {
     override func accessibilityChildren() -> [Any]? {
         if let modal { return [modal] }
         if let openingView { return [openingView] }
-        if let loading { return [loading] }
+        if let loading, !loading.isHidden { return [loading] }
         if let searchPanel { return [searchPanel] }
         if let createMenu { return [createMenu, createButton] }
         if let panel: NSView = workspacePanel ?? worktreePanel ?? sidePanel ?? mapPanel {

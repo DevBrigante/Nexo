@@ -528,6 +528,7 @@ final class WorkspaceController {
             closeAgentConnectionPanel()
             closeSidebar()
             active.worktrees.leave()
+            chats?.shutDown()
             connection.close()
             questions.answer(nil)
             return
@@ -552,6 +553,7 @@ final class WorkspaceController {
         files.close()
         active.finishLoading()
         active.worktrees.leave()
+        chats?.shutDown()
         connection.close()
         questions.answer(nil)
     }
@@ -2183,7 +2185,7 @@ final class WorkspaceController {
             saveFiles: { isInsisting in
                 self.files.hold()
                 guard self.dataAccess != nil else { return .none }
-                await self.chats?.saveDraft(within: Self.draftLimit)
+                guard await self.chats?.saveDraft(within: Self.draftLimit) ?? true else { return .chatNotSaved }
                 return await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
             }
         )
@@ -2625,6 +2627,7 @@ extension WorkspaceController: UpdateWindow {
         let areNotesSaved = notes.save()
         files.hold()
         _ = await files.save(within: Self.fileLimit)
+        guard await chats?.saveDraft(within: Self.fileLimit) ?? true else { return .chatNotSaved }
         // One that the person has to decide about waits in its draft, and shows again after the update.
         guard saveEverything(), areNotesSaved, files.areDraftsSafe else { return .failed }
         // The opening record is best effort, just as on a normal exit.

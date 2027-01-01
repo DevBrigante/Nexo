@@ -342,7 +342,7 @@ class CanvasWindow: NSWindow {
         case #selector(redoLayout):
             return noteHistory?.canRedo ?? (controller?.canRedoLayout == true)
         case #selector(openFolder), #selector(newWorkspace):
-            return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading == nil
+            return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading?.isHidden != false
                 && attachedSheet == nil && canvasView.openingView == nil
         case #selector(newChat):
             return onNewChat != nil && canvasView.canShowChat
