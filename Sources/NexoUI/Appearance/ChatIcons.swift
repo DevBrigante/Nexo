@@ -6,6 +6,7 @@ enum ChatIcon: CaseIterable, Sendable {
     case warning, retry, clock, close, check, copy, file, folder, globe
     case image, play, code, box, sound
     case lock, unlocked, bolt, star, filledStar, plus, down, right, unfold
+    case compact, canvas, more, back
 
     var parts: [DeskIcon.Part] {
         switch self {
@@ -143,6 +144,17 @@ enum ChatIcon: CaseIterable, Sendable {
             })]
         case .star: [Self.stroke(Self.starPath, 1.8)]
         case .filledStar: [DeskIcon.Part(path: Self.starPath), Self.stroke(Self.starPath, 1.8)]
+        case .compact:
+            [Self.stroke(DeskIcon.lines(
+                [(12, 3.5), (12, 9.5)], [(9, 7), (12, 10), (15, 7)], [(12, 20.5), (12, 14.5)], [(9, 17), (12, 14), (15, 17)], [(4.5, 12), (19.5, 12)]
+            ), 1.8)]
+        case .canvas:
+            [
+                Self.stroke(DeskIcon.card(4, 4.5, 9, 8, radius: 2.2)), Self.stroke(DeskIcon.card(15.5, 4.5, 4.5, 8, radius: 2)),
+                Self.stroke(DeskIcon.card(4, 15, 16, 4.5, radius: 2)),
+            ]
+        case .more: DeskIcon.dots.parts
+        case .back: DeskIcon.back.parts
         case .plus: DeskIcon.plus.parts
         case .down: [Self.stroke(DeskIcon.lines([(7, 10), (12, 15), (17, 10)]))]
         case .right: [Self.stroke(DeskIcon.lines([(10, 7), (15, 12), (10, 17)]))]

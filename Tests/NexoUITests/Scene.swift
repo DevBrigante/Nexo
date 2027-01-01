@@ -417,6 +417,7 @@ final class Scene {
     /// What the canvas shows besides the terminals, which in the app is nothing.
     private let elementTypes: [ElementType]
     private let asksWhatToOpen: Bool
+    private let channel: AppChannel
     let window: TestWindow
     let controller: WorkspaceController
     /// How many times the window asked the app to quit.
@@ -446,13 +447,15 @@ final class Scene {
         loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
         openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
         projects: [Workspace]? = [Workspace(id: project, folder: home)], elementTypes: [ElementType] = [],
-        asksWhatToOpen: Bool = false, updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
+        asksWhatToOpen: Bool = false, updates: UpdateFlow? = nil, channel: AppChannel = .current,
+        connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         DisplayOptions.override = DisplayOptions()
         self.service = service
         self.elementTypes = elementTypes
         self.asksWhatToOpen = asksWhatToOpen
+        self.channel = channel
         self.home = home
         self.base = base ?? TestFolder.new()
         window = TestWindow(screenArea: screen, notifications: notifications)
@@ -466,7 +469,7 @@ final class Scene {
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
             versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
-            loadingLimit: loadingLimit
+            loadingLimit: loadingLimit, channel: channel
         ), updates: updates)
         person.scene = self
         if base == nil || !FileManager.default.fileExists(atPath: self.base.path) {
@@ -477,6 +480,7 @@ final class Scene {
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+        if let chats = controller.chats { window.onNewChat = { [weak chats] in chats?.newChat() } }
         window.opener = controller.opener
         controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
         controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }
@@ -494,7 +498,7 @@ final class Scene {
         controller.shutDown()
         let reopened = Scene(
             service: service, base: base, home: home, screen: screen, elementTypes: elementTypes, asksWhatToOpen: asksWhatToOpen,
-            connect: connect
+            channel: channel, connect: connect
         )
         await reopened.controller.start()
         return reopened

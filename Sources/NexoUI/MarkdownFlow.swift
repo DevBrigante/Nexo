@@ -296,7 +296,7 @@ final class MarkdownFlow {
     private var mayAct: Bool { isOpen && !isHeld && !canvasView.isCovered && !questions.isLeaving }
 
     /// The panel of the Mac may still be on its way out, and it does not count.
-    private var mayAddFile: Bool { isOpen && !isHeld && !canvasView.hasCard && !questions.isLeaving }
+    private var mayAddFile: Bool { isOpen && !isHeld && !canvasView.holdsElements && !questions.isLeaving }
 
     private func act(_ action: MarkdownFrameView.Action, on view: MarkdownFrameView, of project: UUID) {
         guard isOpen else { return }

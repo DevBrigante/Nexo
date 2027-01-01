@@ -330,4 +330,58 @@ struct ChatControllerTests {
         send("Veja", in: controller)
         try await until { service.sent.first?.attachments == [file] }
     }
+
+    // MARK: Context
+
+    @Test func `a compaction is asked for once, and its failure can be tried again`() async throws {
+        service.capabilities.compacts = true
+        service.context.usage = .init(used: 300_000, total: 1_000_000, threshold: 367_000, readAt: .init(timeIntervalSince1970: 0))
+        let controller = try await open()
+        service.hold { if case .compact = $0 { true } else { false } }
+        controller.act(.compact)
+        controller.act(.compact)
+        #expect(controller.state.context?.isCompacting == true)
+        func asks() -> Int { service.requests.count { if case .compact = $0 { true } else { false } } }
+        try await until { asks() == 1 }
+        let failed = ChatDTO.Compaction(
+            id: UUID(), turnID: nil, origin: .manual, state: .failed, before: nil, after: nil, failure: nil, at: .init(timeIntervalSince1970: 9)
+        )
+        service.answers = [({ if case .compact = $0 { true } else { false } }, .context(.init(compaction: failed)))]
+        controller.receive(service.update(.context(.init(usage: service.context.usage, compaction: failed))))
+        service.release()
+        try await until { controller.state.context?.isCompacting == false }
+        #expect(controller.state.items.last?.body == .compaction(.failed(canRetry: true)))
+        controller.act(.retry(item: ChatTranslation.compactionID))
+        try await until { asks() == 2 }
+    }
+
+    @Test func `a message that waits for a compaction can come back to the field`() async throws {
+        let controller = try await open()
+        send("Agora a lista", in: controller)
+        try await until { controller.state.unavailable == nil && !service.sent.isEmpty }
+        let message = service.sent[0], waiting = ChatDTO.Waiting(revision: UUID(), message: message)
+        controller.receive(service.update(.context(.init(waiting: waiting))))
+        try await until { controller.state.hasWaiting }
+        #expect(people(controller).map(\.text) == ["Agora a lista"])
+        #expect(controller.state.sendBlock() == .compacting)
+        // As the service does it: the same message is the draft again.
+        let revision = UUID()
+        service.draft = .init(revision: revision, draft: message)
+        service.answers = [({ if case .cancelWaiting = $0 { true } else { false } }, .draftSaved(revision: revision))]
+        controller.act(.cancelWaiting)
+        controller.receive(service.update(.draft(revision: revision)))
+        controller.receive(service.update(.context(.init())))
+        try await until { controller.state.composer.text == "Agora a lista" && !controller.state.hasWaiting }
+        #expect(people(controller).isEmpty && service.sent.count == 1)
+    }
+
+    @Test func `a chat that starts with an image takes its name from it`() async throws {
+        service.title = ""
+        let controller = try await open()
+        let image = ChatDTO.Attachment(id: UUID(), name: "tela.png", mediaType: "image/png", sizeBytes: 10, kind: .image)
+        service.answers = [({ if case .attachFile = $0 { true } else { false } }, .attached(image))]
+        await controller.attach(files: [(path: "/Volumes/casa/tela.png", mediaType: "image/png")])
+        controller.act(.send(controller.state.composer, version: controller.state.composerVersion))
+        try await until { service.requests.contains(.rename(service.chat, title: "tela.png")) }
+    }
 }

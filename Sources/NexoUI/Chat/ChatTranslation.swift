@@ -230,7 +230,7 @@ enum ChatTranslation {
             return ChatItem(id: id, body: .activity(ChatActivityLine(
                 kind: .subagent, state: state(of: child), subject: .name(facts.names[child.id] ?? "")
             )))
-        case .compaction: return nil
+        case .compaction(let compaction): return ChatItem(id: id, body: .compaction(line(compaction, replica)))
         }
     }
 
@@ -307,7 +307,14 @@ enum ChatTranslation {
             return notice(.unknown, "Não deu para confirmar se a resposta terminou.", "Confira o que foi feito antes de pedir de novo.")
         case .failed:
             switch turn.failure {
-            case .contextFull: return notice(.limit, "Este chat encheu", "A mensagem não foi enviada e continua no campo.")
+            case .contextFull:
+                // Until something else happens with it.
+                let canCompact = replica.capabilities.compacts && replica.context.compaction?.state != .running
+                    && replica.main.entries.last?.turnID == turn.id
+                return notice(
+                    .limit, "Este chat encheu", "A mensagem não foi enviada e continua no campo.",
+                    canCompact ? [.init(id: ChatNotice.Button.compact, title: ChatContextState.compact)] : []
+                )
             case .quota, .limit: return notice(.limit, "O limite do \(name) chegou ao fim", "A conversa está salva.")
             case .authentication: return notice(.failure, "O \(name) não está conectado", "Entre na conta pelo terminal. A conversa está salva.")
             case .processExited, .protocolViolation, .other, nil:
@@ -537,7 +544,7 @@ extension ChatTranslation {
                     reasoning: selection.reasoning?.rawValue
                 )
             },
-            favorites: offers.accounts?.favorites.map { ChatModelKey(account: $0.accountID.uuidString, model: $0.model) } ?? []
+            favorites: offers.accounts?.favorites.map { ChatModelKey(account: $0.accountID.uuidString, model: $0.model) } ?? [], canAdd: false
         )
     }
 
@@ -593,13 +600,49 @@ extension ChatTranslation {
         let wanted = requested ?? (selection.status == .rejected ? nil : selection.desired?.permission.choice)
         var obstacles: [ChatPermissionChoice: ChatPermissionState.Obstacle] = [:]
         for choice in [ChatPermissionChoice.edits, .full] where !proven.contains(ChatDTO.Permission(choice)) { obstacles[choice] = .unproven }
-        return ChatPermissionState(mode: mode, requested: wanted == mode ? nil : wanted, obstacles: obstacles, failure: failure)
+        return ChatPermissionState(
+            mode: mode, requested: wanted == mode ? nil : wanted, obstacles: obstacles, failure: failure, hasSettings: false
+        )
     }
 
-    /// Of 1. Only with a measure that makes sense.
-    static func contextUse(_ usage: ChatDTO.ContextUsage?) -> Double? {
-        guard let usage, usage.total > 0, usage.used >= 0 else { return nil }
-        return min(1, Double(usage.used) / Double(usage.total))
+    /// Only with a measure that makes sense. `isAsked` while the service has not said anything about a request.
+    static func context(_ replica: ChatReplica, _ scene: ChatScene, isAsked: Bool) -> ChatContextState? {
+        guard let usage = replica.context.usage, usage.total > 0, usage.used >= 0 else { return nil }
+        return ChatContextState(
+            agent: scene.agent, used: min(usage.used, usage.total), total: usage.total, threshold: usage.threshold,
+            compactsByItself: replica.context.autoCompact != false, canCompact: replica.capabilities.compacts,
+            isCompacting: isAsked || replica.context.compaction?.state == .running, isBusy: replica.activeTurn != nil
+        )
+    }
+
+    // MARK: Compaction
+
+    /// Of the one that is going on, or that did not work. One that worked is in the conversation.
+    static let compactionID = "compaction"
+
+    static func compaction(_ replica: ChatReplica) -> ChatItem? {
+        guard let compaction = replica.context.compaction, compaction.state != .completed else { return nil }
+        // After another turn it is no longer what happened last.
+        if compaction.state != .running, let turn = replica.turn, turn.id != compaction.turnID, turn.startedAt > compaction.at { return nil }
+        return ChatItem(id: compactionID, body: .compaction(line(compaction, replica)))
+    }
+
+    private static func line(_ compaction: ChatDTO.Compaction, _ replica: ChatReplica) -> ChatCompactionLine {
+        switch compaction.state {
+        case .running: .running
+        case .completed: .done(before: compaction.before, after: compaction.after)
+        case .failed: .failed(canRetry: replica.capabilities.compacts && replica.activeTurn == nil)
+        case .unknown: .unconfirmed
+        }
+    }
+
+    /// The message that waits for it, which the agent did not get yet.
+    static func waiting(_ replica: ChatReplica) -> ChatItem? {
+        guard let waiting = replica.context.waiting?.message else { return nil }
+        let text = ChatComposerState(waiting)
+        return ChatItem(id: waiting.id.uuidString, body: .person(ChatPersonMessage(
+            text: text.text, mentions: text.mentions, attachments: text.attachments, delivery: .sending
+        )))
     }
 
     static func work(_ replica: ChatReplica, isStopping: Bool) -> ChatWork {

@@ -50,7 +50,7 @@ struct ChatComposerState: Equatable, Sendable {
 }
 
 enum ChatSendBlock: Equatable, Sendable {
-    case answering, menuOpen, empty, textTooLong
+    case answering, menuOpen, compacting, empty, textTooLong
     case tooManyAttachments(Int), tooManyMentions(Int)
     case mention(ChatMentionChip.Problem)
     case unavailable(String)
@@ -58,7 +58,7 @@ enum ChatSendBlock: Equatable, Sendable {
     /// In the field, above the text. Nothing for what the person sees by themselves.
     var message: String? {
         switch self {
-        case .answering, .menuOpen, .empty: nil
+        case .answering, .menuOpen, .compacting, .empty: nil
         case .textTooLong: "A mensagem passou de 1 MB. Tire uma parte para enviar."
         case .tooManyAttachments(let extra):
             "Cabem \(ChatComposerState.attachmentLimit) anexos. Tire \(ChatTexts.count(extra, "anexo", "anexos")) para enviar."
@@ -74,6 +74,7 @@ enum ChatSendBlock: Equatable, Sendable {
         switch self {
         case .answering: "Espere a resposta terminar ou pare o agente"
         case .menuOpen: "Feche o menu aberto para enviar"
+        case .compacting: "Espere a mensagem anterior sair"
         case .empty: "Escreva uma mensagem para enviar"
         default: message
         }

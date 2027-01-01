@@ -17,7 +17,12 @@ final class ChatView: NSView {
     private let cover = ChatMenuCover()
     private(set) var modelMenu: ChatModelMenuView?
     private(set) var permissionMenu: ChatPermissionMenuView?
+    private(set) var contextCard: ChatContextCard?
     private(set) var state: ChatViewState
+    /// What is around the chat, and comes after all of it with Tab.
+    var outerStops: [NSView] = []
+    /// The field is in another place, or has another height.
+    var onFieldMoved: (() -> Void)?
     private var theme: Theme
     private let clipboard: any Clipboard
 
@@ -57,6 +62,7 @@ final class ChatView: NSView {
         composer.onLeave = { [weak self] in self?.leaveField($0) }
         composer.onModelMenu = { [weak self] in self?.toggleModelMenu() }
         composer.onPermissionMenu = { [weak self] in self?.togglePermissionMenu() }
+        composer.onContextCard = { [weak self] in self?.toggleContextCard() }
         mentions.onChoose = { [weak self] in self?.composer.insert($0) }
         mentions.onMark = { [weak self] in self?.composer.mark($0) }
         cover.onClick = { [weak self] in self?.closeMenus() }
@@ -86,6 +92,7 @@ final class ChatView: NSView {
 
     private func showAll() {
         let context = context, tokens = context.tokens
+        list.hasOlder = state.hasOlder
         list.show(state.items, context)
         list.isHidden = state.items.isEmpty
         work.show(state.work, theme: theme)
@@ -96,6 +103,8 @@ final class ChatView: NSView {
         for view in [emptyTitle, emptyPlace] { view.isHidden = !state.items.isEmpty }
         modelMenu?.update(state.models)
         permissionMenu?.update(state.permission)
+        // The measure is gone, and there is nothing to tell.
+        if let use = state.context { contextCard?.update(use) } else if contextCard != nil { closeMenus() }
         needsLayout = true
     }
 
@@ -104,7 +113,7 @@ final class ChatView: NSView {
 
     // MARK: Menus
 
-    private var isMenuOpen: Bool { modelMenu != nil || permissionMenu != nil }
+    private var isMenuOpen: Bool { modelMenu != nil || permissionMenu != nil || contextCard != nil }
 
     private func toggleModelMenu() {
         let wasOpen = modelMenu != nil
@@ -132,6 +141,19 @@ final class ChatView: NSView {
         window?.makeFirstResponder(menu)
     }
 
+    private func toggleContextCard() {
+        let wasOpen = contextCard != nil
+        closeMenus()
+        guard !wasOpen, let use = state.context else { return }
+        let card = ChatContextCard(use, theme: theme)
+        card.onAction = { [weak self] in self?.onAction?($0) }
+        card.onClose = { [weak self] in self?.closeMenus() }
+        contextCard = card
+        composer.ring.isOpen = true
+        open(card)
+        card.takeKeyboard()
+    }
+
     private func open(_ menu: NSView) {
         composer.closeMentions(isDismissal: true)
         addSubview(menu, positioned: .above, relativeTo: cover)
@@ -147,15 +169,17 @@ final class ChatView: NSView {
     /// The keyboard goes back to the button that opened it.
     func closeMenus() {
         guard isMenuOpen else { return }
-        let pill = modelMenu == nil ? composer.permissionPill : composer.modelPill
-        let menus = [modelMenu, permissionMenu].compactMap { $0 as NSView? }
+        let opener: NSView = contextCard != nil ? composer.ring : modelMenu == nil ? composer.permissionPill : composer.modelPill
+        let menus = ([modelMenu, permissionMenu, contextCard] as [NSView?]).compactMap(\.self)
         let hadKeyboard = menus.contains { (window?.firstResponder as? NSView)?.isDescendant(of: $0) == true }
         modelMenu = nil
         permissionMenu = nil
+        contextCard = nil
         composer.modelPill.isOpen = false
         composer.permissionPill.isOpen = false
+        composer.ring.isOpen = false
         // Before they go, or the window would keep it for itself.
-        if hadKeyboard { window?.makeFirstResponder(pill) }
+        if hadKeyboard { window?.makeFirstResponder(opener.isHidden ? composer.text : opener) }
         menus.forEach { $0.removeFromSuperview() }
         menusChanged()
     }
@@ -191,7 +215,7 @@ final class ChatView: NSView {
     /// From the field to the conversation, where a question comes first, then to what goes on and to the tools.
     private var stops: [NSView] {
         var stops: [NSView] = [composer.text]
-        for others in [list.stops, work.stops, composer.stops] { stops.append(contentsOf: others) }
+        for others in [list.stops, work.stops, composer.stops, outerStops] { stops.append(contentsOf: others) }
         return stops
     }
 
@@ -257,6 +281,7 @@ final class ChatView: NSView {
         let x = ((bounds.width - width) / 2).rounded()
         composer.mostHeight = max(C.Field.tools * 2, bounds.height * C.Field.share)
         let field = composer.height(forWidth: width).rounded(.up)
+        let oldField = composer.frame
         composer.frame = CGRect(x: x, y: bounds.height - look.fieldBottom - field, width: width, height: field)
         composer.needsLayout = true
         var end = composer.frame.minY - look.fieldTop
@@ -272,6 +297,7 @@ final class ChatView: NSView {
         emptyPlace.place(x: look.side, midY: middle + emptyTitle.lineHeight / 2 + gap / 2, width: room)
         cover.frame = bounds
         layoutMenus(look)
+        if composer.frame != oldField { onFieldMoved?() }
     }
 
     /// Above the field, and never over it. What does not fit scrolls inside.
@@ -297,6 +323,11 @@ final class ChatView: NSView {
             let width = min(C.Permissions.width, most), end = composer.convert(composer.permissionPill.frame, to: self).maxX
             let size = CGSize(width: width, height: permissionMenu.height(forWidth: width))
             place(permissionMenu, size: size, start: end - width, above: C.Permissions.above)
+        }
+        if let contextCard {
+            // At the right end of the field.
+            let width = min(C.ContextCard.width, most), size = CGSize(width: width, height: contextCard.height(forWidth: width))
+            place(contextCard, size: size, start: field.maxX - width, above: C.ContextCard.above)
         }
     }
 }

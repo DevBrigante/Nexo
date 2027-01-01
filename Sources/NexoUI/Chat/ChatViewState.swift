@@ -18,8 +18,11 @@ struct ChatViewState: Equatable, Sendable {
     var composerVersion = 0
     /// What the search of the open `@` found.
     var mentionResults: ChatMentionResults?
-    /// Of the context that is in use, from 0 to 1. Only with a measure of the CLI.
-    var contextUse: Double?
+    var context: ChatContextState?
+    /// A message waits for the context to be compacted, and another one cannot go before it.
+    var hasWaiting = false
+    /// There is more of the conversation before the first item.
+    var hasOlder = false
     /// Why nothing can be sent now, whatever is in the field, as when the agent is not connected.
     var unavailable: String?
 
@@ -27,6 +30,7 @@ struct ChatViewState: Equatable, Sendable {
     func sendBlock(isMenuOpen: Bool = false) -> ChatSendBlock? {
         if work.holdsSending { return .answering }
         if isMenuOpen { return .menuOpen }
+        if hasWaiting { return .compacting }
         if let unavailable { return .unavailable(unavailable) }
         return composer.block
     }
@@ -72,6 +76,11 @@ enum ChatScreenAction: Equatable, Sendable {
     case addAccount
     case setPermission(ChatPermissionChoice)
     case openPermissionSettings
+    /// The start of what is here is close to showing.
+    case loadOlder
+    case compact
+    /// The message that waits goes back to the field.
+    case cancelWaiting
 }
 
 enum ChatRefusal: Equatable, Sendable {
@@ -89,6 +98,7 @@ struct ChatItem: Equatable, Identifiable, Sendable {
         case request(ChatQuestion)
         case notice(ChatNotice)
         case stop(ChatStop)
+        case compaction(ChatCompactionLine)
     }
 
     let id: String
@@ -156,6 +166,7 @@ struct ChatNotice: Equatable, Sendable {
     struct Button: Equatable, Sendable {
         /// Of one that does it again.
         static let retry = "retry"
+        static let compact = "compact"
 
         let id: String
         var title: String

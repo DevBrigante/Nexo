@@ -139,6 +139,16 @@ final class ServiceConnection {
         if case .otherVersion = state { true } else { false }
     }
 
+    /// The same, as a chat tells it.
+    var chatLink: ChatLink {
+        switch state {
+        case .connected: .connected
+        case .disconnected: .connecting
+        case .otherVersion: .otherVersion
+        case .noService, .ended: .noService
+        }
+    }
+
     var isReopening: Bool { reopenings > 0 }
 
     /// The client in use, or a new one. `nil` when it failed, now or before, and the reason is already on the canvas.

@@ -95,7 +95,8 @@ final class ChatMentionListView: NSView {
         if isLooking || rows.isEmpty {
             // It takes the place of the files, and a search without anything is a little taller.
             let isEmpty = !isLooking, height = isEmpty ? M.empty : M.looking
-            let text = isEmpty ? "Nada encontrado." : session.current == nil && rows.isEmpty ? "Procurando…" : "Procurando arquivos…"
+            let nothing = session.query?.text.isEmpty == true ? "Escreva o nome de um arquivo." : "Nada encontrado."
+            let text = isEmpty ? nothing : session.current == nil && rows.isEmpty ? "Procurando…" : "Procurando arquivos…"
             let label = TextLabel(text, font: Fonts.secondaryText, color: Tokens.of(theme).secondary.ns)
             label.place(x: M.headerX, midY: y + height / 2, width: width - M.headerX * 2)
             content.addSubview(label)

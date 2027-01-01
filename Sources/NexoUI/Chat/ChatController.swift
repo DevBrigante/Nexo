@@ -93,6 +93,9 @@ final class ChatController {
     private var answering: [UUID: String] = [:]
     private var stopping: UUID?
     private var requested: ChatPermissionChoice?
+    private var isAskingToCompact = false
+    /// The message that waits for a compaction. It comes back to the field with the same name.
+    private var held: UUID?
     private var isChoosing = false
     private var permissionFailure: String?
     /// Why the last thing that the person asked for did not happen.
@@ -125,6 +128,7 @@ final class ChatController {
         answering = [:]
         stopping = nil
         requested = nil
+        isAskingToCompact = false
         isChoosing = false
         isLoadingOlder = false
         sending?.isInFlight = false
@@ -196,6 +200,7 @@ final class ChatController {
         case .questionSettled(let id, _): answering[id] = nil
         case .turn(let turn): if !turn.isActive, stopping == turn.id { stopping = nil }
         case .entry(let entry, _): if entry.itemID == draftID { arrived(entry) }
+        case .context(let context): know(context)
         default: break
         }
     }
@@ -209,6 +214,13 @@ final class ChatController {
         let sent = ChatDTO.Draft(text: message.text, mentions: message.mentions, attachments: message.attachments)
         if written.isSame(as: ChatComposerState(sent)) { put(ChatComposerState()) }
         saveSoon()
+    }
+
+    private func know(_ context: ChatDTO.Context) {
+        let waiting = context.waiting?.message.id
+        // It went to the agent, or is the draft again.
+        if let held, held != waiting, leaving == held { leaving = nil }
+        held = waiting
     }
 
     private func know(_ summary: ChatDTO.Summary) {
@@ -232,6 +244,7 @@ final class ChatController {
             if isLost { break }
         }
         early = []
+        know(new.context)
         var draft = snapshot.draft
         // One of this window that is newer than the state.
         if let moved, let own = replica?.draft, own.revision == moved { draft = own }
@@ -376,7 +389,15 @@ final class ChatController {
         case .stop: stop()
         case .answer(let request, let option): answer(request, option)
         case .retry(let item): retry(item)
-        case .notice(let item, let button): if button == ChatNotice.Button.retry { retry(item) }
+        case .notice(let item, let button):
+            switch button {
+            case ChatNotice.Button.retry: retry(item)
+            case ChatNotice.Button.compact: compact()
+            default: break
+            }
+        case .loadOlder: return loadOlder()
+        case .compact: compact()
+        case .cancelWaiting: cancelWaiting()
         case .removeAttachment(let id):
             written.attachments.removeAll { $0.id == id }
             saveSoon()
@@ -432,7 +453,7 @@ final class ChatController {
         guard version == self.version, sending == nil, replica != nil, link == .connected else { return }
         var message = message
         message.attachments = written.attachments
-        guard message.block == nil, unavailable == nil, !work.holdsSending else { return }
+        guard message.block == nil, unavailable == nil, !work.holdsSending, replica?.context.waiting == nil else { return }
         let draft = message.draft(draftID, files: files)
         written = ChatComposerState()
         self.version += 1
@@ -459,6 +480,7 @@ final class ChatController {
                 sending = nil
                 if isFromField { base = ChatComposerState() }
                 saveSoon()
+                giveName(after: message)
             case .refused(let refusal):
                 sending = nil
                 if isFromField { bringBack(message) }
@@ -472,6 +494,28 @@ final class ChatController {
             publish()
         }
     }
+
+    /// The service names a chat after the first words. Without any, it would be a conversation that no list can tell.
+    private func giveName(after message: ChatDTO.Draft) {
+        guard summary.title.isEmpty, message.text.allSatisfy(\.isWhitespace) else { return }
+        let mention = message.mentions.first.map { ChatMentionChip($0).name }
+        let name = ChatPlainText.line(message.attachments.first?.name ?? mention ?? "", limit: 60)
+        guard !name.isEmpty else { return }
+        Task { [ask, chat] in _ = try? await ask(.rename(chat, title: name)) }
+    }
+
+    /// Nothing was ever said or written here. Only with the state of the chat at hand.
+    var isBlank: Bool {
+        guard let replica, sending == nil else { return false }
+        return replica.main.entries.isEmpty && !replica.main.hasMore && replica.turn == nil && replica.context.waiting == nil
+            && !replica.summary.isActive && written.isEmpty && (replica.draft.draft.map { ChatComposerState($0).isEmpty } ?? true)
+    }
+
+    /// Nothing was said yet, whatever is in the field.
+    var isNew: Bool { replica.map { $0.main.entries.isEmpty && !$0.main.hasMore && sending == nil } ?? summary.title.isEmpty }
+
+    /// What is in the field now.
+    var draftText: ChatComposerState { written }
 
     /// To the field, before what was written there meanwhile. It is the same message, so that sending it twice is sending it once.
     private func bringBack(_ message: ChatDTO.Draft) {
@@ -501,6 +545,7 @@ final class ChatController {
     /// The person asked for it, and it is a new message: the one before stays where it is.
     private func retry(_ item: String) {
         problem = nil
+        if item == ChatTranslation.compactionID { return compact() }
         guard let replica, sending == nil, link == .connected else { return }
         let turn = ChatTranslation.turn(ofEnd: item).flatMap { replica.turns[$0] }
         if let turn, turn.state == .unknown { return resume() }
@@ -549,6 +594,29 @@ final class ChatController {
         request(.permissionReply(chat, turn: question.turnID, question: id, option: option)) { reply in
             if case .answered = reply { true } else { false }
         } otherwise: { $0.answering[id] = nil }
+    }
+
+    // MARK: Context
+
+    /// A new request each time that the person asks. One without an answer is not repeated: the chat itself says how it is.
+    private func compact() {
+        guard let replica, replica.capabilities.compacts, replica.activeTurn == nil, replica.context.compaction?.state != .running,
+              !isAskingToCompact, sending == nil, link == .connected else { return }
+        isAskingToCompact = true
+        request(.compact(chat, operation: UUID())) { [weak self] reply in
+            self?.isAskingToCompact = false
+            if case .context = reply { return true } else { return false }
+        } otherwise: { $0.isAskingToCompact = false }
+    }
+
+    private func cancelWaiting() {
+        guard let waiting = replica?.context.waiting, link == .connected else { return }
+        request(.cancelWaiting(chat, message: waiting.message.id, expecting: waiting.revision)) { [weak self] reply in
+            // The draft is another one now, and the service tells which when it is asked.
+            guard case .draftSaved = reply else { return false }
+            if let self, !isAttaching { attach(isWhole: true) }
+            return true
+        }
     }
 
     // MARK: Attachments
@@ -607,8 +675,15 @@ final class ChatController {
 
     private func isCurrent(_ session: Int) -> Bool { !isClosed && session == self.session }
 
+    /// The model that the person chose in the chat that this one took the place of.
+    var firstChoice: ChatModelChoice?
+
     /// A chat that never had one starts with the first account that works, and by asking for permission.
     private func chooseAccount() {
+        if let choice = firstChoice, replica != nil, !isChoosing, offers.catalog(UUID(uuidString: choice.key.account)) != nil {
+            firstChoice = nil
+            return choose(choice)
+        }
         guard let replica, replica.selection.desired == nil, replica.main.entries.isEmpty, !isChoosing,
               let account = offers.accounts?.accounts.first(where: {
                   $0.isEnabled && $0.provider == summary.provider && offers.catalog($0.id) != nil
@@ -725,7 +800,10 @@ final class ChatController {
                 providers: canChangeAgent ? [.claudeCode, .codex, .antigravity] : [summary.provider], isFixed: isFixed, now: timing.now()
             )
             new.permission = ChatTranslation.permission(replica, offers, requested: requested, failure: permissionFailure)
-            new.contextUse = ChatTranslation.contextUse(replica.context.usage)
+            new.context = ChatTranslation.context(replica, scene, isAsked: isAskingToCompact)
+            new.hasWaiting = replica.context.waiting != nil
+            new.hasOlder = replica.main.hasMore
+            new.items += [ChatTranslation.compaction(replica), ChatTranslation.waiting(replica)].compactMap(\.self)
             if let sending, !replica.has(message: sending.message.id) {
                 let text = ChatComposerState(sending.message)
                 new.items.append(ChatItem(id: sending.message.id.uuidString, body: .person(ChatPersonMessage(

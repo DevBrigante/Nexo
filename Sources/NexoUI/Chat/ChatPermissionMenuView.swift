@@ -102,6 +102,7 @@ final class ChatPermissionMenuView: NSView {
         let message = warningText
         warning.text = message
         for view in [warning, warningIcon, warningFace] as [NSView] { view.isHidden = message.isEmpty }
+        for view in [divider, footer, settings] as [NSView] { view.isHidden = !state.hasSettings }
         warningFace.needsDisplay = true
         needsLayout = true
     }
@@ -143,6 +144,7 @@ final class ChatPermissionMenuView: NSView {
         case .leftArrow where !isOnSettings: move(-1)
         case .rightArrow where !isOnSettings: move(1)
         case .tab, .backTab:
+            guard !settings.isHidden else { return }
             window?.makeFirstResponder(isOnSettings ? self : settings)
             content.scrollToVisible(isOnSettings ? well.frame : settings.frame)
         case .carriageReturn, .enter:
@@ -190,7 +192,8 @@ final class ChatPermissionMenuView: NSView {
             y = places.warning.maxY + P.gap
         }
         places.divider = y
-        places.height = y + P.footer + P.padding / 2
+        // Without the settings, what is at the end is the text.
+        places.height = settings.isHidden ? y - P.gap + P.padding : y + P.footer + P.padding / 2
         return places
     }
 

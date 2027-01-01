@@ -51,6 +51,8 @@ struct ChatModelState: Equatable, Sendable {
     var accounts: [Account] = []
     var choice: ChatModelChoice?
     var favorites: [ChatModelKey] = []
+    /// There is a place to add an account. Without it the button would do nothing.
+    var canAdd = true
 
     func account(_ id: String?) -> Account? { accounts.first { $0.id == id } }
     func model(_ key: ChatModelKey?) -> Model? { key.flatMap { key in account(key.account)?.models.first { $0.id == key.model } } }
@@ -242,7 +244,7 @@ struct ChatModelMenuState: Equatable {
         if isAddMarked {
             if step < 0 { isAddMarked = false }
         } else if step > 0, tab == tabs.last {
-            isAddMarked = true
+            isAddMarked = models.canAdd
         } else {
             moveTab(step)
         }
@@ -301,6 +303,8 @@ struct ChatPermissionState: Equatable, Sendable {
     var obstacles: [ChatPermissionChoice: Obstacle] = [.edits: .unproven, .full: .unproven]
     /// Why the last change did not happen.
     var failure: String?
+    /// There is a place to choose how a new chat starts.
+    var hasSettings = true
 
     func isAvailable(_ mode: ChatPermissionChoice) -> Bool { mode == .ask || obstacles[mode] == nil }
 

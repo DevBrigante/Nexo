@@ -2305,7 +2305,7 @@ final class CanvasController {
     private func giveKeyboard(_ view: ElementFrameView) {
         inUse = view.elementID
         select([])
-        guard connection.client != nil || !(view is TerminalFrameView), !canvasView.hasCard else { return }
+        guard connection.client != nil || !(view is TerminalFrameView), !canvasView.holdsElements else { return }
         isGivingKeyboard = true
         view.takeKeyboard()
         isGivingKeyboard = false

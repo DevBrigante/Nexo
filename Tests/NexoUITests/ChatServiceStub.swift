@@ -19,6 +19,7 @@ final class ChatServiceStub {
     var context = ChatDTO.Context()
     var hasMore = false
     var isActive = false
+    var title = "Filtros salvos"
     private(set) var requests: [ChatRequest] = []
     /// Instead of the usual answer. `nil` is an answer that never came.
     var answers: [(matches: (ChatRequest) -> Bool, reply: ChatReply?)] = []
@@ -34,7 +35,7 @@ final class ChatServiceStub {
 
     var summary: ChatDTO.Summary {
         ChatDTO.Summary(
-            chat: chat, provider: .claudeCode, title: "Filtros salvos", isTitleManual: false, createdAt: .init(timeIntervalSince1970: 0),
+            chat: chat, provider: .claudeCode, title: title, isTitleManual: false, createdAt: .init(timeIntervalSince1970: 0),
             updatedAt: .init(timeIntervalSince1970: 1), isActive: isActive
         )
     }
