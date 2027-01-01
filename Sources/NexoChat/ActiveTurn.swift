@@ -12,7 +12,11 @@ struct ActiveTurn: Sendable {
 
     var turn: ChatTurn
     var nativeID: String?
+    var interruptionRequested = false
+    var claudeInterruptRequestID: String?
+    var retainedPermissionBytes = 0
     var codexChildWaits: [String: [String]] = [:]
+    var codexFileChanges: [String: String] = [:]
     var messages: [String: Message] = [:]
     var activities: [String: ChatActivity] = [:]
     var activityOrder: [String] = []
@@ -111,6 +115,7 @@ struct ActiveTurn: Sendable {
     }
 
     mutating func addPermission(_ permission: PendingPermission, into exchange: inout ChatExchange) {
+        retainedPermissionBytes += permission.bytes
         permissions[permission.model.id] = permission
         permissionOrder.append(permission.model.id)
         exchange.events.append(.permissionRequested(permission.model))
@@ -123,7 +128,9 @@ struct ActiveTurn: Sendable {
               let permission = permissions[permissionOrder[index]], !requireSent || permission.sent else { return false }
         permissionOrder.remove(at: index)
         permissions.removeValue(forKey: permission.model.id)
-        exchange.events.append(.permissionResolved(id: permission.model.id, outcome: outcome ?? (permission.sent ? .confirmed : .cancelled)))
+        retainedPermissionBytes -= permission.bytes
+        let resolution = outcome ?? (permission.sent ? .confirmed : .cancelled)
+        exchange.events.append(.permissionResolved(id: permission.model.id, outcome: resolution))
         return true
     }
 

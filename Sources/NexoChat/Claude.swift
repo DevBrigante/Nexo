@@ -1,5 +1,9 @@
 import Foundation
 
+enum ClaudeSelectionStep: Sendable {
+    case initialize, model, settings
+}
+
 struct ClaudeStream: Sendable {
     let messageID: String
     let parent: UUID?
@@ -65,6 +69,85 @@ extension ActiveTurn {
 }
 
 extension ChatAdapter {
+    private func claudeMode(_ mode: ChatPermissionMode) -> String {
+        switch mode {
+        case .ask: "default"
+        case .acceptEdits: "acceptEdits"
+        case .fullAccess: "bypassPermissions"
+        }
+    }
+
+    /// Use only with the fresh Claude process that owns this adapter.
+    package var claudeSelectionArguments: [String]? {
+        guard provider == .claudeCode, phase == .fresh, canOpenControlledSession, let selection = requestedSelection else { return nil }
+        var arguments = ["--permission-mode", claudeMode(selection.permissionMode), "--permission-prompt-tool", "stdio"]
+        if selection.permissionMode == .fullAccess { arguments.append("--allow-dangerously-skip-permissions") }
+        if let model = selection.modelID { arguments += ["--model", model] }
+        if let effort = selection.effort { arguments += ["--effort", effort] }
+        return arguments
+    }
+
+    mutating func initializeClaude(into exchange: inout ChatExchange) throws {
+        try requestClaudeSelection(.initialize, ["subtype": "initialize"], into: &exchange)
+    }
+
+    private mutating func requestClaudeSelection(
+        _ step: ClaudeSelectionStep, _ fields: WireObject, into exchange: inout ChatExchange
+    ) throws {
+        let id = "nexo-" + UUID().uuidString.lowercased()
+        try write([
+            "type": "control_request", "request_id": id, "request": fields,
+        ], into: &exchange)
+        claudeSelectionRequest = (id, step)
+    }
+
+    mutating func sendClaudeInterrupt(into exchange: inout ChatExchange) throws {
+        let id = "nexo-" + UUID().uuidString.lowercased()
+        try write(["type": "control_request", "request_id": id, "request": ["subtype": "interrupt"]], into: &exchange)
+        active?.claudeInterruptRequestID = id
+    }
+
+    private mutating func handleClaudeSelection(
+        _ step: ClaudeSelectionStep, response: WireObject, into exchange: inout ChatExchange
+    ) throws {
+        guard let requestedSelection else { return }
+        switch response["subtype"] as? String {
+        case "success": break
+        case "error":
+            claudeSelectionRequest = nil
+            finishSelection(nil, into: &exchange)
+            return
+        default: return
+        }
+        claudeSelectionRequest = nil
+        switch step {
+        case .initialize:
+            if let model = requestedSelection.modelID {
+                try requestClaudeSelection(.model, ["subtype": "set_model", "model": model], into: &exchange)
+            } else {
+                try requestClaudeSelection(.settings, ["subtype": "get_settings"], into: &exchange)
+            }
+        case .model:
+            try requestClaudeSelection(.settings, ["subtype": "get_settings"], into: &exchange)
+        case .settings:
+            let settings = (response["response"] as? WireObject)?["applied"] as? WireObject
+            confirmClaudeSelection(settings, requested: requestedSelection, into: &exchange)
+        }
+    }
+
+    private mutating func confirmClaudeSelection(_ settings: WireObject?, requested: ChatSelection, into exchange: inout ChatExchange) {
+        let effort = try? Wire.id(settings?["effort"])
+        guard settings?["permissionMode"] as? String == claudeMode(requested.permissionMode),
+              let model = try? Wire.id(settings?["model"]), requested.modelID.map({ $0 == model }) ?? true,
+              settings?["effort"] == nil || settings?["effort"] is NSNull || effort != nil,
+              requested.effort.map({ $0 == effort }) ?? true else {
+            finishSelection(nil, into: &exchange)
+            return
+        }
+        let effective = ChatSelection(modelID: model, effort: effort, permissionMode: requested.permissionMode)
+        finishSelection(effective.isValid ? effective : nil, into: &exchange)
+    }
+
     mutating func receiveClaude(_ frame: WireObject, into exchange: inout ChatExchange) throws {
         switch try Wire.id(frame["type"]) {
         case "system" where frame["subtype"] as? String == "init" && phase == .opening:
@@ -74,22 +157,37 @@ extension ChatAdapter {
         case "control_cancel_request":
             if let session = frame["session_id"], session as? String != nativeSessionID { return }
             let id = WireID.string(try Wire.id(frame["request_id"]))
-            resolveServerPermission(id, outcome: .cancelled, into: &exchange)
+            let attempted = active?.permissions.values.contains { $0.id == id && $0.sent } == true
+            resolveServerPermission(id, outcome: attempted ? .unconfirmed : .cancelled, into: &exchange)
         case "control_response":
-            if let session = frame["session_id"], session as? String != nativeSessionID { return }
-            guard let response = frame["response"] as? WireObject, response["subtype"] as? String == "success",
+            if let session = frame["session_id"], session as? String != (nativeSessionID ?? opening?.expectedID) { return }
+            guard let response = frame["response"] as? WireObject,
                   let id = try? Wire.id(response["request_id"]) else { return }
-            resolveServerPermission(.string(id), requireSent: true, outcome: .confirmed, into: &exchange)
-        case "user", "assistant", "stream_event", "result":
+            let subtype = response["subtype"] as? String
+            if let selection = claudeSelectionRequest, id == selection.id {
+                try handleClaudeSelection(selection.step, response: response, into: &exchange)
+            } else if let active, id == active.claudeInterruptRequestID {
+                if subtype == "error" { exchange.events.append(.interruptionRejected(turnID: active.turn.id)) }
+                if subtype == "success" || subtype == "error" { self.active?.claudeInterruptRequestID = nil }
+            } else if let choice = active?.permissions.values.first(where: { $0.id == .string(id) })?.sentOption {
+                if subtype == "error" {
+                    resolveServerPermission(.string(id), requireSent: true, outcome: .unconfirmed, into: &exchange)
+                } else if subtype == "success", let behavior = (response["response"] as? WireObject)?["behavior"] as? String {
+                    let expected = choice == .allowOnce ? "allow" : "deny"
+                    resolveServerPermission(.string(id), requireSent: true, outcome: behavior == expected ? .confirmed : .unconfirmed,
+                                            into: &exchange)
+                }
+            }
+        case "result":
+            let session = nativeSessionID ?? (confirmedSelection == nil ? nil : opening?.expectedID)
+            guard let session, active != nil, try Wire.id(frame["session_id"]) == session else { return }
+            try claudeResult(frame, into: &exchange)
+        case "user", "assistant", "stream_event":
             guard let session = nativeSessionID, active != nil,
                   try Wire.id(frame["session_id"]) == session else { return }
             let type = frame["type"] as? String
             if type == "user" {
                 try claudeUser(frame, into: &exchange)
-                return
-            }
-            if type == "result" {
-                try claudeResult(frame, into: &exchange)
                 return
             }
             // The echoed user UUID is the wire boundary. Claude result UUIDs identify frames.
@@ -250,7 +348,9 @@ extension ChatAdapter {
     private func claudeFailure(_ error: Any?) -> ChatTurn.FailureReason? {
         switch error as? String {
         case "authentication_failed": .authentication
-        case "billing_error", "rate_limit", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries": .limit
+        case "context_window_exceeded": .contextFull
+        case "billing_error", "usage_limit": .quota
+        case "rate_limit", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries": .limit
         default: nil
         }
     }
@@ -262,7 +362,10 @@ extension ChatAdapter {
         if frame["is_error"] != nil, isError == nil { throw ChatError.malformedLine }
         let subtype = try Wire.id(frame["subtype"])
         let documentedFailure = claudeFailure(subtype)
-        if isError == true || documentedFailure != nil || subtype == "error_during_execution" {
+        if frame["terminal_reason"] as? String == "aborted_streaming", active?.interruptionRequested == true {
+            try active?.accept(into: &exchange)
+            try complete(.interrupted, into: &exchange)
+        } else if isError == true || documentedFailure != nil || subtype == "error_during_execution" {
             let reason = documentedFailure ?? active?.claudeFailureHint ?? .other
             try complete(.failed, reason: reason, into: &exchange)
         } else if active?.turn.state == .submitted {
@@ -277,8 +380,10 @@ extension ChatAdapter {
 
     private mutating func claudeRequest(_ frame: WireObject, into exchange: inout ChatExchange) throws {
         let requestID = try Wire.id(frame["request_id"])
+        guard !requestID.hasPrefix("nexo-") else { throw ChatError.malformedLine }
         let id = WireID.string(requestID)
-        guard !hasSeenRequest(id) else { return }
+        guard !isRepeatedServerRequest(id) else { return }
+        try trackServerRequest(id)
         let request = frame["request"] as? WireObject
         guard request?["subtype"] as? String == "can_use_tool" else {
             try write(["type": "control_response", "response": [
@@ -300,28 +405,59 @@ extension ChatAdapter {
         case "Write", "Edit", "MultiEdit", "NotebookEdit": kind = .fileEdit
         default: kind = .tool
         }
-        let input = request?["input"] as? WireObject ?? [:]
+        let rawInput = request?["input"] as? WireObject
+        let input = rawInput ?? [:]
+        let encoded = rawInput.flatMap {
+            try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes])
+        }
+        let arguments = encoded.map { String(decoding: $0, as: UTF8.self) }
         let command = input["command"] as? String
         let cwd = request?["cwd"] as? String ?? input["cwd"] as? String
         let summary = request?["description"] as? String ?? input["description"] as? String
         let sandboxOverride = input["dangerouslyDisableSandbox"]
         let child = (try? Wire.id(request?["agent_id"])).flatMap { children.byID[$0] }
-        let complete = (request?["agent_id"] == nil || child != nil) && kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
-            && Wire.hasOnlyFields(request ?? [:], ["subtype", "tool_name", "tool_use_id", "input", "cwd", "description", "agent_id"])
-            && Wire.hasOnlyFields(input, ["command", "cwd", "description", "dangerouslyDisableSandbox"])
-            && (sandboxOverride == nil || sandboxOverride is NSNull || Wire.flag(sandboxOverride) == false)
+        let suggestions = request?["permission_suggestions"]
+        let permissionShape = (request?["tool_use_id"] == nil || item != nil)
+            && (request?["agent_id"] == nil || child != nil) && rawInput != nil
+            && toolName.map(Wire.isID) == true
+            && Wire.hasOnlyFields(request ?? [:], [
+                "subtype", "tool_name", "tool_use_id", "input", "cwd", "description", "agent_id", "permission_suggestions",
+            ])
+            && (suggestions == nil || suggestions is NSNull || (suggestions as? [WireObject]).map { $0.count <= 32 } == true)
             && Wire.isOptionalText(request?["cwd"]) && Wire.isOptionalText(input["cwd"])
             && Wire.isOptionalText(request?["description"]) && Wire.isOptionalText(input["description"])
             && (input["cwd"] as? String).map { $0 == cwd } != false
             && (input["description"] as? String).map { $0 == summary } != false
+        let complete: Bool
+        switch toolName {
+        case "Bash":
+            complete = command?.isEmpty == false && cwd?.hasPrefix("/") == true && cwd.map(ChatLimits.isPlain) == true
+                && Wire.hasOnlyFields(input, ["command", "cwd", "description", "dangerouslyDisableSandbox"])
+                && (sandboxOverride == nil || sandboxOverride is NSNull || Wire.flag(sandboxOverride) == false)
+        case "Write":
+            let path = input["file_path"] as? String
+            complete = path?.hasPrefix("/") == true && path.map(ChatLimits.isPlain) == true && input["content"] is String
+                && Wire.hasOnlyFields(input, ["file_path", "content"])
+        case "Edit":
+            let path = input["file_path"] as? String
+            complete = path?.hasPrefix("/") == true && path.map(ChatLimits.isPlain) == true && input["old_string"] is String
+                && input["new_string"] is String && Wire.hasOnlyFields(input, ["file_path", "old_string", "new_string", "replace_all"])
+                && (input["replace_all"] == nil || Wire.flag(input["replace_all"]) != nil)
+        case let name? where name.hasPrefix("mcp__"):
+            let parts = name.components(separatedBy: "__")
+            complete = parts.count >= 3 && !parts[1].isEmpty && !parts[2].isEmpty
+        default:
+            complete = false
+        }
         let details = ChatPermissionRequest.Details(
             toolName: toolName, command: command,
             changeSummary: input["patch"] as? String ?? summary ?? input["file_path"] as? String,
             workingDirectory: cwd,
             options: [permissionOption("deny", .rejectOnce), permissionOption("allow", .allowOnce)],
-            isIncomplete: !complete
+            isIncomplete: !permissionShape || !complete, input: arguments
         )
-        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details, child: child,
+        try registerPermission(id, kind: kind, refusal: .claude, item: item, details: details,
+                               input: details.isIncomplete ? nil : encoded, child: child,
                                sourceThread: request?["agent_id"] != nil && child == nil ? nativeSessionID : nil, into: &exchange)
     }
 }

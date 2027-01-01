@@ -8,6 +8,52 @@ public enum ChatPermissionMode: String, Codable, Sendable {
     case ask, acceptEdits, fullAccess
 }
 
+public struct ChatSelection: Equatable, Sendable {
+    public let modelID: String?
+    public let effort: String?
+    public let permissionMode: ChatPermissionMode
+
+    public init(modelID: String? = nil, effort: String? = nil, permissionMode: ChatPermissionMode = .ask) {
+        self.modelID = modelID
+        self.effort = effort
+        self.permissionMode = permissionMode
+    }
+
+    var isValid: Bool {
+        [modelID, effort].compactMap { $0 }.allSatisfy { Wire.isID($0) && !$0.hasPrefix("-") }
+    }
+}
+
+/// Supplied by the service from login proofs for a resolved installation and account.
+/// CLI advertisements may narrow this evidence and cannot grant controls on their own.
+package struct ChatControlEvidence: Sendable {
+    package let provider: ChatProvider
+    package let version: String
+    package let accountID: String
+    package let interrupt: Bool
+    package let permissionReplies: Bool
+    package let allowOnce: Set<ChatPermissionRequest.Kind>
+    package let permissionModes: Set<ChatPermissionMode>
+    package let modelSelection: Bool
+    package let effortSelection: Bool
+
+    package init(
+        provider: ChatProvider, version: String, accountID: String, interrupt: Bool = false,
+        permissionReplies: Bool = false, allowOnce: Set<ChatPermissionRequest.Kind> = [],
+        permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false
+    ) {
+        self.provider = provider
+        self.version = version
+        self.accountID = accountID
+        self.interrupt = interrupt
+        self.permissionReplies = permissionReplies
+        self.allowOnce = allowOnce
+        self.permissionModes = permissionModes
+        self.modelSelection = modelSelection
+        self.effortSelection = effortSelection
+    }
+}
+
 public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let workspaceID: UUID
@@ -114,7 +160,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
     public enum FailureReason: String, Codable, Sendable {
-        case limit, authentication, processExited, protocolViolation, other
+        case contextFull, quota, limit, authentication, processExited, protocolViolation, other
     }
 
     public enum State: String, CaseIterable, Codable, Sendable {
@@ -249,13 +295,15 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
         public let command: String?
         public let changeSummary: String?
         public let workingDirectory: String?
+        /// Bounded JSON containing all arguments of the tool if the CLI supplied them.
+        public let input: String?
         public let options: [Option]
         /// The available details omit or shorten some of the requested action.
         public let isIncomplete: Bool
 
         public init(
             toolName: String? = nil, command: String? = nil, changeSummary: String? = nil, workingDirectory: String? = nil,
-            options: [Option] = [], isIncomplete: Bool = true
+            options: [Option] = [], isIncomplete: Bool = true, input: String? = nil
         ) {
             let tool = Wire.permissionPreview(toolName, limit: 256)
             let command = Wire.permissionPreview(command, limit: 16 << 10)
@@ -265,8 +313,11 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
             self.command = command.text
             self.changeSummary = summary.text
             self.workingDirectory = directory.text
+            let arguments = Wire.permissionPreview(input, limit: 16 << 10)
+            self.input = arguments.text
             self.options = Array(options.prefix(32))
-            self.isIncomplete = isIncomplete || tool.wasCut || command.wasCut || summary.wasCut || directory.wasCut || options.count > 32
+            self.isIncomplete = isIncomplete || tool.wasCut || command.wasCut || summary.wasCut || directory.wasCut
+                || arguments.wasCut || options.count > 32
         }
 
         public init(from decoder: any Decoder) throws {
@@ -277,7 +328,8 @@ public struct ChatPermissionRequest: Codable, Equatable, Identifiable, Sendable 
                 changeSummary: fields.decodeIfPresent(String.self, forKey: .changeSummary),
                 workingDirectory: fields.decodeIfPresent(String.self, forKey: .workingDirectory),
                 options: fields.decodeIfPresent([Option].self, forKey: .options) ?? [],
-                isIncomplete: fields.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? true
+                isIncomplete: fields.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? true,
+                input: fields.decodeIfPresent(String.self, forKey: .input)
             )
         }
     }
@@ -421,7 +473,11 @@ public struct ChatCapabilities: Equatable, Sendable {
     public var fileAttachments: Bool { false }
     public let subagentCapability: ChatSubagentCapability
     public var subagents: Bool { subagentCapability.evidence == .measured }
-    public var interactivePermissions: Bool { false }
+    public let interactivePermissions: Bool
+    public let allowOnce: Set<ChatPermissionRequest.Kind>
+    public let permissionModes: Set<ChatPermissionMode>
+    public let modelSelection: Bool
+    public let effortSelection: Bool
 }
 
 public enum ChatError: Error, Equatable, Sendable {

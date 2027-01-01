@@ -8,6 +8,9 @@ public enum ChatAction: Sendable {
     case send(turn: ChatTurn, text: String)
     case interrupt(turnID: UUID)
     case denyPermission(id: UUID)
+    case replyToPermission(turnID: UUID, id: UUID, optionID: String)
+    /// The caller validates the choices against the account's catalog and attests an explicit full-access choice.
+    case applySelection(ChatSelection, fullAccessConfirmed: Bool = false)
     /// Checks a bounded page for positive evidence of a client message, without replaying it.
     case probeTurn(userMessageID: UUID)
 }
@@ -15,6 +18,9 @@ public enum ChatAction: Sendable {
 public enum ChatEvent: Equatable, Sendable {
     case sessionOpened(nativeID: String)
     case sessionRejected
+    case capabilitiesChanged(ChatCapabilities)
+    case selectionConfirmed(ChatSelection)
+    case selectionRejected(ChatSelection)
     case turnChanged(ChatTurn)
     /// Appends to the draft for this message. Completion replaces the draft with authoritative text.
     case messageDelta(turnID: UUID, messageID: UUID, parentActivityID: UUID?, text: String)

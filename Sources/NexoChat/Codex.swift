@@ -6,6 +6,7 @@ struct CodexPermission: Sendable {
     let kind: ChatPermissionRequest.Kind
     let refusal: PermissionRefusal
     let item: String?
+    let fileRequest: Bool
     let details: ChatPermissionRequest.Details
 }
 
@@ -17,6 +18,83 @@ enum CodexEarlyFrame: Sendable {
 }
 
 extension ChatAdapter {
+    mutating func sendCodexInterrupt(into exchange: inout ChatExchange) throws {
+        guard let active, active.interruptionRequested, let turn = active.nativeID,
+              let session = nativeSessionID, pending == nil else { return }
+        try request(.interrupt(active.turn.id), "turn/interrupt", ["threadId": session, "turnId": turn], into: &exchange)
+    }
+
+    private func codexPolicy(_ mode: ChatPermissionMode) -> (approval: String, sandbox: String, turnSandbox: String) {
+        switch mode {
+        case .ask: ("untrusted", "read-only", "readOnly")
+        case .acceptEdits: ("on-request", "workspace-write", "workspaceWrite")
+        case .fullAccess: ("never", "danger-full-access", "dangerFullAccess")
+        }
+    }
+
+    func codexThreadSettings(_ selection: ChatSelection) -> WireObject {
+        let policy = codexPolicy(selection.permissionMode)
+        var params: WireObject = [
+            "approvalPolicy": policy.approval, "approvalsReviewer": "user", "sandbox": policy.sandbox,
+        ]
+        params["model"] = selection.modelID
+        var config: WireObject = [:]
+        config["model_reasoning_effort"] = selection.effort
+        if selection.permissionMode == .acceptEdits {
+            config["sandbox_workspace_write"] = [
+                "network_access": false, "writable_roots": [String](), "exclude_tmpdir_env_var": true, "exclude_slash_tmp": true,
+            ] as WireObject
+        }
+        if !config.isEmpty { params["config"] = config }
+        return params
+    }
+
+    func codexTurnSettings(_ selection: ChatSelection, cwd: String) -> WireObject {
+        let policy = codexPolicy(selection.permissionMode)
+        var sandbox: WireObject = ["type": policy.turnSandbox]
+        if selection.permissionMode != .fullAccess { sandbox["networkAccess"] = false }
+        if selection.permissionMode == .acceptEdits {
+            sandbox["writableRoots"] = [cwd]
+            sandbox["excludeTmpdirEnvVar"] = true
+            sandbox["excludeSlashTmp"] = true
+        }
+        var params: WireObject = [
+            "cwd": cwd, "approvalPolicy": policy.approval, "approvalsReviewer": "user", "sandboxPolicy": sandbox,
+        ]
+        params["model"] = selection.modelID
+        params["effort"] = selection.effort
+        return params
+    }
+
+    func codexEffectiveSelection(_ result: WireObject, requested: ChatSelection, cwd: String) -> ChatSelection? {
+        let policy = codexPolicy(requested.permissionMode)
+        guard let directory = result["cwd"] as? String, directory.utf8.elementsEqual(cwd.utf8),
+              result["approvalPolicy"] as? String == policy.approval,
+              result["approvalsReviewer"] as? String == "user", let sandbox = result["sandbox"] as? WireObject,
+              sandbox["type"] as? String == policy.turnSandbox, let model = try? Wire.id(result["model"]),
+              requested.modelID.map({ $0 == model }) ?? true else { return nil }
+        let fields: Set<String>
+        switch requested.permissionMode {
+        case .ask:
+            fields = ["type", "networkAccess"]
+            guard sandbox["networkAccess"] == nil || Wire.flag(sandbox["networkAccess"]) == false else { return nil }
+        case .acceptEdits:
+            fields = ["type", "networkAccess", "writableRoots", "excludeTmpdirEnvVar", "excludeSlashTmp"]
+            guard let roots = sandbox["writableRoots"] as? [String],
+                  roots.isEmpty || (roots.count == 1 && roots[0].utf8.elementsEqual(cwd.utf8)),
+                  Wire.flag(sandbox["networkAccess"]) == false, Wire.flag(sandbox["excludeTmpdirEnvVar"]) == true,
+                  Wire.flag(sandbox["excludeSlashTmp"]) == true else { return nil }
+        case .fullAccess:
+            fields = ["type"]
+        }
+        guard Wire.hasOnlyFields(sandbox, fields) else { return nil }
+        let effort = try? Wire.id(result["reasoningEffort"])
+        guard result["reasoningEffort"] == nil || result["reasoningEffort"] is NSNull || effort != nil,
+              requested.effort.map({ $0 == effort }) ?? true else { return nil }
+        let effective = ChatSelection(modelID: model, effort: effort, permissionMode: requested.permissionMode)
+        return effective.isValid ? effective : nil
+    }
+
     private static let codexTurnNotifications: Set<String> = [
         "turn/started", "turn/completed", "item/started", "item/completed", "item/agentMessage/delta",
     ]
@@ -37,7 +115,9 @@ extension ChatAdapter {
             if let active, active.nativeID == nil, serverRequests.contains(id) {
                 try deferCodexControl(.resolved(id))
             } else {
-                resolveServerPermission(id, into: &exchange)
+                let outcome: ChatPermissionRequest.Resolution? =
+                    active?.interruptionRequested == true && request?.sent == true ? .unconfirmed : nil
+                resolveServerPermission(id, outcome: outcome, into: &exchange)
             }
             return
         }
@@ -127,7 +207,8 @@ extension ChatAdapter {
         }
         if state == .running {
             try active?.run(into: &exchange)
-        } else if active != nil {
+            try sendCodexInterrupt(into: &exchange)
+        } else if active != nil, !configurationRequired {
             let reason = state == .failed ? codexFailure(turn["error"] as? WireObject) : nil
             try complete(state, reason: reason, into: &exchange)
         }
@@ -184,6 +265,13 @@ extension ChatAdapter {
         default: throw ChatError.malformedLine
         }
         try active?.run(into: &exchange)
+        if type == "fileChange" {
+            if completed {
+                active?.codexFileChanges.removeValue(forKey: id)
+            } else {
+                captureCodexFileChanges(item, id: id)
+            }
+        }
         try active?.activity(id, kind: kind, state: state, into: &exchange)
         if type == "collabAgentToolCall", let session = nativeSessionID {
             if item["tool"] as? String == "wait" {
@@ -199,6 +287,45 @@ extension ChatAdapter {
         }
     }
 
+    private mutating func captureCodexFileChanges(_ item: WireObject, id: String) {
+        guard let active else { return }
+        let changes = codexFileChangeContent(item)
+        if active.activities[id] != nil {
+            if active.codexFileChanges[id] != changes { self.active?.codexFileChanges.removeValue(forKey: id) }
+            return
+        }
+        guard let changes, changes.utf8.count <= Self.maximumTurnBytes - active.retainedBytes else { return }
+        self.active?.codexFileChanges[id] = changes
+        self.active?.retainedBytes += changes.utf8.count
+    }
+
+    private func codexFileChangeContent(_ item: WireObject) -> String? {
+        guard Wire.hasOnlyFields(item, ["type", "id", "status", "changes"]),
+              let changes = item["changes"] as? [WireObject], !changes.isEmpty, changes.count <= 128 else { return nil }
+        for change in changes {
+            guard Wire.hasOnlyFields(change, ["path", "diff", "kind"]), let path = change["path"] as? String,
+                  !path.isEmpty, path.utf8.count <= 4096, ChatLimits.isPlain(path), let diff = change["diff"] as? String,
+                  let operation = change["kind"] as? WireObject else { return nil }
+            switch operation["type"] as? String {
+            case "add", "delete":
+                guard Wire.hasOnlyFields(operation, ["type"]) else { return nil }
+            case "update":
+                guard Wire.hasOnlyFields(operation, ["type", "move_path"]), Wire.isOptionalText(operation["move_path"]) else { return nil }
+                if let moved = operation["move_path"] as? String {
+                    guard !moved.isEmpty, moved.utf8.count <= 4096, ChatLimits.isPlain(moved) else { return nil }
+                } else if diff.isEmpty {
+                    return nil
+                }
+            default:
+                return nil
+            }
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: changes, options: [.sortedKeys, .withoutEscapingSlashes]),
+              bytes.count <= 16 << 10 else { return nil }
+        let preview = Wire.permissionPreview(String(decoding: bytes, as: UTF8.self), limit: 16 << 10)
+        return preview.wasCut ? nil : preview.text
+    }
+
     mutating func codexPermission(_ method: String, id: WireID, params: WireObject, into exchange: inout ChatExchange) throws {
         let kind: ChatPermissionRequest.Kind
         let refusal: PermissionRefusal
@@ -211,63 +338,106 @@ extension ChatAdapter {
             try refuse(id, using: .unknown, into: &exchange)
             return
         }
+        let (options, safeRefusal, decisionsComplete) = codexApprovalChoices(declared: params["availableDecisions"], refusal: refusal)
         let session = try? Wire.id(params["threadId"])
         let child = session.flatMap { children.edit($0) }
         guard let session, let active,
               let turnID = try? Wire.id(params["turnId"]),
               !nativeTurns.contains(turnID) || (session == nativeSessionID && active.nativeID == turnID) else {
-            try refuse(id, using: refusal, into: &exchange)
+            try refuse(id, using: safeRefusal, into: &exchange)
             return
         }
         let item = try? Wire.id(params["itemId"])
         if params["itemId"] != nil, item == nil {
-            try refuse(id, using: refusal, into: &exchange)
+            try refuse(id, using: safeRefusal, into: &exchange)
             return
-        }
-        var options = [permissionOption("decline", .rejectOnce)]
-        if kind == .command || kind == .fileEdit {
-            options.append(permissionOption("accept", .allowOnce))
-            options.append(permissionOption("cancel", .cancel))
         }
         let command = params["command"] as? String
         let cwd = params["cwd"] as? String
         let operation = params["kind"]
         let actions = params["commandActions"]
-        let complete = kind == .command && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+        let approvalID = params["approvalId"]
+        let complete = kind == .command && item != nil && command?.isEmpty == false && cwd?.hasPrefix("/") == true
+            && cwd.map(ChatLimits.isPlain) == true
+            && decisionsComplete
             && (operation == nil || operation is NSNull || operation as? String == "command")
-            && (actions == nil || actions is NSNull || (actions as? [Any])?.isEmpty == true)
+            && (actions == nil || actions is NSNull || (actions as? [WireObject]).map { $0.count <= 128 } == true)
+            && (approvalID == nil || approvalID is NSNull || (try? Wire.id(approvalID)) != nil)
             && Wire.hasOnlyFields(params, [
-                "threadId", "turnId", "itemId", "startedAtMs", "command", "cwd", "reason", "kind", "commandActions", "toolName",
+                "threadId", "turnId", "itemId", "approvalId", "startedAtMs", "command", "cwd", "reason", "kind",
+                "commandActions", "toolName", "availableDecisions", "proposedExecpolicyAmendment",
             ])
             && Wire.isOptionalText(params["reason"]) && Wire.isOptionalText(params["toolName"])
+        let fileRequest = session == nativeSessionID && child == nil && kind == .fileEdit && item != nil
+            && decisionsComplete && Wire.isOptionalText(params["reason"])
+            && (approvalID == nil || approvalID is NSNull || (try? Wire.id(approvalID)) != nil)
+            && Wire.hasOnlyFields(params, ["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "reason", "availableDecisions"])
+        let mcpInput = kind == .elicitation ? (params["_meta"] as? WireObject)?["tool_params"] as? WireObject : nil
+        let arguments = mcpInput.flatMap {
+            try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .withoutEscapingSlashes])
+        }.map { String(decoding: $0, as: UTF8.self) }
         let details = ChatPermissionRequest.Details(
-            toolName: params["toolName"] as? String, command: command, changeSummary: params["reason"] as? String,
+            toolName: params["toolName"] as? String ?? params["serverName"] as? String,
+            command: command, changeSummary: params["reason"] as? String,
             workingDirectory: cwd ?? params["grantRoot"] as? String,
-            options: options, isIncomplete: !complete || (session != nativeSessionID && child == nil)
+            options: options, isIncomplete: !(complete || fileRequest) || (session != nativeSessionID && child == nil),
+            input: arguments
         )
         if var child {
             guard !child.model.state.isTerminal, adoptCodexRun(turnID, child: &child) else {
-                try refuse(id, using: refusal, into: &exchange)
+                try refuse(id, using: safeRefusal, into: &exchange)
                 return
             }
             children.save(child, into: &exchange)
-            try registerPermission(id, kind: kind, refusal: refusal, item: item, details: details, child: child, into: &exchange)
+            try registerPermission(id, kind: kind, refusal: safeRefusal, item: item, details: details, child: child, into: &exchange)
             return
         }
         if session != nativeSessionID {
-            try registerPermission(id, kind: kind, refusal: refusal, item: nil, details: details, sourceThread: session, into: &exchange)
+            try registerPermission(id, kind: kind, refusal: safeRefusal, item: nil, details: details, sourceThread: session, into: &exchange)
             return
         }
-        let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: refusal, item: item, details: details)
+        let permission = CodexPermission(id: id, turnID: turnID, kind: kind, refusal: safeRefusal, item: item,
+                                         fileRequest: fileRequest, details: details)
         if active.nativeID == nil {
-            if active.codexEarlyFrames.count - active.codexEarlyNotificationCount < ActiveTurn.maximumItems, trackServerRequest(id) {
+            let cost = 256 + details.options.count * 64 + [details.command, details.workingDirectory, details.changeSummary,
+                                                           details.toolName, details.input]
+                .compactMap { $0 }.reduce(0) { $0 + $1.utf8.count }
+            if active.codexEarlyFrames.count - active.codexEarlyNotificationCount < ActiveTurn.maximumItems,
+               cost <= Self.maximumTurnBytes - active.codexEarlyBytes {
                 try deferCodexControl(.permission(permission))
+                self.active?.codexEarlyBytes += cost
             } else {
-                try refuse(id, using: refusal, into: &exchange)
+                try refuse(id, using: safeRefusal, into: &exchange)
             }
         } else {
             try deliverCodexPermission(permission, into: &exchange)
         }
+    }
+
+    private func codexApprovalChoices(
+        declared: Any?, refusal: PermissionRefusal
+    ) -> (choices: [ChatPermissionRequest.Option], refusal: PermissionRefusal, complete: Bool) {
+        let reject = permissionOption("decline", .rejectOnce)
+        switch refusal {
+        case .command, .fileEdit: break
+        default: return ([reject], refusal, true)
+        }
+        let options = [reject, permissionOption("accept", .allowOnce), permissionOption("cancel", .cancel)]
+        guard let declared, !(declared is NSNull) else { return (options, refusal, true) }
+        guard let advertised = declared as? [Any], !advertised.isEmpty, advertised.count <= 32 else { return ([], .unknown, false) }
+        var ids: Set<String> = []
+        for value in advertised {
+            if let id = try? Wire.id(value) {
+                guard ids.insert(id).inserted else { return ([], .unknown, false) }
+            } else {
+                guard let alternative = value as? WireObject, alternative.count == 1,
+                      let name = alternative.keys.first, ["acceptWithExecpolicyAmendment", "applyNetworkPolicyAmendment"].contains(name),
+                      ids.insert(name).inserted else { return ([], .unknown, false) }
+            }
+        }
+        let choices = options.filter { ids.contains($0.id) }
+        let rejection = choices.first { $0.kind != .allowOnce }
+        return (choices, .codexDecision(rejection?.id), true)
     }
 
     private mutating func deliverCodexPermission(_ permission: CodexPermission, into exchange: inout ChatExchange) throws {
@@ -275,9 +445,17 @@ extension ChatAdapter {
             try refuse(permission.id, using: permission.refusal, into: &exchange)
             return
         }
+        let changes = permission.fileRequest ? permission.item.flatMap { active?.codexFileChanges[$0] } : nil
+        let details = if permission.fileRequest {
+            ChatPermissionRequest.Details(changeSummary: permission.details.changeSummary, workingDirectory: workingDirectory,
+                                          options: permission.details.options,
+                                          isIncomplete: permission.details.isIncomplete || changes == nil, input: changes)
+        } else {
+            permission.details
+        }
         try registerPermission(
             permission.id, kind: permission.kind, refusal: permission.refusal, item: permission.item,
-            details: permission.details, into: &exchange
+            details: details, codexFileItem: changes == nil ? nil : permission.item, into: &exchange
         )
     }
 
@@ -311,8 +489,11 @@ extension ChatAdapter {
     func codexFailure(_ error: WireObject?) -> ChatTurn.FailureReason {
         switch error?["codexErrorInfo"] as? String {
         case "unauthorized": return .authentication
-        case "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "apiKeySpendLimitExceeded",
-             "projectSpendLimitExceeded", "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded", "rateLimitExceeded":
+        case "contextWindowExceeded": return .contextFull
+        case "usageLimitExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
+             "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded":
+            return .quota
+        case "sessionBudgetExceeded", "rateLimitExceeded":
             return .limit
         default: return .other
         }

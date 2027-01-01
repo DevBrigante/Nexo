@@ -24,6 +24,8 @@ public struct ChatAccount: Codable, Equatable, Identifiable, Sendable {
     public var isEnabled: Bool
     /// The person agreed to have the `statusLine` of Claude Code set in this account, to show how much was used.
     public private(set) var allowsStatusLine: Bool
+    /// A chat must choose again if settings recovery changed the binding, even if the folder kept its name.
+    package private(set) var bindingID: UUID?
 
     public init(id: UUID = UUID(), provider: ChatProvider, kind: Kind, name: String) throws(ChatConfigurationError) {
         self.id = id.uuidString.lowercased()
@@ -32,6 +34,7 @@ public struct ChatAccount: Codable, Equatable, Identifiable, Sendable {
         self.name = try Self.checked(name)
         isEnabled = true
         allowsStatusLine = false
+        bindingID = nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -45,7 +48,14 @@ public struct ChatAccount: Codable, Equatable, Identifiable, Sendable {
         name = try Self.checked(fields.decode(String.self, forKey: .name))
         isEnabled = (try? fields.decode(Bool.self, forKey: .isEnabled)) ?? false
         allowsStatusLine = provider == .claudeCode && (try? fields.decode(Bool.self, forKey: .allowsStatusLine)) == true
+        bindingID = try fields.decodeIfPresent(UUID.self, forKey: .bindingID)
     }
+
+    package var usesSupportedProfile: Bool {
+        provider == .antigravity ? kind == .system : kind == .isolated
+    }
+
+    package mutating func renewBinding() { bindingID = UUID() }
 
     public mutating func rename(_ name: String) throws(ChatConfigurationError) { self.name = try Self.checked(name) }
 
@@ -56,7 +66,8 @@ public struct ChatAccount: Codable, Equatable, Identifiable, Sendable {
 
     private static func checked(_ name: String) throws(ChatConfigurationError) -> String {
         guard ChatLimits.isPlain(name), name.contains(where: { !$0.isWhitespace }), name.utf8.count <= 100 else { throw .invalidName }
-        guard !PrivateText.hasEmail(name), !PrivateText.hasSecret(name) else { throw .privateData }
+        guard !name.contains("://"), !PrivateText.hasEmail(name), !PrivateText.hasSecret(name),
+              !PrivateText.hasSecretPair(name) else { throw .privateData }
         return name
     }
 }
@@ -117,6 +128,15 @@ public struct ChatSettings: Equatable, Sendable {
 
     public mutating func remove(_ favorite: ChatFavorite) { favorites.removeAll { $0 == favorite } }
 
+    package static func isSafeIdentifier(_ value: String) -> Bool {
+        value.utf8.count <= 128 && value.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.:@\/-]*/) != nil && isSafeLabel(value)
+    }
+
+    package static func isSafeLabel(_ value: String) -> Bool {
+        ChatLimits.isName(value) && value.contains(where: { !$0.isWhitespace }) && !value.contains("://")
+            && !PrivateText.hasEmail(value) && !PrivateText.hasSecret(value) && !PrivateText.hasSecretPair(value)
+    }
+
     /// `confirmed` is an answer of the person to a question about full access, and to nothing else.
     public mutating func setDefaultPermissionMode(_ mode: ChatPermissionMode, confirmed: Bool = false) throws(ChatConfigurationError) {
         guard mode != .fullAccess || confirmed || defaultPermissionMode == .fullAccess else { throw .confirmationRequired }
@@ -127,6 +147,10 @@ public struct ChatSettings: Equatable, Sendable {
     package mutating func removeGrants() {
         defaultPermissionMode = .ask
         for index in accounts.indices { accounts[index].removeGrants() }
+    }
+
+    package mutating func renewBindings() {
+        for index in accounts.indices { accounts[index].renewBinding() }
     }
 }
 
