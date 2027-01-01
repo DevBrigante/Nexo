@@ -6,7 +6,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
     var onAction: ((ChatScreenAction) -> Void)?
     /// The one that opened it decides where the keyboard goes.
     var onClose: (() -> Void)?
-    private(set) var menu: ChatModelMenuState
+    private(set) var state: ChatModelMenuState
     private let theme: Theme
     private let tokens: Tokens
     private let look: Metrics.Chat.Models.Layout
@@ -35,7 +35,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         self.theme = theme
         tokens = .of(theme)
         look = isCompact ? M.compact : M.wide
-        menu = ChatModelMenuState(models)
+        state = ChatModelMenuState(models)
         face = SurfaceView(.menu, radius: M.radius, theme: theme)
         searchFace = SurfaceView(.field, theme: theme)
         searchOutline = LayeredFocusOutline(color: tokens.accent.ns)
@@ -81,7 +81,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         search.setAccessibilityLabel("Buscar modelo")
         search.onFocus = { [weak self] hasFocus in
             guard let self else { return }
-            if hasFocus { menu.setFocus(.search) }
+            if hasFocus { state.setFocus(.search) }
             showMarks()
         }
     }
@@ -90,15 +90,15 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
 
     /// The accounts may change while it is open.
     func update(_ models: ChatModelState) {
-        guard models != menu.models else { return }
-        let had = menu.focus
-        menu.update(models)
+        guard models != state.models else { return }
+        let had = state.focus
+        state.update(models)
         rebuild()
-        if menu.focus != had { takeKeyboard() }
+        if state.focus != had { takeKeyboard() }
     }
 
     func takeKeyboard() {
-        window?.makeFirstResponder(menu.focus == .search ? search : self)
+        window?.makeFirstResponder(state.focus == .search ? search : self)
         showMarks()
     }
 
@@ -106,9 +106,9 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
 
     private func rebuild() {
         tabs.forEach { $0.removeFromSuperview() }
-        tabs = menu.tabs.map { tab in
-            let account: ChatModelState.Account? = if case .account(let id) = tab { menu.models.account(id) } else { nil }
-            let badge = menu.models.accounts.count { $0.agent == account?.agent } > 1 ? account?.shortBadge ?? "" : ""
+        tabs = state.tabs.map { tab in
+            let account: ChatModelState.Account? = if case .account(let id) = tab { state.models.account(id) } else { nil }
+            let badge = state.models.accounts.count { $0.agent == account?.agent } > 1 ? account?.shortBadge ?? "" : ""
             let view = ChatModelTab(tab, agent: account?.agent, badge: badge, label: account?.title ?? "Favoritos", sizes: look, theme: theme)
             view.onClick = { [weak self] in self?.change { $0.setFocus(.rail); $0.open(tab) } }
             return view
@@ -128,10 +128,10 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
     private func rebuildList() {
         rows.forEach { $0.removeFromSuperview() }
         empty.forEach { $0.removeFromSuperview() }
-        let isMixed = menu.tab == .favorites
-        rows = menu.rows.enumerated().map { index, row in
+        let isMixed = state.tab == .favorites
+        rows = state.rows.enumerated().map { index, row in
             let key = index < ChatModelMenuState.shortcutLimit ? "⌘\(index + 1)" : ""
-            let isCurrent = row.key == menu.models.choice?.key
+            let isCurrent = row.key == state.models.choice?.key
             let view = ChatModelRow(row, isCurrent: isCurrent, shortcut: key, showsAgent: isMixed, sizes: look, theme: theme)
             view.onClick = { [weak self] in self?.choose(row.key) }
             view.onStar = { [weak self] in self?.star(row) }
@@ -140,14 +140,14 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         }
         empty = rows.isEmpty ? emptyTexts() : []
         empty.forEach { content.addSubview($0) }
-        title.text = menu.title
-        detail.text = menu.detail
+        title.text = state.title
+        detail.text = state.detail
         rebuildLevels()
         needsLayout = true
     }
 
     private func emptyTexts() -> [TextLabel] {
-        let isFavorites = menu.tab == .favorites && menu.query.isEmpty
+        let isFavorites = state.tab == .favorites && state.query.isEmpty
         let first = isFavorites ? "Nenhum favorito ainda." : "Nenhum modelo encontrado."
         let second = isFavorites ? "Use a estrela ao lado de um modelo." : "Tente outro nome ou veja outra conta ao lado."
         return [
@@ -158,7 +158,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
 
     private func rebuildLevels() {
         levels.forEach { $0.removeFromSuperview() }
-        levels = menu.levels.map { level in
+        levels = state.levels.map { level in
             let view = ChatLevelRow(ChatPlainText.line(level.name, limit: 30), id: level.id, isInStrip: look.isBelow, theme: theme)
             view.onClick = { [weak self] in self?.change { $0.setFocus(.reasoning); $0.choose(level: level.id) } }
             addSubview(view)
@@ -171,17 +171,17 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
 
     /// One step of the person, and what it changes on the screen.
     private func change(_ step: (inout ChatModelMenuState) -> Void) {
-        let old = menu
-        step(&menu)
-        if menu.rows != old.rows || menu.tab != old.tab {
+        let old = state
+        step(&state)
+        if state.rows != old.rows || state.tab != old.tab {
             rebuildList()
-        } else if menu.levels != old.levels {
+        } else if state.levels != old.levels {
             rebuildLevels()
             needsLayout = true
         }
-        if menu.focus != old.focus || (menu.focus == .search) != isSearching { takeKeyboard() }
+        if state.focus != old.focus || (state.focus == .search) != isSearching { takeKeyboard() }
         showMarks()
-        if menu.marked != old.marked { revealMarked() }
+        if state.marked != old.marked { revealMarked() }
     }
 
     private var isSearching: Bool { search.currentEditor().map { $0 === window?.firstResponder } ?? false }
@@ -190,43 +190,43 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         let hasKeys = window?.firstResponder === self
         for view in tabs {
             guard view.tab != nil else {
-                view.show(isChosen: false, isFocused: hasKeys && menu.isAddMarked)
-                view.setAccessibilitySelected(menu.isAddMarked)
+                view.show(isChosen: false, isFocused: hasKeys && state.isAddMarked)
+                view.setAccessibilitySelected(state.isAddMarked)
                 continue
             }
-            let isChosen = view.tab == menu.tab
-            view.show(isChosen: isChosen, isFocused: isChosen && hasKeys && menu.focus == .rail && !menu.isAddMarked)
+            let isChosen = view.tab == state.tab
+            view.show(isChosen: isChosen, isFocused: isChosen && hasKeys && state.focus == .rail && !state.isAddMarked)
         }
         for view in rows {
-            let isMarked = view.row.key == menu.marked
+            let isMarked = view.row.key == state.marked
             view.show(
-                isMarked: isMarked, isFocused: isMarked && hasKeys && menu.focus == .list,
-                isStarFocused: isMarked && hasKeys && menu.focus == .star
+                isMarked: isMarked, isFocused: isMarked && hasKeys && state.focus == .list,
+                isStarFocused: isMarked && hasKeys && state.focus == .star
             )
         }
         for view in levels {
-            let isChosen = view.id == menu.reasoning
-            view.show(isChosen: isChosen, isFocused: isChosen && hasKeys && menu.focus == .reasoning)
+            let isChosen = view.id == state.reasoning
+            view.show(isChosen: isChosen, isFocused: isChosen && hasKeys && state.focus == .reasoning)
         }
         searchOutline.isHidden = !isSearching
     }
 
     private func revealMarked() {
         layoutSubtreeIfNeeded()
-        if let row = rows.first(where: { $0.row.key == menu.marked }) { content.scrollToVisible(row.frame) }
+        if let row = rows.first(where: { $0.row.key == state.marked }) { content.scrollToVisible(row.frame) }
     }
 
     // MARK: Choosing
 
     private func choose(_ key: ChatModelKey) {
-        menu.mark(key)
+        state.mark(key)
         confirm()
     }
 
     private func confirm() {
-        guard let choice = menu.choice else { return }
+        guard let choice = state.choice else { return }
         onClose?()
-        if choice != menu.models.choice { onAction?(.choose(choice)) }
+        if choice != state.models.choice { onAction?(.choose(choice)) }
     }
 
     private func star(_ row: ChatModelMenuState.Row) { onAction?(.setFavorite(row.key, !row.isFavorite)) }
@@ -250,7 +250,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         case .tab: change { $0.moveFocus(1) }
         case .backTab: change { $0.moveFocus(-1) }
         case .carriageReturn, .enter:
-            if !event.isARepeat { if menu.isAddMarked { addAccount() } else { confirm() } }
+            if !event.isARepeat { if state.isAddMarked { addAccount() } else { confirm() } }
         default:
             switch event.charactersIgnoringModifiers {
             case "\u{1B}": onClose?()
@@ -261,10 +261,10 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
     }
 
     private func pressSpace() {
-        switch menu.focus {
-        case .star: if let row = menu.markedRow { star(row) }
+        switch state.focus {
+        case .star: if let row = state.markedRow { star(row) }
         case .list: confirm()
-        case .rail: if menu.isAddMarked { addAccount() }
+        case .rail: if state.isAddMarked { addAccount() }
         case .reasoning, .search: break
         }
     }
@@ -282,7 +282,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
               (1...ChatModelMenuState.shortcutLimit).contains(number)
         else { return super.performKeyEquivalent(with: event) }
         // Without a row for it, it still does not go to the window.
-        if menu.rows.indices.contains(number - 1) { choose(menu.rows[number - 1].key) }
+        if state.rows.indices.contains(number - 1) { choose(state.rows[number - 1].key) }
         return true
     }
 
@@ -365,8 +365,8 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         // The one that adds an account stays at the bottom, and the ones that do not fit are reached with the arrows.
         guard let add = tabs.last else { return }
         add.frame.origin.y = bounds.height - look.padding - look.cell
-        for view in tabs.dropLast() { view.isHidden = view.frame.maxY > add.frame.minY && view.tab != menu.tab }
-        guard let chosen = tabs.first(where: { $0.tab == menu.tab }), chosen.frame.maxY > add.frame.minY else { return }
+        for view in tabs.dropLast() { view.isHidden = view.frame.maxY > add.frame.minY && view.tab != state.tab }
+        guard let chosen = tabs.first(where: { $0.tab == state.tab }), chosen.frame.maxY > add.frame.minY else { return }
         let place = add.frame.minY - step
         for view in tabs.dropLast() where view !== chosen && view.frame.maxY > place { view.isHidden = true }
         chosen.frame.origin.y = place
