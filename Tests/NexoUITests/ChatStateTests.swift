@@ -187,7 +187,7 @@ struct ChatTextsTests {
     }
 
     @Test func `a mark that came in the text is not where a mention goes`() {
-        let joined = ChatFieldText.joined("a\u{FFFC}b c", [mention("A", at: 4)])
+        let joined = ChatFieldText.joined("a\u{FFFC}b c", [ChatMentionChip(target: .file("A"), name: "A", offset: 4)])
         #expect(joined.field == "ab \u{FFFC}c" && joined.places == [3])
     }
 
