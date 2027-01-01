@@ -78,6 +78,20 @@ public struct ChatDraft: Equatable, Identifiable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// What comes back to the field, before what the person wrote there meanwhile. Keeps this id.
+    package func followed(by other: ChatDraft?) -> ChatDraft {
+        guard let other, !other.text.isEmpty || !other.attachments.isEmpty else { return self }
+        var joined = self
+        joined.text += "\n\n"
+        let start = joined.text.utf16.count
+        joined.text += other.text
+        // Two messages may have the same mention, and a draft has each one once.
+        joined.mentions += other.mentions.map { Mention(target: $0.target, utf16Offset: start + $0.utf16Offset) }
+        joined.attachments += other.attachments
+        joined.updatedAt = max(updatedAt, other.updatedAt)
+        return joined
+    }
+
     package var isValid: Bool {
         text.utf8.count <= ChatLimits.draftBytes
             && mentions.count <= ChatLimits.mentionsPerMessage && mentions.allSatisfy { $0.isValid(in: text) }

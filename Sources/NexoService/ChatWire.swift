@@ -271,7 +271,8 @@ extension ChatCapabilities {
     var dto: ChatDTO.Capabilities {
         ChatDTO.Capabilities(
             confirmsInterruption: interrupt, answersQuestions: interactivePermissions, permissions: permissionModes.dto,
-            choosesModel: modelSelection, choosesReasoning: effortSelection, takesAttachments: imageAttachments || fileAttachments
+            choosesModel: modelSelection, choosesReasoning: effortSelection, takesAttachments: imageAttachments || fileAttachments,
+            readsContext: contextUsage, compacts: compaction, choosesAutoCompact: autoCompactControl
         )
     }
 }

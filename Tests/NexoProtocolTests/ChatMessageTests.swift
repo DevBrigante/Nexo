@@ -41,11 +41,14 @@ import Testing
             ("chatRename", .rename(chat, title: "Filtros \"novos\"")),
             ("chatArchive", .archive(chat, isArchived: true, isConfirmed: false)),
             ("chatArchive", .archive(chat, isArchived: false, isConfirmed: true)), ("chatDelete", .delete(chat, isConfirmed: true)),
+            ("chatContext", .context(chat)), ("chatCompact", .compact(chat, operation: UUID())),
+            ("chatSetAutoCompact", .setAutoCompact(chat, isOn: false)),
+            ("chatCancelWaiting", .cancelWaiting(chat, message: UUID(), expecting: UUID())),
         ]
     }
 
-    @Test func `chats are put away and deleted from version 34 on`() throws {
-        #expect(protocolVersion == 34)
+    @Test func `chats tell of their context from version 35 on`() throws {
+        #expect(protocolVersion == 35)
         #expect(Set(requests.map(\.name)) == ChatRequest.names)
     }
 
@@ -64,7 +67,7 @@ import Testing
     }
 
     @Test(arguments: [
-        #"{"chatArchive":{}}"#, #"{"chatAttach":{}}"#, #"{"chatAttach":{"chat":"1"}}"#, #"{"chatList":{},"list":{}}"#,
+        #"{"chatCompact":{}}"#, #"{"chatSetAutoCompact":{"isOn":1}}"#, #"{"chatArchive":{}}"#, #"{"chatAttach":{}}"#, #"{"chatAttach":{"chat":"1"}}"#, #"{"chatList":{},"list":{}}"#,
         #"{"chatOpen":{"id":"x","place":{"noProject":{}},"provider":"codex"}}"#,
         #"{"chatOpen":{"id":"11111111-1111-4111-8111-111111111111","place":{"folder":{"_0":"/tmp"}},"provider":"codex"}}"#,
         #"{"chatOpen":{"id":"11111111-1111-4111-8111-111111111111","place":{"noProject":{}},"provider":"other"}}"#,
@@ -72,6 +75,20 @@ import Testing
     func `what is not a request of chats is unknown, and the connection goes on`(_ body: String) throws {
         let call = try Message.readCall(Data(#"{"n":3,"body":\#(body)}"#.utf8))
         #expect(call.n == 3 && call.request == nil)
+    }
+
+    private var context: ChatDTO.Context {
+        .init(
+            usage: .init(used: 61_234, total: 200_000, threshold: 160_000, readAt: Date(timeIntervalSince1970: 3)), compaction: compaction,
+            waiting: .init(revision: UUID(), message: draft()), autoCompact: false
+        )
+    }
+
+    private var compaction: ChatDTO.Compaction {
+        .init(
+            id: UUID(), turnID: nil, origin: .manual, state: .completed, before: 150_000, after: nil, failure: nil,
+            at: Date(timeIntervalSince1970: 4)
+        )
     }
 
     private var snapshot: ChatDTO.Snapshot {
@@ -102,12 +119,13 @@ import Testing
                         id: UUID(), turnID: turn.id, parentID: nil, kind: .search, state: .running, label: "x"
                     ))),
                     .init(sequence: 3, changedAt: 3, item: .subagent(child)),
+                    .init(sequence: 5, changedAt: 5, item: .compaction(compaction)),
                 ], turns: [turn], hasMore: true, revision: 12
             ), turn: turn, live: [.init(messageID: UUID(), turnID: turn.id, parentID: nil, text: "Blu", isCut: true)], questions: [question],
             draft: .init(revision: UUID(), draft: draft()), selection: .init(
                 revision: UUID(), desired: .init(accountID: UUID()), confirmedModel: "sample-model", confirmedPermission: .ask, status: .confirmed
-            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask]), connection: .ready, continuity: .resumable,
-            isStorageFailing: false, recovery: .init(usedPrevious: true, lostTurns: 2)
+            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask], readsContext: true, compacts: true), connection: .ready, continuity: .resumable,
+            isStorageFailing: false, recovery: .init(usedPrevious: true, lostTurns: 2), context: context
         )
     }
 
@@ -123,7 +141,8 @@ import Testing
                 revision: .init(source: "missing", stamp: nil), accounts: [.init(id: UUID(), provider: .codex, name: "Studio", isEnabled: true)],
                 favorites: [.init(accountID: UUID(), model: "sample-model")], defaultPermission: .ask, changed: UUID()
             )), .attached(draft().attachments[0]), .done, .refused(.mentionUnavailable),
-            .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed),
+            .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed), .context(context),
+            .context(.init()), .waiting(.init(revision: UUID(), message: draft())),
         ]
         for reply in replies {
             let frame = try Message.encode(Result<ChatReply, NexoError>.success(reply), n: 1)
@@ -141,7 +160,7 @@ import Testing
             .resync, .summary(snapshot.summary), .turn(try #require(snapshot.turn)), .entry(snapshot.page.entries[2], replacing: nil),
             .entry(snapshot.page.entries[0], replacing: UUID()), .text(snapshot.live[0]), .question(snapshot.questions[0]),
             .questionSettled(UUID(), .expired), .selection(snapshot.selection), .capabilities(snapshot.capabilities),
-            .connection(.opening, .lost), .draft(revision: UUID()), .storage(isFailing: true),
+            .connection(.opening, .lost), .draft(revision: UUID()), .storage(isFailing: true), .context(context), .entry(snapshot.page.entries[3], replacing: nil),
         ]
         for (place, change) in changes.enumerated() {
             let event = Event.chatUpdate(.init(chat: chat.id, epoch: snapshot.epoch, revision: UInt64(place), change: change))

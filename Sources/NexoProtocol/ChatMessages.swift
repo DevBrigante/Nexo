@@ -184,7 +184,13 @@ public enum ChatDTO {
         }
 
         public enum Failure: String, Codable, Sendable {
-            case contextFull, quota, limit, authentication, processExited, protocolViolation, other
+            /// The window of the model is full. What the person wrote is in the draft again.
+            case contextFull
+            /// The account has nothing left to spend.
+            case quota
+            /// Another one, or one that the CLI did not tell apart.
+            case limit
+            case authentication, processExited, protocolViolation, other
         }
 
         public var id: UUID
@@ -291,6 +297,8 @@ public enum ChatDTO {
             case message(Message)
             case activity(Activity)
             case subagent(Subagent)
+            /// The CLI has only a summary of what is before it. Everything is still here.
+            case compaction(Compaction)
         }
 
         /// Its place in the saved conversation, which is what a mention reads up to. It is not the revision of the updates.
@@ -338,6 +346,88 @@ public enum ChatDTO {
             self.parentID = parentID
             self.text = text
             self.isCut = isCut
+        }
+    }
+
+    // MARK: Context
+
+    /// What the CLI said of the window of its model. Never a quota, nor what was spent so far.
+    public struct ContextUsage: Codable, Equatable, Sendable {
+        /// Tokens, as `total` and `threshold`.
+        public var used: Int
+        public var total: Int
+        /// Where the CLI compacts by itself. `nil` when it is not known for sure.
+        public var threshold: Int?
+        public var readAt: Date
+
+        public init(used: Int, total: Int, threshold: Int?, readAt: Date) {
+            self.used = used
+            self.total = total
+            self.threshold = threshold
+            self.readAt = readAt
+        }
+    }
+
+    public struct Compaction: Codable, Equatable, Identifiable, Sendable {
+        public enum Origin: String, Codable, Sendable { case manual, automatic, unknown }
+        public enum State: String, Codable, Sendable {
+            case running, completed, failed
+            /// Nobody knows if it happened. It is never done again by itself.
+            case unknown
+        }
+
+        /// The operation of the request, when the person asked for it.
+        public var id: UUID
+        /// `nil` between turns.
+        public var turnID: UUID?
+        public var origin: Origin
+        public var state: State
+        /// Tokens, when the CLI counted them.
+        public var before: Int?
+        public var after: Int?
+        public var failure: Turn.Failure?
+        /// Of this state.
+        public var at: Date
+
+        public init(id: UUID, turnID: UUID?, origin: Origin, state: State, before: Int?, after: Int?, failure: Turn.Failure?, at: Date) {
+            self.id = id
+            self.turnID = turnID
+            self.origin = origin
+            self.state = state
+            self.before = before
+            self.after = after
+            self.failure = failure
+            self.at = at
+        }
+    }
+
+    /// A message that goes to the CLI once the compaction is confirmed. Before that it can come back to the field, and does so by
+    /// itself when the compaction ends in any other way.
+    public struct Waiting: Codable, Equatable, Sendable {
+        /// Another one each time that something waits.
+        public var revision: UUID
+        public var message: Draft
+
+        public init(revision: UUID, message: Draft) {
+            self.revision = revision
+            self.message = message
+        }
+    }
+
+    public struct Context: Codable, Equatable, Sendable {
+        /// `nil` without a measure of this session. Nothing takes its place.
+        public var usage: ContextUsage?
+        /// The one that is going on, or how the last one ended.
+        public var compaction: Compaction?
+        public var waiting: Waiting?
+        /// False when the person chose to keep everything in this chat. `nil` when this CLI has no proven way to choose.
+        public var autoCompact: Bool?
+
+        public init(usage: ContextUsage? = nil, compaction: Compaction? = nil, waiting: Waiting? = nil, autoCompact: Bool? = nil) {
+            self.usage = usage
+            self.compaction = compaction
+            self.waiting = waiting
+            self.autoCompact = autoCompact
         }
     }
 
@@ -556,10 +646,16 @@ public enum ChatDTO {
         public var choosesModel: Bool
         public var choosesReasoning: Bool
         public var takesAttachments: Bool
+        public var readsContext: Bool
+        /// `chatCompact` works.
+        public var compacts: Bool
+        /// `chatSetAutoCompact` works.
+        public var choosesAutoCompact: Bool
 
         public init(
             confirmsInterruption: Bool = false, answersQuestions: Bool = false, permissions: [Permission] = [], choosesModel: Bool = false,
-            choosesReasoning: Bool = false, takesAttachments: Bool = false
+            choosesReasoning: Bool = false, takesAttachments: Bool = false, readsContext: Bool = false, compacts: Bool = false,
+            choosesAutoCompact: Bool = false
         ) {
             self.confirmsInterruption = confirmsInterruption
             self.answersQuestions = answersQuestions
@@ -567,6 +663,9 @@ public enum ChatDTO {
             self.choosesModel = choosesModel
             self.choosesReasoning = choosesReasoning
             self.takesAttachments = takesAttachments
+            self.readsContext = readsContext
+            self.compacts = compacts
+            self.choosesAutoCompact = choosesAutoCompact
         }
     }
 
@@ -612,11 +711,12 @@ public enum ChatDTO {
         /// What happened cannot be saved. Nothing new is sent until it is.
         public var isStorageFailing: Bool
         public var recovery: Recovery?
+        public var context: Context
 
         public init(
             epoch: UUID, revision: UInt64, summary: Summary, page: Page, turn: Turn?, live: [LiveText], questions: [Question],
             draft: DraftState, selection: SelectionState, capabilities: Capabilities, connection: Connection, continuity: Continuity,
-            isStorageFailing: Bool, recovery: Recovery?
+            isStorageFailing: Bool, recovery: Recovery?, context: Context = Context()
         ) {
             self.epoch = epoch
             self.revision = revision
@@ -632,6 +732,7 @@ public enum ChatDTO {
             self.continuity = continuity
             self.isStorageFailing = isStorageFailing
             self.recovery = recovery
+            self.context = context
         }
     }
 
@@ -653,6 +754,8 @@ public enum ChatDTO {
             /// Another window may have written it.
             case draft(revision: UUID)
             case storage(isFailing: Bool)
+            /// All of it, each time. A compaction that the CLI confirmed also comes as an entry.
+            case context(Context)
         }
 
         public var chat: UUID
@@ -761,12 +864,21 @@ public enum ChatRequest: Equatable, Sendable {
     /// The conversation with everything that Nexo keeps of it, and never a worktree or a file of the project. One that is active is
     /// as in `archive`. Repeating it answers the same.
     case delete(ChatDTO.Reference, isConfirmed: Bool)
+    /// How full the window of the model is and what goes on with it. Also for whoever lost the answer of one of the next ones.
+    case context(ChatDTO.Reference)
+    /// Repeating the same operation never compacts again, and answers how it is.
+    case compact(ChatDTO.Reference, operation: UUID)
+    /// Only in the processes that Nexo opens for this chat. The configuration of the CLI stays as the person left it.
+    case setAutoCompact(ChatDTO.Reference, isOn: Bool)
+    /// Brings the message back to the draft. Refused with `alreadySent` once it is on its way to the CLI.
+    case cancelWaiting(ChatDTO.Reference, message: UUID, expecting: UUID)
 
     /// What can be told without the chat. The service looks at it too.
     public var isValid: Bool {
         func isIdentifier(_ text: String) -> Bool { !text.isEmpty && text.utf8.count <= ChatDTO.Limits.identifierBytes }
         switch self {
-        case .list, .attach, .detach, .interrupt, .resume, .catalog, .accounts, .archive, .delete: return true
+        case .list, .attach, .detach, .interrupt, .resume, .catalog, .accounts, .archive, .delete, .context, .compact, .setAutoCompact,
+             .cancelWaiting: return true
         case .open(_, let place, _):
             if case .project(_, let worktree?) = place { return isIdentifier(worktree) }
             return true
@@ -797,6 +909,9 @@ public enum ChatReply: Equatable, Sendable {
     case accounts(ChatDTO.Accounts)
     case attached(ChatDTO.Attachment)
     case deleted(ChatDTO.Deletion)
+    case context(ChatDTO.Context)
+    /// The message is on the disk of the service, and waits for the compaction that is going on. Only one may.
+    case waiting(ChatDTO.Waiting)
     case done
     case refused(ChatDTO.Refusal)
 }
@@ -807,6 +922,7 @@ extension ChatRequest: Codable {
     static let names: Set<String> = [
         "chatList", "chatOpen", "chatAttach", "chatPage", "chatDetach", "chatSaveDraft", "chatSend", "chatInterrupt", "chatResume",
         "chatPermissionReply", "chatSelect", "chatCatalog", "chatAccounts", "chatAttachFile", "chatRename", "chatArchive", "chatDelete",
+        "chatContext", "chatCompact", "chatSetAutoCompact", "chatCancelWaiting",
     ]
 
     public init(from decoder: any Decoder) throws {
@@ -846,6 +962,11 @@ extension ChatRequest: Codable {
         case "chatArchive":
             self = .archive(try value("chat"), isArchived: try value("isArchived"), isConfirmed: try value("isConfirmed"))
         case "chatDelete": self = .delete(try value("chat"), isConfirmed: try value("isConfirmed"))
+        case "chatContext": self = .context(try value("chat"))
+        case "chatCompact": self = .compact(try value("chat"), operation: try value("operation"))
+        case "chatSetAutoCompact": self = .setAutoCompact(try value("chat"), isOn: try value("isOn"))
+        case "chatCancelWaiting":
+            self = .cancelWaiting(try value("chat"), message: try value("message"), expecting: try value("expecting"))
         default: throw NexoError.unknownRequest
         }
     }
@@ -931,6 +1052,22 @@ extension ChatRequest: Codable {
             var payload = payload("chatDelete")
             try payload.encode(chat, forKey: Key("chat"))
             try payload.encode(isConfirmed, forKey: Key("isConfirmed"))
+        case .context(let chat):
+            var payload = payload("chatContext")
+            try payload.encode(chat, forKey: Key("chat"))
+        case .compact(let chat, let operation):
+            var payload = payload("chatCompact")
+            try payload.encode(chat, forKey: Key("chat"))
+            try payload.encode(operation, forKey: Key("operation"))
+        case .setAutoCompact(let chat, let isOn):
+            var payload = payload("chatSetAutoCompact")
+            try payload.encode(chat, forKey: Key("chat"))
+            try payload.encode(isOn, forKey: Key("isOn"))
+        case .cancelWaiting(let chat, let message, let expecting):
+            var payload = payload("chatCancelWaiting")
+            try payload.encode(chat, forKey: Key("chat"))
+            try payload.encode(message, forKey: Key("message"))
+            try payload.encode(expecting, forKey: Key("expecting"))
         }
     }
 }
@@ -955,6 +1092,8 @@ extension ChatReply: Codable {
         case "accounts": self = .accounts(try value())
         case "attached": self = .attached(try value())
         case "deleted": self = .deleted(try value())
+        case "context": self = .context(try value())
+        case "waiting": self = .waiting(try value())
         case "done": self = .done
         case "refused": self = .refused(try value())
         default: throw NexoError.invalidResponse
@@ -978,6 +1117,8 @@ extension ChatReply: Codable {
         case .accounts(let accounts): try container.encode(accounts, forKey: Key("accounts"))
         case .attached(let attachment): try container.encode(attachment, forKey: Key("attached"))
         case .deleted(let deletion): try container.encode(deletion, forKey: Key("deleted"))
+        case .context(let context): try container.encode(context, forKey: Key("context"))
+        case .waiting(let waiting): try container.encode(waiting, forKey: Key("waiting"))
         case .done: try container.encode(Done(), forKey: Key("done"))
         case .refused(let refusal): try container.encode(refusal, forKey: Key("refused"))
         }

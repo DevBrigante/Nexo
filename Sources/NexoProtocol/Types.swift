@@ -49,7 +49,9 @@ import Foundation
 /// keeps, and `chatUpdate` tells of one that the window is attached to.
 /// 34: `chatArchive` and `chatDelete`. `quit` tells of the chats that are working, and takes the ones the person saw. A worktree with
 /// one of them is not removed.
-public let protocolVersion = 34
+/// 35: `chatContext`, `chatCompact`, `chatSetAutoCompact` and `chatCancelWaiting`. The state of a chat and `chatUpdate` tell how much of
+/// the window of the model is in use and of its compactions, and `chatSend` may answer that the message waits for one.
+public let protocolVersion = 35
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -247,6 +249,7 @@ public struct RunningProgram: Codable, Equatable, Sendable {
 /// A chat whose CLI is working, waits for the person or still has a subagent. Apart from the terminals: no id here is of one.
 public struct RunningChat: Codable, Equatable, Sendable {
     public enum Activity: String, Codable, Sendable {
+        /// Also while it compacts.
         case working
         /// It asked something, and goes on only after the answer.
         case waiting
@@ -258,6 +261,7 @@ public struct RunningChat: Codable, Equatable, Sendable {
     public struct Identity: Codable, Hashable, Sendable {
         public var chat: ChatDTO.Reference
         public var instance: UUID
+        /// Or the compaction, between turns.
         public var turn: UUID?
 
         public init(chat: ChatDTO.Reference, instance: UUID, turn: UUID?) {

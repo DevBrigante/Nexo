@@ -26,7 +26,7 @@ struct BranchProtocolTests {
             let call = try Message.readCall(frame.body)
             #expect(call.n == 17 && call.request == request)
         }
-        #expect(protocolVersion == 34)
+        #expect(protocolVersion == 35)
     }
 
     @Test func `the reply can say a folder was removed while the branch stayed behind`() throws {

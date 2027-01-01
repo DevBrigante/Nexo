@@ -133,6 +133,11 @@ actor ChatDesk {
         case .rename(let chat, let title): return await with(chat) { await $0.rename(title) }
         case .archive(let chat, let isArchived, let isConfirmed):
             return await with(chat) { await $0.archive(isArchived, isConfirmed: isConfirmed) }
+        case .context(let chat): return await with(chat) { await $0.readContext() }
+        case .compact(let chat, let operation): return await with(chat) { await $0.compact(operation) }
+        case .setAutoCompact(let chat, let isOn): return await with(chat) { await $0.setAutoCompact(isOn) }
+        case .cancelWaiting(let chat, let message, let expecting):
+            return await with(chat) { await $0.cancelWaiting(message, expecting: expecting) }
         case .delete(let chat, let isConfirmed): return await delete(ChatKey(chat), isConfirmed: isConfirmed)
         }
     }

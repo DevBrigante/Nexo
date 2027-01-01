@@ -44,6 +44,29 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(chat == before)
     }
 
+    @Test(arguments: [0, 900]) func whereTheCLICompactedIsKeptWithoutWritingTheTurnsAgain(_ impossible: Int) throws {
+        let f = ChatFixture()
+        defer { f.cleanUp() }
+        var chat = try f.newChat()
+        let turn = try f.exchange("One", "Two", in: &chat)
+        // As the files of before there were any.
+        #expect(!String(decoding: try Data(contentsOf: f.chatFile(chat.id)), as: UTF8.self).contains("compactions"))
+        let before = try Data(contentsOf: f.turnFile(turn, of: chat.id))
+        #expect(try chat.apply(.compactionUpdated(ChatCompaction(origin: .manual, state: .completed, before: 150_000)), at: at(3)))
+        try f.store.save(&chat)
+        #expect(try Data(contentsOf: f.turnFile(turn, of: chat.id)) == before)
+        let loaded = try #require(f.load(chat.id))
+        #expect(loaded.chat == chat && loaded.chat.compactions.count == 1 && loaded.recovery.isComplete)
+        // What no Nexo writes is damage, and the copy of before is whole.
+        try edit(f.chatFile(chat.id)) { content in
+            var marks = content["compactions"] as? [[String: Any]] ?? []
+            marks[0]["sequence"] = impossible
+            content["compactions"] = marks
+        }
+        let recovered = try #require(f.load(chat.id))
+        #expect(recovered.recovery.usedPrevious && recovered.chat.compactions.isEmpty && recovered.chat.turns == chat.turns)
+    }
+
     @Test(arguments: ["unknown", "", nil]) func aPermissionThatSaysNothingAsks(_ value: String?) throws {
         let f = ChatFixture()
         defer { f.cleanUp() }

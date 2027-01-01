@@ -36,11 +36,23 @@ package struct ChatControlEvidence: Sendable {
     package let permissionModes: Set<ChatPermissionMode>
     package let modelSelection: Bool
     package let effortSelection: Bool
+    /// The CLI tells how much of the window is in use.
+    package let contextUsage: Bool
+    /// It tells right where it compacts by itself.
+    package let contextThreshold: Bool
+    /// It tells when it compacted.
+    package let compactionMarks: Bool
+    /// It compacts when asked, and says so.
+    package let compaction: Bool
+    /// Its process can be told not to compact by itself, without the configuration of the person.
+    package let autoCompactControl: Bool
 
     package init(
         provider: ChatProvider, version: String, accountID: String, interrupt: Bool = false,
         permissionReplies: Bool = false, allowOnce: Set<ChatPermissionRequest.Kind> = [],
-        permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false
+        permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false,
+        contextUsage: Bool = false, contextThreshold: Bool = false, compactionMarks: Bool = false, compaction: Bool = false,
+        autoCompactControl: Bool = false
     ) {
         self.provider = provider
         self.version = version
@@ -51,6 +63,11 @@ package struct ChatControlEvidence: Sendable {
         self.permissionModes = permissionModes
         self.modelSelection = modelSelection
         self.effortSelection = effortSelection
+        self.contextUsage = contextUsage
+        self.contextThreshold = contextThreshold
+        self.compactionMarks = compactionMarks
+        self.compaction = compaction
+        self.autoCompactControl = autoCompactControl
     }
 }
 
@@ -164,6 +181,8 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
 
 public struct ChatTurn: Codable, Equatable, Identifiable, Sendable {
     public enum FailureReason: String, Codable, Sendable {
+        /// The window of the model, what the account may spend, and any other limit are three things. What a CLI does not tell apart is
+        /// a `limit`.
         case contextFull, quota, limit, authentication, processExited, protocolViolation, other
     }
 
@@ -482,6 +501,9 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let permissionModes: Set<ChatPermissionMode>
     public let modelSelection: Bool
     public let effortSelection: Bool
+    public let contextUsage: Bool
+    public let compaction: Bool
+    public let autoCompactControl: Bool
 }
 
 public enum ChatError: Error, Equatable, Sendable {

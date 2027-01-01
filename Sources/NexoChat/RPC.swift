@@ -77,6 +77,9 @@ extension ChatAdapter {
             if error != nil { exchange.events.append(.interruptionRejected(turnID: turnID)) }
         case .probe(let probe):
             try finishHistoryPage(result, probe: probe, into: &exchange)
+        case .compact:
+            if let error { finishRequestedCompaction(reason: rpcFailure(error), into: &exchange) }
+            else if let result, provider == .antigravity { acpCompactionResult(result, into: &exchange) }
         case .acpSelection(let step):
             try finishACPSelection(step, result: result, into: &exchange)
         }

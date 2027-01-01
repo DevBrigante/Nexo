@@ -50,6 +50,14 @@ struct ChatProof: Sendable {
     let version: String
     var permissionModes: Set<ChatPermissionMode> = [.ask]
     var allowOnce: Set<ChatPermissionRequest.Kind> = [.command, .fileEdit, .tool]
+    /// Each of these has a proof of its own, and stays away without it.
+    var readsContext = false
+    /// It said where it compacts by itself, and did it there, with the models that it offers.
+    var knowsThreshold = false
+    var marksCompactions = false
+    var compacts = false
+    /// It kept everything when it was told so in its process, and only there.
+    var controlsAutoCompact = false
 
     /// None yet: no chat of the app opens a CLI until the whole way, from the window to the process, is tried with that version.
     static let released: [ChatProof] = []
@@ -57,14 +65,16 @@ struct ChatProof: Sendable {
     #if DEBUG
     /// The protocol of these was seen with the CLI alone. Only the service of the tests takes them.
     static let measured = [
-        ChatProof(provider: .claudeCode, version: "2.1.358"), ChatProof(provider: .codex, version: "0.180.0"),
+        ChatProof(provider: .claudeCode, version: "2.1.358", readsContext: true),
+        ChatProof(provider: .codex, version: "0.180.0", readsContext: true),
     ]
     #endif
 
     func evidence(account: UUID) -> ChatControlEvidence {
         ChatControlEvidence(
             provider: provider, version: version, accountID: account.uuidString.lowercased(), interrupt: true, permissionReplies: true,
-            allowOnce: allowOnce, permissionModes: permissionModes
+            allowOnce: allowOnce, permissionModes: permissionModes, contextUsage: readsContext, contextThreshold: knowsThreshold,
+            compactionMarks: marksCompactions, compaction: compacts, autoCompactControl: controlsAutoCompact
         )
     }
 }

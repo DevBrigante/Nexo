@@ -69,7 +69,7 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22, 27, 28, 33, protocolVersion] {
+        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22, 27, 28, 33, 34, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
         let integration = WorktreeIntegrationPlan(
@@ -98,6 +98,8 @@ import Testing
             .readConflict(ConflictQuery(plan: integration, path: Data("a.txt".utf8))),
             .finishIntegration(ResolvedIntegration(plan: integration, choices: [ConflictChoice(path: Data("a.txt".utf8), side: .target)])),
             .chat(.list(project: nil, after: nil)), .chat(.send(.init(id: UUID(), project: nil), ChatDTO.Draft(text: "echo"))),
+            .chat(.compact(.init(id: UUID(), project: nil), operation: UUID())),
+            .chat(.setAutoCompact(.init(id: UUID(), project: nil), isOn: false)),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

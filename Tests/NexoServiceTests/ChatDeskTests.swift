@@ -23,6 +23,7 @@ final class FakeChatCLI: ChatTransport {
         var hasEnded = false
         var prompts: [(number: Int, id: String, text: String)] = []
         var turns = 0
+        var compactions = 0
         /// What it did not say yet.
         var opened: String?
     }
@@ -37,6 +38,7 @@ final class FakeChatCLI: ChatTransport {
     /// Everything that came in.
     var lines: [String] { state.withLock { $0.lines } }
     var prompts: [String] { state.withLock { $0.prompts.map(\.text) } }
+    var compactions: Int { state.withLock { $0.compactions } }
     var hasEnded: Bool { state.withLock { $0.hasEnded } }
 
     func send(_ json: Data, id: UInt64) -> ChatSubmission {
@@ -76,7 +78,7 @@ final class FakeChatCLI: ChatTransport {
             state.lines.append(line)
             return state.behavior
         }
-        let isPrompt = object["method"] as? String == "turn/start" || object["type"] as? String == "user"
+        let isPrompt = ["turn/start", "thread/compact/start"].contains(object["method"] as? String) || object["type"] as? String == "user"
         if isPrompt, behavior.failsPrompt {
             onEvent(.inputFailed(id: id, acceptedBytes: 0, error: EPIPE))
             return onEvent(.outputClosed)
@@ -92,6 +94,9 @@ final class FakeChatCLI: ChatTransport {
         case (.codex, "turn/start"):
             let params = object["params"] as? [String: Any], input = params?["input"] as? [[String: Any]]
             keepPrompt(object["id"] as? Int ?? 0, params?["clientUserMessageId"] as? String, input?.first?["text"] as? String)
+        case (.codex, "thread/compact/start"):
+            state.withLock { $0.compactions += 1 }
+            say(#"{"id":\#(object["id"]!),"result":{}}"#)
         case (.codex, "thread/turns/list"):
             let asked = behavior.history.map { #"{"id":"t-1","status":"\#($0.status)","items":[{"type":"userMessage","id":"u","clientId":"\#($0.message)"}]}"# }
             say(#"{"id":\#(object["id"]!),"result":{"data":[\#(asked ?? "")]}}"#)
@@ -101,8 +106,11 @@ final class FakeChatCLI: ChatTransport {
         case (.antigravity, "session/prompt"): keepPrompt(object["id"] as? Int ?? 0, nil, line)
         case (.claudeCode, "control_request"):
             let request = object["request"] as? [String: Any], id = object["request_id"] as? String ?? ""
-            let payload = request?["subtype"] as? String == "get_settings"
-                ? #"{"applied":{"permissionMode":"default","model":"sample-model","effort":null}}"# : "{}"
+            let payload = switch request?["subtype"] as? String {
+            case "get_settings": #"{"applied":{"permissionMode":"default","model":"sample-model","effort":null}}"#
+            case "get_context_usage": behavior.usage ?? "{}"
+            default: "{}"
+            }
             say(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(payload)}}"#)
         case (.claudeCode, "user"):
             let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]]
@@ -171,6 +179,33 @@ final class FakeChatCLI: ChatTransport {
         #"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"\#(status)"}}}"#
     }
 
+    /// How much of the window the last call left in use. The sum says another thing.
+    func measure(_ used: Int) {
+        say(#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"\#(turn)","tokenUsage":{"total":{"totalTokens":9000000},"last":{"totalTokens":\#(used)},"modelContextWindow":200000}}}"#)
+    }
+
+    /// It ends what it was asked to compact. Without `isDone` it says nothing of having done it.
+    func endCompaction(isDone: Bool = true) {
+        let turn = "k-\(compactions)", item = #""item":{"type":"contextCompaction","id":"\#(turn)"}"#
+        say(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","status":"inProgress","items":[]}}}"#)
+        if isDone {
+            for method in ["started", "completed"] {
+                say(#"{"method":"item/\#(method)","params":{"threadId":"thread-1","turnId":"\#(turn)",\#(item)}}"#)
+            }
+        }
+        say(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"completed"}}}"#)
+    }
+
+    func fail(_ error: String) {
+        say(#"{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"\#(turn)","items":[],"status":"failed","error":{"codexErrorInfo":"\#(error)"}}}}"#)
+    }
+
+    /// It says that it does not take the last message, after it started to answer.
+    func refuseLate(_ error: String) {
+        startText()
+        say(#"{"id":\#(state.withLock { $0.prompts.last?.number ?? 0 }),"error":{"code":-32603,"data":{"codexErrorInfo":"\#(error)"}}}"#)
+    }
+
     func ask(_ number: Int = 70) {
         say(#"{"id":\#(number),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"\#(turn)","itemId":"cmd-1","approvalId":"ask-\#(number)","command":"echo fixture","cwd":"/workspace/example","commandActions":[{"type":"unknown","command":"echo fixture"}],"availableDecisions":["accept","cancel"]}}"#)
     }
@@ -205,21 +240,26 @@ final class FakeChatRuntime: ChatRuntime {
         var opensWider = false
         /// The system does not say that everything it started is gone.
         var leavesDoubt = false
+        /// What Claude Code answers about its window.
+        var usage: String?
         /// What it answers about the last turn.
         var history: (message: String, status: String)?
     }
 
     let capacity: Int
     private let isProven: Bool
+    /// Of what it tells of its window, and of the ways to compact.
+    private let provesContext: Bool
     private let state = Mutex((behavior: Behavior(), clis: [FakeChatCLI]()))
     /// Before a process starts.
     private let onStart: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
     /// When somebody looks for the CLI.
     private let onLook: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
 
-    init(capacity: Int = 4, isProven: Bool = true) {
+    init(capacity: Int = 4, isProven: Bool = true, provesContext: Bool = false) {
         self.capacity = capacity
         self.isProven = isProven
+        self.provesContext = provesContext
     }
 
     var clis: [FakeChatCLI] { state.withLock { $0.clis } }
@@ -236,7 +276,8 @@ final class FakeChatRuntime: ChatRuntime {
         guard isProven else { return nil }
         return ChatControlEvidence(
             provider: installation.provider, version: installation.version, accountID: account.uuidString.lowercased(), interrupt: true,
-            permissionReplies: true, allowOnce: [.command], permissionModes: [.ask]
+            permissionReplies: true, allowOnce: [.command], permissionModes: [.ask], contextUsage: provesContext,
+            compactionMarks: provesContext, compaction: provesContext, autoCompactControl: provesContext
         )
     }
 

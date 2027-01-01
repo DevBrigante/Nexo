@@ -121,6 +121,15 @@ extension ChatAdapter {
             }
             return
         }
+        if method == "thread/tokenUsage/updated" {
+            codexUsage(params, into: &exchange)
+            return
+        }
+        if compaction?.isRequested == true {
+            guard Self.codexTurnNotifications.contains(method), let turnID = try? codexTurnID(method, params) else { return }
+            codexCompaction(method, params, turnID: turnID, into: &exchange)
+            return
+        }
         guard Self.codexTurnNotifications.contains(method), let session = nativeSessionID, let active,
               try Wire.id(params["threadId"]) == session else { return }
         let turnID = try codexTurnID(method, params)
@@ -238,6 +247,11 @@ extension ChatAdapter {
                 let text = try Wire.displayText(item["text"])
                 try active?.finishMessage(id, text: text, into: &exchange)
             }
+            return
+        }
+
+        if type == "contextCompaction" {
+            codexCompactionItem(item, isCompleted: completed, into: &exchange)
             return
         }
 

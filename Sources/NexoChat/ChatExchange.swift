@@ -11,6 +11,8 @@ public enum ChatAction: Sendable {
     case replyToPermission(turnID: UUID, id: UUID, optionID: String)
     /// The caller validates the choices against the account's catalog and attests an explicit full-access choice.
     case applySelection(ChatSelection, fullAccessConfirmed: Bool = false)
+    /// Asks the CLI to compact the conversation. With Claude Code and ACP it takes a connection of its own, as a turn does.
+    case compact(id: UUID)
     /// Checks a bounded page for positive evidence of a client message, without replaying it.
     case probeTurn(userMessageID: UUID)
 }
@@ -37,6 +39,9 @@ public enum ChatEvent: Equatable, Sendable {
     case interruptionRejected(turnID: UUID)
     /// A nil state means that this probe found no usable evidence.
     case historyMatch(userMessageID: UUID, state: ChatTurn.State?)
+    case contextUsageUpdated(ChatContextUsage)
+    /// Each new state of one, by its `id`.
+    case compactionUpdated(ChatCompaction)
 }
 
 /// Every write is a complete line, including the final LF.
