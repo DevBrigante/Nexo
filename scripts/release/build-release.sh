@@ -9,6 +9,9 @@
 # keychain, and has to be the one that setup-keys.sh wrote down when a copy was restored. So an app never goes out with a
 # key that does not sign its updates, or that has no tested copy.
 #
+# The address that takes the feedback of the app is the one that deploy-feedback.sh saved, or NEXO_FEEDBACK_URL when it is set.
+# Without a valid one there is no release, so that the app never goes out with a feedback that cannot be sent.
+#
 # Everything is compiled and assembled in a private copy of that commit, which starts with nothing compiled, and with none of the
 # variables of the person. So nothing that is only in this folder gets into a release: what is in dist/ and .build/, or what Git
 # ignores.
@@ -106,6 +109,11 @@ $changes" "avise o líder do Nexo. O comando que desfaz isso é: git update-inde
 
 app_value() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist" 2>/dev/null || true; }
 
+# The same rule as in info-plist.sh, so that a bad address stops here and not only when the app is assembled.
+is_feedback_url() {
+    [ "${#1}" -le 2048 ] && [[ $1 =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]\<\&\"\'\>#]*)?$ ]]
+}
+
 start build-release
 source="$work/source"
 [ $# -eq 1 ] || [ $# -eq 2 ] || stop "faltou dizer a tag da versão." "rode: bash scripts/release/build-release.sh v1.2.3 \"O que mudou\""
@@ -121,6 +129,8 @@ trap 'stop_job; exit 143' TERM
 trap 'stop_job; exit 129' HUP
 # The folder of `work` is private. What goes in the disk image has to be readable by everyone.
 umask 022
+# The only variable of the person that counts, kept before all of them are unset.
+given_feedback_url=${NEXO_FEEDBACK_URL:-}
 unset ${!GIT_@} ${!NEXO_@}
 # A commit that `git replace` changed keeps its hash.
 export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
@@ -153,6 +163,19 @@ same "$build" "$(git_here rev-list --count "$commit" --)" ||
     stop "esta pasta ainda não sabe qual é a main do GitHub." "rode: git pull --ff-only. Se não funcionar, avise o líder do Nexo."
 [ -f "$keychain" ] || stop "o chaveiro do Nexo não está neste Mac." "rode antes: bash scripts/release/setup-keys.sh"
 [ -f "$state/done" ] || stop "as chaves ainda não têm uma cópia testada." "termine antes: bash scripts/release/setup-keys.sh"
+configure="rode antes: bash scripts/release/deploy-feedback.sh <dono/repositorio>"
+feedback_url=$given_feedback_url
+saved="$state/feedback-url"
+if [ -z "$feedback_url" ] && exists "$saved"; then
+    # Only the file as deploy-feedback.sh leaves it: a plain one, of this person, that no one else can read or write.
+    [ -f "$saved" ] && [ ! -L "$saved" ] && [ -O "$saved" ] && [ "$(stat -f %Lp "$saved")" = 600 ] ||
+        stop "o arquivo $saved não é como o deploy-feedback.sh deixa." "apague esse arquivo e $configure"
+    feedback_url=$(cat "$saved")
+fi
+[ -n "$feedback_url" ] || stop "o endereço que recebe o feedback não está configurado." "$configure"
+is_feedback_url "$feedback_url" ||
+    stop "o endereço que recebe o feedback não é um endereço HTTPS válido." \
+        "se você definiu NEXO_FEEDBACK_URL, corrija ou rode: unset NEXO_FEEDBACK_URL. Se não, $configure"
 prepare_tools "$root"
 say "Nexo $version (build $build), do commit ${commit:0:12}, igual ao do GitHub."
 
@@ -195,7 +218,8 @@ open_keychain "$keychain" "$keychain_phrase" || stop "o chaveiro do Nexo não ab
 borrow_search_list "$keychain" || stop "não consegui pôr o chaveiro do Nexo na lista de chaveiros do macOS." "rode de novo."
 is_open "$keychain" || stop "o chaveiro do Nexo trancou antes da hora." "rode de novo."
 run_job "a montagem do app" 5 "${clean[@]}" NEXO_SIGN_IDENTITY="$certificate" NEXO_SIGN_KEYCHAIN="$keychain" \
-    NEXO_UPDATE_PUBLIC_KEY="$public_key" NEXO_UPDATE_FEED_URL="$feed_address" bash "$source/scripts/build-app.sh" production
+    NEXO_UPDATE_PUBLIC_KEY="$public_key" NEXO_UPDATE_FEED_URL="$feed_address" NEXO_FEEDBACK_URL="$feedback_url" \
+    bash "$source/scripts/build-app.sh" production
 close_keychain "$keychain"
 give_search_list_back || stop "a lista de chaveiros do macOS não voltou a ser como era." "rode de novo, que o script conserta."
 same "$(git_here rev-parse HEAD)" "$commit" || stop "a pasta mudou de commit durante a montagem." "rode de novo sem mexer na pasta."
@@ -209,7 +233,8 @@ for one in "$app" "$app/Contents/MacOS/"* "$app/Contents/Helpers/NexoUpdater.app
 done
 [ "$(app_value CFBundleIdentifier)" = local.nexo.desktop ] && [ "$(app_value NexoChannel)" = production ] &&
     [ "$(app_value CFBundleShortVersionString)" = "$version" ] && [ "$(app_value CFBundleVersion)" = "$build" ] &&
-    [ "$(app_value SUPublicEDKey)" = "$public_key" ] && [ "$(app_value SUFeedURL)" = "$feed_address" ] ||
+    [ "$(app_value SUPublicEDKey)" = "$public_key" ] && [ "$(app_value SUFeedURL)" = "$feed_address" ] &&
+    [ "$(app_value NexoFeedbackURL)" = "$feedback_url" ] ||
     stop "o app montado não é o que eu pedi." "$wrong"
 # scan-dmg.py finds the folder of a person in the app, and this one is not in it.
 ! grep -rqF "${work##*/}" "$app" || stop "o app guardou o caminho da pasta temporária." "$wrong"
