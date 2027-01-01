@@ -44,11 +44,26 @@ import Testing
             ("chatContext", .context(chat)), ("chatCompact", .compact(chat, operation: UUID())),
             ("chatSetAutoCompact", .setAutoCompact(chat, isOn: false)),
             ("chatCancelWaiting", .cancelWaiting(chat, message: UUID(), expecting: UUID())),
+            ("chatAccountUsage", .accountUsage(UUID(), refresh: true)), ("chatSkills", .skills(chat, refresh: false)),
+            ("chatMCPSettings", .mcpSettings(nil, nil)), ("chatMCPSettings", .mcpSettings(chat, nil)),
+            ("chatMCPSettings", .mcpSettings(nil, .list(.save(server), operation: UUID(), expecting: .init(source: "missing", stamp: nil)))),
+            ("chatMCPSettings", .mcpSettings(chat, .list(.setEnabled(UUID(), true), operation: UUID(), expecting: change.expecting))),
+            ("chatMCPSettings", .mcpSettings(chat, .list(.remove(UUID()), operation: UUID(), expecting: change.expecting))),
+            ("chatMCPSettings", .mcpSettings(chat, .chat(server: UUID(), isOn: false, expecting: UUID()))),
+            ("chatAccounts", .accounts(.init(expecting: change.expecting, kind: .setUsageReading(UUID(), true)))),
         ]
     }
 
-    @Test func `chats tell of their context from version 35 on`() throws {
-        #expect(protocolVersion == 35)
+    private var server: ChatDTO.MCPServer {
+        .init(
+            name: "issues", project: UUID(), transport: .http(
+                url: "https://mcp.example.com/v1", headers: [.init(name: "Authorization", value: "Bearer ${ISSUES_TOKEN}")]
+            ), variables: ["ISSUES_REGION"], providers: [.claudeCode, .codex], isEnabled: true
+        )
+    }
+
+    @Test func `chats tell of accounts, skills and servers from version 36 on`() throws {
+        #expect(protocolVersion == 36)
         #expect(Set(requests.map(\.name)) == ChatRequest.names)
     }
 
@@ -124,7 +139,7 @@ import Testing
             ), turn: turn, live: [.init(messageID: UUID(), turnID: turn.id, parentID: nil, text: "Blu", isCut: true)], questions: [question],
             draft: .init(revision: UUID(), draft: draft()), selection: .init(
                 revision: UUID(), desired: .init(accountID: UUID()), confirmedModel: "sample-model", confirmedPermission: .ask, status: .confirmed
-            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask], readsContext: true, compacts: true), connection: .ready, continuity: .resumable,
+            ), capabilities: .init(confirmsInterruption: true, permissions: [.ask], readsContext: true, compacts: true, readsUsage: true, listsSkills: true, takesServers: true, publishesArtifacts: true), connection: .ready, continuity: .resumable,
             isStorageFailing: false, recovery: .init(usedPrevious: true, lostTurns: 2), context: context
         )
     }
@@ -143,6 +158,16 @@ import Testing
             )), .attached(draft().attachments[0]), .done, .refused(.mentionUnavailable),
             .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed), .context(context),
             .context(.init()), .waiting(.init(revision: UUID(), message: draft())),
+            .accountUsage(.init(account: UUID(), freshness: .stale, problem: .failed, windows: [.init(
+                id: "codex.primary", group: "Sample", kind: .fiveHours, minutes: 300, usedPercent: 12.5,
+                resetsAt: Date(timeIntervalSince1970: 1_900_000_000), readAt: Date(timeIntervalSince1970: 1_800_000_000)
+            )])), .accountUsage(.init(account: UUID(), freshness: .unavailable, problem: .signedOut)),
+            .skills(.init(freshness: .current, skills: [.init(
+                name: "review", title: "Review", description: "Looks", argumentHint: "[file]", kind: .skill, source: .project, invocation: "$review"
+            )], isIncomplete: true, readAt: Date(timeIntervalSince1970: 5))), .refused(.serverUnavailable),
+            .mcpSettings(.init(revision: .init(source: "current", stamp: UUID()), servers: [server], chat: .init(
+                revision: UUID(), uses: [.init(server: server.id, isOn: true, problem: .missingVariable), .init(server: UUID(), isOn: false)]
+            ))),
         ]
         for reply in replies {
             let frame = try Message.encode(Result<ChatReply, NexoError>.success(reply), n: 1)
@@ -184,6 +209,25 @@ import Testing
         #expect(!isValid(.send(chat, ChatDTO.Draft(text: "a", mentions: many))))
         #expect(!isValid(.saveDraft(chat, ChatDTO.Draft(text: "a", mentions: many), expecting: UUID())))
         #expect(isValid(.send(chat, ChatDTO.Draft(text: "a", mentions: Array(many.dropLast())))))
+    }
+
+    @Test func `the value of a variable never leaves the window`() {
+        func isValid(_ transport: ChatDTO.MCPServer.Transport, variables: [String] = []) -> Bool {
+            ChatRequest.mcpSettings(nil, .list(
+                .save(.init(name: "issues", transport: transport, variables: variables, providers: [.codex], isEnabled: true)),
+                operation: UUID(), expecting: .init(source: "missing", stamp: nil)
+            )).isValid
+        }
+        func http(_ value: String, _ url: String = "https://mcp.example.com") -> ChatDTO.MCPServer.Transport {
+            .http(url: url, headers: [.init(name: "Authorization", value: value)])
+        }
+        #expect(isValid(http("Bearer ${TOKEN}")) && isValid(http("${TOKEN}")) && isValid(.stdio(program: "/bin/x", arguments: []), variables: ["A_B"]))
+        #expect(!isValid(http("Bearer " + "sample-value")) && !isValid(http("${TOKEN} sample-value")) && !isValid(http("")))
+        #expect(!isValid(http("${TOKEN}", "https://\("person" + ":" + "sample")@mcp.example.com")))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: []), variables: ["TOKEN=" + "sample-value"]))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: Array(repeating: "a", count: 129))))
+        #expect(!isValid(.stdio(program: "/bin/x", arguments: []), variables: (0...64).map { "V\($0)" }))
+        #expect(!ChatRequest.mcpSettings(nil, .chat(server: UUID(), isOn: true, expecting: UUID())).isValid)
     }
 
     @Test func `a message with all the text it may have fits in a frame`() throws {

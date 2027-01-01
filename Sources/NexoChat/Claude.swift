@@ -122,6 +122,9 @@ extension ChatAdapter {
         claudeSelectionRequest = nil
         switch step {
         case .initialize:
+            if controlEvidence?.skills == true, let list = ChatSkillList.claude(response["response"] as? WireObject) {
+                exchange.events.append(.skillsAnnounced(list))
+            }
             if let model = requestedSelection.modelID {
                 try requestClaudeSelection(.model, ["subtype": "set_model", "model": model], into: &exchange)
             } else {
@@ -156,6 +159,10 @@ extension ChatAdapter {
             claudeStatus(frame, into: &exchange)
         case "system" where frame["subtype"] as? String == "compact_boundary":
             claudeBoundary(frame, into: &exchange)
+        case "rate_limit_event":
+            guard controlEvidence?.usage == true, let session = nativeSessionID, frame["session_id"] as? String == session,
+                  let window = (frame["rate_limit_info"] as? WireObject).flatMap(ChatUsageReader.claude) else { return }
+            exchange.events.append(.usageObserved(window))
         case "control_request":
             try claudeRequest(frame, into: &exchange)
         case "control_cancel_request":

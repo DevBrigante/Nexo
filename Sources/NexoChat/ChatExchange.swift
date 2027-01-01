@@ -5,7 +5,7 @@ public enum ChatAction: Sendable {
     /// Claude can send before the session-open event. Its first message elicits the session ID confirmation.
     /// Codex and ACP take a native session ID when resuming.
     case open(cwd: String, sessionID: String?, resume: Bool)
-    case send(turn: ChatTurn, text: String)
+    case send(turn: ChatTurn, text: String, attachments: [ChatAttachmentContent] = [])
     case interrupt(turnID: UUID)
     case denyPermission(id: UUID)
     case replyToPermission(turnID: UUID, id: UUID, optionID: String)
@@ -42,6 +42,28 @@ public enum ChatEvent: Equatable, Sendable {
     case contextUsageUpdated(ChatContextUsage)
     /// Each new state of one, by its `id`.
     case compactionUpdated(ChatCompaction)
+    /// Of the account, and not of this chat.
+    case usageObserved(ChatUsageWindow)
+    /// Takes the place of what was said before in this connection.
+    case skillsAnnounced(ChatSkillList)
+}
+
+/// An attachment as the CLI gets it.
+public struct ChatAttachmentContent: Equatable, Sendable {
+    public static let imageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    /// Of all the ones of a message. With more, the line that carries them would not fit.
+    public static let maximumBytes = 5 << 20
+
+    public let mediaType: String
+    /// The copy of Nexo.
+    public let file: URL
+    public let data: Data
+
+    public init(mediaType: String, file: URL, data: Data) {
+        self.mediaType = mediaType
+        self.file = file
+        self.data = data
+    }
 }
 
 /// Every write is a complete line, including the final LF.

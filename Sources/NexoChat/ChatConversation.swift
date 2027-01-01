@@ -297,7 +297,8 @@ public struct ChatConversation: Equatable, Identifiable, Sendable {
             return true
         case .sessionRejected, .capabilitiesChanged, .selectionConfirmed, .selectionRejected,
              .unattributedSubagentActivity, .permissionRequested, .permissionResponseSent, .permissionResolved,
-             .oversizedLineDiscarded, .interruptionRejected, .historyMatch, .contextUsageUpdated:
+             .oversizedLineDiscarded, .interruptionRejected, .historyMatch, .contextUsageUpdated, .usageObserved,
+             .skillsAnnounced:
             return false
         }
     }

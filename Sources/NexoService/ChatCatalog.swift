@@ -206,7 +206,7 @@ actor ChatCatalog {
 }
 
 /// The caller gets its timeout even if the adapter is late. The owner keeps the slot until the adapter returns.
-private struct ChatCLIWork: Sendable {
+struct ChatCLIWork: Sendable {
     private let task: Task<Void, Never>
     private let timer: Task<Void, Never>
 

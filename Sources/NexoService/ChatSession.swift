@@ -28,6 +28,8 @@ struct ChatSessionFile: Codable, Equatable, Sendable {
     var attempt: Attempt?
     var reply: Reply?
     var context: ChatContextDesk.Saved?
+    /// `nil` when nothing was ever chosen.
+    var options: ChatSessionOptions?
 }
 
 /// A window, as the chats see it. What is sent after it left goes nowhere.
@@ -180,6 +182,14 @@ final class ChatGauge: Sendable {
         }
     }
 
+    /// The service is leaving, whatever is going on.
+    func close() { state.withLock { $0.isClosed = true } }
+
+    /// The last look before a process that only answers a question. `place` is where it runs, when it is of some chat.
+    func mayAsk(in place: (worktree: String?, folder: String)?) -> Bool {
+        state.withLock { state in !state.isClosed && place.map { !state.isLeaving($0.worktree, $0.folder) } ?? true }
+    }
+
     func startLeaving(_ place: Place) { state.withLock { $0.leaving[place, default: 0] += 1 } }
     func endLeaving(_ place: Place) {
         state.withLock { state in state.leaving[place] = state.leaving[place].flatMap { $0 > 1 ? $0 - 1 : nil } }
@@ -239,6 +249,10 @@ actor ChatSession {
             hasUnsavedFile = true
         }
     }
+    /// Of the next session.
+    private var options: ChatSessionOptions
+    /// The servers that the CLI already had with the same name, the last time that it tried to open.
+    private var takenNames: Set<String> = []
     /// A connection is opening for it, and nothing else.
     private var compactionOpening: UUID?
 
@@ -334,6 +348,7 @@ actor ChatSession {
         let evidence: ChatControlEvidence
         let folder: ChatFolder
         let catalog: ChatCatalogResult
+        let tools: ChatSessionTools
     }
 
     // MARK: Opening
@@ -347,6 +362,7 @@ actor ChatSession {
         self.conversation = conversation
         self.file = file
         self.context = context
+        options = file.options ?? ChatSessionOptions()
         self.draft = draft
         self.recovery = recovery
         let account = conversation.record.providerAccountId
@@ -636,18 +652,26 @@ actor ChatSession {
     /// Of a connection that is not open, by what was proven with what is installed.
     private func readCapabilities() async {
         knownCapabilities = nil
+        guard let (installation, evidence, account) = await proof() else { return }
+        knownCapabilities = adapter(for: installation, evidence, account).capabilities.dto
+    }
+
+    private func proof() async -> (ChatInstallation, ChatControlEvidence, account: UUID)? {
         guard let account = file.binding?.accountID, conversation.record.providerAccountId == Self.name(account),
               let installation = await environment.runtime.installation(of: conversation.record.provider),
-              let evidence = environment.runtime.evidence(for: installation, account: account) else { return }
-        knownCapabilities = adapter(for: installation, evidence, account).capabilities.dto
+              let evidence = environment.runtime.evidence(for: installation, account: account) else { return nil }
+        return (installation, evidence, account)
     }
 
     private static func name(_ account: UUID) -> String { account.uuidString.lowercased() }
 
-    private func adapter(for installation: ChatInstallation, _ evidence: ChatControlEvidence, _ account: UUID) -> ChatAdapter {
+    /// Without `servers`, one that has none: also then the ones of the project stay out.
+    private func adapter(
+        for installation: ChatInstallation, _ evidence: ChatControlEvidence, _ account: UUID, servers: ChatSessionServers = .none
+    ) -> ChatAdapter {
         ChatAdapter(
             chatID: key.id, provider: conversation.record.provider, version: installation.version, accountID: Self.name(account),
-            evidence: evidence
+            evidence: evidence, servers: servers
         )
     }
 
@@ -748,6 +772,8 @@ actor ChatSession {
             return .refused(.storageFailed)
         }
         choice = staged
+        // They were in the configuration of the other account.
+        if !isSame { takenNames = [] }
         // Another model has another window.
         context.forgetUsage()
         // The next turn opens with what was chosen.
@@ -780,8 +806,11 @@ actor ChatSession {
         guard offered.provenPermissionModes.contains(desired.permission),
               ChatSelectionController.resolve(desired, in: offered) != nil else { return .failure(.unsupported) }
         guard let folder = await folder() else { return .failure(.placeUnavailable) }
+        guard let tools = chooseTools(evidence).tools else { return .failure(.serverUnavailable) }
         guard await environment.makeRoom(key) else { return .failure(.limitExceeded) }
-        return .success(Plan(profile: profile, installation: installation, evidence: evidence, folder: folder, catalog: catalog))
+        return .success(Plan(
+            profile: profile, installation: installation, evidence: evidence, folder: folder, catalog: catalog, tools: tools
+        ))
     }
 
     /// The one that the chat was made in, as the disk has it now.
@@ -792,6 +821,74 @@ actor ChatSession {
             ? places.ownFolder(of: key.id) : await places.folder(of: key.workspace, worktree: file.worktree)
         guard let folder, folder.path.utf8.elementsEqual(record.worktreePath.utf8) else { return nil }
         return folder
+    }
+
+    // MARK: Options
+
+    /// From what the disk and the environment have now.
+    private func chooseTools(_ evidence: ChatControlEvidence?) -> ChatSessionTools.Choice {
+        ChatSessionTools.choose(
+            from: environment.profiles.servers.snapshot(), options, in: key.workspace, for: conversation.record.provider,
+            proven: evidence?.serverTransports ?? [], variable: environment.runtime.variable
+        )
+    }
+
+    func readServers() async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        let evidence = await proof()?.1, list = environment.profiles.servers.snapshot()
+        let taken = Set(list.servers.servers.filter { takenNames.contains($0.name) }.map(\.id))
+        return .mcpSettings(list.dto(chat: ChatDTO.ChatServers(
+            revision: options.revision, uses: chooseTools(evidence).uses.map { use in
+                let problem = use.problem ?? (use.isOn && taken.contains(use.server) ? .nameTaken : nil)
+                return .init(server: use.server, isOn: use.isOn, problem: problem?.dto)
+            }
+        )))
+    }
+
+    /// Also in the middle of a turn: what is running stays as it is, and the next session has it.
+    func setServer(_ server: UUID, isOn: Bool, expecting: UUID) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard !isEnded else { return .refused(.busy) }
+        guard expecting == options.revision else { return .refused(.outdated) }
+        let list = environment.profiles.servers.snapshot().servers
+        guard list.enabled(in: key.workspace, for: conversation.record.provider).contains(where: { $0.id == server }) else {
+            return .refused(.invalid)
+        }
+        let oldOptions = options, oldFile = file.options
+        options.set(server, isOn: isOn, known: Set(list.servers.map(\.id)))
+        file.options = options
+        hasUnsavedFile = true
+        guard save() else {
+            options = oldOptions
+            file.options = oldFile
+            return .refused(.storageFailed)
+        }
+        return await readServers()
+    }
+
+    func readSkills(refresh: Bool) async -> ChatReply {
+        guard !isGone else { return .refused(.unknownChat) }
+        guard let binding = file.binding, conversation.record.providerAccountId == Self.name(binding.accountID) else {
+            return .refused(.accountRequired)
+        }
+        let profiles = environment.profiles, runtime = environment.runtime
+        let profile: ChatLaunchProfile
+        switch await profiles.profile(binding.accountID, matching: binding) {
+        case .ready(let found): profile = found
+        case .unavailable(let state): return .skills(.init(ChatProbeResult.unavailable(.account(state))))
+        }
+        guard let installation = await runtime.installation(of: binding.provider) else {
+            return .skills(.init(.unavailable(.account(.notInstalled))))
+        }
+        guard let evidence = runtime.evidence(for: installation, account: binding.accountID) else {
+            return .skills(.init(.unavailable(.account(.incompatibleVersion))))
+        }
+        guard evidence.skills else { return .skills(.init(.unavailable(.unsupported))) }
+        guard let folder = await folder() else { return .refused(.placeUnavailable) }
+        let gauge = environment.gauge, place = place
+        return .skills(.init(await profiles.skills(of: profile, installation, in: folder, refresh: refresh, runtime) {
+            gauge.mayAsk(in: place)
+        }))
     }
 
     // MARK: Sending
@@ -809,10 +906,28 @@ actor ChatSession {
 
     /// Why the message cannot be sent, whatever the CLI is doing.
     private func refusal(of new: ChatDraft) -> ChatDTO.Refusal? {
-        // No provider has proof of how it takes one.
-        guard new.attachments.isEmpty else { return .attachmentUnsupported }
         guard new.text.contains(where: { !$0.isWhitespace }) else { return .invalid }
         return new.text.utf8.count <= ChatLimits.messageBytes ? nil : .tooLarge
+    }
+
+    /// What the CLI gets of each one. Nexo sends its own copy, and never what is in the place of the file now.
+    private func contents(of new: ChatDraft, for provider: ChatProvider) -> Result<[ChatAttachmentContent], ChatDTO.Refusal> {
+        guard new.attachments.allSatisfy({ ChatAttachmentContent.imageTypes.contains($0.mediaType) }) else {
+            return .failure(.attachmentUnsupported)
+        }
+        var contents: [ChatAttachmentContent] = [], room = ChatAttachmentContent.maximumBytes
+        for attachment in new.attachments {
+            guard attachment.sizeBytes <= UInt64(room) else { return .failure(.tooLarge) }
+            room -= Int(attachment.sizeBytes)
+            let store = environment.store, record = conversation.record
+            guard let file = store.location(of: attachment, in: record),
+                  let data = store.contents(of: attachment, in: record, limit: Int(attachment.sizeBytes)) else {
+                return .failure(.fileUnavailable)
+            }
+            // Codex opens the file by itself.
+            contents.append(ChatAttachmentContent(mediaType: attachment.mediaType, file: file, data: provider == .codex ? Data() : data))
+        }
+        return .success(contents)
     }
 
     /// `waiting` is the revision of the one that waited for a compaction. It leaves there in the same write as it gets here.
@@ -823,6 +938,10 @@ actor ChatSession {
         guard !isStorageFailing || save() else { return .refused(.storageFailed) }
         isOccupied = true
         defer { isOccupied = false }
+        if !new.attachments.isEmpty {
+            await readCapabilities()
+            guard capabilities.takesAttachments else { return .refused(.attachmentUnsupported) }
+        }
 
         let plan: Plan
         switch await makePlan() {
@@ -830,6 +949,11 @@ actor ChatSession {
         case .failure(let refusal): return .refused(refusal)
         }
         guard !isEnded else { return .refused(.serviceUnavailable) }
+        let attachments: [ChatAttachmentContent]
+        switch contents(of: new, for: plan.installation.provider) {
+        case .success(let found): attachments = found
+        case .failure(let refusal): return .refused(refusal)
+        }
         // The person may have taken it back meanwhile.
         guard context.waiting?.revision == waiting else { return .refused(.outdated) }
 
@@ -876,7 +1000,7 @@ actor ChatSession {
         tellTurn(turn.id)
         tellSummary()
         // From here on the answer is only that it is on the disk.
-        Task { await deliver(turn, prompt, plan) }
+        Task { await deliver(turn, prompt, attachments, plan) }
         return .sent(ChatDTO.Receipt(messageID: sent.id, turnID: turn.id, isRepeated: false))
     }
 
@@ -906,7 +1030,7 @@ actor ChatSession {
         return words.count > 60 ? words.prefix(59).trimmingCharacters(in: .whitespaces) + "…" : words
     }
 
-    private func deliver(_ turn: ChatTurn, _ prompt: String, _ plan: Plan) async {
+    private func deliver(_ turn: ChatTurn, _ prompt: String, _ attachments: [ChatAttachmentContent], _ plan: Plan) async {
         guard let connection = await connect(plan), isWaiting(turn), await environment.profiles.isCurrent(plan.profile),
               connection.isOpen, isWaiting(turn), await selection.beginTurn(turn.id, on: connection.id) != nil else {
             return giveUp(turn)
@@ -916,7 +1040,9 @@ actor ChatSession {
         // After the last wait, and before the first byte.
         file.attempt = .init(turnID: turn.id, messageID: turn.userMessageID, connectionID: connection.id)
         hasUnsavedFile = true
-        guard save(), let exchange = try? connection.adapter.apply(.send(turn: turn, text: prompt)) else { return giveUp(turn) }
+        guard save(), let exchange = try? connection.adapter.apply(.send(turn: turn, text: prompt, attachments: attachments)) else {
+            return giveUp(turn)
+        }
         connection.timer?.cancel()
         connection.turns += 1
         connection.turn = turn.id
@@ -1092,6 +1218,8 @@ actor ChatSession {
 
     private func hold(_ new: ChatDraft) -> ChatReply {
         guard !isOccupied, !isEnded else { return .refused(.busy) }
+        // What waits is only text.
+        guard new.attachments.isEmpty else { return .refused(.attachmentUnsupported) }
         if let refusal = refusal(of: new) { return .refused(refusal) }
         // It may have to come back to where something else is by then.
         guard draft?.id == new.id || new.followed(by: draft).isValid else { return .refused(.limitExceeded) }
@@ -1255,7 +1383,8 @@ actor ChatSession {
         turnOfSelection = nil
         if let connection, connection.isReady, connection.isOpen, connection.choice == choice.revision,
            connection.plan.profile == plan.profile, connection.plan.installation == plan.installation,
-           connection.plan.folder == plan.folder, connection.turns == 0 || connection.adapter.capabilities.multipleTurnsPerConnection {
+           connection.plan.folder == plan.folder, connection.plan.tools == plan.tools,
+           connection.turns == 0 || connection.adapter.capabilities.multipleTurnsPerConnection {
             return connection
         }
         if let connection { close(connection, .other) }
@@ -1307,10 +1436,12 @@ actor ChatSession {
               compactionOpening == nil || compactionOpening == context.running else {
             return .refused(.sessionUnavailable)
         }
+        // What the person took away meanwhile does not start.
+        guard chooseTools(plan.evidence).tools == plan.tools else { return .refused(.sessionUnavailable) }
         let provider = conversation.record.provider, resumes = canResume, known = resumes ? conversation.record.nativeSessionID : nil
         // Claude Code takes the name of a new session from here, and says it back once it has the first message.
         let session = known ?? (provider == .claudeCode ? UUID().uuidString.lowercased() : nil)
-        var adapter = adapter(for: plan.installation, plan.evidence, plan.profile.binding.accountID)
+        var adapter = adapter(for: plan.installation, plan.evidence, plan.profile.binding.accountID, servers: plan.tools.servers)
         let wanted = Self.native(selected)
         let exchange: ChatExchange, transport: any ChatTransport, inbox = ChatInbox(limit: environment.timing.processBacklog)
         do {
@@ -1319,13 +1450,15 @@ actor ChatSession {
                 _ = try adapter.apply(.applySelection(wanted, fullAccessConfirmed: wanted.permissionMode == .fullAccess))
             }
             guard let arguments = ChatCommandLine.arguments(
-                for: provider, selection: adapter.claudeSelectionArguments, sessionID: session, resumes: resumes
+                for: provider, selection: adapter.claudeSelectionArguments, sessionID: session, resumes: resumes, servers: plan.tools.servers
             ) else { return .refused(.unsupported) }
             exchange = try adapter.apply(.open(cwd: plan.folder.path, sessionID: session, resume: resumes))
             let starting = Mutex<(any ChatTransport)?>(nil)
             transport = try environment.runtime.start(ChatLaunch(
                 executable: plan.installation.executable, arguments: arguments,
-                environment: plan.profile.environment.merging(adapter.contextEnvironment(autoCompact: context.autoCompact)) { $1 },
+                environment: plan.tools.environment(
+                    over: plan.profile.environment.merging(adapter.contextEnvironment(autoCompact: context.autoCompact)) { $1 }
+                ),
                 directory: plan.folder.path, directoryIdentity: plan.folder.identity
             )) { event in
                 if !inbox.take(event) { starting.withLock { $0 }?.stop() }
@@ -1433,6 +1566,7 @@ actor ChatSession {
     private func handle(_ event: ChatEvent, _ connection: Connection) {
         switch event {
         case .sessionOpened:
+            takenNames = []
             keep(event, connection)
             save()
             tellConnection()
@@ -1480,6 +1614,12 @@ actor ChatSession {
             context.read(usage, at: environment.now())
             tellContext()
         case .compactionUpdated(let compaction): observe(compaction, connection)
+        case .usageObserved(let window):
+            let plan = connection.plan, date = environment.now(), profiles = environment.profiles
+            Task { await profiles.observe(window, of: plan.profile, version: plan.installation.version, at: date) }
+        case .skillsAnnounced(let list):
+            let plan = connection.plan, date = environment.now(), profiles = environment.profiles
+            Task { await profiles.observe(list, of: plan.profile, version: plan.installation.version, in: plan.folder, at: date) }
         case .permissionRequested(let request):
             questions.append((request, nil))
             tell(.question(request.dto(answer: nil)))
@@ -1581,6 +1721,7 @@ actor ChatSession {
         connection.isOpen = false
         connection.isReady = false
         connection.timer?.cancel()
+        if !connection.adapter.serverNamesTaken.isEmpty { takenNames = connection.adapter.serverNamesTaken }
         if let exchange = try? connection.adapter.disconnect(reason: reason) {
             for event in exchange.events { handle(event, connection) }
         }

@@ -22,7 +22,8 @@ public struct ChatAccount: Codable, Equatable, Identifiable, Sendable {
     /// The one the person gave.
     public private(set) var name: String
     public var isEnabled: Bool
-    /// The person agreed to have the `statusLine` of Claude Code set in this account, to show how much was used.
+    /// The person agreed to have how much was used of this account read from what Claude Code says with its answers. The `statusLine`
+    /// that they may have there stays as it is.
     public private(set) var allowsStatusLine: Bool
     /// A chat must choose again if settings recovery changed the binding, even if the folder kept its name.
     package private(set) var bindingID: UUID?

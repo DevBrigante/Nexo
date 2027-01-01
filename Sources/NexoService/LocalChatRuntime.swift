@@ -6,7 +6,7 @@ import Synchronization
 
 /// The CLIs of this Mac, each in a `ChatProcess`. A provider without proof is never looked for, and nothing of it starts.
 final class LocalChatRuntime: ChatRuntime {
-    /// What `ChatProcess` takes.
+    /// One less than `ChatProcess` takes: the other is for the questions about an account.
     let capacity = 4
 
     /// A file as it is now. Another one in its place is another version until it says otherwise.

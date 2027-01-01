@@ -51,7 +51,9 @@ import Foundation
 /// one of them is not removed.
 /// 35: `chatContext`, `chatCompact`, `chatSetAutoCompact` and `chatCancelWaiting`. The state of a chat and `chatUpdate` tell how much of
 /// the window of the model is in use and of its compactions, and `chatSend` may answer that the message waits for one.
-public let protocolVersion = 35
+/// 36: `chatAccountUsage`, `chatSkills` and `chatMCPSettings`. `chatAccounts` takes `setUsageReading`, an account tells `readsUsage`, and
+/// the capabilities of a chat tell of these, of its MCP servers and of artifacts.
+public let protocolVersion = 36
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

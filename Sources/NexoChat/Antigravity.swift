@@ -128,6 +128,7 @@ extension ChatAdapter {
         if let update = params["update"] as? WireObject, update["sessionUpdate"] as? String == "available_commands_update",
            let session = params["sessionId"] as? String, session == nativeSessionID ?? opening?.expectedID {
             acpCommands(update)
+            if controlEvidence?.skills == true, let list = ChatSkillList.acp(update) { exchange.events.append(.skillsAnnounced(list)) }
             return
         }
         guard let session = nativeSessionID, try Wire.id(params["sessionId"]) == session else { return }

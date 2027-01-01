@@ -136,6 +136,11 @@ public final class ChatStore: Sendable {
     public func location(of attachment: ChatAttachment, in record: ChatRecord) -> URL? {
         turnstile.run { files.location(of: attachment, in: record) }
     }
+
+    /// The same, already read, when it has no more than `limit`.
+    package func contents(of attachment: ChatAttachment, in record: ChatRecord, limit: Int) -> Data? {
+        turnstile.run { files.contents(of: attachment, in: record, limit: limit) }
+    }
 }
 
 /// What `ChatStore` does, without waiting for anybody. Only `ChatStore` has one.

@@ -260,6 +260,34 @@ import Testing
         return servers
     }
 
+    @Test func `a change of what was not seen is refused, also after the file was changed by another way`() throws {
+        defer { fixture.cleanUp() }
+        let file = file, empty = file.snapshot()
+        #expect(empty.revision == .init(source: .missing, stamp: nil) && empty.servers.servers.isEmpty)
+        let sample = try sample(), saved = try file.update(expecting: empty.revision) { $0 = sample }
+        #expect(saved == file.snapshot() && saved.revision.source == .current && saved.revision.stamp != nil)
+        #expect(throws: ChatStorageError.outdated) { try file.update(expecting: empty.revision) { $0 = ChatMCPServers() } }
+        try file.update { $0.turnOff() }
+        #expect(throws: ChatStorageError.outdated) { try file.update(expecting: saved.revision) { $0 = sample } }
+        #expect(file.snapshot().servers.servers.allSatisfy { !$0.isEnabled })
+    }
+
+    @Test func `a revision that cannot be read says that the list is not whole, and takes no server away`() throws {
+        defer { fixture.cleanUp() }
+        let sample = try sample()
+        try file.update { $0 = sample }
+        for stamp in ["not-an-id", 7] as [Any] {
+            try edit(url) { $0["stamp"] = stamp }
+            let found = file.snapshot()
+            #expect(found.revision == .init(source: .partial, stamp: nil))
+            #expect(found.servers == sample)
+        }
+        // The file of before there was any is as good as it was.
+        try edit(url) { $0["stamp"] = nil }
+        let old = file.snapshot()
+        #expect(old.revision == .init(source: .current, stamp: nil) && old.servers == sample)
+    }
+
     @Test func savesAndReadsBackClosedToOthers() throws {
         defer { fixture.cleanUp() }
         let servers = try sample()

@@ -82,6 +82,12 @@ extension ChatFiles {
         return folder.location(of: name)
     }
 
+    func contents(of attachment: ChatAttachment, in record: ChatRecord, limit: Int) -> Data? {
+        guard case .data(let data) = attachmentsFolder(record.id, in: record.workspaceID).read(Self.fileName(of: attachment), limit: limit),
+              UInt64(data.count) == attachment.sizeBytes else { return nil }
+        return data
+    }
+
     /// Counts what is on the disk, so that a copy nobody refers to also counts. Another chat that cannot be read counts as
     /// empty: it does not stop this one.
     private func room(for record: ChatRecord) throws(ChatAttachmentError) -> UInt64 {

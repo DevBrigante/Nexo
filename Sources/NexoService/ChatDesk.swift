@@ -51,6 +51,7 @@ actor ChatDesk {
     /// using it, or about to. `isInside` asks the disk, which may write the same folder in another way.
     func startLeaving(_ place: ChatGauge.Place, isInside: @Sendable (_ folder: String) async -> Bool) async -> Bool {
         gauge.startLeaving(place)
+        var folders: Set<String> = []
         // Also the ones without a process: the message of one of them may be past the door.
         for session in sessions.values {
             let (worktree, folder) = await session.place
@@ -58,8 +59,15 @@ actor ChatDesk {
             if !isThere { isThere = await isInside(folder) }
             guard isThere else { continue }
             guard await session.giveRoom() else { return false }
+            folders.insert(folder)
         }
-        return true
+        // Somebody may be asking about the folder. The answer would be of no use, and its process is in there.
+        for folder in await profiles.askedFolders where !folders.contains(folder) {
+            var isThere = place.has(worktree: nil, folder: folder)
+            if !isThere { isThere = await isInside(folder) }
+            if isThere { folders.insert(folder) }
+        }
+        return await profiles.stopQuestions(about: folders, within: timing.ending)
     }
 
     nonisolated func endLeaving(_ place: ChatGauge.Place) { gauge.endLeaving(place) }
@@ -81,7 +89,9 @@ actor ChatDesk {
     /// Nothing starts after this. What is not over is saved as it is. Without `saving`, the disk keeps what it already had.
     func end(saving: Bool = true) async {
         isEnded = true
-        await withTaskGroup { tasks in
+        gauge.close()
+        await withTaskGroup { [profiles, timing] tasks in
+            tasks.addTask { _ = await profiles.stopQuestions(within: timing.lastEnding) }
             for session in sessions.values { tasks.addTask { await session.end(saving: saving) } }
         }
     }
@@ -138,6 +148,9 @@ actor ChatDesk {
         case .setAutoCompact(let chat, let isOn): return await with(chat) { await $0.setAutoCompact(isOn) }
         case .cancelWaiting(let chat, let message, let expecting):
             return await with(chat) { await $0.cancelWaiting(message, expecting: expecting) }
+        case .accountUsage(let account, let refresh): return await usage(of: account, refresh: refresh)
+        case .skills(let chat, let refresh): return await with(chat) { await $0.readSkills(refresh: refresh) }
+        case .mcpSettings(let chat, let change): return await servers(of: chat, change)
         case .delete(let chat, let isConfirmed): return await delete(ChatKey(chat), isConfirmed: isConfirmed)
         }
     }
@@ -324,18 +337,50 @@ actor ChatDesk {
         }
     }
 
+    private func usage(of account: UUID, refresh: Bool) async -> ChatReply {
+        func answer(_ reading: ChatProbeResult<ChatUsageReading>) -> ChatReply { .accountUsage(.init(reading, of: account)) }
+        let profile: ChatLaunchProfile
+        switch await profiles.profile(account) {
+        case .ready(let found): profile = found
+        case .unavailable(let state): return answer(.unavailable(.account(state)))
+        }
+        guard let installation = await runtime.installation(of: profile.binding.provider) else {
+            return answer(.unavailable(.account(.notInstalled)))
+        }
+        guard let evidence = runtime.evidence(for: installation, account: account) else {
+            return answer(.unavailable(.account(.incompatibleVersion)))
+        }
+        return answer(await profiles.usage(of: profile, installation, isProven: evidence.usage, refresh: refresh, in: runtime) { [gauge] in
+            gauge.mayAsk(in: nil)
+        })
+    }
+
+    private func servers(of chat: ChatDTO.Reference?, _ change: ChatDTO.MCPChange?) async -> ChatReply {
+        switch change {
+        case nil: break
+        case .chat(let server, let isOn, let expecting):
+            guard let chat else { return .refused(.invalid) }
+            return await with(chat) { await $0.setServer(server, isOn: isOn, expecting: expecting) }
+        case .list(let kind, let operation, let expecting):
+            guard let expected = ChatSettingsSnapshot.Revision(expecting) else { return .refused(.invalid) }
+            do {
+                _ = try await profiles.changeServers(ChatServersChange(kind), id: operation, expecting: expected)
+            } catch {
+                return .refused(ChatDTO.Refusal(any: error))
+            }
+        }
+        guard let chat else { return .mcpSettings(profiles.servers.snapshot().dto(chat: nil)) }
+        return await with(chat) { await $0.readServers() }
+    }
+
     private func accounts(_ change: ChatDTO.AccountChange?) async -> ChatReply {
         guard let change else { return .accounts(await profiles.snapshot().dto(changed: nil)) }
         guard let expected = ChatSettingsSnapshot.Revision(change.expecting) else { return .refused(.invalid) }
         do {
             let receipt = try await profiles.change(ChatSettingsChange(change.kind), id: change.operation, expecting: expected)
             return .accounts(await profiles.snapshot().dto(changed: receipt.accountID))
-        } catch let error as ChatStorageError {
-            return .refused(ChatDTO.Refusal(error))
-        } catch let error as ChatConfigurationError {
-            return .refused(ChatDTO.Refusal(error))
         } catch {
-            return .refused(.storageFailed)
+            return .refused(ChatDTO.Refusal(any: error))
         }
     }
 }

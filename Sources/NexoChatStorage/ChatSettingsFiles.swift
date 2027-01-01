@@ -19,6 +19,20 @@ package struct ChatSettingsSnapshot: Equatable, Sendable {
     package let settings: ChatSettings
 }
 
+extension ChatSettingsSnapshot.Revision.Source {
+    fileprivate init<Value>(_ result: ChatFileResult<Value>) {
+        self = switch result {
+        case .current: .current
+        case .partial: .partial
+        case .recovered: .recovered
+        case .missing: .missing
+        case .damaged: .damaged
+        case .unreadable: .unreadable
+        case .newerVersion: .newerVersion
+        }
+    }
+}
+
 /// `chat-settings.json`: accounts, favorites and the permission of new chats. A bad entry takes only itself away.
 ///
 /// Nobody writes a copy they had: `update` always starts from the disk, and calls wait for each other. The service has only one.
@@ -125,17 +139,7 @@ public final class ChatSettingsFile: Sendable {
 
     private func snapshotNow() -> ChatSettingsSnapshot {
         let (result, stamp) = readNow()
-        let source: ChatSettingsSnapshot.Revision.Source
-        switch result {
-        case .current: source = .current
-        case .partial: source = .partial
-        case .recovered: source = .recovered
-        case .missing: source = .missing
-        case .damaged: source = .damaged
-        case .unreadable: source = .unreadable
-        case .newerVersion: source = .newerVersion
-        }
-        return ChatSettingsSnapshot(revision: .init(source: source, stamp: stamp), settings: result.value ?? ChatSettings())
+        return ChatSettingsSnapshot(revision: .init(source: .init(result), stamp: stamp), settings: result.value ?? ChatSettings())
     }
 
     package func update(
@@ -176,28 +180,42 @@ public final class ChatSettingsFile: Sendable {
     }
 }
 
+package struct ChatServersSnapshot: Equatable, Sendable {
+    package let revision: ChatSettingsSnapshot.Revision
+    /// Empty when nobody can tell which ones there are, which `revision` says.
+    package let servers: ChatMCPServers
+}
+
 /// `chat-servers.json`: the MCP servers of the chats. Nexo never reads the ones of a project or of a CLI into it. It changes like
 /// `ChatSettingsFile`.
 public final class ChatMCPServersFile: Sendable {
     private struct Body: Codable, Sendable {
         var servers: ChatMCPServers
         var isPartial = false
+        /// Another one in each write. `nil` in the files of before there was any.
+        var stamp: UUID?
 
-        init(_ servers: ChatMCPServers) { self.servers = servers }
+        init(_ servers: ChatMCPServers, stamp: UUID) {
+            self.servers = servers
+            self.stamp = stamp
+        }
 
-        private enum CodingKeys: String, CodingKey { case servers }
+        private enum CodingKeys: String, CodingKey { case servers, stamp }
 
         init(from decoder: any Decoder) throws {
-            let saved = try decoder.container(keyedBy: CodingKeys.self).decode([Lenient<ChatMCPServer>].self, forKey: .servers)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let saved = try fields.decode([Lenient<ChatMCPServer>].self, forKey: .servers)
             var servers = ChatMCPServers()
             for server in saved { if let server = server.value { try? servers.add(server) } }
             self.servers = servers
             isPartial = servers.servers.count != saved.count
+            do { stamp = try fields.decodeIfPresent(UUID.self, forKey: .stamp) } catch { isPartial = true }
         }
 
         func encode(to encoder: any Encoder) throws {
             var fields = encoder.container(keyedBy: CodingKeys.self)
             try fields.encode(servers.servers, forKey: .servers)
+            try fields.encodeIfPresent(stamp, forKey: .stamp)
         }
     }
 
@@ -211,9 +229,29 @@ public final class ChatMCPServersFile: Sendable {
     }
 
     /// Changes nothing on the disk.
-    public func read() -> ChatFileResult<ChatMCPServers> { turnstile.run(readNow) }
+    public func read() -> ChatFileResult<ChatMCPServers> { turnstile.run { readNow().result } }
 
-    private func readNow() -> ChatFileResult<ChatMCPServers> { file.read().map(\.servers) { $0.turnOff() } }
+    private func readNow() -> (result: ChatFileResult<ChatMCPServers>, stamp: UUID?) {
+        let stored = file.read()
+        return (stored.map(\.servers) { $0.turnOff() }, stored.value?.stamp)
+    }
+
+    package func snapshot() -> ChatServersSnapshot { turnstile.run(snapshotNow) }
+
+    private func snapshotNow() -> ChatServersSnapshot {
+        let (result, stamp) = readNow()
+        return ChatServersSnapshot(revision: .init(source: .init(result), stamp: stamp), servers: result.value ?? ChatMCPServers())
+    }
+
+    /// As `ChatSettingsFile` does it: nothing is written over what the person did not see.
+    package func update(
+        expecting revision: ChatSettingsSnapshot.Revision, _ change: (inout ChatMCPServers) throws -> Void
+    ) throws -> ChatServersSnapshot {
+        try turnstile.run {
+            guard snapshotNow().revision == revision else { throw ChatStorageError.outdated }
+            return try updateNow(change)
+        }
+    }
 
     /// Changes what is on the disk now, and tells how it stayed. When `change` throws, nothing is written.
     ///
@@ -222,12 +260,15 @@ public final class ChatMCPServersFile: Sendable {
     /// changes would be lost.
     @discardableResult
     public func update(_ change: (inout ChatMCPServers) throws -> Void) throws -> ChatMCPServers {
-        try turnstile.run { () throws -> ChatMCPServers in
-            var servers = try readNow().toChange(orNew: ChatMCPServers())
-            try change(&servers)
-            try file.write(Body(servers))
-            return servers
-        }
+        try turnstile.run { try updateNow(change).servers }
+    }
+
+    private func updateNow(_ change: (inout ChatMCPServers) throws -> Void) throws -> ChatServersSnapshot {
+        var servers = try readNow().result.toChange(orNew: ChatMCPServers())
+        try change(&servers)
+        let stamp = UUID()
+        try file.write(Body(servers, stamp: stamp))
+        return ChatServersSnapshot(revision: .init(source: .current, stamp: stamp), servers: servers)
     }
 }
 

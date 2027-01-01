@@ -46,13 +46,26 @@ package struct ChatControlEvidence: Sendable {
     package let compaction: Bool
     /// Its process can be told not to compact by itself, without the configuration of the person.
     package let autoCompactControl: Bool
+    /// The CLI tells how much of the account was used.
+    package let usage: Bool
+    /// It tells which skills and commands it takes.
+    package let skills: Bool
+    /// The MCP servers that it was seen to take from Nexo, without the value of any variable.
+    package let serverTransports: Set<ChatMCPServer.Transport.Kind>
+    /// The ones of the project stayed out. Only Antigravity needs it: the others have a documented way.
+    package let isolatesServers: Bool
+    /// It took images with the message.
+    package let images: Bool
+    /// It publishes artifacts by itself, in the account of the person.
+    package let artifacts: Bool
 
     package init(
         provider: ChatProvider, version: String, accountID: String, interrupt: Bool = false,
         permissionReplies: Bool = false, allowOnce: Set<ChatPermissionRequest.Kind> = [],
         permissionModes: Set<ChatPermissionMode> = [], modelSelection: Bool = false, effortSelection: Bool = false,
         contextUsage: Bool = false, contextThreshold: Bool = false, compactionMarks: Bool = false, compaction: Bool = false,
-        autoCompactControl: Bool = false
+        autoCompactControl: Bool = false, usage: Bool = false, skills: Bool = false,
+        serverTransports: Set<ChatMCPServer.Transport.Kind> = [], isolatesServers: Bool = false, images: Bool = false, artifacts: Bool = false
     ) {
         self.provider = provider
         self.version = version
@@ -68,6 +81,12 @@ package struct ChatControlEvidence: Sendable {
         self.compactionMarks = compactionMarks
         self.compaction = compaction
         self.autoCompactControl = autoCompactControl
+        self.usage = usage
+        self.skills = skills
+        self.serverTransports = serverTransports
+        self.isolatesServers = isolatesServers
+        self.images = images
+        self.artifacts = artifacts
     }
 }
 
@@ -492,7 +511,6 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let interrupt: Bool
     public let reconcile: Bool
     public let multipleTurnsPerConnection: Bool
-    public var imageAttachments: Bool { false }
     public var fileAttachments: Bool { false }
     public let subagentCapability: ChatSubagentCapability
     public var subagents: Bool { subagentCapability.evidence == .measured }
@@ -504,6 +522,12 @@ public struct ChatCapabilities: Equatable, Sendable {
     public let contextUsage: Bool
     public let compaction: Bool
     public let autoCompactControl: Bool
+    public let imageAttachments: Bool
+    public let usage: Bool
+    public let skills: Bool
+    public let serverTransports: Set<ChatMCPServer.Transport.Kind>
+    /// The CLI publishes artifacts by itself. Nexo only says so: it makes and shows none.
+    public let artifacts: Bool
 }
 
 public enum ChatError: Error, Equatable, Sendable {

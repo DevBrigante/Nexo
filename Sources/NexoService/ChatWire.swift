@@ -272,7 +272,8 @@ extension ChatCapabilities {
         ChatDTO.Capabilities(
             confirmsInterruption: interrupt, answersQuestions: interactivePermissions, permissions: permissionModes.dto,
             choosesModel: modelSelection, choosesReasoning: effortSelection, takesAttachments: imageAttachments || fileAttachments,
-            readsContext: contextUsage, compacts: compaction, choosesAutoCompact: autoCompactControl
+            readsContext: contextUsage, compacts: compaction, choosesAutoCompact: autoCompactControl,
+            readsUsage: usage, listsSkills: skills, takesServers: !serverTransports.isEmpty, publishesArtifacts: artifacts
         )
     }
 }
@@ -351,7 +352,10 @@ extension ChatSettingsSnapshot {
             revision: ChatDTO.SettingsRevision(source: revision.source.rawValue, stamp: revision.stamp),
             accounts: settings.accounts.compactMap { account in
                 UUID(uuidString: account.id).map {
-                    ChatDTO.Account(id: $0, provider: account.provider.dto, name: account.name, isEnabled: account.isEnabled)
+                    ChatDTO.Account(
+                        id: $0, provider: account.provider.dto, name: account.name, isEnabled: account.isEnabled,
+                        readsUsage: account.allowsStatusLine
+                    )
                 }
             },
             favorites: settings.favorites.compactMap { favorite in
@@ -382,6 +386,135 @@ extension ChatSettingsChange {
             )
         case .defaultPermission(let permission, let isConfirmed):
             .defaultPermission(ChatPermissionMode(permission), confirmed: isConfirmed)
+        case .setUsageReading(let id, let isAllowed): .setUsageReading(accountID: id, isAllowed)
+        }
+    }
+}
+
+// MARK: What the CLIs tell
+
+extension ChatProbeProblem {
+    var dto: ChatDTO.DiscoveryProblem {
+        switch self {
+        case .unsupported: .unsupported
+        case .notAllowed: .notAllowed
+        case .notReadYet: .notReadYet
+        case .signedOut, .account(.signedOut): .signedOut
+        case .failed, .account(.failed), .account(.unknown), .account(.connected): .failed
+        case .account(.notInstalled): .notInstalled
+        case .account(.incompatibleVersion): .incompatibleVersion
+        case .account(.unknownAccount), .account(.disabled), .account(.unsupportedProfile), .account(.invalidProfile),
+             .account(.policyBlocked): .accountUnavailable
+        }
+    }
+}
+
+extension ChatDTO.AccountUsage {
+    init(_ reading: ChatProbeResult<ChatUsageReading>, of account: UUID) {
+        switch reading {
+        case .current(let value, _): self.init(account: account, freshness: .current, windows: value.dto)
+        case .stale(let value, _, let problem): self.init(account: account, freshness: .stale, problem: problem.dto, windows: value.dto)
+        case .unavailable(let problem): self.init(account: account, freshness: .unavailable, problem: problem.dto)
+        }
+    }
+}
+
+extension ChatUsageReading {
+    fileprivate var dto: [ChatDTO.UsageWindow] {
+        items.map { item in
+            let window = item.window
+            return ChatDTO.UsageWindow(
+                id: window.id, group: window.group, kind: .init(rawValue: window.kind.rawValue) ?? .other, minutes: window.minutes,
+                usedPercent: window.usedPercent, resetsAt: window.resetsAt, readAt: item.readAt
+            )
+        }
+    }
+}
+
+extension ChatDTO.Skills {
+    init(_ reading: ChatProbeResult<ChatSkillList>) {
+        func skills(_ list: ChatSkillList) -> [ChatDTO.Skill] {
+            list.offers.map { offer in
+                ChatDTO.Skill(
+                    name: offer.name, title: offer.title, description: offer.description, argumentHint: offer.argumentHint,
+                    kind: .init(rawValue: offer.kind.rawValue) ?? .command, source: .init(rawValue: offer.source.rawValue) ?? .other,
+                    isEnabled: offer.isEnabled, invocation: offer.invocation
+                )
+            }
+        }
+        switch reading {
+        case .current(let list, let date):
+            self.init(freshness: .current, skills: skills(list), isIncomplete: list.isIncomplete, readAt: date)
+        case .stale(let list, let date, let problem):
+            self.init(freshness: .stale, problem: problem.dto, skills: skills(list), isIncomplete: list.isIncomplete, readAt: date)
+        case .unavailable(let problem): self.init(freshness: .unavailable, problem: problem.dto)
+        }
+    }
+}
+
+// MARK: MCP servers
+
+extension ChatServersSnapshot {
+    func dto(chat: ChatDTO.ChatServers?) -> ChatDTO.MCPSettings {
+        ChatDTO.MCPSettings(
+            revision: ChatDTO.SettingsRevision(source: revision.source.rawValue, stamp: revision.stamp), servers: servers.servers.map(\.dto),
+            chat: chat
+        )
+    }
+}
+
+extension ChatMCPServer {
+    init(_ server: ChatDTO.MCPServer) throws(ChatConfigurationError) {
+        func headers(_ headers: [ChatDTO.MCPServer.Header]) throws(ChatConfigurationError) -> [Header] {
+            var made: [Header] = []
+            for header in headers { made.append(try Header(name: header.name, value: header.value)) }
+            return made
+        }
+        let transport: Transport = switch server.transport {
+        case .stdio(let program, let arguments): .stdio(program: program, arguments: arguments)
+        case .http(let url, let named): .http(url: url, headers: try headers(named))
+        case .sse(let url, let named): .sse(url: url, headers: try headers(named))
+        }
+        try self.init(
+            id: server.id, name: server.name, scope: server.project.map(Scope.workspace) ?? .everywhere, transport: transport,
+            environment: server.variables, providers: Set(server.providers.map(ChatProvider.init)), isEnabled: server.isEnabled
+        )
+    }
+
+    var dto: ChatDTO.MCPServer {
+        func headers(_ headers: [Header]) -> [ChatDTO.MCPServer.Header] { headers.map { .init(name: $0.name, value: $0.value) } }
+        let project: UUID? = if case .workspace(let id) = scope { id } else { nil }
+        let transport: ChatDTO.MCPServer.Transport = switch transport {
+        case .stdio(let program, let arguments): .stdio(program: program, arguments: arguments)
+        case .http(let url, let named): .http(url: url, headers: headers(named))
+        case .sse(let url, let named): .sse(url: url, headers: headers(named))
+        }
+        return ChatDTO.MCPServer(
+            id: id, name: name, project: project, transport: transport, variables: environment,
+            providers: [ChatProvider.claudeCode, .codex, .antigravity].filter(providers.contains).map(\.dto), isEnabled: isEnabled
+        )
+    }
+}
+
+extension ChatServersChange {
+    init(_ change: ChatDTO.MCPChange.Kind) throws(ChatConfigurationError) {
+        self = switch change {
+        case .save(let server): .save(try ChatMCPServer(server))
+        case .setEnabled(let id, let isEnabled): .setEnabled(id, isEnabled)
+        case .remove(let id): .remove(id)
+        }
+    }
+}
+
+extension ChatSessionServers.Problem {
+    var dto: ChatDTO.MCPProblem {
+        switch self {
+        case .unsupported: .unsupported
+        case .unproven: .unproven
+        case .missingVariable: .missingVariable
+        case .reservedVariable: .reservedVariable
+        case .programPath: .programPath
+        case .nameTaken: .nameTaken
         }
     }
 }
@@ -389,6 +522,15 @@ extension ChatSettingsChange {
 // MARK: Refusals
 
 extension ChatDTO.Refusal {
+    /// Of a change of the settings. What is not known is of the disk.
+    init(any error: any Error) {
+        self = switch error {
+        case let error as ChatStorageError: Self(error)
+        case let error as ChatConfigurationError: Self(error)
+        default: .storageFailed
+        }
+    }
+
     init(_ error: ChatStorageError) {
         self = switch error {
         case .invalid: .invalid

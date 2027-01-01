@@ -151,7 +151,8 @@ package final class ChatProcess: Sendable {
 
         wakeup = try ChatWakeup()
         guard Self.instances.withLock({ instances in
-            guard instances.active < 4, instances.abandoned.count < 4 else { return false }
+            // One for each chat that may be open, and one for a question about an account.
+            guard instances.active < 5, instances.abandoned.count < 4 else { return false }
             instances.active += 1
             return true
         }) else { throw Failure.instanceLimit }
