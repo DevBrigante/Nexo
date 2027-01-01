@@ -353,6 +353,8 @@ final class FakeFolderPicker: FolderPicker {
     func pickMarkdown(message: String, prompt: String, folders: Bool) async -> String? {
         await pick(message: message, prompt: prompt)
     }
+
+    func pickImage(message: String, prompt: String) async -> String? { await pick(message: message, prompt: prompt) }
 }
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.

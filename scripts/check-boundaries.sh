@@ -34,7 +34,8 @@ end='([.;[:space:]]|$)'
 before='(^|[^A-Za-z0-9_])'
 after='($|[^A-Za-z0-9_])'
 
-tcp="${import}Network${end}|${before}(NWListener|NWConnection|AF_INET6?|PF_INET6?|sockaddr_in6?|getaddrinfo|CFSocket[A-Za-z]*|SocketPort|IPPROTO_TCP)${after}|${before}URLSession"
+tcp="${import}Network${end}|${before}(NWListener|NWConnection|AF_INET6?|PF_INET6?|sockaddr_in6?|getaddrinfo|CFSocket[A-Za-z]*|SocketPort|IPPROTO_TCP)${after}"
+https="${before}URLSession"
 color="${before}(NSColor|CGColor)[[:space:]]*[(.]|${before}UIColor|\"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\""
 swiftUIColor='(^|[^A-Za-z0-9_.]|SwiftUI\.)Color[[:space:]]*[(.]'
 font="${before}NSFont[[:space:]]*[(.]|CTFontCreate|[sS]ystemFont|Font\\.system|\\.font\\(\\."
@@ -54,18 +55,23 @@ measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|heig
 process="${before}(Process|NSTask)([[:space:]]*[(]|[.](init|run|launchedProcess))"
 
 # The files each rule looks at. Without any for a rule, there is nothing to break it.
-all=() outsideWindow=() outsideEmulator=() outsideGit=() window=() interface=() outsideAppearance=() swiftUI=() package=()
+all=() outsideFeedback=() outsideWindow=() outsideEmulator=() outsideGit=() window=() interface=() outsideAppearance=() swiftUI=() package=()
 
 while IFS= read -r file; do
     all+=("$file")
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/* | Sources/NexoFeedback/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             outsideWindow+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/*) outsideEmulator+=("$file") ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoCodex/* | Sources/nexo-cli/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoChat/* | Sources/NexoChatStorage/* | Sources/NexoUpdate/* | Sources/NexoFeedback/*) outsideEmulator+=("$file") ;;
+    esac
+    case "$file" in
+        # Sends a feedback, and only that. No other file of its module may.
+        Sources/NexoFeedback/FeedbackTransport.swift) ;;
+        *) outsideFeedback+=("$file") ;;
     esac
     case "$file" in
         Sources/NexoService/GitCommand.swift | Sources/NexoUI/AgentCLIRunner.swift) ;;
@@ -97,6 +103,7 @@ check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)$
 check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" ${outsideEmulator[@]+"${outsideEmulator[@]}"}
 check "process outside GitCommand.swift" "$process" ${outsideGit[@]+"${outsideGit[@]}"}
 check "TCP or network" "$tcp" ${all[@]+"${all[@]}"}
+check "TCP or network" "$https" ${outsideFeedback[@]+"${outsideFeedback[@]}"}
 check "force option" '--force' ${all[@]+"${all[@]}"} ${package[@]+"${package[@]}"}
 check "measure outside Appearance" "$measure" ${window[@]+"${window[@]}"}
 check "color outside Appearance" "$implicitColor" ${interface[@]+"${interface[@]}"}

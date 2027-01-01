@@ -99,6 +99,27 @@ private let scripts = URL(filePath: #filePath)
         #expect(result.code != 0)
         #expect(!result.output.contains("<plist"))
     }
+
+    @Test(arguments: AppChannel.allCases) func `the address of the feedback is optional in every channel`(channel: AppChannel) async throws {
+        let without = try await info(channel.rawValue, "42")
+        #expect(without["NexoFeedbackURL"] == nil)
+        let address = "https://feedback.example.invalid/send"
+        var with = try await info(channel.rawValue, "42", environment: ["NEXO_FEEDBACK_URL": address])
+        #expect(with.removeValue(forKey: "NexoFeedbackURL") as? String == address)
+        #expect(Set(with.keys) == Set(without.keys))
+    }
+
+    @Test(arguments: [
+        "http://feedback.example.invalid/send", "https:///send", "https://a.invalid/<b>",
+        "feedback.example.invalid",
+    ])
+    func `an address of the feedback without HTTPS or that would change the file has no file`(address: String) async throws {
+        let result = try await run(
+            "/bin/bash", [scripts.appending(path: "info-plist.sh").path, "production", "42"], environment: ["NEXO_FEEDBACK_URL": address]
+        )
+        #expect(result.code != 0)
+        #expect(!result.output.contains("<plist") && !result.output.contains(address))
+    }
 }
 
 @Suite(.serialized) struct BuildNumberTests {

@@ -7,6 +7,8 @@ class ModalView: NSView {
     var drawsOverlay = true { didSet { needsDisplay = true } }
     /// Where the person types.
     var textFields: [NSTextField] { [] }
+    /// The same, with what has more than one line.
+    var textAreas: [NSView] { textFields }
     /// Of the window it is in now.
     var measures: Metrics.Modal { .of(windowHeight: bounds.height) }
     /// Until its card has a place in the window.

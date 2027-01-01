@@ -28,7 +28,7 @@ final class ArrangeInteraction {
         /// `clicked` gets the keyboard if this ends as a click. `nil` when the press already did all a click does.
         case arranging(ArrangeGesture, clicked: ElementFrameView?)
         /// `base` stays selected besides what it touches.
-        case lasso(Lasso, base: Set<UUID>, adding: Bool)
+        case lasso(Lasso, base: Set<UUID>, adding: Bool, onEmptyArea: Bool)
         /// A click that puts an element in the selection or takes it out. A drag does nothing.
         case toggling(UUID, from: CGPoint, isClick: Bool)
     }
@@ -163,9 +163,9 @@ final class ArrangeInteraction {
     }
 
     /// On the grid. `adding` keeps what is selected.
-    func pressGrid(at point: CGPoint, adding: Bool) {
+    func pressGrid(at point: CGPoint, adding: Bool, onEmptyArea: Bool = false) {
         let lasso = Lasso(from: canvas.camera.toDocument(point), slack: CanvasMetrics.clickSlack / canvas.camera.scale)
-        gesture = .lasso(lasso, base: adding ? selectionOrFocused : [], adding: adding)
+        gesture = .lasso(lasso, base: adding ? selectionOrFocused : [], adding: adding, onEmptyArea: onEmptyArea)
     }
 
     /// With nothing selected, ⇧ starts from the element in use.
@@ -183,9 +183,9 @@ final class ArrangeInteraction {
             )
             gesture = .arranging(arranging, clicked: clicked)
             if let result = arranging.result { canvas.place(result.frames) }
-        case .lasso(var lasso, let base, let adding):
+        case .lasso(var lasso, let base, let adding, let onEmptyArea):
             lasso.move(to: canvas.camera.toDocument(point))
-            gesture = .lasso(lasso, base: base, adding: adding)
+            gesture = .lasso(lasso, base: base, adding: adding, onEmptyArea: onEmptyArea)
             refresh()
         case .toggling(let id, let start, let isClick):
             gesture = .toggling(id, from: start, isClick: isClick && !CanvasMetrics.isDrag(from: start, to: point))
@@ -206,9 +206,10 @@ final class ArrangeInteraction {
             } else {
                 clicked?.onClick?()
             }
-        case .lasso(_, _, let adding):
+        case .lasso(_, _, let adding, let onEmptyArea):
             // With ⇧, a click changes nothing, and neither does a lasso around nothing.
-            if let selected = lassoed ?? (adding ? nil : []), !adding || !selected.isEmpty { onSelect?(selected) }
+            // On an empty worktree area, a click already selected it; only a real drag replaces that selection.
+            if let selected = lassoed ?? (adding || onEmptyArea ? nil : []), !adding || !selected.isEmpty { onSelect?(selected) }
         case .toggling(let id, _, isClick: true):
             let isOnlyInUse = selection.isEmpty && selectionOrFocused == [id]
             onSelect?(isOnlyInUse ? [id] : selectionOrFocused.symmetricDifference([id]))
@@ -245,7 +246,7 @@ final class ArrangeInteraction {
 
     /// What the lasso would leave selected if released now. `nil` when there is none, or it is still a click.
     private var lassoed: Set<UUID>? {
-        guard case .lasso(let lasso, let base, _) = gesture, lasso.area != nil else { return nil }
+        guard case .lasso(let lasso, let base, _, _) = gesture, lasso.area != nil else { return nil }
         // The element in use comes along with another one, and not by itself.
         guard canvas.elementViews.contains(where: { lasso.touches($0.frame) }) else { return base.intersection(selection) }
         let taken = canvas.elementViews.filter { lasso.touches($0.frame) || base.contains($0.elementID) }
@@ -274,7 +275,7 @@ final class ArrangeInteraction {
     private func showLasso(taking elements: Set<UUID>) {
         overlay.lasso = nil
         countTag.isHidden = true
-        guard case .lasso(let lasso, _, _) = gesture, let area = lasso.area.map(canvas.shown) else { return }
+        guard case .lasso(let lasso, _, _, _) = gesture, let area = lasso.area.map(canvas.shown) else { return }
         overlay.lasso = area
         guard !elements.isEmpty else { return }
         let areTerminals = elements.allSatisfy { canvas.elementView($0)?.element == .terminal }

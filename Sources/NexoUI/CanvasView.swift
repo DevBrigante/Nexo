@@ -21,6 +21,8 @@ final class CanvasView: NSView {
     var onFramesPlaced: (() -> Void)?
     /// The person clicked the empty canvas, and no element has the keyboard any more.
     var onEmptyClick: (() -> Void)?
+    /// The person clicked an empty worktree area on the canvas.
+    var onAreaClick: ((UUID) -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -84,6 +86,9 @@ final class CanvasView: NSView {
     var onOpenConversation: ((UUID) -> Void)?
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
+
+    /// They want to tell something about Nexo. True when a button of the canvas asked for it, and not the menu bar.
+    var onOpenFeedback: ((_ fromButton: Bool) -> Void)?
 
     let toolbar: ToolbarView
     let workspaceStrip: WorkspaceStrip
@@ -226,6 +231,8 @@ final class CanvasView: NSView {
         zoomControls.show(scale: camera.scale)
         createButton.onClick = { [weak self] in self?.toggleCreateMenu() }
         toolbar.mapButton.onClick = { [weak self] in self?.onToggleMap?() }
+        toolbar.feedbackButton.onClick = { [weak self] in self?.openFeedback(fromButton: true) }
+        toolbar.feedbackButton.onHover = { [weak self] in self?.showFeedbackTip($0) }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
         workspaceStrip.onChoose = { [weak self] in self?.onChooseProject?($0) }
@@ -531,6 +538,50 @@ final class CanvasView: NSView {
         tip = newTip
     }
 
+    /// The tip of the button of the feedback, beside it.
+    private(set) var feedbackTip: TipView?
+
+    private func showFeedbackTip(_ isShown: Bool) {
+        feedbackTip?.removeFromSuperview()
+        feedbackTip = nil
+        let button = toolbar.feedbackButton
+        guard isShown, !toolbar.isHidden, modal == nil else { return }
+        let newTip = TipView(button.accessibilityLabel() ?? "", theme: theme), place = convert(button.bounds, from: button)
+        newTip.frame.origin = CGPoint(x: place.maxX + Metrics.Rail.tipGap, y: place.midY - newTip.frame.height / 2)
+        overlayLayer.addSubview(newTip)
+        feedbackTip = newTip
+    }
+
+    /// The form is on the screen.
+    var isFeedbackOpen = false {
+        didSet { toolbar.feedbackButton.isOpen = isFeedbackOpen }
+    }
+
+    /// Where VoiceOver goes on from once the form is gone. In a narrow window the button that creates is what opened it.
+    func returnToFeedbackButton() {
+        guard modal == nil else { return }
+        let button = toolbar.isHidden ? createButton : toolbar.feedbackButton
+        if !button.isHidden { NSAccessibility.post(element: button, notification: .focusedUIElementChanged) }
+    }
+
+    /// Nothing on the canvas has to be there for this: also in the first use, and with an element enlarged.
+    var canOpenFeedback: Bool {
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
+    }
+
+    func openFeedback(fromButton: Bool) {
+        if canOpenFeedback { onOpenFeedback?(fromButton) }
+    }
+
+    /// The window as the person sees it, without its three buttons. It is drawn again by Nexo itself, and asks macOS for no
+    /// permission.
+    func picture() -> Picture? {
+        layoutSubtreeIfNeeded()
+        guard !bounds.isEmpty, let shown = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        cacheDisplay(in: bounds, to: shown)
+        return shown.cgImage.map { Picture(image: $0) }
+    }
+
     /// Takes away everything that belongs to a project, and what the person was in the middle of doing in it. Not even
     /// the rest of a scroll, or a key, gets to the next one.
     func clear() {
@@ -606,6 +657,7 @@ final class CanvasView: NSView {
         let hidesRail = !showCanvasChrome || isNarrow
         if toolbar.isHidden != hidesRail { needsDisplay = true }
         toolbar.isHidden = hidesRail
+        if hidesRail || modal != nil { showFeedbackTip(false) }
         showSidebar(isHidden: hidesRail)
         // The sidebar says the same, and more.
         workspaceStrip.isHidden = !showCanvasChrome || isSidebarShown
@@ -1039,6 +1091,7 @@ final class CanvasView: NSView {
         case .wire, .worktree: onCreate?(choice)
         case .search: onToggleSearch?()
         case .map: onToggleMap?()
+        case .feedback: openFeedback(fromButton: true)
         }
     }
 
@@ -1051,7 +1104,7 @@ final class CanvasView: NSView {
 
     /// What can be drawn, and then what joins the elements. Without the rail, also what it has.
     private var createEntries: [CreateMenuView.Entry] {
-        [.terminal] + drawnTypes + [.wire, .worktree] + (isNarrow ? [.search, .map] : [])
+        [.terminal] + drawnTypes + [.wire, .worktree] + (isNarrow ? [.search, .map, .feedback] : [])
     }
 
     func show(panel replacement: WorkspacePanelHostView?) {
@@ -1610,11 +1663,17 @@ final class CanvasView: NSView {
                 if target.kind == .move { frameView.mouseDown(with: event) } else { frameView.onClick?() }
             } else if canArrange(at: point), view(at: point) === self {
                 let isAdding = event.modifierFlags.contains(.shift)
+                let area = isAdding ? nil : emptyArea(at: point)
                 press = .arranging
-                arrange.pressGrid(at: point, adding: isAdding)
+                arrange.pressGrid(at: point, adding: isAdding, onEmptyArea: area != nil)
                 onGesture?()
-                // As any click on the empty canvas.
-                if !isAdding { mouseDown(with: event) }
+                if let area {
+                    window?.makeFirstResponder(self)
+                    onAreaClick?(area)
+                } else if !isAdding {
+                    // As any click on the empty canvas.
+                    mouseDown(with: event)
+                }
             } else if point.y < desk.minY, let target = view(at: point), target !== self {
                 isContentDrag = element(withContent: target) != nil
                 forward(event, to: target)
@@ -2147,6 +2206,12 @@ final class CanvasView: NSView {
         return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
     }
 
+    /// The topmost empty, ready worktree area containing `point` in view coordinates.
+    func emptyArea(at point: CGPoint) -> UUID? {
+        let place = camera.toDocument(point)
+        return areaViews.last { $0.isEmpty && !$0.isPreparing && $0.areaFrame.contains(place) }?.areaID
+    }
+
     private func showPreview(_ area: CGRect) {
         let entry = tool.flatMap { tool in createEntries.first { $0.choice == .element(tool) } }
         let preview = preview ?? TerminalPreviewView(
@@ -2323,7 +2388,7 @@ final class CanvasView: NSView {
     }
 
     private func isModalField(_ found: NSView?) -> Bool {
-        modal?.textFields.contains { found?.isDescendant(of: $0) == true } ?? false
+        modal?.textAreas.contains { found?.isDescendant(of: $0) == true } ?? false
     }
 
     /// Whether the pointer gets to the text of this terminal, with nothing on top.
@@ -2387,6 +2452,7 @@ final class CanvasView: NSView {
         arrange.apply(newTheme)
         wiring.apply(newTheme)
         tip?.apply(newTheme)
+        feedbackTip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
         sidebar?.apply(newTheme)
         worktreePanel?.apply(newTheme)
@@ -2522,7 +2588,7 @@ final class CanvasView: NSView {
     /// Without a focused element, most keys have nowhere to go, and the Mac does not need to beep.
     override func keyDown(with event: NSEvent) {
         // The buttons of the sidebar also leave here what they do not want.
-        if takesCommands, !sidebarHasKeyboard, let key = CanvasKey(event) { onKey?(key) }
+        if takesCommands, !sidebarHasKeyboard, !isKeyboardInElement, let key = CanvasKey(event) { onKey?(key) }
     }
 }
 
@@ -2535,6 +2601,7 @@ enum CanvasKey: Equatable {
     case chooseNext(forward: Bool)
     case enlarge
     case clearSelection
+    case deleteSelection
 
     init?(_ event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
@@ -2546,6 +2613,10 @@ enum CanvasKey: Equatable {
             self = .enlarge
         // Held down, it may be the one that closed the question, which gave the selection back.
         case (0x1B, []) where !event.isARepeat: self = .clearSelection
+        case (NSDeleteCharacter, []) where !event.isARepeat,
+             (NSBackspaceCharacter, []) where !event.isARepeat,
+             (NSDeleteFunctionKey, []) where !event.isARepeat:
+            self = .deleteSelection
         case (_, []), (_, .shift):
             guard let direction = Direction(event) else { return nil }
             self = modifiers.isEmpty ? .choose(direction) : .push(direction)

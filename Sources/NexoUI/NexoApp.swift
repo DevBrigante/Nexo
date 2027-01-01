@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoFeedback
 import NexoProtocol
 import NexoStorage
 import NexoUpdate
@@ -148,6 +149,7 @@ public enum NexoApp {
                 action: #selector(CanvasWindow.toggleAgentConnectionPanel),
                 keyEquivalent: ""
             ),
+            NSMenuItem(title: "Enviar feedback…", action: #selector(CanvasWindow.sendFeedback), keyEquivalent: ""),
             .separator(),
             NSMenuItem(title: "Ocultar \(channel.name)", action: #selector(NSApplication.hide), keyEquivalent: "h"),
             .separator(),
@@ -247,7 +249,9 @@ public enum NexoApp {
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() },
                 channel: .current,
-                mcpHelperExecutable: mcpHelperExecutable
+                mcpHelperExecutable: mcpHelperExecutable,
+                feedbackSender: FeedbackTransport(endpoint: FeedbackEndpoint(info: Bundle.main.infoDictionary)),
+                pictureOnClipboard: { IncomingPrint(.general, isTyping: $0) }
             ), updates: NexoApp.updates(for: .current, updates))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
             window.onOpenFolder = { [weak controller] in

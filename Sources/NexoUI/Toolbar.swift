@@ -5,18 +5,24 @@ import NexoCanvas
 /// `CanvasView` hands it the clicks, and puts the search and the button that creates over it.
 final class ToolbarView: NSView {
     let mapButton: RailButton
+    let feedbackButton: RailButton
 
     init(theme: Theme) {
+        feedbackButton = RailButton(.feedback, label: "Enviar feedback", theme: theme)
         mapButton = RailButton(.map, label: "Mapa do projeto", theme: theme)
         super.init(frame: .zero)
         mapButton.setAccessibilityExpanded(false)
+        addSubview(feedbackButton)
         addSubview(mapButton)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func apply(_ theme: Theme) { mapButton.apply(theme) }
+    func apply(_ theme: Theme) {
+        feedbackButton.apply(theme)
+        mapButton.apply(theme)
+    }
 
     override var isFlipped: Bool { true }
 
@@ -27,6 +33,7 @@ final class ToolbarView: NSView {
         mapButton.frame = CGRect(
             x: (bounds.width - side) / 2, y: bounds.height - R.bottomInset - side, width: side, height: side
         )
+        feedbackButton.frame = mapButton.frame.offsetBy(dx: 0, dy: -side - R.gap)
     }
 }
 
@@ -34,6 +41,7 @@ final class ToolbarView: NSView {
 final class RailButton: Clickable {
     /// What it opened, or the tool it turned on, is still there.
     var isOpen = false { didSet { if isOpen != oldValue { showLook() } } }
+    var onHover: ((Bool) -> Void)?
     private let icon: DeskIcon
     private var theme: Theme
     private let face: SurfaceView
@@ -56,7 +64,10 @@ final class RailButton: Clickable {
         drawing.needsDisplay = true
     }
 
-    override func hoverChanged() { showLook() }
+    override func hoverChanged() {
+        showLook()
+        onHover?(isHovered)
+    }
     override func pressChanged() { showLook() }
 
     /// Under the pointer one of the rail rises. Pressed, it stays up and gets darker.
@@ -189,13 +200,13 @@ final class TerminalPreviewView: NSView {
     }
 }
 
-/// The tip of the X. The system one is slow and does not follow the design.
+/// The tip of the X of a terminal, and of a button of the rail. The system one is slow and does not follow the design.
 final class TipView: NSView {
     let text: TextLabel
     private let card: SurfaceView
 
-    init(theme: Theme) {
-        text = TextLabel("Fechar terminal", font: Fonts.tip, color: Tokens.of(theme).tipText.ns, centered: true)
+    init(_ tip: String = "Fechar terminal", theme: Theme) {
+        text = TextLabel(tip, font: Fonts.tip, color: Tokens.of(theme).tipText.ns, centered: true)
         card = SurfaceView(.menu, theme: theme)
         typealias T = Metrics.Tip
         super.init(frame: CGRect(x: 0, y: 0, width: text.naturalWidth + T.padding * 2, height: T.height))
