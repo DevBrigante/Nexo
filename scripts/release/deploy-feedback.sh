@@ -35,12 +35,44 @@ stop() {
 work=
 draft=
 terminal_settings=
+session_active=no
+login_completed=no
+
+no_wrangler_config() {
+    [ ! -e "$work/xdg/.wrangler/config/default.toml" ] \
+        && [ ! -e "$HOME/Library/Preferences/.wrangler/config/default.toml" ] \
+        && [ ! -e "$HOME/.config/.wrangler/config/default.toml" ] \
+        && [ ! -e "$HOME/.wrangler/config/default.toml" ]
+}
+
+# Ends the Cloudflare session and confirms no Wrangler config file remains on this Mac.
+end_cloudflare_session() {
+    [ "$session_active" = yes ] && [ -n "$work" ] || return 0
+    session_active=no
+    local logout_ok=no
+    if run_wrangler logout </dev/null >/dev/null 2>&1; then
+        logout_ok=yes
+    fi
+    if [ "$logout_ok" = yes ] && ! logged_in && no_wrangler_config; then
+        say "Sessão da Cloudflare encerrada neste Mac."
+        return 0
+    fi
+    if [ "$login_completed" = no ] && ! logged_in && no_wrangler_config; then
+        say "Nenhuma sessão da Cloudflare ficou aberta neste Mac."
+        return 0
+    fi
+    printf '\nATENÇÃO: não consegui confirmar o encerramento da sessão da Cloudflare.\n' >&2
+    printf 'O que fazer: rode npx --yes wrangler@4 logout e revogue o acesso em https://dash.cloudflare.com/profile/api-tokens.\n' >&2
+    return 1
+}
+
 clean_up() {
     local status=$?
     trap - EXIT
     trap '' INT TERM HUP
     unset github_phrase salt
     [ -z "$terminal_settings" ] || stty "$terminal_settings" 2>/dev/null || true
+    end_cloudflare_session || true
     [ -z "$draft" ] || rm -f "$draft"
     [ -z "$work" ] || rm -rf "$work" || printf '\nATENÇÃO: não consegui apagar a pasta temporária %s\n' "$work" >&2
     exit "$status"
@@ -84,9 +116,12 @@ chmod 0700 "$state"
 work=$(mktemp -d "${TMPDIR:-/tmp}/nexo-deploy-feedback.XXXXXX") && work=$(cd "$work" && pwd -P) ||
     stop "não consegui criar uma pasta temporária." "veja se há espaço no disco e rode de novo."
 chmod 0700 "$work"
+mkdir -p "$work/xdg" && chmod 0700 "$work/xdg"
 
 # Nothing that would write what is sent in a log, and what wrangler keeps goes away with our folder.
-unset WRANGLER_LOG WRANGLER_OUTPUT_FILE_DIRECTORY WRANGLER_OUTPUT_FILE_PATH CLOUDFLARE_ENV NODE_DEBUG
+unset WRANGLER_LOG WRANGLER_OUTPUT_FILE_DIRECTORY WRANGLER_OUTPUT_FILE_PATH CLOUDFLARE_ENV NODE_DEBUG \
+    CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL
+export XDG_CONFIG_HOME="$work/xdg"
 export WRANGLER_SEND_METRICS=false WRANGLER_SEND_ERROR_REPORTS=false WRANGLER_LOG_SANITIZE=true
 export WRANGLER_LOG_PATH="$work/logs" WRANGLER_CACHE_DIR="$work/cache"
 
@@ -101,10 +136,15 @@ logged_in() {
 }
 
 say "" "== 1 de 4: entrar na Cloudflare"
-if ! logged_in; then
+if logged_in; then
+    session_active=yes
+    login_completed=yes
+else
+    session_active=yes
     say "O navegador vai abrir para você entrar na sua conta da Cloudflare."
     run_wrangler login && logged_in ||
         stop "o login na Cloudflare não terminou." "confira a internet e se o Node é 22 ou mais novo (node --version). Depois rode de novo."
+    login_completed=yes
 fi
 say "Login feito."
 
@@ -175,6 +215,8 @@ salt=$(openssl rand -hex 32) && [ "${#salt}" -eq 64 ] || stop "o openssl não ge
 put_secret IP_HASH_SALT "$salt"
 unset salt
 say "Os 3 segredos estão no Worker."
+# No further wrangler calls are needed: end the Cloudflare session right away.
+end_cloudflare_session || true
 
 # Only the public address of workers.dev: with HTTPS, a server, and no credentials, path or space.
 url=$(node -e '
