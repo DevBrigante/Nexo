@@ -289,6 +289,20 @@ import Testing
         #expect(scene.runtime.clis.count == 1)
     }
 
+    @Test func `a CLI that takes long to leave is still there for whoever waits for its end`() async throws {
+        let scene = try ChatScene(runtime: FakeChatRuntime(provesOptions: true)), account = try await scene.account()
+        scene.runtime.behave { $0.staysAfterStop = true }
+        async let reading = usage(scene, account)
+        try #require(await scene.until { scene.runtime.clis.first?.lines.contains { $0.contains("rateLimits") } == true })
+        let cli = try #require(scene.runtime.clis.first), profiles = ChatProfiles.forService(scene.service)
+        #expect(await !profiles.stopQuestions(within: .milliseconds(100)))
+        #expect(try await reading.problem == .failed)
+        #expect(!cli.hasEnded)
+        cli.end()
+        #expect(await profiles.stopQuestions(within: .seconds(30)))
+        #expect(cli.hasEnded)
+    }
+
     @Test func `a question that was on its way when the service closed starts no process`() async throws {
         let scene = try ChatScene(runtime: FakeChatRuntime(provesOptions: true)), account = try await scene.account()
         scene.runtime.behave { $0.limits = Self.limits }

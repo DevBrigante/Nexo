@@ -346,11 +346,13 @@ actor ChatProbeLine {
     private static func run(_ discovery: ChatDiscovery, _ launch: ChatLaunch, _ runtime: any ChatRuntime) async -> ChatDiscovery.Answer {
         var discovery = discovery
         let inbox = ChatInbox(limit: limit), stopper = ChatProbeStopper()
-        guard var outgoing = try? discovery.start(), let transport = try? runtime.start(launch, onEvent: { event in
+        guard let outgoing = try? discovery.start(), let transport = try? runtime.start(launch, onEvent: { event in
             if !inbox.take(event) { stopper.stop() }
         }) else { return .failed }
         stopper.own(transport)
-        return await withTaskCancellationHandler {
+        // In a task that nobody cancels: whoever is cancelled hears that the events are over, with the process still there.
+        let listening = Task { [discovery, outgoing] in
+            var discovery = discovery, outgoing = outgoing
             var answer: ChatDiscovery.Answer?, exitCode: Int32?, written: UInt64 = 0, isWriting = false
             func write() {
                 guard !isWriting, answer == nil, !outgoing.isEmpty else { return }
@@ -384,8 +386,7 @@ actor ChatProbeLine {
                 inbox.handled(event)
             }
             return answer ?? (stopper.isCancelled || inbox.overflowed ? .failed : discovery.finished(exitCode: exitCode))
-        } onCancel: {
-            stopper.cancel()
         }
+        return await withTaskCancellationHandler { await listening.value } onCancel: { stopper.cancel() }
     }
 }
