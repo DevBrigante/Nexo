@@ -680,8 +680,7 @@ struct ManyProjectsTests {
 
         let scene = Scene(service: TestService(folder: service), base: place, projects: nil)
         await scene.controller.start()
-        #expect(scene.controller.list.workspaces.map(\.id) == [firstProject])
-        #expect(scene.controller.list.workspaces.map(\.folder) == [Scene.home])
+        #expect(scene.controller.list.workspaces.isEmpty && scene.controller.document.id == firstProject && scene.canvas.welcomeView == nil)
         #expect(scene.canvas.camera.scale == 1.56 && scene.canvas.camera.origin == CGPoint(x: 179.4871794871795, y: 143.5897435897436))
         let frameViews = scene.canvas.frameViews
         #expect(frameViews.map(\.id.value.uuidString) == VersionSeven.ids)

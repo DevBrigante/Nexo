@@ -76,7 +76,7 @@ final class CanvasController {
     private(set) lazy var worktrees = WorktreeController(
         connection: connection, interval: { [environment] in environment().creationCheck }
     ) { [weak self] in
-        self.flatMap { $0.isOnScreen ? $0.workspace.folder : nil }
+        self.flatMap { $0.isOnScreen && $0.hasProject ? $0.workspace.folder : nil }
     }
     private(set) lazy var creator: WorktreeCreator = {
         let creator = WorktreeCreator(
@@ -288,12 +288,16 @@ final class CanvasController {
     /// True when the most recent Git worktree reading failed (even if a prior list was preserved).
     private(set) var lastWorktreeReadFailed = false
 
+    /// The canvas without a project has nothing of Git: its folder is the home one, and nobody looks for a repository there.
+    var hasProject: Bool
+
     init(
-        workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
+        workspace: Workspace, hasProject: Bool = true, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
         questions: QuestionBoard, opener: OpenTerminalFlow, secureInput: SecureInput, layoutFile: LayoutFile,
         environment: @escaping () -> WindowEnvironment
     ) {
         self.workspace = workspace
+        self.hasProject = hasProject
         self.canvasView = canvasView
         self.connection = connection
         self.notices = notices
@@ -843,6 +847,7 @@ final class CanvasController {
         showAreas()
         // Only a terminal starts in a folder.
         guard tool == .terminal else { return }
+        opener.lookForHome(destination(in: model.activeArea).folder)
         inspectDestination()
         worktrees.refresh()
         onToolActivate?()
@@ -850,7 +855,9 @@ final class CanvasController {
 
     private func startDrawing(at point: CGPoint) {
         selectedArea = nil
-        drawing = destination(in: model.destination(from: point))
+        let destination = destination(in: model.destination(from: point))
+        drawing = destination
+        if canvasView.tool == .terminal { opener.lookForHome(destination.folder) }
         inspected = nil
         showDestination()
         showAreas()
@@ -867,7 +874,7 @@ final class CanvasController {
     /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
     @discardableResult
     private func inspectDestination() -> Task<StrokeBranch, Never>? {
-        guard let client = connection.client else { return nil }
+        guard hasProject, let client = connection.client else { return nil }
         inspectGeneration += 1
         let current = inspectGeneration, destination = drawing ?? self.destination(in: model.activeArea)
         return Task {
@@ -1377,10 +1384,12 @@ final class CanvasController {
         let viewsByID = Dictionary(uniqueKeysWithValues: canvasView.elementViews.map { ($0.elementID, $0) })
         return model.document.nodes.reversed().compactMap { node in
             guard let view = viewsByID[node.id] else { return nil }
-            guard let frameView = view as? TerminalFrameView else { return view.searchItem(in: placeName(of: node)) }
+            guard let frameView = view as? TerminalFrameView else {
+                return view.searchItem(in: hasProject ? placeName(of: node) : placeWithoutProject(of: view))
+            }
             let state = frameView.state
             let program = CleanName.clean(state.agent?.displayName ?? state.shell)
-            let branch = branchLabel(for: node, state: state)
+            let branch = hasProject ? branchLabel(for: node, state: state) : nil
             let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(state.folder, home: home))
             // One with a name of its own is also found by what is open in it.
             let context = [frameView.customTitle.map { _ in program }, branch, folder].compactMap { $0 }.joined(separator: " ")
@@ -1389,13 +1398,17 @@ final class CanvasController {
                 kind: .terminal,
                 icon: DisplayIcon.of(state.agent),
                 title: frameView.customTitle ?? program,
-                subtitleLeading: branch,
-                subtitleTrailing: folder,
+                subtitleLeading: hasProject ? branch : folder,
+                subtitleTrailing: hasProject ? folder : "Terminal aberto",
                 searchableContext: context.isEmpty ? nil : context,
                 path: folder,
                 action: .terminal(frameView.id)
             )
         }
+    }
+
+    private func placeWithoutProject(of view: ElementFrameView) -> String {
+        (view is NoteFrameView ? "Nota local" + WorktreePresentation.subtitleSeparator : "") + NoProject.name
     }
 
     /// Where this one is, as the search says it.
@@ -1513,6 +1526,9 @@ final class CanvasController {
         let branchContent: MapPanelModel.BranchContent
         let readFailed: Bool
         switch worktrees.report {
+        case _ where !hasProject:
+            branchContent = .noProject
+            readFailed = false
         case .noRepository:
             branchContent = .noRepository
             readFailed = false
@@ -1593,7 +1609,7 @@ final class CanvasController {
     /// at once, and then the branch is not the one the list has. The names always come from Git: the terminal may be in
     /// another repository inside the worktree.
     private func noteBranch(_ state: TerminalState) {
-        guard state.project == workspace.id, let branch = state.branch else { return }
+        guard hasProject, state.project == workspace.id, let branch = state.branch else { return }
         let last = lastBranches.updateValue((state.folder, branch), forKey: state.id)
         if let last, last.folder == state.folder, last.branch == branch { return }
         // The list may be about to change to what was there before this.
@@ -1610,8 +1626,7 @@ final class CanvasController {
         isAskingWhatToOpen = true
         drawing = destination
         canvasView.holdPreview(at: frame)
-        let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(destination.folder, home: environment().home))
-        opener.open(in: folder, asking: asking) { [weak self] content in
+        opener.open(in: destination.folder, asking: asking, isWanted: { [weak self] in self?.isActive == true }) { [weak self] content in
             guard let self else { return }
             isAskingWhatToOpen = false
             canvasView.releasePreview()
@@ -1821,6 +1836,8 @@ final class CanvasController {
         guard let place = places.first else { return nil }
         model.add(id, as: element, at: place, in: model.activeArea, file: file)
         guard let node = model.document.nodes.last else { return nil }
+        // It is as good a start as drawing one.
+        canvasView.onStartCreating?()
         showElement(node)
         reorder()
         showAreas()
@@ -1888,7 +1905,7 @@ final class CanvasController {
         let node = model.place(of: id.value)?.node
         let frameView = TerminalFrameView(
             state: state, theme: canvasView.theme, title: node?.customTitle, style: node?.terminalAppearance, home: environment.home,
-            clipboard: environment.clipboard
+            clipboard: environment.clipboard, showsBranch: hasProject
         )
         frameView.frame = frame
         frameView.surface.screen.onTyping = { [weak self, weak questions] in
@@ -2962,7 +2979,8 @@ final class CanvasController {
 
     /// Without what Git said of the project, which changes while the notice is there: it would no longer be the same one.
     private var otherLayoutNotSaved: CanvasNotice {
-        .otherLayoutNotSaved(Workspace(id: workspace.id, folder: workspace.folder))
+        guard hasProject else { return .otherLayoutNotSaved(NoProject.workspace(workspace.id, home: workspace.folder)) }
+        return .otherLayoutNotSaved(Workspace(id: workspace.id, folder: workspace.folder))
     }
 
     private func dismissSaveFailure() {

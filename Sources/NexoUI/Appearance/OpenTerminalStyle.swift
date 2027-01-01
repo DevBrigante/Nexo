@@ -40,6 +40,21 @@ extension Metrics {
             window.height < Modal.lowWindow || Modal.cardTop(width: regular.width, inWindow: window.width) > 0
         }
 
+        /// Of the band that says what an agent would reach, below the options and above the fields.
+        static let warningHeight: CGFloat = 38
+        static let warningTop: CGFloat = 12
+        static let warningEnd: CGFloat = 14
+        static let warningRadius: CGFloat = 14
+        static let warningPadding: CGFloat = 13
+        static let warningIcon: CGFloat = 18
+        static let warningIconGap: CGFloat = 9
+        /// How much taller the card gets with it.
+        var warningRoom: CGFloat { Self.warningTop + Self.warningHeight + Self.warningEnd - fieldsGap }
+
+        /// Beside the title, for the home folder.
+        static let placeIcon: CGFloat = 16
+        static let placeIconGap: CGFloat = 6
+
         static let swatchGap: CGFloat = 13
         /// From a color to the ring of the chosen one.
         static let swatchRingGap: CGFloat = 3
@@ -64,7 +79,15 @@ extension Fonts {
     /// Below the icon of what may open in a new terminal.
     static func option(isCompact: Bool) -> NSFont { inter(optionSize(isCompact: isCompact), weight: 500) }
     static var commandField: NSFont { mono(14) }
+    static var homeWarning: NSFont { inter(13.5, weight: 400) }
+    static var homeWarningPath: NSFont { mono(13.5) }
+    static var openingPlace: NSFont { mono(13) }
     static var sampleTitle: NSFont { inter(15, weight: 700) }
+}
+
+extension Tokens {
+    /// Behind what an agent would reach in the home folder.
+    var homeWarningFill: AlphaColor { AlphaColor(color: warning, alpha: theme == .light ? 0.08 : 0.13) }
 }
 
 extension Surface {

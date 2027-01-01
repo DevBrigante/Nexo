@@ -31,7 +31,7 @@ final class WorkspaceSidebarHostView: WorkspaceListHostView {
 
     /// The next Tab starts again from the filter.
     override func resignFirstResponder() -> Bool {
-        model.focus = .filter
+        model.focus = model.firstFocus
         model.hideFocusRing()
         return super.resignFirstResponder()
     }
@@ -47,10 +47,17 @@ struct WorkspaceSidebarView: View {
     var body: some View {
         let tokens = Tokens.of(model.theme)
         VStack(alignment: .leading, spacing: 0) {
-            WorkspaceFilter(name: "Buscar", model: model, links: links)
-                .padding(.horizontal, S.fieldInset)
-                .padding(.bottom, S.fieldGap)
-            list(tokens)
+            if model.hasFilter {
+                WorkspaceFilter(name: "Buscar", model: model, links: links)
+                    .padding(.horizontal, S.fieldInset)
+                    .padding(.bottom, S.fieldGap)
+                list(tokens)
+                PanelDivider(color: tokens.dialogBorder)
+                    .padding(.horizontal, S.rowPadding)
+                    .padding(.vertical, S.dividerGap)
+            }
+            WorkspaceSidebarRow(workspace: model.noProject, model: model, tokens: tokens, isFixed: true)
+            if !model.hasFilter { Spacer(minLength: 0) }
             FooterRow(icon: .plus, title: WorkspacePanelModel.newWorkspaceTitle, tokens: tokens, action: model.onNewWorkspace)
                 .focusOutline(
                     model.showsFocusRing && model.focus == .newWorkspace, radius: Metrics.Menu.row / 2, tokens: tokens
@@ -98,26 +105,44 @@ private struct WorkspaceSidebarRow: View {
     let workspace: Workspace
     let model: WorkspacePanelModel
     let tokens: Tokens
+    /// The one of the canvas without a project, which never leaves its place and has no menu.
+    var isFixed = false
     @State private var isHovered = false
 
     private var isOpen: Bool { model.activeID == workspace.id }
     /// By the keyboard, which may be somewhere else.
     private var isSelected: Bool {
-        model.selectedID == workspace.id && (model.isFilterFocused || model.focus != .filter)
+        model.selectedID == workspace.id && (model.isFilterFocused || model.focus != .filter && model.hasFilter || model.showsFocusRing)
     }
 
     var body: some View {
-        let title = model.displayName(of: workspace), isRunning = model.hasRunning(workspace.id)
-        let subtitle = model.subtitle(of: workspace)
+        if isFixed {
+            row.accessibilityLabel(model.spokenNoProject)
+        } else {
+            let title = model.displayName(of: workspace), subtitle = model.subtitle(of: workspace)
+            row
+                .accessibilityLabel(
+                    model.hasRunning(workspace.id) ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)"
+                )
+                .withMenu(of: workspace, isSelected: isSelected, trailing: S.rowPadding, model: model)
+                .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
+        }
+    }
+
+    private var row: some View {
         Button { model.onSelect(workspace.id) } label: {
             HStack(spacing: S.iconGap) {
-                WorkspaceMarkView(
-                    mark: WorkspaceMark(symbol: workspace.symbol, accent: workspace.accentColor), size: S.icon, color: tokens.blue,
-                    theme: tokens.theme
-                )
-                texts(title)
-                if isRunning { RunningDot(tokens: tokens) }
-                WorkspaceMenuRoom()
+                if isFixed {
+                    DeskIconFace(icon: .desk, size: S.icon, color: tokens.blue)
+                } else {
+                    WorkspaceMarkView(
+                        mark: WorkspaceMark(symbol: workspace.symbol, accent: workspace.accentColor), size: S.icon,
+                        color: tokens.blue, theme: tokens.theme
+                    )
+                }
+                texts(model.displayName(of: workspace))
+                if model.hasRunning(workspace.id) { RunningDot(tokens: tokens) }
+                if !isFixed { WorkspaceMenuRoom() }
             }
             .padding(.horizontal, S.rowPadding)
             .frame(height: S.row)
@@ -126,10 +151,7 @@ private struct WorkspaceSidebarRow: View {
         }
         .buttonStyle(.clickable)
         .onHover { isHovered = $0 }
-        .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
         .accessibilityAddTraits(isOpen ? .isSelected : [])
-        .withMenu(of: workspace, isSelected: isSelected, trailing: S.rowPadding, model: model)
-        .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
     }
 
     private func texts(_ title: String) -> some View {

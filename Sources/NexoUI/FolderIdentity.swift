@@ -18,6 +18,13 @@ struct FolderIdentity: Equatable, Sendable {
     /// A search stuck in a disk that never answers does not hold the next ones. Whoever asks has to stop waiting by itself.
     private static let queue = DispatchQueue(label: "nexo.folder-identity", attributes: .concurrent)
 
+    /// The path without links in it. Only for a folder of the disk of the system, as the home folder: nothing waits for another.
+    static func withoutLinks(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
     /// The places in `folders` of the ones that lead where `path` does.
     static func places(of path: String, in folders: [String]) async -> [Int] {
         await withCheckedContinuation { continuation in

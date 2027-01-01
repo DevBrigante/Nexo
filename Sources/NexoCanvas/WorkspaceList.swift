@@ -95,11 +95,16 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
 
     public func workspace(_ id: UUID) -> Workspace? { workspaces.first { $0.id == id } }
     public func workspace(at folder: String) -> Workspace? {
-        workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+        workspaces.first { Self.isSameFolder($0.folder, folder) }
     }
     /// The ones that the person took away from the list. One may have come after another in the same folder.
     public func removedWorkspaces(at folder: String) -> [Workspace] {
-        (removed ?? []).filter { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+        (removed ?? []).filter { Self.isSameFolder($0.folder, folder) }
+    }
+
+    /// The same folder, even with one more slash in one of them. A link to it is another one here.
+    public static func isSameFolder(_ first: String, _ second: String) -> Bool {
+        withoutExtraSlashes(first) == withoutExtraSlashes(second)
     }
 
     /// See `adopt`.
@@ -146,6 +151,17 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let gone = workspaces.remove(at: i)
         removed = Array(([gone] + (removed ?? []).filter { $0.id != gone.id }).prefix(Self.limit))
+    }
+
+    /// The canvas without a project has its own place, and never one in the list. Before that, this project of the home folder
+    /// was in the list by itself: it leaves, and what is on its canvas stays. False when the person has it in another folder,
+    /// and then it is a project as any other.
+    public mutating func separate(_ id: UUID, from folder: String) -> Bool {
+        let entries = (workspaces + (removed ?? [])).filter { $0.id == id }
+        guard entries.allSatisfy({ Self.isSameFolder($0.folder, folder) }) else { return false }
+        workspaces.removeAll { $0.id == id }
+        forgetRemoved { $0.id == id }
+        return true
     }
 
     private mutating func forgetRemoved(where isBack: (Workspace) -> Bool) {

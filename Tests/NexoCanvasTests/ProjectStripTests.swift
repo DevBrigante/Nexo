@@ -22,6 +22,18 @@ struct ProjectStripTests {
         #expect(names([], open: UUID()).isEmpty)
     }
 
+    @Test func `the canvas without a project is the last one, and gives its place only while it is not open`() {
+        let last = NoProject.workspace(UUID(), home: "/tmp/nexo-home"), list = ["e", "d", "c", "b", "a"].map { project("/p/\($0)") }
+        func names(_ list: [Workspace], open: UUID?) -> [String] {
+            ProjectStrip.projects(of: list, open: open, last: last).map(\.name)
+        }
+        #expect(names([], open: last.id) == ["Sem projeto"])
+        #expect(names(Array(list.prefix(4)), open: list[0].id) == ["b", "c", "d", "e", "Sem projeto"])
+        #expect(names(list, open: list[0].id) == ["a", "b", "c", "d", "e"])
+        #expect(names(list, open: last.id) == ["b", "c", "d", "e", "Sem projeto"])
+        #expect(names([project("/p/z")], open: nil) == ["z", "Sem projeto"])
+    }
+
     @Test func `two projects with the same name keep their places`() {
         let list = [project("/y/api"), project("/x/api")]
         #expect(ProjectStrip.projects(of: list, open: nil).map(\.folder) == ["/x/api", "/y/api"])

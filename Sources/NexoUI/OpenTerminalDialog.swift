@@ -2,6 +2,45 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
+/// What an agent opened in the home folder would reach.
+final class HomeWarningView: NSView {
+    static let text = "O agente terá acesso à sua pasta pessoal (~)."
+    private var tokens: Tokens
+
+    init(theme: Theme) {
+        tokens = .of(theme)
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityValue(Self.text)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        typealias O = Metrics.OpenTerminal
+        tokens.homeWarningFill.ns.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: O.warningRadius, yRadius: O.warningRadius).fill()
+        let icon = CGRect(x: O.warningPadding, y: bounds.midY - O.warningIcon / 2, width: O.warningIcon, height: O.warningIcon)
+        Icon.alert.draw(in: icon, color: tokens.warning.ns)
+        let line = NSMutableAttributedString(
+            string: Self.text, attributes: [.font: Fonts.homeWarning, .foregroundColor: tokens.text.ns]
+        )
+        line.addAttribute(.font, value: Fonts.homeWarningPath, range: (Self.text as NSString).range(of: "~"))
+        line.draw(at: CGPoint(x: icon.maxX + O.warningIconGap, y: bounds.midY - line.size().height / 2))
+    }
+}
+
 /// Asks what a new terminal opens with, what it is called and how it looks. It only shows and reports: `OpenTerminalFlow` keeps
 /// what the person wants from then on.
 final class OpenTerminalDialog: WorktreeCardView {
@@ -40,8 +79,14 @@ final class OpenTerminalDialog: WorktreeCardView {
     let always: SwitchButton
     /// What is wrong with the command, or why the switch is off.
     let message: TextLabel
+    /// What an agent would reach here. Hidden while none is chosen, or away from the home folder.
+    let homeWarning: HomeWarningView
+    /// The home folder, beside the title: only there does the card say where it is.
+    let place: TextLabel
+    private let placeIcon: DeskIconView
     /// To VoiceOver.
     var announce: (String) -> Void = { _ in }
+    var announceWarning: (String) -> Void = { _ in }
     /// A menu keeps the main thread until it closes, and no test can wait for that.
     var openMenu: (NSMenu, NSView) -> Void = { menu, field in
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: field.bounds.maxY), in: field)
@@ -51,6 +96,10 @@ final class OpenTerminalDialog: WorktreeCardView {
     private let shellName: String
     private let clipboard: any Clipboard
     private let onAnswer: (Answer?) -> Void
+    private let isHome: Bool
+    /// An agent opens without a question in the other folders, and here it does not even come chosen. Unless the person turns the
+    /// switch on, that stays as it is.
+    private let keepsSaved: Bool
     /// What the person wants of the switch, also while a command of their own turns it off.
     private var wantsAlways: Bool
     /// What is in the name while the person does not write one.
@@ -59,20 +108,31 @@ final class OpenTerminalDialog: WorktreeCardView {
     private var isNameOwn = false
     private var letters = TerminalFontChoice.geistMono
     private var hasProblem = false
+    private(set) var warnsAboutHome = false
 
     private static let backgroundChoices: [TerminalBackgroundChoice?] = [nil] + TerminalBackgroundChoice.allCases
 
-    /// `saved` is what opens without this question. `folder` has `~` in place of the home folder.
+    /// `saved` is what opens without this question. `folder` has `~` in place of the home folder. In that one, which `isHome`
+    /// tells, the shell alone comes first.
     init(
-        saved: TerminalPreset?, folder: String, shellName: String, clipboard: any Clipboard, theme: Theme,
+        saved: TerminalPreset?, folder: String, isHome: Bool = false, shellName: String, clipboard: any Clipboard, theme: Theme,
         onAnswer: @escaping (Answer?) -> Void
     ) {
         typealias O = Metrics.OpenTerminal
-        let tokens = Tokens.of(theme), preset = saved ?? .claudeCode
+        let tokens = Tokens.of(theme), preset = isHome ? .shell : saved ?? .claudeCode
         self.shellName = CleanName.clean(shellName)
         self.clipboard = clipboard
         self.onAnswer = onAnswer
-        wantsAlways = saved != nil
+        self.isHome = isHome
+        keepsSaved = isHome && saved != nil && saved != .shell
+        wantsAlways = saved == preset
+        homeWarning = HomeWarningView(theme: theme)
+        homeWarning.isHidden = true
+        place = TextLabel("~", font: Fonts.openingPlace, color: tokens.secondary.ns)
+        place.setAccessibilityLabel("Pasta pessoal")
+        placeIcon = DeskIconView(.folder, color: tokens.secondary.ns)
+        place.isHidden = !isHome
+        placeIcon.isHidden = !isHome
         tabs = .segments(Side.allCases.map(\.title), label: "Seções", theme: theme)
         presets = OptionsView(
             TerminalPreset.allCases.map { PresetOption($0, theme: theme) }, chosen: TerminalPreset.allCases.firstIndex(of: preset) ?? 0,
@@ -107,7 +167,7 @@ final class OpenTerminalDialog: WorktreeCardView {
         super.init(title: "O que abrir aqui?", back: "Cancelar", confirm: "Abrir", theme: theme) { onAnswer(nil) }
         // This card has only its two buttons.
         closeButton.isHidden = true
-        let shared: [NSView] = [tabs, always, message]
+        let shared: [NSView] = [placeIcon, place, tabs, always, message, homeWarning]
         for view in shared + details + look { card.addSubview(view) }
         command.text = preset.command
         listen()
@@ -176,8 +236,27 @@ final class OpenTerminalDialog: WorktreeCardView {
         always.isOn = wantsAlways && !isOwnCommand
         always.isEnabled = !isOwnCommand
         always.toolTip = isOwnCommand ? Self.ownCommand : nil
+        warnAboutHome()
         tell()
         showSample()
+    }
+
+    /// Also when the person only wrote the name of an agent, a path to it, or a wrapper like `env`/`npx`.
+    private var opensAgent: Bool { preset != .shell || TerminalPreset.invokesAgent(command.text) }
+
+    private func warnAboutHome() {
+        let warns = isHome && opensAgent
+        if warns != warnsAboutHome {
+            warnsAboutHome = warns
+            if warns { announceWarning(HomeWarningView.text) }
+        }
+        showHomeWarning()
+    }
+
+    /// Only on the side that has the options, which is where it goes.
+    private func showHomeWarning() {
+        homeWarning.isHidden = !warnsAboutHome || side != .details
+        needsLayout = true
     }
 
     private static let ownCommand = "“Abrir sempre assim” não vale para um comando seu."
@@ -208,7 +287,7 @@ final class OpenTerminalDialog: WorktreeCardView {
         guard confirmButton.isEnabled, case .success(let input) = input else { return }
         onAnswer(Answer(
             opening: TerminalOpening(title: chosenTitle, style: style, input: input),
-            later: isOwnCommand ? .asBefore : wantsAlways ? .always(preset) : .ask
+            later: isOwnCommand || (keepsSaved && !wantsAlways) ? .asBefore : wantsAlways ? .always(preset) : .ask
         ))
     }
 
@@ -220,7 +299,7 @@ final class OpenTerminalDialog: WorktreeCardView {
         if gone.contains(where: hasKeyboard) { window?.makeFirstResponder(tabs) }
         for view in details { view.isHidden = side != .details }
         for view in look { view.isHidden = side != .look }
-        needsLayout = true
+        showHomeWarning()
     }
 
     private func showFonts() {
@@ -249,6 +328,9 @@ final class OpenTerminalDialog: WorktreeCardView {
         font.apply(theme)
         sample.apply(theme)
         always.apply(theme)
+        homeWarning.apply(theme)
+        place.color = tokens.secondary.ns
+        placeIcon.color = tokens.secondary.ns
         for label in [nameLabel, commandLabel, backgroundLabel, fontLabel, sizeLabel] { label.color = tokens.secondary.ns }
         message.color = (hasProblem ? tokens.error : tokens.secondary).ns
     }
@@ -270,15 +352,19 @@ final class OpenTerminalDialog: WorktreeCardView {
         super.layout()
         measureWindow()
         let shape = shape, measures = measures, x = shape.margin.width
-        placeCard(CGSize(width: shape.width, height: side == .details ? shape.detailsHeight : shape.lookHeight))
+        let room = homeWarning.isHidden ? 0 : shape.warningRoom
+        placeCard(CGSize(width: shape.width, height: side == .details ? shape.detailsHeight + room : shape.lookHeight))
         let width = card.bounds.width - x * 2, tabsHeight = Metrics.Choice.segments, tabsWidth = tabs.naturalWidth
         let content: CGFloat
         if shape.isTitleBeside {
             tabs.frame = CGRect(x: x + width - tabsWidth, y: shape.margin.height, width: tabsWidth, height: tabsHeight)
-            title.place(x: x, midY: tabs.frame.midY, width: max(0, width - tabsWidth - shape.fieldGap))
+            let titleWidth = max(0, width - tabsWidth - shape.fieldGap)
+            title.place(x: x, midY: tabs.frame.midY, width: isHome ? min(title.naturalWidth, titleWidth) : titleWidth)
+            placeHome(at: title.frame.maxX + shape.fieldGap)
             content = tabs.frame.maxY + shape.contentGap
         } else {
-            title.place(x: x, midY: shape.margin.height + measures.titleHeight / 2, width: width)
+            title.place(x: x, midY: shape.margin.height + measures.titleHeight / 2, width: width - (isHome ? homeWidth : 0))
+            placeHome(at: x + width - homeWidth)
             tabs.frame = CGRect(
                 x: x, y: shape.margin.height + measures.titleHeight + shape.tabsGap, width: tabsWidth, height: tabsHeight
             )
@@ -294,6 +380,15 @@ final class OpenTerminalDialog: WorktreeCardView {
         )
     }
 
+    private var homeWidth: CGFloat { Metrics.OpenTerminal.placeIcon + Metrics.OpenTerminal.placeIconGap + place.naturalWidth }
+
+    private func placeHome(at x: CGFloat) {
+        typealias O = Metrics.OpenTerminal
+        let middle = title.frame.midY
+        placeIcon.frame = CGRect(x: x, y: middle - O.placeIcon / 2, width: O.placeIcon, height: O.placeIcon)
+        place.place(x: placeIcon.frame.maxX + O.placeIconGap, midY: middle, width: place.naturalWidth)
+    }
+
     /// Below its name. Returns where it ends.
     private func place(_ view: NSView, below label: TextLabel, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) -> CGFloat {
         label.place(x: x, midY: y + label.lineHeight / 2, width: width)
@@ -303,7 +398,13 @@ final class OpenTerminalDialog: WorktreeCardView {
 
     private func placeDetails(_ shape: Metrics.OpenTerminal, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         presets.frame = CGRect(x: x, y: y, width: width, height: shape.optionHeight)
-        let half = ((width - shape.fieldGap) / 2).rounded(.down), top = presets.frame.maxY + shape.fieldsGap, height = Metrics.Field.height
+        var top = presets.frame.maxY + shape.fieldsGap
+        if !homeWarning.isHidden {
+            typealias O = Metrics.OpenTerminal
+            homeWarning.frame = CGRect(x: x, y: presets.frame.maxY + O.warningTop, width: width, height: O.warningHeight)
+            top = homeWarning.frame.maxY + O.warningEnd
+        }
+        let half = ((width - shape.fieldGap) / 2).rounded(.down), height = Metrics.Field.height
         _ = place(name, below: nameLabel, x: x, y: top, width: half, height: height)
         return place(command, below: commandLabel, x: x + width - half, y: top, width: half, height: height)
     }

@@ -45,8 +45,9 @@ final class WorkspaceStrip: NSView {
         tabs.forEach { $0.apply(theme) }
     }
 
-    func show(_ list: [Workspace], open: UUID?) {
-        let items = ProjectStrip.projects(of: list, open: open).map {
+    /// `last` goes after the ones of the list.
+    func show(_ list: [Workspace], open: UUID?, last: Workspace? = nil) {
+        let items = ProjectStrip.projects(of: list, open: open, last: last).map {
             Item(id: $0.id, name: CleanName.clean($0.name), mark: WorkspaceMark(of: $0.look), isOpen: $0.id == open)
         }
         guard items != self.items else { return }
@@ -115,9 +116,9 @@ final class WorkspaceStrip: NSView {
     }
 
     override var isFlipped: Bool { true }
-    override func accessibilityChildren() -> [Any]? {
-        (listButton.project == nil ? tabs.filter { !$0.isHidden } : []) + [listButton]
-    }
+    /// What shows of it, in order.
+    var controls: [Clickable] { (listButton.project == nil ? tabs.filter { !$0.isHidden } : []) + [listButton] }
+    override func accessibilityChildren() -> [Any]? { controls }
 }
 
 /// The name of a project, which goes to it.

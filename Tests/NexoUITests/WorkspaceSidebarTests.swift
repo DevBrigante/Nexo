@@ -262,7 +262,7 @@ struct WorkspaceSidebarTests {
         model.query = "/blog"
         #expect(model.results.map(\.id) == [blog.id])
         model.query = "zzz"
-        #expect(model.results.isEmpty && model.focusOrder == [.filter, .clearFilter, .newWorkspace])
+        #expect(model.results.isEmpty && model.focusOrder == [.filter, .clearFilter, .list, .newWorkspace])
         model.query = ""
         await settle(scene)
 
