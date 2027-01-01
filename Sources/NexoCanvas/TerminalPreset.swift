@@ -22,6 +22,68 @@ public enum TerminalPreset: String, CaseIterable, Sendable {
         let word = command.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
         return allCases.first { $0.command == word } ?? .shell
     }
+
+    /// Whether this command line launches one of the known agents, even via an absolute path or wrappers like `env` or `npx`.
+    public static func invokesAgent(_ command: String) -> Bool {
+        let agentCommands = Set(allCases.filter { $0 != .shell }.map(\.command))
+        let words = command.split(whereSeparator: \.isWhitespace).map(String.init)
+        var index = 0
+        while index < words.count {
+            let word = words[index]
+            if isEnvAssignment(word) {
+                index += 1
+                continue
+            }
+            let base = basename(of: word)
+            if agentCommands.contains(base) { return true }
+            if base == "env" {
+                index += 1
+                while index < words.count {
+                    let arg = words[index]
+                    if arg == "--" { index += 1; break }
+                    if arg == "-u" || arg == "-C" { index += 2; continue }
+                    if arg.hasPrefix("-") || isEnvAssignment(arg) { index += 1; continue }
+                    break
+                }
+                continue
+            }
+            if base == "npx" || base == "bunx" || base == "pnpx" {
+                index += 1
+                while index < words.count {
+                    let arg = words[index]
+                    if arg == "--" { index += 1; break }
+                    if arg.hasPrefix("-") { index += 1; continue }
+                    let pkg = packageBase(of: arg)
+                    return agentCommands.contains(pkg) || pkg == "claude-code"
+                }
+                return false
+            }
+            return false
+        }
+        return false
+    }
+
+    private static func isEnvAssignment(_ word: String) -> Bool {
+        guard let eq = word.firstIndex(of: "="), eq != word.startIndex else { return false }
+        let name = word[..<eq]
+        return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" } && !(name.first?.isNumber ?? true)
+    }
+
+    private static func basename(of word: String) -> String {
+        let unquoted = word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        return unquoted.split(separator: "/").last.map(String.init) ?? unquoted
+    }
+
+    private static func packageBase(of word: String) -> String {
+        var name = word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        if let slash = name.lastIndex(of: "/") {
+            name = String(name[name.index(after: slash)...])
+        }
+        if let at = name.firstIndex(of: "@") {
+            name = String(name[..<at])
+        }
+        return name
+    }
 }
 
 /// One line that goes into a new shell, as if the person had typed it.

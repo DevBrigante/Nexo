@@ -12,14 +12,23 @@ enum WelcomeMode: Equatable {
 @Observable
 @MainActor
 final class WelcomeModel {
+    enum Focus: Hashable { case list, close, start, open }
+
     var mode: WelcomeMode { didSet { syncSelection() } }
     var theme: Theme
     /// Of the size of the window.
-    fileprivate(set) var look = Metrics.Welcome.Look.regular
+    fileprivate(set) var look = Metrics.WelcomeCard.regular
     let home: String
     let onOpenFolder: () -> Void
     let onSelectProject: (UUID) -> Void
+    /// The person goes on with the canvas as it is. Whether they said so with the keyboard, which then has to go somewhere.
+    let onDismiss: (_ withKeyboard: Bool) -> Void
     private(set) var selectedID: UUID?
+    private(set) var focus: Focus
+    /// What the keys do is of the card, and not of what is around it.
+    fileprivate(set) var hasKeyboard = false
+    /// What is wrong with the folder of each project, as it is now.
+    var folderBadges: [UUID: FolderBadge] = [:]
 
     struct Scroll: Equatable {
         fileprivate(set) var count = 0
@@ -31,16 +40,38 @@ final class WelcomeModel {
 
     init(
         mode: WelcomeMode, theme: Theme, home: String,
-        onOpenFolder: @escaping () -> Void, onSelectProject: @escaping (UUID) -> Void
+        onOpenFolder: @escaping () -> Void, onSelectProject: @escaping (UUID) -> Void, onDismiss: @escaping (Bool) -> Void = { _ in }
     ) {
         self.mode = mode
         self.theme = theme
         self.home = home
         self.onOpenFolder = onOpenFolder
         self.onSelectProject = onSelectProject
+        self.onDismiss = onDismiss
+        focus = .open
+        if let first = recentProjects.first {
+            focus = .list
+            selectedID = first.id
+        }
     }
 
     static let openFolderTitle = "Abrir pasta…"
+    static let startTitle = "Começar sem pasta"
+    static let tips: [(icon: DeskIcon, text: String)] = [
+        (.terminal, "Aperte +, escolha e desenhe a área no canvas."),
+        (.map, "Role para andar pelo canvas e faça pinça para dar zoom."),
+        (.fullFolder, "Abra uma pasta quando quiser usar Git e worktrees."),
+    ]
+
+    var isFirst: Bool { mode == .firstLaunch }
+    var title: String { isFirst ? "Bem-vindo ao Nexo" : "Retomar um projeto" }
+    var text: String {
+        isFirst ? "Use o canvas agora ou abra a pasta de um projeto."
+            : "Abra um projeto recente, escolha outra pasta ou comece sem pasta."
+    }
+    /// What VoiceOver calls the card, and its X.
+    var spokenTitle: String { isFirst ? "Boas-vindas ao Nexo" : title }
+    var closeTitle: String { isFirst ? "Dispensar boas-vindas" : "Dispensar" }
 
     var recentProjects: [Workspace] {
         if case .recentOnly(let projects) = mode { projects } else { [] }
@@ -54,46 +85,66 @@ final class WelcomeModel {
         recentProjects.filter { $0.name == workspace.name }.count > 1
     }
 
+    func path(of workspace: Workspace) -> String {
+        CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
+    }
+
     private func spokenName(of workspace: Workspace) -> String {
-        let name = CleanName.clean(workspace.name)
-        guard isDuplicateName(workspace) else { return name }
-        let path = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
-        return "\(name), \(path)"
+        let name = CleanName.clean(workspace.name), badge = folderBadges[workspace.id]?.text
+        return ([name, badge] + [isDuplicateName(workspace) ? path(of: workspace) : nil]).compactMap(\.self).joined(separator: ", ")
+    }
+
+    // MARK: Keyboard
+
+    private var stops: [Focus] { (recentProjects.isEmpty ? [] : [.list]) + [.close, .start, .open] }
+
+    /// Returns false at the end of the card, where the keyboard goes on to what is around it.
+    func moveFocus(step: Int) -> Bool {
+        let next = (stops.firstIndex(of: focus) ?? 0) + step
+        guard stops.indices.contains(next) else { return false }
+        go(to: stops[next])
+        return true
+    }
+
+    /// From what is around the card, forward to its start or back to its end.
+    func enter(step: Int) {
+        if let stop = step > 0 ? stops.first : stops.last { go(to: stop) }
+    }
+
+    private func go(to stop: Focus) {
+        focus = stop
+        switch stop {
+        case .list:
+            if selectedID == nil { selectedID = recentProjects.first?.id }
+            guard let selected = recentProjects.first(where: { $0.id == selectedID }) else { return }
+            scroll(to: selected.id)
+            onAnnounce(spokenName(of: selected))
+        case .close: onAnnounce(SwiftUIButton.spokenName(closeTitle))
+        case .start: onAnnounce(SwiftUIButton.spokenName(Self.startTitle))
+        case .open: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
+        }
     }
 
     func moveSelection(delta: Int) {
         let items = recentProjects
-        guard !items.isEmpty else {
-            selectedID = nil
-            return
-        }
+        guard !items.isEmpty else { return }
         let index = items.firstIndex { $0.id == selectedID }
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
-        let isAnother = chosen.id != selectedID
+        let isAnother = chosen.id != selectedID || focus != .list
+        focus = .list
         selectedID = chosen.id
         // As in the panel of the projects.
         scroll(to: ListMove.target(from: index.map { items[$0].id }, to: chosen.id, in: items.map(\.id)))
         if isAnother { onAnnounce(spokenName(of: chosen)) }
     }
 
-    func toggleFocusSection() {
-        let items = recentProjects
-        guard !items.isEmpty else { return }
-        if selectedID == nil {
-            selectedID = items[0].id
-            scroll(to: items[0].id)
-            onAnnounce(spokenName(of: items[0]))
-        } else {
-            selectedID = nil
-            onAnnounce(Self.openFolderTitle)
-        }
-    }
-
     func confirmSelection() {
-        if let id = selectedID, recentProjects.contains(where: { $0.id == id }) {
+        switch focus {
+        case .list:
+            guard let id = selectedID, recentProjects.contains(where: { $0.id == id }) else { return }
             if rowsOutOfView.contains(id) { scroll(to: id) } else { onSelectProject(id) }
-        } else {
-            onOpenFolder()
+        case .close, .start: onDismiss(true)
+        case .open: onOpenFolder()
         }
     }
 
@@ -104,13 +155,18 @@ final class WelcomeModel {
     }
 
     private func syncSelection() {
-        if let id = selectedID, !recentProjects.contains(where: { $0.id == id }) { selectedID = nil }
+        let projects = recentProjects
+        if !stops.contains(focus) { focus = .open }
+        guard !projects.contains(where: { $0.id == selectedID }) else { return }
+        selectedID = projects.first?.id
     }
 }
 
-/// What `firstLaunch` or `recentOnly` shows, right on the canvas.
+/// Where to begin, over a canvas that already works. What is around it goes on answering to the person.
 final class WelcomeHostView: NSView {
     let model: WelcomeModel
+    /// Whether it gets the keyboard back when what was over it leaves.
+    var wantsKeyboard = true
     private let hosting: NSHostingView<WelcomeContentView>
 
     init(model: WelcomeModel) {
@@ -119,6 +175,9 @@ final class WelcomeHostView: NSView {
         super.init(frame: .zero)
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(model.spokenTitle)
     }
 
     @available(*, unavailable)
@@ -126,123 +185,195 @@ final class WelcomeHostView: NSView {
 
     func apply(_ theme: Theme) { model.theme = theme }
 
-    func frame(fitting area: CGRect) -> CGRect {
-        typealias W = Metrics.Welcome
-        let look = W.Look.of(area), size: CGSize, top: CGFloat
-        switch model.mode {
-        case .firstLaunch:
-            size = CGSize(width: W.Look.firstWidth, height: look.height(textLines: 1))
-            top = (area.height - size.height) / 2 - look.firstAboveMiddle
-        case .recentOnly(let projects):
-            // A longer list goes down, and what is beside it stays.
-            let height = look.height(textLines: 2)
-            size = CGSize(width: look.recentWidth, height: max(height, look.listHeight(rows: projects.count)))
-            top = (area.height - height) / 2 - look.recentAboveMiddle
+    /// In the middle of `desk`, which is what shows of it, or of a narrow window. `end` is where something else starts.
+    static func frame(of mode: WelcomeMode, in window: CGRect, desk: CGRect, end: CGFloat) -> CGRect {
+        let look = Metrics.WelcomeCard.of(window.size), margin = Metrics.Welcome.margin
+        let area = CanvasMetrics.isNarrow(window.width) ? window : desk
+        let height: CGFloat, rise: CGFloat
+        switch mode {
+        case .firstLaunch: (height, rise) = (look.firstHeight, look.firstRise)
+        case .recentOnly(let projects): (height, rise) = (look.recentHeight(rows: projects.count), 0)
         }
-        let y = max(W.margin, top.rounded()), width = min(size.width, max(0, area.width - W.margin * 2))
-        return CGRect(
-            x: ((area.width - width) / 2).rounded(), y: y, width: width, height: min(size.height, max(0, area.height - y - W.margin))
-        )
+        let width = min(look.width, max(0, area.width - margin * 2))
+        let middle = (area.midY - height / 2).rounded() - rise
+        // A notice moves it up, and only what does not fit even then is out of reach.
+        let y = max(margin, min(middle, end - margin - height))
+        return CGRect(x: (area.midX - width / 2).rounded(), y: y, width: width, height: height)
     }
 
-    func place(in area: CGRect) {
-        let look = Metrics.Welcome.Look.of(area)
+    func place(in window: CGRect, desk: CGRect, end: CGFloat) {
+        let look = Metrics.WelcomeCard.of(window.size)
         if model.look != look { model.look = look }
-        frame = frame(fitting: area)
+        frame = Self.frame(of: model.mode, in: window, desk: desk, end: end)
         hosting.frame = bounds
     }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        model.hasKeyboard = true
+        wantsKeyboard = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        model.hasKeyboard = false
+        return super.resignFirstResponder()
+    }
 }
 
 private struct WelcomeContentView: View {
+    private typealias W = Metrics.WelcomeCard
     @Bindable var model: WelcomeModel
 
     private var tokens: Tokens { Tokens.of(model.theme) }
-    private var look: Metrics.Welcome.Look { model.look }
+    private var look: Metrics.WelcomeCard { model.look }
 
     var body: some View {
-        switch model.mode {
-        case .firstLaunch:
-            introduction("Abra uma pasta para começar.", lines: 1, alignment: .center)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        case .recentOnly(let projects):
-            HStack(alignment: .top, spacing: look.gap) {
-                introduction("Abra outra pasta ou retome um projeto recente.", lines: 2, alignment: .leading)
-                    .frame(width: look.left, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            switch model.mode {
+            case .firstLaunch:
+                top(title: look.firstTitle, brand: look.firstBrand, lines: 1)
+                tips.padding(.top, look.tipsTop)
+                buttons.padding(.top, look.firstButtonTop)
+            case .recentOnly(let projects):
+                top(title: look.recentTitle, brand: look.recentBrand, lines: 2)
+                Text("Projetos recentes")
+                    .font(Fonts.strongCaption.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(height: look.header)
+                    .padding(.top, look.headerTop)
+                    .padding(.bottom, look.headerBottom)
+                    .padding(.leading, look.headerLeading)
                 recentList(projects)
+                buttons.padding(.top, look.recentButtonTop)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.horizontal, look.margin.width)
+        .padding(.vertical, look.margin.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .surface(.menu, radius: look.radius, theme: model.theme)
+    }
+
+    private func hasRing(_ focus: WelcomeModel.Focus) -> Bool { model.hasKeyboard && model.focus == focus }
+
+    private func top(title: CGFloat, brand: CGFloat, lines: Int) -> some View {
+        let font = Fonts.inter(look.text, weight: 400)
+        return HStack(alignment: .top, spacing: 0) {
+            BrandMarkView(tokens: tokens, side: brand)
+                .padding(.trailing, look.brandGap)
+            VStack(alignment: .leading, spacing: W.textTop) {
+                Text(model.title)
+                    .font(Fonts.inter(title, weight: 600).swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                    .lineLimit(1)
+                    .frame(height: title * W.titleLine)
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.text)
+                    .font(font.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineSpacing(Fonts.lineSpacing(for: font, pitch: look.text * W.textLine))
+                    .lineLimit(lines)
+                    .frame(height: look.text * W.textLine * CGFloat(lines), alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            closeButton
+        }
+        .frame(height: look.top(title: title, brand: brand, lines: CGFloat(lines)), alignment: .top)
+    }
+
+    private var closeButton: some View {
+        Button { model.onDismiss(false) } label: {
+            SwiftUIIcon(icon: .close, size: W.closeIcon, color: tokens.secondary)
+                .frame(width: W.close, height: W.close)
+        }
+        .buttonStyle(SurfaceButtonStyle(kind: nil, theme: model.theme))
+        .focusOutline(hasRing(.close), radius: W.close / 2, tokens: tokens)
+        .accessibilityLabel(model.closeTitle)
+        .padding(.top, -W.closeRise)
+        .padding(.trailing, -W.closeOut)
+    }
+
+    private var tips: some View {
+        VStack(spacing: 0) {
+            ForEach(WelcomeModel.tips.indices, id: \.self) { index in
+                if index > 0 { PanelDivider(color: tokens.dialogBorder) }
+                HStack(spacing: look.tipGap) {
+                    DeskIconFace(icon: WelcomeModel.tips[index].icon, size: look.tipIcon, color: tokens.blue)
+                        .frame(width: look.tipDisc, height: look.tipDisc)
+                        .surface(.disc, theme: model.theme)
+                    Text(WelcomeModel.tips[index].text)
+                        .font(Fonts.inter(look.text, weight: 400).swiftUI)
+                        .foregroundStyle(tokens.text.swiftUI)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, look.tipPadding)
+                .frame(height: look.tip)
+            }
+        }
+        .padding(Metrics.border)
+        .surface(.frame, radius: look.tipsRadius, theme: model.theme)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: W.buttonGap) {
+            Spacer(minLength: 0)
+            button(WelcomeModel.startTitle, .subtle, .start) { model.onDismiss(false) }
+            button(WelcomeModel.openFolderTitle, .primary, .open, action: model.onOpenFolder)
         }
     }
 
-    private func introduction(_ text: String, lines: Int, alignment: HorizontalAlignment) -> some View {
-        let font = Fonts.inter(look.textSize, weight: 400)
-        return VStack(alignment: alignment, spacing: 0) {
-            BrandMarkView(tokens: tokens, side: look.brand)
-            Text("Nexo")
-                .font(Fonts.inter(look.titleSize, weight: 600).swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .frame(height: look.titleLine)
-                .padding(.top, look.titleTop)
-            Text(text)
-                .font(font.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .lineSpacing(Fonts.lineSpacing(for: font, pitch: look.textLine))
-                .lineLimit(lines)
-                .frame(width: lines > 1 ? look.textWidth : nil, height: look.textLine * CGFloat(lines), alignment: .leading)
-                .padding(.top, look.textTop)
-            CapsuleButton(title: WelcomeModel.openFolderTitle, kind: .primary, height: look.buttonHeight, tokens: tokens) {
-                model.onOpenFolder()
-            }
-            .padding(.top, look.buttonTop)
-        }
+    private func button(
+        _ title: String, _ kind: Surface.Kind, _ focus: WelcomeModel.Focus, action: @escaping () -> Void
+    ) -> some View {
+        CapsuleButton(title: title, kind: kind, height: look.buttonHeight, padding: look.buttonPadding, tokens: tokens, action: action)
+            .focusOutline(hasRing(focus), radius: look.buttonHeight / 2, gap: Metrics.Button.ringGap, tokens: tokens)
     }
 
     private func recentList(_ projects: [Workspace]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Projetos recentes")
-                .font(Fonts.inter(look.headerSize, weight: 500).swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, look.row.padding)
-                .frame(height: look.header, alignment: .topLeading)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(projects) { workspace in
-                            recentRow(workspace)
-                                .id(workspace.id)
-                        }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(projects) { workspace in
+                        recentRow(workspace)
+                            .id(workspace.id)
                     }
                 }
-                // As in the workspace panel.
-                .scrollIndicators(.never)
-                .fadedEnd(tokens.canvas, height: Metrics.ListRow.fade)
-                .onChange(of: model.scroll) { _, scroll in
-                    if let target = scroll.target { proxy.scrollTo(target) }
-                }
+            }
+            // As in the workspace panel.
+            .scrollIndicators(.never)
+            .fadedEnd(tokens.listEnd, height: Metrics.ListRow.fade)
+            .onChange(of: model.scroll) { _, scroll in
+                if let target = scroll.target { proxy.scrollTo(target) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(W.listPadding)
+        .frame(height: look.listHeight(rows: projects.count))
+        .surface(.field, radius: look.list.radius, theme: model.theme)
     }
 
     private func recentRow(_ workspace: Workspace) -> some View {
-        let isSelected = model.selectedID == workspace.id
-        let name = CleanName.clean(workspace.name)
-        let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: model.home))
+        let isSelected = model.selectedID == workspace.id, badge = model.folderBadges[workspace.id]
+        let name = CleanName.clean(workspace.name), path = model.path(of: workspace)
+        let detail = [badge?.text, path].compactMap(\.self)
         return FolderRow(
-            title: name, isSelected: isSelected, mark: WorkspaceMark(of: workspace.look), look: look.row, tokens: tokens
+            title: name, isSelected: isSelected, mark: WorkspaceMark(of: workspace.look), warns: badge != nil, look: look.list,
+            tokens: tokens
         ) {
             model.onSelectProject(workspace.id)
         } detail: {
-            Text(truncateMiddle(abbreviated, to: Metrics.Welcome.pathLetters)).truncationMode(.middle)
+            HStack(spacing: 0) {
+                if let badge { Text(badge.text + WorkspacePanelModel.subtitleSeparator).fixedSize() }
+                Text(truncateMiddle(path, to: Metrics.Welcome.pathLetters)).truncationMode(.middle)
+            }
         } ending: {
             EmptyView()
         }
-        .accessibilityLabel("\(name), \(abbreviated)")
+        .accessibilityLabel(([name] + detail).joined(separator: ", "))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(workspace.id, isInView: $0) }
     }

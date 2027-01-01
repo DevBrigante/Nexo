@@ -7,8 +7,14 @@ import Testing
 
 @MainActor
 private func start(base: URL? = nil, window: CGSize? = nil) async -> Scene {
-    // What the canvas says stays there until the test has seen it.
-    let scene = Scene(base: base, noticeDuration: .seconds(60), asksWhatToOpen: true)
+    // What the canvas says stays there until the test has seen it. Keep the home folder and the project folder as siblings.
+    let home = TestFolder.new("home"), project = TestFolder.new("project")
+    try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    let scene = Scene(
+        base: base, home: home.path, noticeDuration: .seconds(60),
+        projects: [Workspace(id: UUID(), folder: project.path)], asksWhatToOpen: true
+    )
     await scene.controller.start()
     if let window { scene.window.setContentSize(window) }
     return scene
@@ -21,8 +27,9 @@ private extension Scene {
     var opener: OpenTerminalFlow { controller.opener }
 
     /// Draws one, and has the card that asks about it.
-    func ask(_ area: CGRect = Scene.area, _ modifiers: NSEvent.ModifierFlags = []) throws -> OpenTerminalDialog {
+    func ask(_ area: CGRect = Scene.area, _ modifiers: NSEvent.ModifierFlags = []) async throws -> OpenTerminalDialog {
         draw(area, modifiers)
+        try #require(await waitUntil { self.question != nil })
         window.layoutIfNeeded()
         return try #require(question)
     }
@@ -98,9 +105,10 @@ private extension Scene {
     /// Everything the window asked of the service so far was answered.
     func settle() async throws { _ = try await controller.connection.client?.request(.clock, as: Int.self) }
     var savedNodes: [CanvasNode] {
-        guard case .current(let document) = layoutFile.read() else { return [] }
+        guard case .current(let document) = LayoutFile(base: base, id: controller.document.id).read() else { return [] }
         return document.nodes
     }
+    var activeJSON: URL { folder.appending(path: "\(controller.document.id.uuidString.lowercased()).json") }
 }
 
 private extension FakeProcess {
@@ -120,6 +128,7 @@ private extension FakeProcess {
         scene.mouse(.leftMouseDragged, 620, 480)
         let drawn = try #require(scene.canvas.preview).frame
         scene.mouse(.leftMouseUp, 620, 480)
+        try #require(await waitUntil { scene.question != nil })
         let dialog = try #require(scene.question)
         #expect(dialog.title.text == "O que abrir aqui?" && dialog.side == .details)
         #expect(scene.canvas.preview?.frame == drawn && scene.canvas.preview?.window != nil && !scene.canvas.isToolActive)
@@ -134,7 +143,7 @@ private extension FakeProcess {
 
     @Test func `the smallest stroke makes the smallest terminal`() async throws {
         let scene = await start()
-        _ = try scene.ask(CGRect(x: 500, y: 400, width: 20, height: 20))
+        _ = try await scene.ask(CGRect(x: 500, y: 400, width: 20, height: 20))
         #expect(scene.canvas.preview?.frame.size == CanvasElement.terminal.minimumSize)
         scene.key("\r", code: 36)
         #expect(try await scene.opened().frame.size == CanvasElement.terminal.minimumSize)
@@ -145,7 +154,7 @@ private extension FakeProcess {
     @Test(arguments: Way.allCases)
     func `giving up leaves nothing behind`(way: Way) async throws {
         let scene = await start(), before = scene.savedNodes
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.write("Servidor", in: dialog.name)
         switch way {
         case .button: scene.click(dialog.backButton)
@@ -160,16 +169,16 @@ private extension FakeProcess {
         #expect(scene.canvas.frameViews.isEmpty && scene.service.shells.isEmpty && scene.savedNodes == before)
         #expect(!scene.controller.canvasOnScreen!.isOpeningTerminal && scene.canvas.notice == nil)
         // And the next one asks again, from the start.
-        #expect(try scene.ask().name.text == "Claude Code")
+        #expect(try await scene.ask().name.text == "Claude Code")
     }
 
     @Test func `giving up brings the keyboard back to the terminal that had it`() async throws {
         let scene = await start()
-        _ = try scene.ask(CGRect(x: 110, y: 160, width: 300, height: 200))
+        _ = try await scene.ask(CGRect(x: 110, y: 160, width: 300, height: 200))
         scene.key("\r", code: 36)
         let first = try await scene.opened()
         try #require(await waitUntil { first.isFocused })
-        _ = try scene.ask(CGRect(x: 500, y: 300, width: 300, height: 200))
+        _ = try await scene.ask(CGRect(x: 500, y: 300, width: 300, height: 200))
         #expect(!first.isFocused)
         scene.esc()
         #expect(first.isFocused && scene.canvas.frameViews == [first])
@@ -177,7 +186,7 @@ private extension FakeProcess {
 
     @Test func `another question in its place gives up the area too`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.controller.questions.answer(nil)
         #expect(scene.canvas.preview == nil && scene.canvas.modal == nil)
         // What the one that left still says is of nobody.
@@ -191,7 +200,7 @@ private extension FakeProcess {
     @Test(arguments: TerminalPreset.allCases)
     func `each choice goes into the shell as if typed, once`(preset: TerminalPreset) async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.pick(preset, in: dialog)
         #expect(dialog.preset == preset && dialog.command.text == preset.command)
         #expect(dialog.name.text == (preset == .shell ? "zsh" : preset.title))
@@ -209,11 +218,11 @@ private extension FakeProcess {
 
     @Test func `a command of the person runs only in the new terminal`() async throws {
         let scene = await start()
-        let first = try scene.ask(CGRect(x: 110, y: 160, width: 300, height: 200))
+        let first = try await scene.ask(CGRect(x: 110, y: 160, width: 300, height: 200))
         try scene.pick(.shell, in: first)
         scene.click(first.confirmButton)
         _ = try await scene.opened()
-        let second = try scene.ask(CGRect(x: 500, y: 300, width: 300, height: 200))
+        let second = try await scene.ask(CGRect(x: 500, y: 300, width: 300, height: 200))
         try scene.write("npm run dev -- --porta 3000", in: second.command)
         scene.click(second.confirmButton)
         _ = try await scene.opened(2)
@@ -223,7 +232,7 @@ private extension FakeProcess {
         })
         #expect(scene.service.shells[0].typed.isEmpty)
         // It is in no file.
-        #expect(try !String(decoding: Data(contentsOf: scene.json), as: UTF8.self).contains("npm"))
+        #expect(try !String(decoding: Data(contentsOf: scene.activeJSON), as: UTF8.self).contains("npm"))
         #expect(!FileManager.default.fileExists(atPath: scene.base.appendingPathComponent(TerminalPresetFile.name).path))
     }
 
@@ -233,7 +242,7 @@ private extension FakeProcess {
     private func quiet(_ clock: ManualClock) async throws -> (Scene, TerminalFrameView, FakeProcess) {
         let scene = await start()
         scene.controller.environment.shellClock = clock
-        scene.click(try scene.ask().confirmButton)
+        scene.click(try await scene.ask().confirmButton)
         let frameView = try await scene.opened(), shell = try #require(scene.service.shells.last)
         try await scene.settle()
         try #require(await waitUntil { clock.waits == [.seconds(1)] })
@@ -259,7 +268,7 @@ private extension FakeProcess {
         let scene = await start()
         // The time never comes.
         scene.controller.environment.shellClock = ManualClock()
-        scene.click(try scene.ask().confirmButton)
+        scene.click(try await scene.ask().confirmButton)
         try #require(await waitUntil { scene.service.shells.count == 1 })
         scene.service.shells[0].showPrompt()
         #expect(await waitUntil { scene.service.shells[0].typed == "claude\r" })
@@ -340,7 +349,7 @@ private extension FakeProcess {
     @Test(arguments: ["ls\nrm x", "ls\u{0}", "ls\u{1B}", "ls\u{202E}", String(repeating: "a", count: 1001)])
     func `a line that is not one is refused, and says why`(line: String) async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         // As it would come from a paste: the field itself may take a line break.
         dialog.command.field.stringValue = line
         dialog.command.onChange?(line)
@@ -358,7 +367,7 @@ private extension FakeProcess {
 
     @Test func `a name of the person stays in the header, with the icon of what is open`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.write("  API da loja ", in: dialog.name)
         // The name is of the person now, whatever they choose next.
         try scene.pick(.codex, in: dialog)
@@ -380,7 +389,7 @@ private extension FakeProcess {
 
     @Test func `the name that Nexo suggests follows what is open`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         #expect(dialog.name.text == "Claude Code")
         try scene.write("codex --full-auto", in: dialog.command)
         #expect(dialog.name.text == "Codex")
@@ -396,7 +405,7 @@ private extension FakeProcess {
 
     @Test func `a name that the person wrote is theirs, also when it is the one Nexo suggests`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.write("Claude Code", in: dialog.name)
         try scene.pick(.codex, in: dialog)
         #expect(dialog.name.text == "Claude Code")
@@ -413,7 +422,7 @@ private extension FakeProcess {
     @Test(arguments: ["", "   "])
     func `without a letter in the name, Nexo suggests again`(blank: String) async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.write("API", in: dialog.name)
         try scene.write(blank, in: dialog.name)
         try scene.pick(.codex, in: dialog)
@@ -426,7 +435,7 @@ private extension FakeProcess {
     @Test(arguments: [nil, "Pavão"])
     func `OpenCode is known in the header, with its icon beside any name`(name: String?) async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.pick(.openCode, in: dialog)
         if let name { try scene.write(name, in: dialog.name) }
         scene.click(dialog.confirmButton)
@@ -448,7 +457,7 @@ private extension FakeProcess {
         scene.window.appearance = NSAppearance(named: .darkAqua)
         try #require(await waitUntil { scene.canvas.theme == .dark })
         for (index, choice) in [TerminalBackgroundChoice.snow, nil].enumerated() {
-            let dialog = try scene.ask(CGRect(x: 110 + index * 350, y: 160, width: 300, height: 200))
+            let dialog = try await scene.ask(CGRect(x: 110 + index * 350, y: 160, width: 300, height: 200))
             try scene.pick(.shell, in: dialog)
             scene.look(in: dialog)
             if let choice { try scene.pick(choice, in: dialog) }
@@ -481,7 +490,7 @@ private extension FakeProcess {
         scene.window.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
         try #require(await waitUntil { scene.canvas.theme == theme })
         let choice = theme == .dark ? TerminalBackgroundChoice.snow : .navy
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.look(in: dialog)
         #expect(dialog.side == .look && dialog.presets.isHidden && !dialog.sample.isHidden)
         try scene.pick(choice, in: dialog)
@@ -522,7 +531,7 @@ private extension FakeProcess {
 
     @Test func `a terminal with a color of its own keeps it when the theme changes`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.look(in: dialog)
         try scene.pick(.forest, in: dialog)
         scene.click(dialog.confirmButton)
@@ -537,7 +546,7 @@ private extension FakeProcess {
 
     @Test func `the size the terminal has goes on filling it after a resize`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.look(in: dialog)
         try scene.pick(12, in: dialog)
         scene.click(dialog.confirmButton)
@@ -553,7 +562,7 @@ private extension FakeProcess {
 
     @Test func `from the second one on it opens at once, until they take it back`() async throws {
         let scene = await start(), file = TerminalPresetFile(base: scene.base)
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         #expect(!dialog.always.isOn && dialog.always.isEnabled)
         try scene.pick(.codex, in: dialog)
         scene.click(dialog.always)
@@ -563,7 +572,8 @@ private extension FakeProcess {
         #expect(file.read() == .codex && scene.canvas.notice?.notice == .opensAlways(.codex))
 
         scene.draw(CGRect(x: 850, y: 160, width: 200, height: 200))
-        #expect(scene.question == nil && scene.canvas.preview == nil)
+        try #require(await waitUntil { scene.canvas.preview == nil })
+        #expect(scene.question == nil)
         let second = try await scene.opened(2)
         #expect(second.customTitle == nil && second.style == nil)
         scene.service.shells.last?.showPrompt()
@@ -577,12 +587,12 @@ private extension FakeProcess {
         #expect(scene.canvas.notice?.notice == .asksWhatToOpen)
         // The terminal that opened stays.
         #expect(scene.canvas.frameViews.count == 2)
-        #expect(try !scene.ask(CGRect(x: 110, y: 160, width: 160, height: 300)).always.isOn)
+        #expect(try await !scene.ask(CGRect(x: 110, y: 160, width: 160, height: 300)).always.isOn)
     }
 
     @Test func `when the disk keeps the choice, taking it back says so and changes nothing`() async throws {
         let scene = await start(), file = TerminalPresetFile(base: scene.base)
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         try scene.pick(.codex, in: dialog)
         scene.click(dialog.always)
         scene.click(dialog.confirmButton)
@@ -594,11 +604,12 @@ private extension FakeProcess {
         #expect(try scene.askItem().item.state == .off)
         // The next one still opens without a question.
         scene.draw(CGRect(x: 850, y: 160, width: 200, height: 200))
+        try #require(await waitUntil { scene.canvas.preview == nil })
         #expect(scene.question == nil)
         _ = try await scene.opened(2)
 
         // The same when they turn it off in the question.
-        let other = try scene.ask(CGRect(x: 110, y: 160, width: 160, height: 300), .option)
+        let other = try await scene.ask(CGRect(x: 110, y: 160, width: 160, height: 300), .option)
         scene.click(other.always)
         scene.withoutWriting { scene.click(other.confirmButton) }
         #expect(scene.canvas.notice?.notice == .stillOpens(.codex) && scene.opener.preset == .codex)
@@ -619,7 +630,7 @@ private extension FakeProcess {
         // There is nothing to take back, and what opens without a question is chosen in the question.
         var (item, isEnabled) = try scene.askItem()
         #expect(item.state == .on && !isEnabled)
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.click(dialog.always)
         #expect(try scene.askItem().item.state == .on)
         scene.click(dialog.confirmButton)
@@ -632,14 +643,14 @@ private extension FakeProcess {
         #expect(try again.askItem().item.state == .off)
         try again.chooseAskItem()
         #expect(try file.read() == nil && again.askItem().item.state == .on)
-        #expect(try !again.ask(CGRect(x: 850, y: 160, width: 200, height: 200)).always.isOn)
+        #expect(try await !again.ask(CGRect(x: 850, y: 160, width: 200, height: 200)).always.isOn)
     }
 
     @Test func `the menu does not change what opens over a question`() async throws {
         let base = TestFolder.new(), file = TerminalPresetFile(base: base)
         let scene = await start(base: base)
         #expect(file.write(.codex))
-        _ = try scene.ask(Scene.area, .option)
+        _ = try await scene.ask(Scene.area, .option)
         let (item, isEnabled) = try scene.askItem()
         #expect(item.state == .off && !isEnabled && file.read() == .codex)
     }
@@ -648,12 +659,12 @@ private extension FakeProcess {
         let base = TestFolder.new()
         let scene = await start(base: base), file = TerminalPresetFile(base: base)
         #expect(file.write(.antigravity))
-        let dialog = try scene.ask(Scene.area, .option)
+        let dialog = try await scene.ask(Scene.area, .option)
         #expect(dialog.preset == .antigravity && dialog.always.isOn)
         scene.esc()
         #expect(file.read() == .antigravity && scene.opener.preset == .antigravity)
         // Only this once.
-        let other = try scene.ask(Scene.area, .option)
+        let other = try await scene.ask(Scene.area, .option)
         scene.click(other.always)
         scene.click(other.confirmButton)
         _ = try await scene.opened()
@@ -662,7 +673,7 @@ private extension FakeProcess {
 
     @Test func `it is never about a command of the person`() async throws {
         let scene = await start(), file = TerminalPresetFile(base: scene.base)
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         scene.click(dialog.always)
         try scene.write("claude --resume", in: dialog.command)
         #expect(!dialog.always.isOn && !dialog.always.isEnabled && !dialog.message.text.isEmpty)
@@ -687,10 +698,13 @@ private extension FakeProcess {
         let url = base.appendingPathComponent(TerminalPresetFile.name)
         try Data(text.utf8).write(to: url)
         chmod(url.path, 0o600)
-        let scene = Scene(base: base, asksWhatToOpen: true)
-        try scene.listFile.write(WorkspaceList([Workspace(id: Scene.project, folder: Scene.home)]))
+        let home = TestFolder.new("home"), project = TestFolder.new("project")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let scene = Scene(base: base, home: home.path, asksWhatToOpen: true)
+        try scene.listFile.write(WorkspaceList([Workspace(id: UUID(), folder: project.path)]))
         await scene.controller.start()
-        #expect(try !scene.ask().always.isOn)
+        #expect(try await !scene.ask().always.isOn)
         try await scene.settle()
         #expect(scene.service.shells.isEmpty)
     }
@@ -703,7 +717,7 @@ private extension FakeProcess {
             (CGSize(width: 640, height: 480), CGSize(width: 580, height: 312), CGSize(width: 580, height: 364)),
         ] {
             let scene = await start(window: window)
-            let dialog = try scene.ask(CGRect(x: 200, y: 200, width: 200, height: 150))
+            let dialog = try await scene.ask(CGRect(x: 200, y: 200, width: 200, height: 150))
             for (side, size) in [(OpenTerminalDialog.Side.details, details), (.look, look)] {
                 scene.click(dialog.tabs.options[side.rawValue])
                 scene.window.layoutIfNeeded()
@@ -726,7 +740,7 @@ private extension FakeProcess {
 
     @Test func `Tab goes around the card, and the arrows choose`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         #expect(scene.window.firstResponder === dialog.name.field.currentEditor())
         for stop in [dialog.command.field, dialog.always, dialog.backButton, dialog.confirmButton, dialog.tabs, dialog.presets] as [NSView] {
             scene.key("\t", code: 48)
@@ -752,7 +766,7 @@ private extension FakeProcess {
 
     @Test func `VoiceOver hears one choice among others`() async throws {
         let scene = await start()
-        let dialog = try scene.ask()
+        let dialog = try await scene.ask()
         #expect(dialog.presets.accessibilityRole() == .radioGroup && dialog.presets.accessibilityLabel() == "O que abrir")
         #expect(dialog.presets.options.map { $0.accessibilityLabel() } == TerminalPreset.allCases.map(\.title))
         #expect(dialog.presets.options.map { $0.accessibilityValue() as? Bool } == [true, false, false, false, false])

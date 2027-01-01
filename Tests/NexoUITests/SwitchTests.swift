@@ -904,7 +904,7 @@ struct WorkspaceStorageTests {
         try Data(text.utf8).write(to: first.base.appending(path: "workspaces.json"))
         let scene = await first.reopen()
         #expect(scene.controller.list.workspaces.isEmpty)
-        #expect(scene.canvas.welcomeView?.model.mode == .firstLaunch)
+        #expect(scene.canvas.welcomeView == nil)
         #expect(scene.canvas.notice == nil && scene.canvas.frameViews.isEmpty)
         #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == layouts)
     }
@@ -1140,10 +1140,9 @@ struct WorkspaceStorageTests {
         }
 
         let scene = await first.reopen()
-        // What Git says of it is noted when it answers, which is another matter.
-        #expect(scene.controller.list.workspaces.map(\.id) == [firstProject])
-        #expect(scene.controller.list.workspaces.map(\.folder) == [Scene.home])
-        #expect(list(scene) == [firstProject])
+        // The legacy home layout is adopted as the canvas without a project rather than added to the list.
+        #expect(scene.controller.list.workspaces.isEmpty && scene.controller.document.id == firstProject)
+        #expect(scene.canvas.welcomeView == nil && list(scene) == nil)
         #expect(scene.canvas.camera == camera)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)] && scene.canvas.frameViews.map(\.state.pid) == [pid])
     }

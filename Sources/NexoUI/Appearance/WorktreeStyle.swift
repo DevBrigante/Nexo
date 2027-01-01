@@ -253,8 +253,8 @@ enum ListMove {
 
     /// Going down, the row after the chosen one, which leaves the chosen one out of the fade at the end of the list.
     static func target<ID: Equatable>(from before: ID?, to chosen: ID, in rows: [ID]) -> ID {
-        guard let before, let start = rows.firstIndex(of: before), let end = rows.firstIndex(of: chosen), end > start,
-              rows.indices.contains(end + 1) else { return chosen }
+        guard let before, let start = rows.firstIndex(of: before), let end = rows.firstIndex(of: chosen),
+              end > start, rows.indices.contains(end + 1) else { return chosen }
         return rows[end + 1]
     }
 }

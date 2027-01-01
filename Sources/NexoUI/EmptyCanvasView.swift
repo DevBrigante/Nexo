@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 
 /// Centered guidance shown when a project canvas has no terminals and the terminal tool is off.
@@ -21,6 +22,18 @@ final class EmptyCanvasView: NSView {
     let path: TextLabel
     let hint: TextLabel
     let footnote: TextLabel
+    /// Only without a project.
+    let openFolderButton: ActionButton
+    /// Without a project it says what the canvas is for, and has no path.
+    private(set) var hasProject = true
+    /// Of the size of the window. Only the one without a project has a smaller one.
+    var isCompact = false {
+        didSet {
+            guard isCompact != oldValue else { return }
+            showLetters()
+            needsLayout = true
+        }
+    }
     /// Top of the visible canvas notice, when there is one.
     var noticeTop: CGFloat? {
         didSet {
@@ -39,25 +52,57 @@ final class EmptyCanvasView: NSView {
         path = TextLabel(
             font: Fonts.projectPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
         )
-        hint = TextLabel(
-            "Aperte + e desenhe onde o terminal vai ficar.", font: Fonts.emptyHint, color: tokens.text.ns, centered: true
-        )
+        hint = TextLabel(Self.hint, font: Fonts.emptyHint, color: tokens.text.ns, centered: true)
         footnote = TextLabel(font: Fonts.body, color: tokens.secondary.ns, centered: true)
+        openFolderButton = ActionButton(WelcomeModel.openFolderTitle, style: .notice, theme: theme)
+        openFolderButton.isHidden = true
         super.init(frame: .zero)
-        for view in [title, path, hint, footnote] { addSubview(view) }
+        for view in [title, path, hint, footnote, openFolderButton] { addSubview(view) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private static let hint = "Aperte + e desenhe onde o terminal vai ficar."
+    private static let hintWithoutProject = "Aperte + e desenhe onde o terminal ou a nota vai ficar."
+    private static let gitWithoutProject = "Quando quiser usar Git e worktrees, abra uma pasta."
+
+    /// Of the canvas that is of no project.
+    func showWithoutProject() {
+        hasProject = false
+        title.text = NoProject.name
+        path.isHidden = true
+        hint.text = Self.hintWithoutProject
+        gitHint = .none
+        footnote.text = Self.gitWithoutProject
+        openFolderButton.isHidden = false
+        showLetters()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private var look: Metrics.EmptyWithoutProject { isCompact ? .compact : .regular }
+
+    private func showLetters() {
+        title.font = hasProject ? Fonts.emptyTitle : Fonts.inter(look.title, weight: 600)
+        hint.font = hasProject ? Fonts.emptyHint : Fonts.inter(look.hint, weight: 400)
+        // Without the line below it, this one is the least important.
+        hint.color = (hasProject || look.hasFootnote ? tokens.text : tokens.secondary).ns
+        footnote.isHidden = hasProject ? gitHint == .none : !look.hasFootnote
+    }
+
     func show(name: String, folder: String, home: String, gitHint: GitHint) {
+        hasProject = true
+        path.isHidden = false
+        hint.text = Self.hint
+        openFolderButton.isHidden = true
         title.text = CleanName.clean(name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home))
         path.text = truncateMiddle(abbreviated, to: Metrics.EmptyCanvas.pathLetters)
         path.accessibleText = abbreviated
         self.gitHint = gitHint
         footnote.text = gitHint.text
-        footnote.isHidden = gitHint == .none
+        showLetters()
         needsLayout = true
         needsDisplay = true
     }
@@ -66,19 +111,26 @@ final class EmptyCanvasView: NSView {
         tokens = .of(theme)
         title.color = tokens.text.ns
         path.color = tokens.secondary.ns
-        hint.color = tokens.text.ns
         footnote.color = tokens.secondary.ns
+        openFolderButton.apply(theme)
+        showLetters()
         needsDisplay = true
     }
 
     override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Only its button takes clicks. The rest is the canvas.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let found = super.hitTest(point)
+        return found?.isDescendant(of: openFolderButton) == true ? found : nil
+    }
 
     override func layout() {
         super.layout()
         typealias E = Metrics.EmptyCanvas
         let contentWidth = min(E.maxWidth, max(0, bounds.width - E.margin * 2))
         let contentX = ((bounds.width - contentWidth) / 2).rounded()
+        defer { needsDisplay = true }
+        guard hasProject else { return placeWithoutProject(x: contentX, width: contentWidth) }
 
         // Always in the same place: what Git says comes later, and must not move the rest. Neither do the letters of a name,
         // which macOS may take from a taller font.
@@ -102,11 +154,36 @@ final class EmptyCanvasView: NSView {
             }
             footnote.place(x: contentX, midY: midY, width: contentWidth)
         }
-        needsDisplay = true
+    }
+
+    /// From the icon down. A notice moves nothing: there is room for it below.
+    private func placeWithoutProject(x: CGFloat, width: CGFloat) {
+        let look = look
+        folderRect = CGRect(
+            x: ((bounds.width - look.icon) / 2).rounded(), y: max(0, bounds.midY.rounded() - look.aboveMiddle),
+            width: look.icon, height: look.icon
+        )
+        var y = folderRect.maxY
+        func add(_ label: TextLabel, _ gap: CGFloat) {
+            let height = label.lineHeight
+            label.place(x: x, midY: (y + gap + height / 2).rounded(), width: width)
+            y += gap + height
+        }
+        add(title, look.titleTop)
+        add(hint, look.hintTop)
+        if look.hasFootnote { add(footnote, look.footnoteTop) }
+        let buttonWidth = (openFolderButton.label.naturalWidth + look.buttonPadding * 2).rounded(.up)
+        openFolderButton.frame = CGRect(
+            x: ((bounds.width - buttonWidth) / 2).rounded(), y: (y + look.buttonTop).rounded(), width: buttonWidth,
+            height: look.buttonHeight
+        )
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        guard hasProject else {
+            return DeskIcon.desk.draw(in: folderRect, color: tokens.secondary.ns, context: context)
+        }
         FolderPicture.draw(in: folderRect, theme: tokens.theme, context: context)
     }
 }

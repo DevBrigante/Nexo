@@ -12,7 +12,6 @@ extension Metrics {
         /// Of the letters.
         let title, detail: CGFloat
 
-        static let recent = ListRow(height: 64, radius: 24, padding: 18, icon: 22, iconGap: 15, title: 15, detail: 13)
         static let project = ListRow(height: 60, radius: 24, padding: 18, icon: 21, iconGap: 14, title: 15, detail: 13)
         static let compact = ListRow(height: 48, radius: 20, padding: 16, icon: 20, iconGap: 13, title: 14.5, detail: 12.5)
 
@@ -158,6 +157,8 @@ struct CapsuleButton: View {
     var height = Metrics.Button.height
     /// At the least.
     var width: CGFloat = 0
+    /// To each side of the text, where it is not the one of its height.
+    var padding: CGFloat? = nil
     let tokens: Tokens
     let action: () -> Void
 
@@ -170,7 +171,7 @@ struct CapsuleButton: View {
                 color: Surface.textColor(on: kind, tokens.theme), theme: tokens.theme
             )
                 .fixedSize()
-                .padding(.horizontal, isSmall ? Metrics.Button.smallPadding : Metrics.Button.padding)
+                .padding(.horizontal, padding ?? (isSmall ? Metrics.Button.smallPadding : Metrics.Button.padding))
                 .frame(minWidth: width, minHeight: height, maxHeight: height)
         }
         .buttonStyle(SurfaceButtonStyle(kind: kind, theme: tokens.theme, isTextButton: true))
@@ -183,6 +184,9 @@ struct FolderRow<Detail: View, Ending: View>: View {
     let isSelected: Bool
     /// In the place of the folder.
     var mark: WorkspaceMark? = nil
+    var icon: DeskIcon = .fullFolder
+    /// Something is wrong with the folder.
+    var warns = false
     let look: Metrics.ListRow
     let tokens: Tokens
     let action: () -> Void
@@ -196,19 +200,21 @@ struct FolderRow<Detail: View, Ending: View>: View {
     }
 
     @ViewBuilder
-    private var icon: some View {
-        let color = isSelected ? tokens.blue : tokens.secondary
+    private var picture: some View {
+        let color = warns ? tokens.warning : isSelected ? tokens.blue : tokens.secondary
         if let mark {
             WorkspaceMarkView(mark: mark, size: look.icon, color: color, theme: tokens.theme)
-        } else {
+        } else if icon == .fullFolder {
             FolderIcon(size: look.icon, color: color)
+        } else {
+            DeskIconFace(icon: icon, size: look.icon, color: color)
         }
     }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                icon.padding(.trailing, look.iconGap)
+                picture.padding(.trailing, look.iconGap)
                 VStack(alignment: .leading, spacing: Metrics.ListRow.lineGap) {
                     Text(title)
                         .font(Fonts.inter(look.title, weight: 500).swiftUI)
@@ -216,7 +222,7 @@ struct FolderRow<Detail: View, Ending: View>: View {
                         .truncationMode(.tail)
                     detail
                         .font(Fonts.inter(look.detail, weight: 400).swiftUI)
-                        .foregroundStyle(tokens.secondary.swiftUI)
+                        .foregroundStyle((warns ? tokens.warning : tokens.secondary).swiftUI)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

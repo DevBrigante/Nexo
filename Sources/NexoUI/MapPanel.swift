@@ -31,6 +31,8 @@ struct MapBranchItem: Equatable, Identifiable, Sendable {
 @MainActor
 final class MapPanelModel {
     enum BranchContent: Equatable {
+        /// The canvas is of no project, and there is nothing to say about worktrees.
+        case noProject
         case loading
         case noRepository
         case unreadable
@@ -184,6 +186,8 @@ final class MapPanelModel {
     var desiredHeight: CGFloat {
         typealias P = Metrics.Map
         let listBlock: CGFloat = switch branchContent {
+        case .noProject:
+            0
         case .loading, .noRepository:
             P.messageHeight
         case .unreadable:
@@ -373,6 +377,8 @@ private struct MapPanelView: View {
     @ViewBuilder
     private var branchesSection: some View {
         switch model.branchContent {
+        case .noProject:
+            EmptyView()
         case .loading:
             messageBox {
                 Text("Localizando as worktrees…")
