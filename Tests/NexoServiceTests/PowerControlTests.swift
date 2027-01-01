@@ -327,7 +327,7 @@ private struct SystemAssertion: Equatable {
     var type: String?
     var name: String?
 
-    static let ours = SystemAssertion(type: "PreventUserIdleSystemSleep", name: "Nexo: programa em uso no terminal")
+    static let ours = SystemAssertion(type: "PreventUserIdleSystemSleep", name: MacPower.assertionName)
 
     /// `nil` when the system refuses.
     static func list(of pid: pid_t) -> [SystemAssertion]? {

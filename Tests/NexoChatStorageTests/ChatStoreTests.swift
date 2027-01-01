@@ -157,7 +157,7 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(f.store.read(chat.id, in: sampleWorkspace) == .newerVersion)
         #expect(f.store.index(of: sampleWorkspace)?.newer == [chat.id])
         #expect(throws: ChatStorageError.newerVersion) { try f.store.save(&chat) }
-        #expect(!f.store.remove(chat.id, in: sampleWorkspace))
+        #expect(f.store.remove(chat.id, in: sampleWorkspace) == .newerVersion)
         #expect(f.files() == files)
     }
 
@@ -179,7 +179,7 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         #expect(f.store.read(second.id, in: sampleWorkspace) == .unreadable)
         var copy = second
         #expect(throws: ChatStorageError.noPermissionOrSpace) { try f.store.save(&copy) }
-        #expect(!f.store.remove(second.id, in: sampleWorkspace))
+        #expect(f.store.remove(second.id, in: sampleWorkspace) == .unreadable)
         #expect(try Data(contentsOf: outside) == bytes)
         #expect(FileManager.default.fileExists(atPath: folder.appending(path: "chat.json").path))
     }
@@ -199,7 +199,7 @@ private let newer = Data(#"{"version":2,"content":{}}"#.utf8)
         try f.store.save(&reread)
         #expect(f.load(chat.id)?.chat.record.title == "Mine")
         // Nor does it bring back a chat that is gone.
-        #expect(f.store.remove(chat.id, in: sampleWorkspace))
+        #expect(f.store.remove(chat.id, in: sampleWorkspace) == .done)
         #expect(throws: ChatStorageError.missing) { try f.store.save(&reread) }
         #expect(throws: ChatStorageError.missing) { try f.store.save(ChatDraft(chatID: chat.id, text: "a", updatedAt: at(1)), of: reread) }
         #expect(f.files().isEmpty)

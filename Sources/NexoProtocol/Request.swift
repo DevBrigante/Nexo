@@ -69,10 +69,11 @@ public enum Request: Equatable, Sendable {
     case readConflict(ConflictQuery)
     /// The same as `startIntegration`, from the start, with a choice for each file in conflict.
     case finishIntegration(ResolvedIntegration)
-    /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
-    /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
-    /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
-    case quit(confirmed: [TerminalID], saving: Bool = true, until: Int? = nil)
+    /// Saves, and then ends the shells, the chats and the service. Nothing ends if a program is running in a terminal that is not in
+    /// `confirmed`, if a chat that is not in `chats` is working, or if saving fails. Without `saving`, the disk keeps what it
+    /// already had. After `until`, in the `clock` of the service, nothing ends either: the person may have been told that it did
+    /// not answer, and stayed.
+    case quit(confirmed: [TerminalID], chats: [RunningChat.Identity] = [], saving: Bool = true, until: Int? = nil)
     /// Milliseconds that only mean something to this service. They go on while the Mac sleeps.
     case clock
     /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
@@ -310,6 +311,7 @@ extension Request: Codable {
             let payload = try payload()
             self = .quit(
                 confirmed: try payload.decode([TerminalID].self, forKey: Key("confirmed")),
+                chats: try payload.decodeIfPresent([RunningChat.Identity].self, forKey: Key("chats")) ?? [],
                 saving: try payload.decode(Bool.self, forKey: Key("saving")),
                 until: try payload.decodeIfPresent(Int.self, forKey: Key("until"))
             )
@@ -490,9 +492,10 @@ extension Request: Codable {
         case .finishIntegration(let resolved):
             var payload = payload("finishIntegration")
             try payload.encode(resolved, forKey: Key("resolved"))
-        case .quit(let confirmed, let saving, let until):
+        case .quit(let confirmed, let chats, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))
+            if !chats.isEmpty { try payload.encode(chats, forKey: Key("chats")) }
             try payload.encode(saving, forKey: Key("saving"))
             try payload.encodeIfPresent(until, forKey: Key("until"))
         case .clock:

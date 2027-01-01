@@ -13,7 +13,8 @@ protocol PowerSystem: Sendable {
     func allowIdleSleep(_ assertion: IOPMAssertionID)
 }
 
-/// Keeps the Mac from sleeping for lack of use while it is plugged in and a program is in the foreground.
+/// Keeps the Mac from sleeping for lack of use while it is plugged in and a program is in the foreground or a chat
+/// works.
 /// Only used on the `ServiceCore` queue.
 final class PowerControl {
     var isPluggedIn = false
@@ -37,7 +38,7 @@ final class PowerControl {
 
 struct MacPower: PowerSystem {
     /// Any program on the Mac can read it: no program name, folder or terminal text here.
-    static let assertionName = "Nexo: programa em uso no terminal"
+    static let assertionName = "Nexo: programa em uso"
 
     /// For the tests, which cannot depend on where the Mac is plugged.
     var assumesPluggedIn = false

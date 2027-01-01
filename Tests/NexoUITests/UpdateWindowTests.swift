@@ -285,7 +285,7 @@ struct UpdateWindowTests {
         try #require(await waitUntil { service.text(frame.id) != nil })
         service.holdsSave = true
         try await begin(engine, in: scene)
-        try #require(await waitUntil { service.requests.contains { if case .quit(_, true, _) = $0 { true } else { false } } })
+        try #require(await waitUntil { service.requests.contains { if case .quit(_, _, true, _) = $0 { true } else { false } } })
         let paths = [service.folder.path, service.folder.path + "/text"]
         defer { paths.forEach { chmod($0, 0o700) } }
         if saving == .fails {
@@ -537,7 +537,7 @@ struct UpdateWindowTests {
         service.holdsSave = true
         service.mutesSystemExit = true
         try await begin(engine, in: scene)
-        try #require(await waitUntil { service.requests.contains { if case .quit(_, true, _) = $0 { true } else { false } } })
+        try #require(await waitUntil { service.requests.contains { if case .quit(_, _, true, _) = $0 { true } else { false } } })
         let paths = [service.folder.path, service.folder.path + "/text"]
         paths.forEach { chmod($0, 0o500) }
         defer { paths.forEach { chmod($0, 0o700) } }

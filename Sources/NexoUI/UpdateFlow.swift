@@ -11,8 +11,15 @@ struct UpdateLoss: Equatable {
     }
 
     var programs: [RunningProgram] = []
+    var chats: [RunningChat] = []
     var conflicts: [Conflict] = []
-    var isEmpty: Bool { programs.isEmpty && conflicts.isEmpty }
+    var isEmpty: Bool { programs.isEmpty && chats.isEmpty && conflicts.isEmpty }
+
+    /// A chat that only changed its title, or that asks something by now, is still the one of the question.
+    static func == (one: Self, other: Self) -> Bool {
+        one.programs == other.programs && Set(one.chats.map(\.identity)) == Set(other.chats.map(\.identity))
+            && one.conflicts == other.conflicts
+    }
 }
 
 @MainActor
@@ -61,6 +68,8 @@ final class UpdateFlow {
 
     enum SaveResult: Equatable {
         case ended, waiting, changed(UpdateLoss), failed
+        /// The disk refused a conversation, and not the terminals.
+        case chatNotSaved
     }
 
     enum State: Equatable {
@@ -69,7 +78,7 @@ final class UpdateFlow {
         case downloading(Package, received: Int64, total: Int64)
         case checking(Package), waiting(Package, Review), reviewing(Package)
         case ready(Package), confirm(Package, UpdateLoss), saving(Package)
-        case notSaved(Package, noSpace: Bool)
+        case notSaved(Package, noSpace: Bool), chatNotSaved(Package, noSpace: Bool)
         case problem(Offer, UpdateFailure), installationFailed(Offer, UpdateFailure), details(Offer, UpdateFailure)
         case installing, leaving, finished
     }
@@ -145,7 +154,7 @@ final class UpdateFlow {
         switch state {
         case .searching, .downloading, .checking, .waiting, .reviewing: "Cancelar atualização"
         case .available(let offer, _), .found(let offer): "Atualizar para o Nexo \(offer.release.version)…"
-        case .ready(let package), .confirm(let package, _), .notSaved(let package, _), .saving(let package):
+        case .ready(let package), .confirm(let package, _), .notSaved(let package, _), .chatNotSaved(let package, _), .saving(let package):
             "Atualizar para o Nexo \(package.release.version)…"
         case .problem, .installationFailed, .details: "Ver problema da atualização…"
         default: "Buscar atualizações…"
@@ -155,7 +164,7 @@ final class UpdateFlow {
     var canRunMenu: Bool {
         guard !isChoosingRestore() else { return false }
         return switch state {
-        case .ask, .found, .confirm, .saving, .notSaved, .details, .installing, .leaving, .finished: false
+        case .ask, .found, .confirm, .saving, .notSaved, .chatNotSaved, .details, .installing, .leaving, .finished: false
         default: true
         }
     }
@@ -254,7 +263,7 @@ final class UpdateFlow {
             engine.discard(package.id)
             return
         case .downloading(let package, _, _), .checking(let package), .waiting(let package, _), .reviewing(let package),
-             .ready(let package), .confirm(let package, _), .notSaved(let package, _):
+             .ready(let package), .confirm(let package, _), .notSaved(let package, _), .chatNotSaved(let package, _):
             discard = package.id
         case .available(let offer, _), .found(let offer), .problem(let offer, _),
              .installationFailed(let offer, _), .details(let offer, _):
@@ -283,7 +292,7 @@ final class UpdateFlow {
             }
         case .confirm(let package, let loss):
             if proceed { check(package, .approved(loss)) } else { retain(package) }
-        case .notSaved(let package, _):
+        case .notSaved(let package, _), .chatNotSaved(let package, _):
             if proceed { check(package, .requested) } else { retain(package) }
         default: break
         }
@@ -370,6 +379,7 @@ final class UpdateFlow {
             switch result {
             case .waiting: check(package, review.deferred())
             case .failed: state = .notSaved(package, noSpace: window.dataVolumeIsLow)
+            case .chatNotSaved: state = .chatNotSaved(package, noSpace: window.dataVolumeIsLow)
             case .changed(let latest):
                 guard latest.isEmpty else {
                     state = .confirm(package, latest)

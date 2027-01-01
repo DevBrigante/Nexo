@@ -90,6 +90,7 @@ extension ChatFiles {
 
     /// Nothing is written for a chat that is gone: it would leave a folder behind.
     func requireChat(_ record: ChatRecord) throws(ChatStorageError) {
+        guard !isRemoved(record.id, in: record.workspaceID) else { throw .missing }
         switch head(record.id, in: record.workspaceID).read() {
         case .current, .partial, .recovered: break
         case .missing, .damaged: throw .missing

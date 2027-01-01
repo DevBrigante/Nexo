@@ -74,7 +74,7 @@ private final class Desk: Sendable {
         Task {
             while let frame = try? await near.next() {
                 if frame.kind == .control, let call = try? Message.readCall(frame.body) {
-                    if case .quit(_, let saving, let until) = call.request, state.withLock({ $0.usesServiceQuit }) {
+                    if case .quit(_, _, let saving, let until) = call.request, state.withLock({ $0.usesServiceQuit }) {
                         if saving {
                             change { $0.savedQuits += 1 }
                             far.send(frame)

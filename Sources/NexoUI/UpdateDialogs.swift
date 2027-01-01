@@ -31,25 +31,28 @@ extension DialogContent {
                 buttons: [later, B(title: "Atualizar", style: .primary, width: D.alertBackWidth)]
             )
         case .confirm(_, let loss):
-            let programs = ProgramList.items(loss.programs.map { ($0.program, $0.folder) }, home: home)
+            let programs = ProgramList.items(loss.programs, loss.chats, home: home)
             let places = loss.conflicts.map(\.branch).formatted(.list(type: .and).locale(Locale(identifier: "pt_BR")))
             let end = !programs.isEmpty
             let action = end ? "Encerrar tudo e atualizar" : "Descartar e atualizar"
             let warning = end && !places.isEmpty ? "Também se perdem as escolhas nos conflitos de \(places)." : nil
             return DialogContent(
                 updateBody: .loss(warning: warning), title: action + "?",
-                text: end ? ProgramList.heading(count: programs.count) : "Há conflitos sem salvar em \(places).",
+                text: end ? ProgramList.heading(count: loss.programs.count, chats: loss.chats.count) : "Há conflitos sem salvar em \(places).",
                 textLines: D.explanationLines, programs: programs,
                 secondary: "Depois mantém tudo como está. Para atualizar, use o menu Nexo.", secondaryLeadIn: "Depois",
                 note: end
-                    ? "Encerrar tudo e atualizar interrompe os programas. Os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho."
+                    ? "\(action) interrompe \(ProgramList.what(loss.programs.count, chats: loss.chats.count)). " + (loss.programs.isEmpty
+                        ? "As conversas continuam guardadas. Nada roda de novo sozinho."
+                        : "Os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho.")
                     : "Descartar e atualizar perde as escolhas feitas nesses conflitos. Os terminais voltam no mesmo lugar, com o texto anterior.",
                 noteLeadIn: action,
                 buttons: [later, B(title: action, style: .destructive, width: end ? U.endAll : U.discard)]
             )
-        case .notSaved(_, let noSpace):
+        case .notSaved(_, let noSpace), .chatNotSaved(_, let noSpace):
+            let what = if case .chatNotSaved = state { "os chats" } else { "os terminais" }
             return DialogContent(
-                title: "Não foi possível salvar os terminais", text: "A atualização parou, e nada foi encerrado.",
+                title: "Não foi possível salvar \(what)", text: "A atualização parou, e nada foi encerrado.",
                 secondary: noSpace ? "Libere espaço e tente de novo." : "Tente de novo.",
                 buttons: [B(title: "Voltar", width: D.alertBackWidth), retry]
             )

@@ -28,6 +28,8 @@ public enum RemovalProblem: Error, Equatable, Sendable {
 
     /// This many are in the worktree or belong to it, also the ones that only show their text.
     case terminals(Int)
+    /// This many chats made in the worktree, or in a folder inside it, are working or wait for the person.
+    case chats(Int)
     /// The system does not tell where some program of a terminal is, or which terminals the last session had.
     case terminalsUnknown
     /// A program that is in no terminal of Nexo is in the folder.
@@ -129,6 +131,7 @@ extension RemovalProblem: Codable {
         let name = try container.onlyName()
         switch name {
         case "terminals": self = .terminals(try container.decode(Int.self, forKey: Key(name)))
+        case "chats": self = .chats(try container.decode(Int.self, forKey: Key(name)))
         case "changes":
             let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
             self = .changes(
@@ -146,6 +149,7 @@ extension RemovalProblem: Codable {
         var container = encoder.container(keyedBy: Key.self)
         switch self {
         case .terminals(let count): try container.encode(count, forKey: Key("terminals"))
+        case .chats(let count): try container.encode(count, forKey: Key("chats"))
         case .changes(let files, let untracked):
             var payload = container.nestedContainer(keyedBy: Key.self, forKey: Key("changes"))
             try payload.encode(files, forKey: Key("files"))

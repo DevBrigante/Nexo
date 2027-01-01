@@ -46,7 +46,7 @@ import Testing
 
         init(
             _ site: RemovalSite, store: URL? = nil, timing: ServiceCore.Timing = .init(listLimit: .seconds(60)), opens: Bool = true,
-            refusesTrash: Bool = false, git: GitCommand? = nil, pause: @escaping @Sendable () -> Void = {},
+            refusesTrash: Bool = false, git: GitCommand? = nil, chats: ChatDesk? = nil, pause: @escaping @Sendable () -> Void = {},
             onFinish: @escaping @Sendable () -> Void = {},
             step: @escaping @Sendable (RemovalSite.Step, Factory) -> Void = { _, _ in }
         ) throws {
@@ -72,7 +72,7 @@ import Testing
                     return report
                 },
                 lookInto: { await inspector.look(into: $0) }, checkWorktree: { await reader.isStill($0, $1) },
-                findPlace: { await reader.place(of: $0, in: $1) }, maker: site.maker(moves, git: git)
+                findPlace: { await reader.place(of: $0, in: $1) }, maker: site.maker(moves, git: git), chats: chats
             )
             (client, _) = try window(core)
             (self.shells, self.site) = (shells, site)
@@ -235,6 +235,37 @@ import Testing
         shell.programFolders = nil
         #expect(try await life.remove(last) == .changed(blocked(.terminalsUnknown)))
         try await site.expectUntouched()
+    }
+
+    /// One of the worktree, and one of a project that is a folder in it.
+    @Test(arguments: [true, false])
+    func `a chat that works holds the worktree, and one with nothing to do lets it go`(isOfWorktree: Bool) async throws {
+        let site = try await RemovalSite(), identity = try #require(site.claim.identity)
+        let scene = try ChatScene(worktrees: .repository([
+            Worktree(path: site.place, branch: "feat/exportar", commit: site.commit, identity: identity),
+        ], .complete))
+        if !isOfWorktree { try scene.register(site.place + "/src") }
+        let life = try Life(site, chats: scene.desk)
+        let chat = try await scene.chat(place: .project(scene.project, worktree: isOfWorktree ? identity : nil))
+        let early = try await life.ticket()
+        let (_, cli) = try await scene.send("Hello", to: chat)
+        cli.accept()
+        #expect(try await life.look() == blocked(.chats(1)))
+        #expect(try await life.remove(early) == .expired)
+        cli.complete()
+        #expect(await scene.until { scene.desk.live.isEmpty })
+        // Between the look and the answer of the person.
+        let ticket = try await life.ticket()
+        let (_, again) = try await scene.send("More", to: chat)
+        again.accept()
+        #expect(try await life.remove(ticket) == .changed(blocked(.chats(1))))
+        #expect(!again.hasEnded)
+        try await site.expectUntouched()
+        again.complete()
+        #expect(await scene.until { scene.desk.live.isEmpty })
+        #expect(try await life.remove(try await life.ticket()) == removed)
+        #expect(again.hasEnded)
+        #expect(try await scene.ask(.send(chat, ChatDTO.Draft(text: "Gone"))) == .refused(.placeUnavailable))
     }
 
     /// The shell got the signal, and is still there.

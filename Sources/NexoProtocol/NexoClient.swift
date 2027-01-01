@@ -105,10 +105,10 @@ public actor NexoClient {
     /// while. So the service gets the deadline too, in its own clock: it may be in another computer. The time its answer took
     /// to come only makes the deadline earlier.
     public func quit(
-        confirmed: [TerminalID], saving: Bool, before deadline: ContinuousClock.Instant
+        confirmed: [TerminalID], chats: [RunningChat.Identity] = [], saving: Bool, before deadline: ContinuousClock.Instant
     ) async throws -> QuitResult {
         let until = try await serviceClock(at: deadline)
-        return try await request(.quit(confirmed: confirmed, saving: saving, until: until), as: QuitResult.self)
+        return try await request(.quit(confirmed: confirmed, chats: chats, saving: saving, until: until), as: QuitResult.self)
     }
 
     /// What the clock of the service will say at `deadline`, or a little before.

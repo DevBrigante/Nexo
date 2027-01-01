@@ -157,16 +157,19 @@ extension DialogContent {
             Button(title: "Tentar de novo", style: .primary, width: D.saveRetryWidth),
         ]
         switch question {
-        case .running(let programs):
-            let items = ProgramList.items(programs.map { ($0.program, $0.folder) }, home: home)
+        case .running(let programs, let chats):
+            let items = ProgramList.items(programs, chats, home: home)
+            let last = chats.isEmpty ? "o último programa terminar" : programs.isEmpty ? "o último chat terminar" : "tudo terminar"
             return DialogContent(
                 layout: .quit,
                 title: "Encerrar o Nexo?",
-                text: ProgramList.heading(count: items.count),
+                text: ProgramList.heading(count: programs.count, chats: chats.count),
                 programs: items,
-                secondary: "Deixar rodando fecha só a janela. O Nexo se encerra 30 minutos depois que o último programa terminar.",
+                secondary: "Deixar rodando fecha só a janela. O Nexo se encerra 30 minutos depois que \(last).",
                 secondaryLeadIn: "Deixar rodando",
-                note: "Encerrar tudo interrompe os programas. Ao reabrir, os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho.",
+                note: "Encerrar tudo interrompe \(ProgramList.what(programs.count, chats: chats.count)). " + (programs.isEmpty
+                    ? "Ao reabrir, as conversas continuam guardadas. Nada roda de novo sozinho."
+                    : "Ao reabrir, os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho."),
                 noteLeadIn: "Encerrar tudo",
                 buttons: [
                     Button(title: "Cancelar", width: D.quitCancelWidth),
@@ -188,6 +191,15 @@ extension DialogContent {
                 layout: .save,
                 title: "Não foi possível salvar o texto dos terminais",
                 text: "Os terminais continuam ativos no Mac.",
+                secondary: "Libere espaço e tente de novo.",
+                note: lost,
+                buttons: saveButtons
+            )
+        case .chatNotSaved:
+            return DialogContent(
+                layout: .save,
+                title: "Não foi possível salvar os chats",
+                text: "Nada foi encerrado.",
                 secondary: "Libere espaço e tente de novo.",
                 note: lost,
                 buttons: saveButtons
@@ -382,8 +394,25 @@ enum ProgramList {
         }
     }
 
-    static func heading(count: Int) -> String {
-        "Em execução  ·  \(count) \(count == 1 ? "programa" : "programas")"
+    /// Every chat comes after the programs, with the name of its agent before the one of the conversation.
+    static func items(_ programs: [RunningProgram], _ chats: [RunningChat], home: String) -> [Item] {
+        items(programs.map { ($0.program, $0.folder) }, home: home) + chats.map { chat in
+            let agent = chat.provider.displayName, title = CleanName.withoutControls(chat.title)
+            var item = items([(title.isEmpty ? agent : "\(agent) · \(title)", chat.folder)], home: home)[0]
+            // Its folder is of Nexo, and has no name that says anything.
+            if chat.identity.chat.project == nil { item = Item(name: item.name, folder: "Sem projeto", fullFolder: "Sem projeto") }
+            return item
+        }
+    }
+
+    static func heading(count: Int, chats: Int = 0) -> String {
+        func text(_ number: Int, _ name: String) -> String? { number == 0 ? nil : "\(number) \(name)\(number == 1 ? "" : "s")" }
+        return "Em execução  ·  " + [text(count, "programa"), text(chats, "chat")].compactMap(\.self).joined(separator: " e ")
+    }
+
+    /// What ends with Nexo.
+    static func what(_ programs: Int, chats: Int) -> String {
+        chats == 0 ? "os programas" : programs == 0 ? "os chats" : "os programas e os chats"
     }
 
     /// Only the last component, or `~`.
