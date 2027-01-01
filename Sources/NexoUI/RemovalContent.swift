@@ -24,7 +24,7 @@ enum RemovalFailure: Equatable, Sendable {
             case .gone: .worktrees
             case .git(.gitBusy), .git(.needsPrograms), .git(.conditionalSettings), .git(.filesMissing): nil
             case .git: .worktrees
-            case .inUse, .operationUnderway, .hiddenFiles, .mainWorktree, .projectWorktree, .locked, .detached, .linked,
+            case .chats, .inUse, .operationUnderway, .hiddenFiles, .mainWorktree, .projectWorktree, .locked, .detached, .linked,
                  .hasSubmodule, .extraRecord, .hasRepository, .hasDisk, .tooManyIgnored, .tooManyFiles: nil
             }
         }
@@ -103,6 +103,12 @@ extension DialogContent {
                 terminals == 1
                     ? "Há um terminal ativo em \(short(name))." : "Há \(count(terminals)) terminais ativos em \(short(name)).",
                 "A worktree foi mantida e os comandos continuam."
+            )
+        case .chats(let chats):
+            return content(
+                "Worktree em uso",
+                chats == 1 ? "Há um chat trabalhando em \(short(name))." : "Há \(count(chats)) chats trabalhando em \(short(name)).",
+                chats == 1 ? "A worktree foi mantida e o chat continua." : "A worktree foi mantida e os chats continuam."
             )
         case .terminalsUnknown:
             return content("Área em uso", "Não foi possível confirmar se há terminais ativos em \(short(name)).")

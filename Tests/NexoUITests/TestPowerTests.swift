@@ -32,6 +32,6 @@ private func hasAssertion() -> Bool? {
     guard IOPMCopyAssertionsByProcess(&list) == kIOReturnSuccess else { return nil }
     let processes = list?.takeRetainedValue() as? [Int: [[String: Any]]] ?? [:]
     return processes[Int(getpid())]?.contains {
-        $0[kIOPMAssertionNameKey] as? String == "Nexo: programa em uso no terminal"
+        $0[kIOPMAssertionNameKey] as? String == MacPower.assertionName
     } ?? false
 }

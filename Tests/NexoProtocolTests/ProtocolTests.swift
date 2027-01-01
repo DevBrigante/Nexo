@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 33 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 34 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -222,8 +222,32 @@ import Testing
         ] as [(RemovalOutcome, String)] { try expect(outcome, json) }
     }
 
+    private var runningChat: RunningChat {
+        RunningChat(
+            identity: .init(chat: .init(id: UUID(), project: nil), instance: UUID(), turn: UUID()), provider: .codex, title: "Blue \"sample\"",
+            folder: "/workspace/example", activity: .waiting
+        )
+    }
+
+    /// The window also asks services from before the chats to end.
+    @Test func `without a chat, quit is written and read as before there were chats`() throws {
+        func text(_ value: some Encodable) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
+        }
+        let id = TerminalID(), chat = runningChat
+        #expect(try text(Request.quit(confirmed: [id])) == #"{"quit":{"confirmed":["\#(id.value)"],"saving":true}}"#)
+        let busy = #"{"busy":{"_0":[{"folder":"/tmp","id":"\#(id.value)","program":"npm"}]}}"#
+        let result = QuitResult.busy([RunningProgram(id: id, program: "npm", folder: "/tmp")])
+        #expect(try text(result) == busy && text(QuitResult.ended) == #"{"ended":{}}"#)
+        #expect(try JSONDecoder().decode(QuitResult.self, from: Data(busy.utf8)) == result)
+        let request = Request.quit(confirmed: [], chats: [chat.identity], saving: false, until: 7)
+        #expect(try Message.readCall(Message.encode(request, n: 1).body).request == request)
+    }
+
     @Test(arguments: [
-        (RemovalProblem.terminals(3), #"{"terminals":3}"#), (.changes(files: 2, untracked: 1), #"{"changes":{"files":2,"untracked":1}}"#),
+        (RemovalProblem.terminals(3), #"{"terminals":3}"#), (.chats(2), #"{"chats":2}"#), (.changes(files: 2, untracked: 1), #"{"changes":{"files":2,"untracked":1}}"#),
         (.git(.branchInUse(folder: "/b")), #"{"git":{"branchInUse":"/b"}}"#), (.git(.gitBusy), #"{"git":{"gitBusy":{}}}"#),
         (.terminalsUnknown, #"{"terminalsUnknown":{}}"#), (.inUse, #"{"inUse":{}}"#), (.operationUnderway, #"{"operationUnderway":{}}"#),
         (.hiddenFiles, #"{"hiddenFiles":{}}"#), (.mainWorktree, #"{"mainWorktree":{}}"#), (.projectWorktree, #"{"projectWorktree":{}}"#),
@@ -252,7 +276,7 @@ import Testing
         }
         for result in [QuitResult.ended, .busy([
             RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
-        ])] { #expect(try roundTrip(result) == result) }
+        ]), .busy([], chats: [runningChat])] { #expect(try roundTrip(result) == result) }
         let wire = Wire(
             id: UUID(), first: WireEnd(terminal: id, agent: .antigravity), second: WireEnd(terminal: TerminalID(), agent: .codex),
             firstAsks: true, secondAsks: false

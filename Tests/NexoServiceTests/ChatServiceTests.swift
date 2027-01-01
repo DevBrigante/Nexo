@@ -6,12 +6,13 @@ import Testing
 /// The chats through the whole service, by the socket of a window.
 @Suite(.timeLimit(.minutes(2))) struct ChatServiceTests {
     private func core(
-        _ chats: ChatDesk?, idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}
+        _ chats: ChatDesk?, idleTimeout: Duration = .seconds(60), quietLimit: Duration = .milliseconds(50),
+        onFinish: @escaping @Sendable () -> Void = {}
     ) -> ServiceCore {
         let factory = Factory()
         return ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout,
-            timing: .init(quietCheck: .milliseconds(20)), onFinish: onFinish, power: FakePower(),
+            timing: .init(quietLimit: quietLimit, quietCheck: .milliseconds(20)), onFinish: onFinish, power: FakePower(),
             opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
             inspectFolder: { await inspector(nil).inspect($0, $1) }, chats: chats
         )

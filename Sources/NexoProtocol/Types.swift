@@ -47,7 +47,9 @@ import Foundation
 /// 33: `chatList`, `chatOpen`, `chatAttach`, `chatPage`, `chatDetach`, `chatSaveDraft`, `chatSend`, `chatInterrupt`, `chatResume`,
 /// `chatPermissionReply`, `chatSelect`, `chatCatalog`, `chatAccounts`, `chatAttachFile` and `chatRename` are of chats that the service
 /// keeps, and `chatUpdate` tells of one that the window is attached to.
-public let protocolVersion = 33
+/// 34: `chatArchive` and `chatDelete`. `quit` tells of the chats that are working, and takes the ones the person saw. A worktree with
+/// one of them is not removed.
+public let protocolVersion = 34
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -242,10 +244,78 @@ public struct RunningProgram: Codable, Equatable, Sendable {
     }
 }
 
-public enum QuitResult: Codable, Equatable, Sendable {
+/// A chat whose CLI is working, waits for the person or still has a subagent. Apart from the terminals: no id here is of one.
+public struct RunningChat: Codable, Equatable, Sendable {
+    public enum Activity: String, Codable, Sendable {
+        case working
+        /// It asked something, and goes on only after the answer.
+        case waiting
+        /// The answer is over, and some subagent is not.
+        case subagents
+    }
+
+    /// What the person saw when it was asked about. Another turn, or another life of the service, was not seen.
+    public struct Identity: Codable, Hashable, Sendable {
+        public var chat: ChatDTO.Reference
+        public var instance: UUID
+        public var turn: UUID?
+
+        public init(chat: ChatDTO.Reference, instance: UUID, turn: UUID?) {
+            self.chat = chat
+            self.instance = instance
+            self.turn = turn
+        }
+    }
+
+    public var identity: Identity
+    public var provider: ChatDTO.Provider
+    public var title: String
+    public var folder: String
+    public var activity: Activity
+
+    public init(identity: Identity, provider: ChatDTO.Provider, title: String, folder: String, activity: Activity) {
+        self.identity = identity
+        self.provider = provider
+        self.title = title
+        self.folder = folder
+        self.activity = activity
+    }
+}
+
+public enum QuitResult: Equatable, Sendable {
     case ended
-    /// One program for each terminal with any, also in the background or suspended. Nothing was ended.
-    case busy([RunningProgram])
+    /// One program for each terminal with any, also in the background or suspended, and every chat that is not over. Nothing was
+    /// ended.
+    case busy([RunningProgram], chats: [RunningChat] = [])
+}
+
+/// As the services before the chats write it, which the window also reads.
+extension QuitResult: Codable {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        let name = try container.onlyName()
+        switch name {
+        case "ended": self = .ended
+        case "busy":
+            let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
+            self = .busy(
+                try payload.decode([RunningProgram].self, forKey: Key("_0")),
+                chats: try payload.decodeIfPresent([RunningChat].self, forKey: Key("chats")) ?? []
+            )
+        default: throw NexoError.invalidResponse
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .ended: _ = container.nestedContainer(keyedBy: Key.self, forKey: Key("ended"))
+        case .busy(let programs, let chats):
+            var payload = container.nestedContainer(keyedBy: Key.self, forKey: Key("busy"))
+            try payload.encode(programs, forKey: Key("_0"))
+            if !chats.isEmpty { try payload.encode(chats, forKey: Key("chats")) }
+        }
+    }
 }
 
 /// Response to `inspect`.
@@ -318,6 +388,8 @@ public enum NexoError: String, Error, Codable, Sendable {
     case channelClosed
     case serviceUnavailable
     case storageFailed
+    /// The same, of a conversation. The terminals have nothing to do with it.
+    case chatNotSaved
     /// The request was only good until a moment that has passed, and nothing was done.
     case tooLate
 }

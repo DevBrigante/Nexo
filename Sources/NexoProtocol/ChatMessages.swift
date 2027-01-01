@@ -13,7 +13,17 @@ public enum ChatDTO {
         public static let identifierBytes = 256
     }
 
-    public enum Provider: String, Codable, Sendable { case claudeCode, codex, antigravity }
+    public enum Provider: String, Codable, Sendable {
+        case claudeCode, codex, antigravity
+
+        public var displayName: String {
+            switch self {
+            case .claudeCode: Agent.claudeCode.displayName
+            case .codex: Agent.codex.displayName
+            case .antigravity: Agent.antigravity.displayName
+            }
+        }
+    }
     public enum Permission: String, Codable, Sendable { case ask, acceptEdits, fullAccess }
     public enum Reasoning: String, Codable, Sendable { case low, medium, high, extra }
 
@@ -44,12 +54,15 @@ public enum ChatDTO {
         public var isTitleManual: Bool
         public var createdAt: Date
         public var updatedAt: Date
-        /// A turn is going on, or waits for the person.
+        /// A turn is going on or waits for the person, or a subagent is not over.
         public var isActive: Bool
+        /// The person put it away. It opens and goes on as any other.
+        public var isArchived: Bool
         public var id: UUID { chat.id }
 
         public init(
-            chat: Reference, provider: Provider, title: String, isTitleManual: Bool, createdAt: Date, updatedAt: Date, isActive: Bool
+            chat: Reference, provider: Provider, title: String, isTitleManual: Bool, createdAt: Date, updatedAt: Date, isActive: Bool,
+            isArchived: Bool = false
         ) {
             self.chat = chat
             self.provider = provider
@@ -58,6 +71,7 @@ public enum ChatDTO {
             self.createdAt = createdAt
             self.updatedAt = updatedAt
             self.isActive = isActive
+            self.isArchived = isArchived
         }
     }
 
@@ -655,6 +669,28 @@ public enum ChatDTO {
         }
     }
 
+    /// What is left of a chat that the person deleted. It is out of the list and does not come back, whatever this says.
+    public struct Deletion: Codable, Equatable, Sendable {
+        /// Of the conversation in the CLI itself. Nexo never deletes inside its folder.
+        public enum Session: String, Codable, Sendable {
+            /// The CLI never had one.
+            case none
+            /// It stays in the history of the CLI, which has no proven way to delete it. Also when nothing here says if there is one.
+            case kept
+            /// The same, and another chat uses it.
+            case shared
+        }
+
+        /// False when the disk kept something, which goes away the next time the service starts.
+        public var isComplete: Bool
+        public var session: Session
+
+        public init(isComplete: Bool, session: Session) {
+            self.isComplete = isComplete
+            self.session = session
+        }
+    }
+
     /// Why nothing was done. Only a code, as in `NexoError`.
     public enum Refusal: String, Error, Codable, Sendable {
         case invalid
@@ -676,6 +712,8 @@ public enum ChatDTO {
         /// Another request for this chat is not over.
         case busy
         case turnActive
+        /// It was told to stop, and nobody could tell that it did. The chat stays.
+        case stopUnconfirmed
         case outdated
         /// The same id was used for something else.
         case conflict
@@ -717,12 +755,18 @@ public enum ChatRequest: Equatable, Sendable {
     /// The service makes a copy of the file that the person chose.
     case attachFile(ChatDTO.Reference, path: String, mediaType: String)
     case rename(ChatDTO.Reference, title: String)
+    /// Out of the list of every day, or back to it. One that is active is refused with `confirmationRequired`, and with `isConfirmed`
+    /// it stops first.
+    case archive(ChatDTO.Reference, isArchived: Bool, isConfirmed: Bool)
+    /// The conversation with everything that Nexo keeps of it, and never a worktree or a file of the project. One that is active is
+    /// as in `archive`. Repeating it answers the same.
+    case delete(ChatDTO.Reference, isConfirmed: Bool)
 
     /// What can be told without the chat. The service looks at it too.
     public var isValid: Bool {
         func isIdentifier(_ text: String) -> Bool { !text.isEmpty && text.utf8.count <= ChatDTO.Limits.identifierBytes }
         switch self {
-        case .list, .attach, .detach, .interrupt, .resume, .catalog, .accounts: return true
+        case .list, .attach, .detach, .interrupt, .resume, .catalog, .accounts, .archive, .delete: return true
         case .open(_, let place, _):
             if case .project(_, let worktree?) = place { return isIdentifier(worktree) }
             return true
@@ -752,6 +796,7 @@ public enum ChatReply: Equatable, Sendable {
     case catalogUnavailable(ChatDTO.AccountProblem)
     case accounts(ChatDTO.Accounts)
     case attached(ChatDTO.Attachment)
+    case deleted(ChatDTO.Deletion)
     case done
     case refused(ChatDTO.Refusal)
 }
@@ -761,7 +806,7 @@ public enum ChatReply: Equatable, Sendable {
 extension ChatRequest: Codable {
     static let names: Set<String> = [
         "chatList", "chatOpen", "chatAttach", "chatPage", "chatDetach", "chatSaveDraft", "chatSend", "chatInterrupt", "chatResume",
-        "chatPermissionReply", "chatSelect", "chatCatalog", "chatAccounts", "chatAttachFile", "chatRename",
+        "chatPermissionReply", "chatSelect", "chatCatalog", "chatAccounts", "chatAttachFile", "chatRename", "chatArchive", "chatDelete",
     ]
 
     public init(from decoder: any Decoder) throws {
@@ -798,6 +843,9 @@ extension ChatRequest: Codable {
         case "chatAttachFile":
             self = .attachFile(try value("chat"), path: try value("path"), mediaType: try value("mediaType"))
         case "chatRename": self = .rename(try value("chat"), title: try value("title"))
+        case "chatArchive":
+            self = .archive(try value("chat"), isArchived: try value("isArchived"), isConfirmed: try value("isConfirmed"))
+        case "chatDelete": self = .delete(try value("chat"), isConfirmed: try value("isConfirmed"))
         default: throw NexoError.unknownRequest
         }
     }
@@ -874,6 +922,15 @@ extension ChatRequest: Codable {
             var payload = payload("chatRename")
             try payload.encode(chat, forKey: Key("chat"))
             try payload.encode(title, forKey: Key("title"))
+        case .archive(let chat, let isArchived, let isConfirmed):
+            var payload = payload("chatArchive")
+            try payload.encode(chat, forKey: Key("chat"))
+            try payload.encode(isArchived, forKey: Key("isArchived"))
+            try payload.encode(isConfirmed, forKey: Key("isConfirmed"))
+        case .delete(let chat, let isConfirmed):
+            var payload = payload("chatDelete")
+            try payload.encode(chat, forKey: Key("chat"))
+            try payload.encode(isConfirmed, forKey: Key("isConfirmed"))
         }
     }
 }
@@ -897,6 +954,7 @@ extension ChatReply: Codable {
         case "catalogUnavailable": self = .catalogUnavailable(try value())
         case "accounts": self = .accounts(try value())
         case "attached": self = .attached(try value())
+        case "deleted": self = .deleted(try value())
         case "done": self = .done
         case "refused": self = .refused(try value())
         default: throw NexoError.invalidResponse
@@ -919,6 +977,7 @@ extension ChatReply: Codable {
         case .catalogUnavailable(let problem): try container.encode(problem, forKey: Key("catalogUnavailable"))
         case .accounts(let accounts): try container.encode(accounts, forKey: Key("accounts"))
         case .attached(let attachment): try container.encode(attachment, forKey: Key("attached"))
+        case .deleted(let deletion): try container.encode(deletion, forKey: Key("deleted"))
         case .done: try container.encode(Done(), forKey: Key("done"))
         case .refused(let refusal): try container.encode(refusal, forKey: Key("refused"))
         }

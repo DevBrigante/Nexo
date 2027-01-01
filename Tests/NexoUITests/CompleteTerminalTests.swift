@@ -19,7 +19,7 @@ func requestsToEnd(_ version: Int, running: [TerminalID]) -> [Request] {
 extension [Request] {
     /// The deadlines depend on when the test runs.
     var withoutDeadlines: [Request] {
-        map { if case .quit(let confirmed, let saving, _) = $0 { .quit(confirmed: confirmed, saving: saving) } else { $0 } }
+        map { if case .quit(let confirmed, _, let saving, _) = $0 { .quit(confirmed: confirmed, saving: saving) } else { $0 } }
     }
 
     /// How many could end the service.
@@ -139,7 +139,7 @@ private actor FakeOtherVersionService {
                         if let reply = try? Message.encode(Result<Int, NexoError>.success(Self.clock), n: call.n) {
                             serviceSide.send(reply)
                         }
-                    case .quit(let confirmed, _, _) where !isMismatched:
+                    case .quit(let confirmed, _, _, _) where !isMismatched:
                         let running = running
                         let result: Result<QuitResult, NexoError> = if !running.allSatisfy({ confirmed.contains($0.id) }) {
                             .success(.busy(running))
@@ -1270,7 +1270,7 @@ struct OtherVersionSwitchTests {
             #expect(await old.requests.withoutDeadlines == [hello] + requestsToEnd(version, running: running))
             // It gives up by itself at the same moment as the window, in its own clock.
             let deadlines = await old.requests.compactMap { request -> Int? in
-                if case .quit(_, _, let until) = request { until } else { nil }
+                if case .quit(_, _, _, let until) = request { until } else { nil }
             }
             #expect(deadlines.count == (hasTerminal ? 2 : 1) && Set(deadlines).count == 1)
             let now = FakeOtherVersionService.clock

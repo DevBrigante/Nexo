@@ -71,12 +71,14 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
     public var reasoningEffort: String?
     /// The person chose the title, and nothing else may change it.
     public private(set) var isTitleManual: Bool
+    /// The person put it away.
+    public var isArchived: Bool
 
     public init(
         id: UUID = UUID(), workspaceID: UUID, worktreePath: String, provider: ChatProvider,
         title: String, createdAt: Date, nativeSessionID: String? = nil, providerVersion: String? = nil,
         permissionMode: ChatPermissionMode = .ask, providerAccountId: String? = nil, modelId: String? = nil,
-        reasoningEffort: String? = nil, isTitleManual: Bool = false
+        reasoningEffort: String? = nil, isTitleManual: Bool = false, isArchived: Bool = false
     ) {
         self.id = id
         self.workspaceID = workspaceID
@@ -92,6 +94,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         self.modelId = modelId
         self.reasoningEffort = reasoningEffort
         self.isTitleManual = isTitleManual
+        self.isArchived = isArchived
     }
 
     public init(from decoder: any Decoder) throws {
@@ -110,6 +113,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable, Sendable {
         modelId = try fields.decodeIfPresent(String.self, forKey: .modelId)
         reasoningEffort = try fields.decodeIfPresent(String.self, forKey: .reasoningEffort)
         isTitleManual = try fields.decodeIfPresent(Bool.self, forKey: .isTitleManual) ?? false
+        isArchived = try fields.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
 
     /// The person wrote this title. False when there is nothing in it, and the chat keeps the one it had.

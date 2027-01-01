@@ -856,7 +856,7 @@ struct OtherVersionTests {
                 return try? Message.encode(Result<HelloResponse, NexoError>.success(hello), n: call.n)
             case .clock where !isMismatched:
                 return try? Message.encode(Result<Int, NexoError>.success(0), n: call.n)
-            case .quit(let confirmed, _, _) where !isMismatched:
+            case .quit(let confirmed, _, _, _) where !isMismatched:
                 let running = running
                 guard running.allSatisfy({ confirmed.contains($0.id) }) else {
                     return try? Message.encode(Result<QuitResult, NexoError>.success(.busy(running)), n: call.n)

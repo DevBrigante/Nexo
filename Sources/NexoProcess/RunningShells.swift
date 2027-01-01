@@ -2,7 +2,8 @@ import CNexoPosix
 import Foundation
 import NexoProtocol
 
-/// The shells of a service as the system lists them, for a window that is of another build: the service tells it nothing.
+/// The shells and the chats of a service as the system lists them, for a window that is of another build: the service tells it
+/// nothing.
 public enum RunningShells {
     /// Above the most terminals a service opens.
     private static let capacity: Int32 = 1024
@@ -21,13 +22,21 @@ public enum RunningShells {
         let name = accountShell()
         var shells: [HelloResponse.Summary] = []
         for shell in children.prefix(Int(count)).sorted() where !isHelper(shell, of: service) {
-            var foreground = Foreground.read(shell: shell, openedAs: name) { nexo_foreground_group_of(shell) }
-            if foreground == .shell { foreground = .background(of: shell, waiting: true) }
+            let chat = chat(keptBy: shell)
+            var foreground = Foreground.shell
+            if chat == nil {
+                foreground = Foreground.read(shell: shell, openedAs: name) { nexo_foreground_group_of(shell) }
+                if foreground == .shell { foreground = .background(of: shell, waiting: true) }
+            }
             let folder = folder(of: shell)
             let parent = parent(shell)
             if parent < 0, errno != ESRCH { throw .serviceUnavailable }
             // It has just exited, and is not open anymore.
             guard parent == service else { continue }
+            if let chat {
+                shells.append(chat)
+                continue
+            }
             switch foreground {
             case .shell: shells.append(.init(program: nil, folder: folder))
             case .unknown where nexo_foreground_group_of(shell) <= 0: throw .serviceUnavailable
@@ -35,6 +44,18 @@ public enum RunningShells {
             }
         }
         return shells
+    }
+
+    /// The CLI of a chat has no terminal, and a program of Nexo holds it. Whether it is working only the service knows, so it
+    /// always counts as something that the end of the service stops. `nil` when this is not that program.
+    static func chat(keptBy keeper: pid_t) -> HelloResponse.Summary? {
+        guard ProcessRecord.program(of: keeper)?.hasSuffix("/nexo-cli") == true, ProgramName.firstArgument(keeper) == "keep-chat"
+        else { return nil }
+        var children = [pid_t](repeating: 0, count: 8)
+        // It is starting or ending when there is none.
+        guard nexo_children(keeper, &children, Int32(children.count)) > 0 else { return .init(program: "", folder: folder(of: keeper)) }
+        let name = AgentRecognizer.agent(in: children[0])?.displayName ?? ProgramName.read(children[0])
+        return .init(program: name ?? "", folder: folder(of: children[0]))
     }
 
     /// A program the service runs for itself, such as `git`. Each shell opens a session of its own, and this one stays in the

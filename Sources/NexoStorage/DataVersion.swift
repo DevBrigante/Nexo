@@ -21,8 +21,11 @@ package enum ChatPlace {
     package static let servers = "chat-servers.json"
     /// Where the CLIs keep the sign-ins of the isolated accounts. No restore point has it.
     package static let accounts = "accounts"
-    /// A folder for each chat without a project, where its CLI works. What is in it is of the person, and not of Nexo.
+    /// A folder for each chat without a project, where its CLI works. What is in it is of the person, and goes away only with the
+    /// chat.
     package static let folders = "chat-folders"
+    /// Where the chats without a project are kept, next to the ones of each project. It is no id that `UUID()` makes.
+    package static let noProject = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     /// Of a turn, which is the largest of these files, with room for the text as JSON has it.
     package static let readLimit = 32 << 20
 }

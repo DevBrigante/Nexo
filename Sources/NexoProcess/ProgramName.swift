@@ -57,6 +57,9 @@ public enum ProgramName {
         readInvocation(pid, limit: 1)?.first.map(name)
     }
 
+    /// What comes right after the name. `nil` also when the system does not tell.
+    static func firstArgument(_ pid: pid_t) -> String? { readInvocation(pid, limit: 2)?.dropFirst().first }
+
     static func read(_ pid: pid_t) -> String? { read(pid, waiting: true) }
 
     /// Without `waiting` it never sleeps.

@@ -39,11 +39,13 @@ import Testing
             ("chatCatalog", .catalog(account: UUID(), refresh: true)), ("chatAccounts", .accounts(nil)), ("chatAccounts", .accounts(change)),
             ("chatAttachFile", .attachFile(chat, path: "/tmp/naïve file.png", mediaType: "image/png")),
             ("chatRename", .rename(chat, title: "Filtros \"novos\"")),
+            ("chatArchive", .archive(chat, isArchived: true, isConfirmed: false)),
+            ("chatArchive", .archive(chat, isArchived: false, isConfirmed: true)), ("chatDelete", .delete(chat, isConfirmed: true)),
         ]
     }
 
-    @Test func `chats came with version 33`() throws {
-        #expect(protocolVersion == 33)
+    @Test func `chats are put away and deleted from version 34 on`() throws {
+        #expect(protocolVersion == 34)
         #expect(Set(requests.map(\.name)) == ChatRequest.names)
     }
 
@@ -121,6 +123,7 @@ import Testing
                 revision: .init(source: "missing", stamp: nil), accounts: [.init(id: UUID(), provider: .codex, name: "Studio", isEnabled: true)],
                 favorites: [.init(accountID: UUID(), model: "sample-model")], defaultPermission: .ask, changed: UUID()
             )), .attached(draft().attachments[0]), .done, .refused(.mentionUnavailable),
+            .deleted(.init(isComplete: false, session: .shared)), .refused(.stopUnconfirmed),
         ]
         for reply in replies {
             let frame = try Message.encode(Result<ChatReply, NexoError>.success(reply), n: 1)

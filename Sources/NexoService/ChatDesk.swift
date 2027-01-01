@@ -16,6 +16,8 @@ actor ChatDesk {
     private var sessions: [ChatKey: ChatSession] = [:]
     /// The requests that have one in their hands. It does not leave before them.
     private var uses: [ChatKey: Int] = [:]
+    /// What was answered about each chat that was deleted, in this life of the service.
+    private var deletions: [ChatKey: ChatDTO.Deletion] = [:]
     private var isStarted = false
     private var isEnded = false
 
@@ -35,6 +37,39 @@ actor ChatDesk {
 
     /// Something is going on that the end of the service would cut.
     nonisolated var isBusy: Bool { gauge.isBusy }
+    /// The chats whose CLI works, waits for the person or has a subagent, with the worktree of each one.
+    nonisolated var live: [ChatGauge.Live] { gauge.live }
+    nonisolated var turns: Int { gauge.turns }
+
+    /// The last look of whoever ends the service. False when some chat is working that was not `seen`, and then all goes on.
+    nonisolated func close(seen: Set<RunningChat.Identity>) -> Bool { gauge.close(seen: seen) }
+
+    /// From any thread, each time that a chat starts working or ends.
+    nonisolated func onTurn(_ tell: @escaping @Sendable () -> Void) { gauge.onTurn(tell) }
+
+    /// No turn starts in this worktree until `endLeaving`, also of a project that is a folder in it. False when some chat is still
+    /// using it, or about to. `isInside` asks the disk, which may write the same folder in another way.
+    func startLeaving(_ place: ChatGauge.Place, isInside: @Sendable (_ folder: String) async -> Bool) async -> Bool {
+        gauge.startLeaving(place)
+        // Also the ones without a process: the message of one of them may be past the door.
+        for session in sessions.values {
+            let (worktree, folder) = await session.place
+            var isThere = place.has(worktree: worktree, folder: folder)
+            if !isThere { isThere = await isInside(folder) }
+            guard isThere else { continue }
+            guard await session.giveRoom() else { return false }
+        }
+        return true
+    }
+
+    nonisolated func endLeaving(_ place: ChatGauge.Place) { gauge.endLeaving(place) }
+
+    /// Before the service ends with what is going on. False when the disk refused some of it.
+    func save() async -> Bool {
+        var isSaved = true
+        for session in sessions.values where await !session.saveAll() { isSaved = false }
+        return isSaved
+    }
 
     /// Takes away what the last service left halfway, before anything is written.
     func start() {
@@ -43,11 +78,11 @@ actor ChatDesk {
         profiles.chats.removeLeftovers()
     }
 
-    /// Nothing starts after this. What is not over is saved as it is.
-    func end() async {
+    /// Nothing starts after this. What is not over is saved as it is. Without `saving`, the disk keeps what it already had.
+    func end(saving: Bool = true) async {
         isEnded = true
         await withTaskGroup { tasks in
-            for session in sessions.values { tasks.addTask { await session.end() } }
+            for session in sessions.values { tasks.addTask { await session.end(saving: saving) } }
         }
     }
 
@@ -96,6 +131,9 @@ actor ChatDesk {
         case .attachFile(let chat, let path, let mediaType):
             return await with(chat) { await $0.attachFile(at: path, mediaType: mediaType) }
         case .rename(let chat, let title): return await with(chat) { await $0.rename(title) }
+        case .archive(let chat, let isArchived, let isConfirmed):
+            return await with(chat) { await $0.archive(isArchived, isConfirmed: isConfirmed) }
+        case .delete(let chat, let isConfirmed): return await delete(ChatKey(chat), isConfirmed: isConfirmed)
         }
     }
 
@@ -212,6 +250,56 @@ actor ChatDesk {
             return .refused(ChatDTO.Refusal(error))
         }
         return .chat(conversation.record.summary(isActive: false))
+    }
+
+    /// The session of the CLI stays where it is: no version that Nexo takes has a proven way to delete it, and its folder is of the
+    /// CLI.
+    private func delete(_ chat: ChatKey, isConfirmed: Bool) async -> ChatReply {
+        let session: ChatSession?
+        switch self.session(chat) {
+        case .success(let found): session = found
+        // The person may delete what Nexo cannot read, and ask again for what is already gone.
+        case .failure(.unknownChat), .failure(.damaged): session = nil
+        case .failure(let refusal): return .refused(refusal)
+        }
+        if let session {
+            uses[chat, default: 0] += 1
+            defer { uses[chat] = uses[chat].flatMap { $0 > 1 ? $0 - 1 : nil } }
+            if let refusal = await session.retire(isConfirmed: isConfirmed) { return .refused(refusal) }
+            let native = await session.native
+            // Before the files: then nobody could tell who else has it.
+            deletions[chat] = ChatDTO.Deletion(isComplete: false, session: native.map { kept($0.provider, $0.id, besides: chat) } ?? .none)
+        }
+        func stays(_ refusal: ChatDTO.Refusal) async -> ChatReply {
+            deletions[chat] = nil
+            await session?.stay()
+            return .refused(refusal)
+        }
+        let isComplete: Bool
+        switch profiles.chats.remove(chat.id, in: chat.workspace) {
+        case .done: isComplete = true
+        case .partial: isComplete = false
+        case .unreadable: return await stays(.unreadable)
+        case .newerVersion: return await stays(.newerVersion)
+        case .failed: return await stays(.storageFailed)
+        }
+        let deletion = ChatDTO.Deletion(isComplete: isComplete, session: deletions[chat]?.session ?? .kept)
+        deletions[chat] = deletion
+        if let session {
+            sessions[chat] = nil
+            await session.leave()
+        }
+        return .deleted(deletion)
+    }
+
+    /// Another chat may have the same one, as the two that a restored copy makes.
+    private func kept(_ provider: ChatProvider, _ native: String, besides chat: ChatKey) -> ChatDTO.Deletion.Session {
+        let store = profiles.chats
+        for workspace in store.workspaces() ?? [] {
+            let records = store.index(of: workspace)?.records ?? []
+            if records.contains(where: { $0.key != chat && $0.provider == provider && $0.nativeSessionID == native }) { return .shared }
+        }
+        return .kept
     }
 
     // MARK: Accounts
