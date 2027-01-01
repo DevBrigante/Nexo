@@ -1040,10 +1040,10 @@ struct KeyboardAccessibilityTests {
             scene.key("\t", code: 48)
             await settle(scene)
             #expect(panel.isOnField() == panel.hasKeyboard)
-        } while !panel.isOnField() && spoken.count < 5
+        } while !panel.isOnField() && spoken.count < 6
         #expect(spoken == (kind == .search
             ? ["Limpar busca, botão", "Fechar, botão"]
-            : ["Limpar filtro, botão", "Novo projeto…, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
+            : ["Limpar filtro, botão", "Sem projeto", "Novo projeto…, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
     }
 
     @Test(arguments: Panel.allCases)

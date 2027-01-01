@@ -124,7 +124,10 @@ struct FirstLaunchNoProjectTests {
         // 2. Opening ~ explicitly as a folder project: must ALSO ask, never open an agent automatically.
         scene.picker.answers = [homeProject.folder]
         await scene.controller.chooseFolder()
-        let openedHome = try #require(scene.controller.list.workspace(at: home))
+        let resolvedHome = FolderIdentity.withoutLinks(home)
+        let openedHome = try #require(
+            scene.controller.list.workspace(at: resolvedHome) ?? scene.controller.list.workspace(at: home)
+        )
         #expect(openedHome.id != firstProject && scene.controller.document.id == openedHome.id)
         let inHomeProject = try await askDialog(scene)
         #expect(inHomeProject.preset == .shell && !inHomeProject.always.isOn && !inHomeProject.place.isHidden)

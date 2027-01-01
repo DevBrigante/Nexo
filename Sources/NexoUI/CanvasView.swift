@@ -1301,7 +1301,9 @@ final class CanvasView: NSView {
     }
 
     func show(welcome replacement: WelcomeHostView?) {
+        let wasShown = welcomeView != nil
         changeCards {
+            if wasShown { ignoresSecondClick = true }
             welcomeView?.removeFromSuperview()
             welcomeView = replacement
             if let replacement {

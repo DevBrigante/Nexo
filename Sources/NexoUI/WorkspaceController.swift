@@ -655,6 +655,7 @@ final class WorkspaceController {
         remember(isLastOpen: true)
         showWelcome(nil)
         handoffs.resume()
+        resumeUpdates()
     }
 
     private func dismissWelcome(withKeyboard: Bool) {
@@ -2453,7 +2454,8 @@ extension WorkspaceController: UpdateWindow {
     var canReviewUpdate: Bool {
         guard dataAccess != nil, !canvasView.isOpeningData, !active.awaitingRestoreChoice,
               questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
-              canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
+              canvasView.window?.attachedSheet == nil, canvasView.welcomeView == nil,
+              canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil,
               canvasView.sidePanel == nil
         else { return false }

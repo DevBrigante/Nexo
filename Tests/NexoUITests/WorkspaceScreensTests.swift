@@ -1111,12 +1111,18 @@ struct WorkspaceScreensTests {
         let expected = ["loja, " + shown(folders[1]), "loja, " + shown(folders[2]), "estoque"]
         for _ in 0..<3 { press(NSDownArrowFunctionKey, scene) }
         #expect(scene.announcements == expected)
+        // Next arrow reaches the fixed "Sem projeto" row at the end; a further arrow stays there and says nothing more.
+        let noProjectSpoken = model.spokenNoProject
+        press(NSDownArrowFunctionKey, scene)
+        #expect(scene.announcements == expected + [noProjectSpoken])
         press(NSDownArrowFunctionKey, scene)
         model.query = "loja"
         model.query = "zzz"
-        press(NSUpArrowFunctionKey, scene)
         scene.key("\r", code: 36)
-        #expect(scene.announcements == expected && scene.canvas.workspacePanel != nil)
+        #expect(scene.announcements == expected + [noProjectSpoken] && scene.canvas.workspacePanel != nil)
+        // Under an empty filter, an arrow reaches the fixed "Sem projeto" row.
+        press(NSUpArrowFunctionKey, scene)
+        #expect(scene.announcements == expected + [noProjectSpoken, noProjectSpoken] && scene.canvas.workspacePanel != nil)
     }
 
     // MARK: S6 · Workspace panel, filter, keyboard, running dot, scroll, narrow window
@@ -1822,8 +1828,10 @@ struct WorkspaceScreensTests {
         for y in parts.map({ shared.minY + shared.height * $0 }) + onCard {
             let point = CGPoint(x: shared.midX, y: y)
             try #require(shared.contains(point))
-            // Where the design has the only project of the panel and, one below the other, "Novo projeto…" and "Abrir outra pasta…".
-            let isOnButton = cover != .reading && ((136..<196).contains(point.y) || (217..<305).contains(point.y))
+            // Where the design has the only project of the panel, the fixed "Sem projeto" row, and below the divider "Novo projeto…" and "Abrir outra pasta…".
+            let isOnButton = cover != .reading && (
+                (136..<196).contains(point.y) || (217..<277).contains(point.y) || (298..<386).contains(point.y)
+            )
             let expected = isOnButton ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)
             #expect(cursors == [expected, expected])
         }
@@ -1873,15 +1881,15 @@ struct WorkspaceScreensTests {
     @Test func `each button of the panel has the cursor of a click, and the rest of the card the arrow`() {
         defer { disk.cleanUp() }
         let scene = Scene(), panel = showPanel([makeProject("/tmp/a"), makeProject("/tmp/b")], in: scene)
-        // The first row, its last points, the second, "Novo projeto…", "Esc Fechar" and "Abrir outra pasta…".
+        // The first row, its last points, the second, "Sem projeto", "Novo projeto…", "Esc Fechar" and "Abrir outra pasta…".
         for (x, y) in [
-            (560, 166), (366, 138), (754, 194), (560, 226), (560, 299), (366, 279), (754, 319), (704, 343), (754, 323), (500, 343),
-            (366, 363),
+            (560, 166), (366, 138), (754, 194), (560, 226), (560, 307), (560, 380), (366, 360), (754, 400), (704, 424), (754, 404),
+            (500, 424), (366, 444),
         ] as [(CGFloat, CGFloat)] {
             #expect(cursor(scene, x, y) == .pointingHand, "\(x), \(y)")
         }
-        // Above the field, beside its text, below it, beside a row, below the rows and below "Abrir outra pasta…".
-        for (x, y) in [(560, 73), (374, 103), (560, 131), (357, 166), (560, 262), (560, 372)] as [(CGFloat, CGFloat)] {
+        // Above the field, beside its text, below it, beside a row, below the rows, below "Sem projeto" and below "Abrir outra pasta…".
+        for (x, y) in [(560, 73), (374, 103), (560, 131), (357, 166), (560, 262), (560, 347), (560, 453)] as [(CGFloat, CGFloat)] {
             #expect(cursor(scene, x, y) == .arrow, "\(x), \(y)")
         }
         #expect(cursor(scene, 500, 103) == .iBeam)
@@ -1900,9 +1908,9 @@ struct WorkspaceScreensTests {
             panel.model.moveSelection(delta: delta)
             #expect(panel.model.selectedID == selected.id)
             scene.window.layoutIfNeeded()
-            // Right below the list and right above it.
-            #expect(cursor(scene, 560, 590) == .arrow && cursor(scene, 560, 131) == .arrow)
-            let list = stride(from: 140, to: 585, by: 5).map { cursor(scene, 560, $0) }
+            // Right below the scrollable list (in the divider above "Sem projeto") and right above it.
+            #expect(cursor(scene, 560, 536) == .arrow && cursor(scene, 560, 131) == .arrow)
+            let list = stride(from: 140, to: 522, by: 5).map { cursor(scene, 560, $0) }
             #expect(list.contains(.pointingHand) && list.allSatisfy { [.pointingHand, .arrow].contains($0) })
         }
     }
@@ -2296,6 +2304,8 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.workspacePanel == nil && scene.canvas.welcomeView == nil)
 
         scene.window.switchProject(nil)
+        // Sem projeto is active, so arrow up selects the adopted live project `a`.
+        press(NSUpArrowFunctionKey, scene)
         scene.key("\r", code: 36)
         #expect(await waitUntil { scene.canvas.frameViews.map(\.id) == [id] })
         #expect(scene.canvas.welcomeView == nil && scene.controller.document.id == a.id)
@@ -2524,11 +2534,12 @@ struct WorkspaceScreensTests {
         first.canvas.show(welcome: firstCard)
         first.window.layoutIfNeeded()
         #expect(firstCard.frame == CGRect(x: 334, y: 241, width: 532, height: 354))
-        /// From the blue to the violet of the button, and not the light around it.
+        /// From the blue to the violet of the button (including its focus ring when focused), and not the light around it.
         func isOfButton(_ color: ColorValue) -> Bool { color.b > 200 && color.r < 140 }
-        var button = try place(in: CGRect(x: 690, y: 520, width: 160, height: 55), first.screenshot(pixelsPerPoint: 2), where: isOfButton)
-        #expect(abs(button.maxX - 838) <= 1.5 && abs(button.midY - 548) <= 1.5)
-        #expect(abs(button.width - 127) <= 3 && abs(button.height - 42) <= 3, "\(button)")
+        let ring = Metrics.Button.ringGap + Metrics.focus
+        var button = try place(in: CGRect(x: 690, y: 518, width: 164, height: 60), first.screenshot(pixelsPerPoint: 2), where: isOfButton)
+        #expect(abs(button.maxX - (838 + ring)) <= 1.5 && abs(button.midY - 548) <= 1.5)
+        #expect(abs(button.width - (127 + ring * 2)) <= 3 && abs(button.height - (42 + ring * 2)) <= 3, "\(button)")
 
         let recent = Scene(), recentCard = welcomeCard(.recentOnly([makeProject("/tmp/a"), makeProject("/tmp/b")]))
         recent.canvas.show(welcome: recentCard)
