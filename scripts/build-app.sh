@@ -10,6 +10,7 @@
 #   NEXO_SIGN_KEYCHAIN      keychain path for NEXO_SIGN_IDENTITY (optional)
 #   NEXO_UPDATE_PUBLIC_KEY  base64 Ed25519 public key (production only, paired with NEXO_UPDATE_FEED_URL)
 #   NEXO_UPDATE_FEED_URL    HTTPS appcast URL (production only, paired with NEXO_UPDATE_PUBLIC_KEY)
+#   NEXO_FEEDBACK_URL       public HTTPS address that takes a feedback (without it the app cannot send one)
 #   NEXO_SPARKLE_ARCHIVE    pre-downloaded Sparkle-2.11.2.tar.xz (SHA-256 still verified)
 #   NEXO_SPARKLE_DIR        pre-extracted Sparkle directory (from fetch-sparkle.sh, or for offline tests)
 #   NEXO_COMPILE_ONLY       "yes" compiles what the apps need and stops there, with nothing assembled or signed. The next run

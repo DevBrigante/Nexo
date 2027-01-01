@@ -52,6 +52,8 @@ final class WorkspaceController {
     private(set) lazy var opener = OpenTerminalFlow(
         canvasView: canvasView, questions: questions, notices: notices, environment: settings
     )
+    /// What the person tells about Nexo.
+    private(set) lazy var feedback = FeedbackFlow(canvasView: canvasView, questions: questions, environment: settings)
     /// Of all the files at once, before the person is asked about them.
     private static let fileLimit = Duration.seconds(2)
     private var dataAccess: FileHandle?
@@ -157,6 +159,7 @@ final class WorkspaceController {
         canvasView.onToggleSearch = { [weak self] in self?.toggleSearchPanel() }
         canvasView.onDismissSearch = { [weak self] in self?.closeSearchPanel() }
         canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
+        canvasView.onOpenFeedback = { [weak self] in self?.feedback.open(fromButton: $0) }
         canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
         canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
         canvasView.onDismissSidePanel = { [weak self] in
@@ -2086,6 +2089,10 @@ final class WorkspaceController {
     func quit(systemExit: Bool = false) async -> Bool {
         if updates?.state == .finished { return true }
         if !systemExit, updates?.isEnding == true { return false }
+        // Before anything is on its way out: what they wrote is only here.
+        if !systemExit {
+            guard await feedback.mayLeave(show: { bringForward() }) else { return false }
+        }
         if dataAccess == nil {
             if systemExit {
                 updates?.leave()
