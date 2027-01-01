@@ -39,7 +39,8 @@ class ChatRowView: NSView {
         case .text, .thinking: ChatTextRow(context)
         case .code: ChatCodeRow(context)
         case .item(.person): ChatPersonRow(context)
-        case .item(.activity), .item(.stop): ChatLineRow(context)
+        case .item(.compaction(.done)): ChatCompactionRow(context)
+        case .item(.activity), .item(.stop), .item(.compaction): ChatLineRow(context)
         case .item(.change): ChatChangeRow(context)
         case .item(.request): ChatQuestionRow(context)
         case .item(.notice): ChatNoticeRow(context)
@@ -234,7 +235,7 @@ final class ChatChangeRow: ChatRowView {
     }
 }
 
-/// A line with an icon: something that the agent did, or how an answer was stopped.
+/// A line with an icon: something that the agent did, how an answer was stopped, or a compaction that is not over.
 final class ChatLineRow: ChatRowView {
     private let icon: ChatIconView
     private let spinner: ChatSpinner
@@ -257,7 +258,8 @@ final class ChatLineRow: ChatRowView {
 
     override func canShow(_ content: ChatRow.Content) -> Bool {
         switch content {
-        case .item(.activity), .item(.stop): true
+        case .item(.compaction(.done)): false
+        case .item(.activity), .item(.stop), .item(.compaction): true
         default: false
         }
     }
@@ -266,7 +268,19 @@ final class ChatLineRow: ChatRowView {
         switch content {
         case .item(.activity(let line)): show(line)
         case .item(.stop(let stop)): show(stop)
+        case .item(.compaction(let line)): show(line)
         default: break
+        }
+    }
+
+    private func show(_ line: ChatCompactionLine) {
+        let isBroken = line == .unconfirmed || line == .failed(canRetry: true) || line == .failed(canRetry: false)
+        show(
+            [.init(text: line.text)], icon: isBroken ? .warning : .compact, isWarning: isBroken, isGoing: line == .running, time: ""
+        )
+        setButton(line == .failed(canRetry: true) ? ChatTexts.retry : nil, icon: nil) { [weak self] in
+            guard let self else { return }
+            onAction?(.retry(item: item))
         }
     }
 

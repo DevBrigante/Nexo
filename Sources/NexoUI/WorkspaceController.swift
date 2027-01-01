@@ -52,10 +52,15 @@ final class WorkspaceController {
     private(set) lazy var opener = OpenTerminalFlow(
         canvasView: canvasView, questions: questions, notices: notices, environment: settings
     )
+    /// `nil` in a version that has no chats. Everything of them in the window comes from here.
+    private(set) lazy var chats: ChatFlow? = environment.channel.showsChat
+        ? ChatFlow(canvasView: canvasView, connection: connection, notices: notices, environment: settings) : nil
     /// What the person tells about Nexo.
     private(set) lazy var feedback = FeedbackFlow(canvasView: canvasView, questions: questions, environment: settings)
     /// Of all the files at once, before the person is asked about them.
     private static let fileLimit = Duration.seconds(2)
+    /// Of what is written in a chat. The service gets it while the person writes, and only the last words are missing.
+    private static let draftLimit = Duration.seconds(1)
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
     /// Until the version is known, quitting cannot assume that the service is stopped.
@@ -181,7 +186,11 @@ final class WorkspaceController {
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         canvasView.onInput = { [weak self] in self?.handoffs.personActed() }
-        connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
+        canvasView.onLeaveChat = { [weak self] in self?.chats?.leave() }
+        connection.onStateChange = { [weak self] in
+            self?.active.keyboardMoved()
+            self?.chats?.connectionChanged()
+        }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.terminalsChanged() }
         connection.onNotice = { [weak self] in self?.receive($0) }
@@ -213,6 +222,7 @@ final class WorkspaceController {
             self?.active.tellFailureLater()
         }
         handoffs.window = self
+        chats?.window = self
         wires.window = self
         groups.window = self
         notes.window = self
@@ -258,6 +268,7 @@ final class WorkspaceController {
     }
 
     private func receive(_ notice: ServiceNotice) {
+        if case .event(.chatUpdate(let update)) = notice { chats?.receive(update) }
         active.receive(notice)
         // It may be of a project out of the screen, whose layout still has its place.
         if case .event(.ended(let id)) = notice {
@@ -517,6 +528,7 @@ final class WorkspaceController {
             closeAgentConnectionPanel()
             closeSidebar()
             active.worktrees.leave()
+            chats?.shutDown()
             connection.close()
             questions.answer(nil)
             return
@@ -541,6 +553,7 @@ final class WorkspaceController {
         files.close()
         active.finishLoading()
         active.worktrees.leave()
+        chats?.shutDown()
         connection.close()
         questions.answer(nil)
     }
@@ -549,6 +562,7 @@ final class WorkspaceController {
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
         guard dataAccess != nil, !questions.isClosed else { return }
+        chats?.leave()
         let choice = startChoice(changingWorkspace: true), earlier = lastReading
         defer { finishWorkspaceChange(of: choice) }
         readListAgain()
@@ -580,6 +594,7 @@ final class WorkspaceController {
     /// Its layout was already read, and maybe its folder too, in a reading after this one.
     private func show(_ id: UUID, readAfter reading: Int) {
         guard let workspace = workspace(id) else { return }
+        chats?.leave()
         closePanel()
         closeWorktreePanel()
         closeSearchPanel()
@@ -636,6 +651,7 @@ final class WorkspaceController {
     private func showRecentOnly() async {
         handoffs.projectWillChange()
         closeAllPanels()
+        chats?.leave()
         isShowingProject = false
         active.deactivate()
         guard await openInitial(noProject, loading: false) else { return }
@@ -1053,6 +1069,11 @@ final class WorkspaceController {
 
     private func openSearchResult(_ action: SearchItem.Action) {
         switch action {
+        case .worktree, .area, .terminal, .element: chats?.leave()
+        // One of them only shows a file in the Finder, and the other leaves by itself.
+        case .project, .file: break
+        }
+        switch action {
         case .worktree(let worktree):
             active.choose(worktree)
         case .area(let id):
@@ -1252,6 +1273,7 @@ final class WorkspaceController {
         }
         wires.refresh()
         groups.refresh()
+        chats?.projectsChanged()
     }
 
     private func syncWorktreeUI() {
@@ -1353,6 +1375,7 @@ final class WorkspaceController {
         _ folder: String, look: WorkspaceLook? = nil, again: @escaping @MainActor (WorkspaceController) async -> Void
     ) async {
         guard dataAccess != nil, !questions.isClosed else { return }
+        chats?.leave()
         let choice = startChoice(changingWorkspace: true), asked = notices.offers
         defer { finishWorkspaceChange(of: choice) }
         // The project of this folder may be in the list that could not be read.
@@ -1430,7 +1453,7 @@ final class WorkspaceController {
     }
 
     private var canShowForm: Bool {
-        dataAccess != nil && questions.canAsk && !isPicking && canvasView.modal == nil && canvasView.loading == nil
+        dataAccess != nil && questions.canAsk && !isPicking && canvasView.modal == nil && canvasView.loading?.isHidden != false
             && canvasView.openingView == nil && canvasView.window?.attachedSheet == nil
     }
 
@@ -1627,7 +1650,7 @@ final class WorkspaceController {
     }
 
     private func pick(message: String, prompt: String, isLocation: Bool = false) async -> String? {
-        guard !isPicking, canvasView.modal == nil, canvasView.loading == nil, canvasView.openingView == nil else { return nil }
+        guard !isPicking, canvasView.modal == nil, canvasView.loading?.isHidden != false, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
         if isLocation {
@@ -2072,6 +2095,8 @@ final class WorkspaceController {
         // All of it is in drafts from here on, and the files get it while the service ends.
         files.hold()
         files.save()
+        let beforeDraft = clock.now.duration(to: deadline)
+        if beforeDraft > .zero { await chats?.saveDraft(within: min(beforeDraft, Self.draftLimit)) }
         // Nobody can give up on this one, so it may also arrive late.
         let remaining = clock.now.duration(to: deadline)
         if remaining > .zero {
@@ -2160,7 +2185,10 @@ final class WorkspaceController {
             saveFiles: { isInsisting in
                 self.files.hold()
                 guard self.dataAccess != nil else { return .none }
-                return await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
+                let chatSaved = await self.chats?.saveDraft(within: Self.draftLimit) ?? true
+                let filesResult = await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
+                guard chatSaved else { return .chatNotSaved }
+                return filesResult
             }
         )
         guard await flow.run() else {
@@ -2367,12 +2395,14 @@ final class WorkspaceController {
             environment.revealFolder(path)
         case .areaRemoved(let branch):
             notices.dismiss(notice)
+            chats?.leave()
             active.creator.openList(selecting: branch)
         case .removalStopped(let stranded):
             connection.dismiss(stranded)
             if stranded.state == .waiting, let place = stranded.place { environment.revealFolder(place) }
         case .merged(let request):
             notices.dismiss(notice)
+            chats?.leave()
             active.comparer.open(request)
         case .handoffWaiting(let question, _): Task.immediate { await self.handoffs.review(question) }
         case .handoffRefused: handoffs.dismiss(notice)
@@ -2450,9 +2480,31 @@ extension WorkspaceController: HandoffWindow {
         closeWorktreePanel()
         closeSearchPanel()
         closeAgentConnectionPanel()
+        chats?.leave()
         active.bringIntoUse(terminal.value)
         return terminalInFocus == terminal
     }
+}
+
+extension WorkspaceController: ChatWindow {
+    var projectsWithChats: [UUID] { list.workspaces.map(\.id) }
+
+    func branch(ofProject id: UUID) -> String? {
+        guard let workspace = list.workspace(id), workspace.usesGit == true else { return nil }
+        return WorkspacePanelModel.branchLabel(of: workspace)
+    }
+
+    var canShowChat: Bool {
+        dataAccess != nil && isShowingProject && questions.canAsk && !isPicking && canvasView.canShowChat
+    }
+
+    func chatWillShow() {
+        closeAllPanels()
+        // A chat comes back to the whole canvas.
+        if canvasView.enlarged != nil { canvasView.onLeaveEnlarged?() }
+    }
+
+    func showCanvas(ofProject id: UUID) { Task.immediate { [weak self] in await self?.enter(id) } }
 }
 
 extension WorkspaceController: UpdateWindow {
@@ -2577,6 +2629,7 @@ extension WorkspaceController: UpdateWindow {
         let areNotesSaved = notes.save()
         files.hold()
         _ = await files.save(within: Self.fileLimit)
+        guard await chats?.saveDraft(within: Self.fileLimit) ?? true else { return .chatNotSaved }
         // One that the person has to decide about waits in its draft, and shows again after the update.
         guard saveEverything(), areNotesSaved, files.areDraftsSafe else { return .failed }
         // The opening record is best effort, just as on a normal exit.

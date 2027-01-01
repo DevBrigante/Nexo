@@ -129,6 +129,8 @@ enum CanvasNotice: Equatable, Sendable {
     case groupNotMade, groupNotChanged, groupNotEnded, groupNotResumed, groupNotErased
     case notes(NoteNotice)
     case markdown(MarkdownNotice)
+    /// What the person asked of a chat, and did not happen.
+    case chat(String)
     /// This opens in every new terminal, and nothing is asked.
     case opensAlways(TerminalPreset)
     /// They took that back.
@@ -222,6 +224,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .groupNotErased: "Não foi possível apagar a conversa. Tente de novo."
         case .notes(let notice): notice.text(short: short)
         case .markdown(let notice): notice.text(short: short)
+        case .chat(let problem): problem
         case .opensAlways(.shell): "Os novos terminais abrem só com o shell."
         case .opensAlways(let preset): "Os novos terminais abrem com \(preset.title)."
         case .asksWhatToOpen: "O Nexo volta a perguntar o que abrir."
@@ -284,7 +287,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
         case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
-             .codexUnchecked, .wirePaused, .groupPaused: .warning
+             .codexUnchecked, .wirePaused, .groupPaused, .chat: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
              .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireNotForAgent, .wireApart, .wireStillApart,
              .wireReady, .groupReady, .groupLeft, .groupEnded, .groupGone, .opensAlways, .asksWhatToOpen: .neutral
@@ -329,7 +332,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
              .wireWithoutAgent, .wireNotForAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed,
              .groupGone, .groupNotMade, .groupNotChanged, .groupNotEnded, .groupNotResumed, .groupNotErased, .asksWhatToOpen,
-             .presetNotSaved: nil
+             .presetNotSaved, .chat: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"

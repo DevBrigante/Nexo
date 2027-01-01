@@ -34,6 +34,8 @@ struct QuitFlow {
         case undecided([String])
         /// Not even a draft of them is on the disk.
         case lost
+        /// The chat draft could not reach the service before leaving.
+        case chatNotSaved
     }
 
     enum Answer {
@@ -86,6 +88,7 @@ struct QuitFlow {
             case .late(let names): question = isInsisting ? .filesUndecided(names) : .filesLate(names)
             case .undecided(let names): question = .filesUndecided(names)
             case .lost: question = .notesNotSaved
+            case .chatNotSaved: question = .chatNotSaved
             }
             switch await ask(question) {
             case .saveAndLeave, .retry: isInsisting = true

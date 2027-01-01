@@ -13,6 +13,8 @@ class CanvasWindow: NSWindow {
     /// ⇧⌘O
     var onSwitchProject: (() -> Void)?
     var onOpenMarkdown: (() -> Void)?
+    /// ⌘T. `nil` in a version that has no chats.
+    var onNewChat: (() -> Void)?
     /// The red button asks to leave, and the window stays until that is decided.
     var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
@@ -241,8 +243,8 @@ class CanvasWindow: NSWindow {
     // Not `undo` and `redo`, which AppKit gives to whatever text is being edited.
     @objc func undoLayout(_ sender: Any?) { if let history = noteHistory { history.undo() } else { run { $0.undoLayout() } } }
     @objc func redoLayout(_ sender: Any?) { if let history = noteHistory { history.redo() } else { run { $0.redoLayout() } } }
-    /// While the person writes in a note, these are about its text.
-    private var noteHistory: UndoManager? { noteText?.undoManager }
+    /// While the person writes in a note or to an agent, these are about that text.
+    private var noteHistory: UndoManager? { noteText?.undoManager ?? (firstResponder as? ChatFieldTextView)?.undoManager }
 
     @objc func focusTerminalToTheLeft(_ sender: Any?) { run { $0.focusNeighbor(.left) } }
     @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
@@ -340,8 +342,10 @@ class CanvasWindow: NSWindow {
         case #selector(redoLayout):
             return noteHistory?.canRedo ?? (controller?.canRedoLayout == true)
         case #selector(openFolder), #selector(newWorkspace):
-            return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading == nil
+            return !canvasView.isOpeningData && canvasView.modal == nil && canvasView.loading?.isHidden != false
                 && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(newChat):
+            return onNewChat != nil && canvasView.canShowChat
         case #selector(switchProject):
             return canvasView.canSwitchProject
         case #selector(toggleWorktreePanel):
@@ -368,7 +372,8 @@ class CanvasWindow: NSWindow {
     private func isCanvasShortcut(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
         if modifiers == [.command, .option], !event.modifierFlags.contains(.shift) { return Direction(event) != nil }
-        return modifiers == .command && ["+", "=", "-", "0", "9", "z", "w", "v", "o"].contains(event.charactersIgnoringModifiers?.lowercased())
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        return modifiers == .command && (["+", "=", "-", "0", "9", "z", "w", "v", "o"].contains(key) || key == "t" && onNewChat != nil)
     }
 
     // MARK: Title bar
@@ -451,6 +456,11 @@ class CanvasWindow: NSWindow {
     @objc func newWorkspace(_ sender: Any?) {
         canvasView.shortcutUsed()
         onNewWorkspace?()
+    }
+
+    @objc func newChat(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onNewChat?()
     }
 
     @objc func switchProject(_ sender: Any?) {

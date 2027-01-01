@@ -172,7 +172,55 @@ extension Metrics {
         enum Ring {
             static let side: CGFloat = 20
             static let line: CGFloat = 2.5
-            static let warning = 0.8, full = 0.9
+            /// What takes the click.
+            static let area: CGFloat = 28
+            /// Where the CLI compacts by itself, across the line.
+            static let mark: CGFloat = 1.5
+        }
+
+        /// What the ring opens, above the field.
+        enum ContextCard {
+            static let width: CGFloat = 376
+            static let radius: CGFloat = 26
+            static let above: CGFloat = 8
+            static let paddingX: CGFloat = 20, paddingY: CGFloat = 18
+            static let amountGap: CGFloat = 2, barGap: CGFloat = 14, textGap: CGFloat = 13, buttonGap: CGFloat = 14, noteGap: CGFloat = 8
+            static let bar: CGFloat = 8, barRadius: CGFloat = 4
+            static let mark: CGFloat = 2, markHeight: CGFloat = 16, markRadius: CGFloat = 1
+            static let pitch: CGFloat = 20
+        }
+
+        /// The top of the window, while a chat has all of it.
+        enum Page {
+            /// After the desk that is free starts.
+            static let leading: CGFloat = 24
+            static let art: CGFloat = 24, narrowArt: CGFloat = 22
+            static let artGap: CGFloat = 11, narrowGap: CGFloat = 12
+            static let button: CGFloat = 34, buttonGap: CGFloat = 4
+            static let canvasIcon: CGFloat = 19, moreIcon: CGFloat = 20, backIcon: CGFloat = 18
+            /// From the end of the last icon to the edge of the window, where the branch is.
+            static let trailing: CGFloat = 190
+            static let margin: CGFloat = 22, narrowMargin: CGFloat = 18
+            /// After the buttons of macOS.
+            static let backX: CGFloat = 86
+            static let branchIcon: CGFloat = 17, branchGap: CGFloat = 6
+            /// Between the title and what comes at the end.
+            static let titleGap: CGFloat = 16
+            /// A notice stays this far above the field.
+            static let noticeGap: CGFloat = 12
+        }
+
+        /// Between what was said before the context was made smaller, and after.
+        enum Divider {
+            static let height: CGFloat = 20
+            static let gap: CGFloat = 12, iconGap: CGFloat = 7
+            static let icon: CGFloat = 15
+        }
+
+        /// Of the message that waits, above the text of the field.
+        enum Waiting {
+            static let gap: CGFloat = 9
+            static let icon: CGFloat = 16
         }
 
         enum Attachment {
@@ -281,6 +329,7 @@ extension Fonts {
     static var chatField: NSFont { inter(15, weight: 400) }
     static var chatFieldChip: NSFont { inter(15, weight: 500) }
     static var chatEmpty: NSFont { inter(20, weight: 600) }
+    static func chatTitle(isNarrow: Bool) -> NSFont { inter(isNarrow ? 15 : 17, weight: 600) }
     static var chatPill: NSFont { inter(13.5, weight: 500) }
     static var chatPillStrong: NSFont { inter(13.5, weight: 600) }
     static var chatPillBadge: NSFont { inter(10.5, weight: 600) }
@@ -338,8 +387,11 @@ struct ChatLook {
         }
     }
 
-    /// Of the part of the context that is in use.
-    func contextColor(_ use: Double) -> ColorValue {
-        use >= Metrics.Chat.Ring.full ? tokens.error : use >= Metrics.Chat.Ring.warning ? tokens.warning : tokens.secondary
+    func contextColor(_ level: ChatContextState.Level) -> ColorValue {
+        switch level {
+        case .normal: tokens.secondary
+        case .warning: tokens.warning
+        case .full: tokens.error
+        }
     }
 }

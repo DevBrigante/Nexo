@@ -6,6 +6,8 @@ final class ChatComposerView: NSView {
     var onAction: ((ChatScreenAction) -> Void)?
     var onModelMenu: (() -> Void)?
     var onPermissionMenu: (() -> Void)?
+    /// How full the context is.
+    var onContextCard: (() -> Void)?
     /// The list of an `@` has something else to show, or is gone.
     var onMentions: (() -> Void)?
     /// It needs another height.
@@ -27,7 +29,8 @@ final class ChatComposerView: NSView {
     private let placeholder: TextLabel
     private let problemIcon: ChatIconView
     private let problem: TextLabel
-    private let ring: ChatContextRing
+    let ring: ChatContextRing
+    private let waiting: ChatWaitingRow
     private let face: SurfaceView
     private let focusOutline: LayeredFocusOutline
     private let filesView = NSScrollView()
@@ -54,6 +57,7 @@ final class ChatComposerView: NSView {
         problemIcon = ChatIconView(.warning, color: tokens.warning.ns)
         problem = TextLabel(font: Fonts.secondaryText, color: tokens.warning.ns, lines: 3)
         ring = ChatContextRing(theme: theme)
+        waiting = ChatWaitingRow(theme: theme)
         face = SurfaceView(.field, radius: Metrics.Chat.Field.radius, theme: theme)
         focusOutline = LayeredFocusOutline(color: tokens.accent.ns, radius: Metrics.Chat.Field.radius)
         clipButton = ChatIconButton(.clip, size: Metrics.Chat.Field.clipIcon, label: "Anexar arquivo", theme: theme)
@@ -73,7 +77,7 @@ final class ChatComposerView: NSView {
         scrollView.documentView = text
         filesView.documentView = files
         let parts = [
-            filesView, problemIcon, problem, scrollView, placeholder, clipButton, modelPill, permissionPill, ring, sendButton,
+            waiting, filesView, problemIcon, problem, scrollView, placeholder, clipButton, modelPill, permissionPill, ring, sendButton,
         ]
         for view in parts { addSubview(view) }
         // The field says it.
@@ -100,6 +104,14 @@ final class ChatComposerView: NSView {
         clipButton.onClick = { [weak self] in self?.onAction?(.chooseAttachments) }
         modelPill.onClick = { [weak self] in self?.onModelMenu?() }
         permissionPill.onClick = { [weak self] in self?.onPermissionMenu?() }
+        ring.onClick = { [weak self] in self?.onContextCard?() }
+        waiting.cancel.onClick = { [weak self] in self?.cancelWaiting() }
+    }
+
+    private func cancelWaiting() {
+        // The button goes with the row, and the keyboard would go with it.
+        window?.makeFirstResponder(text)
+        onAction?(.cancelWaiting)
     }
 
     // MARK: Showing
@@ -168,8 +180,19 @@ final class ChatComposerView: NSView {
         permissionPill.show(
             .icon(mode.icon), text: mode.title, spoken: "Permissões: \(mode.title)", isWarning: mode == .full, theme: theme
         )
-        ring.isHidden = state.contextUse == nil
-        if let use = state.contextUse { ring.show(use, theme: theme) }
+        if let use = state.context { ring.show(use, theme: theme) }
+        hide(ring, state.context == nil)
+        waiting.apply(theme)
+        if waiting.isHidden == state.hasWaiting {
+            hide(waiting, !state.hasWaiting)
+            onResize?()
+        }
+    }
+
+    /// What goes while it has the keyboard gives it back to the text.
+    private func hide(_ view: NSView, _ isHidden: Bool) {
+        if isHidden, (window?.firstResponder as? NSView)?.isDescendant(of: view) == true { window?.makeFirstResponder(text) }
+        view.isHidden = isHidden
     }
 
     /// What is in the field now, with the files of the chat.
@@ -276,8 +299,10 @@ final class ChatComposerView: NSView {
 
     /// In the order of Tab, after the text.
     var stops: [NSView] {
-        var stops: [NSView] = cards.compactMap { $0.removeButton as NSView? }
+        var stops: [NSView] = waiting.isHidden ? [] : [waiting.cancel]
+        stops += cards.compactMap { $0.removeButton as NSView? }
         stops += [clipButton, modelPill, permissionPill] as [NSView]
+        if !ring.isHidden { stops.append(ring) }
         if sendButton.isEnabled { stops.append(sendButton) }
         return stops
     }
@@ -287,7 +312,7 @@ final class ChatComposerView: NSView {
     private func filesPlace(_ width: CGFloat) -> (frames: [CGRect], height: CGFloat, shown: CGFloat) {
         typealias A = Metrics.Chat.Attachment
         guard !cards.isEmpty else { return ([], 0, 0) }
-        let place = ChatFlow.place(cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
+        let place = ChatAttachmentFlow.place(cards.map { $0.width(upTo: width) }, height: A.height, in: width, gap: A.spacing)
         let rows = Metrics.Chat.Field.attachmentRows
         // A part of the next row says that there are more.
         let most = A.height * rows + A.spacing * rows + A.padding
@@ -300,10 +325,12 @@ final class ChatComposerView: NSView {
         return max(F.problemIcon, problem.height(forWidth: width - F.problemIcon - F.problemGap)) + F.problemGap
     }
 
+    private var waitingHeight: CGFloat { waiting.isHidden ? 0 : Metrics.Button.smallHeight + Metrics.Chat.Waiting.gap }
+
     func height(forWidth width: CGFloat) -> CGFloat {
         typealias F = Metrics.Chat.Field
         let inside = max(1, width - F.leading - F.trailing), files = filesPlace(inside + F.attachmentsOutset).shown
-        let above = F.top + (files > 0 ? files + F.attachmentsGap : 0) + problemHeight(inside)
+        let above = F.top + waitingHeight + (files > 0 ? files + F.attachmentsGap : 0) + problemHeight(inside)
         let below = F.toolsGap + F.tools + F.bottom
         let least = F.pitch * F.leastLines
         return above + max(least, min(text.height(forWidth: inside), mostHeight - above - below)) + below
@@ -319,6 +346,10 @@ final class ChatComposerView: NSView {
         face.frame = bounds
         let width = textWidth
         var y = F.top
+        if !waiting.isHidden {
+            waiting.frame = CGRect(x: F.leading, y: y, width: width, height: Metrics.Button.smallHeight)
+            y += waitingHeight
+        }
         let place = filesPlace(width + F.attachmentsOutset)
         if place.shown > 0 {
             filesView.frame = CGRect(x: F.leading - F.attachmentsOutset, y: y, width: width + F.attachmentsOutset, height: place.shown)
@@ -349,9 +380,10 @@ final class ChatComposerView: NSView {
         sendButton.frame = CGRect(x: bounds.width - F.trailing - send, y: middle - send / 2, width: send, height: send)
         var end = sendButton.frame.minX - F.toolGap
         if !ring.isHidden {
-            let side = Metrics.Chat.Ring.side
-            ring.frame = CGRect(x: end - side, y: middle - side / 2, width: side, height: side)
-            end = ring.frame.minX - F.toolGap
+            // What takes the click goes past the place of the ring.
+            let side = Metrics.Chat.Ring.side, area = Metrics.Chat.Ring.area
+            ring.frame = CGRect(x: end - (side + area) / 2, y: middle - area / 2, width: area, height: area)
+            end -= side + F.toolGap
         }
         // The name of the model gives way first, and then the text of the permission. Total access always says its name.
         let x = clipButton.frame.maxX + F.toolGap / 2, room = end - x - F.toolGap

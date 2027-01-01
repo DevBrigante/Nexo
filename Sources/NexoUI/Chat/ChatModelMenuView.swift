@@ -115,6 +115,7 @@ final class ChatModelMenuView: NSView, NSTextFieldDelegate {
         }
         let add = ChatModelTab(nil, agent: nil, badge: "", label: "Adicionar conta", sizes: look, theme: theme)
         add.onClick = { [weak self] in self?.addAccount() }
+        add.isHidden = !state.models.canAdd
         tabs.append(add)
         tabs.forEach { addSubview($0) }
         rebuildList()

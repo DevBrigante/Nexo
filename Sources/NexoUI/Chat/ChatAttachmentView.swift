@@ -93,7 +93,7 @@ final class ChatAttachmentView: Clickable {
 }
 
 /// Puts cards one after the other, in as many rows as they need.
-enum ChatFlow {
+enum ChatAttachmentFlow {
     /// From the left, starting at zero, and the height of all of them.
     static func place(_ widths: [CGFloat], height: CGFloat, in width: CGFloat, gap: CGFloat) -> (frames: [CGRect], height: CGFloat) {
         var frames: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0

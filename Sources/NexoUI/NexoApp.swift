@@ -169,6 +169,11 @@ public enum NexoApp {
         ])
         if connectsTerminals { project.submenu?.delegate = ConversationsMenu.shared }
         menuBar.addItem(project)
+        if channel.showsChat {
+            menuBar.addItem(submenu("Chat", [
+                NSMenuItem(title: "Novo chat", action: #selector(CanvasWindow.newChat), keyEquivalent: "t"),
+            ]))
+        }
         let connect = NSMenuItem(
             title: "Conectar a outro terminal…", action: #selector(CanvasWindow.connectTerminal), keyEquivalent: ""
         )
@@ -260,6 +265,7 @@ public enum NexoApp {
             window.onNewWorkspace = { [weak controller] in controller?.newWorkspace() }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
             window.onOpenMarkdown = { [weak controller] in controller?.files.askFile() }
+            if let chats = controller.chats { window.onNewChat = { [weak chats] in chats?.newChat() } }
             window.opener = controller.opener
             // The red button is equivalent to ⌘Q.
             window.onClose = { NSApplication.shared.terminate(nil) }

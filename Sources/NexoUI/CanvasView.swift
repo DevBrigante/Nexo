@@ -93,6 +93,9 @@ final class CanvasView: NSView {
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
+    /// The person wants the canvas, or something that is on it, while a chat is in its place.
+    var onLeaveChat: (() -> Void)?
+
     /// They want to tell something about Nexo. True when a button of the canvas asked for it, and not the menu bar.
     var onOpenFeedback: ((_ fromButton: Bool) -> Void)?
 
@@ -145,6 +148,8 @@ final class CanvasView: NSView {
     private var isWelcomeShown: Bool { welcomeView?.isHidden == false }
     private var welcomeHasKeyboard: Bool { welcomeView.map { window?.firstResponder === $0 } ?? false }
     private(set) var openingView: OpeningHostView?
+    /// A chat in the place of the canvas, which waits behind it as it was.
+    private(set) var chatPage: ChatPageView?
     private(set) var notice: NoticeView?
     private(set) var loading: LoadingView?
     /// The question or the form over everything else.
@@ -175,6 +180,7 @@ final class CanvasView: NSView {
     /// From the top left one, clockwise.
     private let deskCorners: [DeskCorner]
     private let overlayLayer = LayerView()
+    private let chatLayer = LayerView()
     // What may cover the rest has a level of its own, so that it does not matter which one comes first.
     private let noticeLayer = LayerView()
     private let reminderLayer = LayerView()
@@ -213,7 +219,7 @@ final class CanvasView: NSView {
         ]
         for view in onDesk + deskCorners { addSubview(view) }
         for layerView in [
-            overlayLayer, noticeLayer, reminderLayer, loadingLayer, panelLayer, openingLayer, backdropLayer,
+            overlayLayer, chatLayer, noticeLayer, reminderLayer, loadingLayer, panelLayer, openingLayer, backdropLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -238,7 +244,10 @@ final class CanvasView: NSView {
         grouping.onClick = { [weak self] in self?.onGroupClick?($0) }
         zoomControls.show(scale: camera.scale)
         createButton.onClick = { [weak self] in self?.toggleCreateMenu() }
-        toolbar.mapButton.onClick = { [weak self] in self?.onToggleMap?() }
+        toolbar.mapButton.onClick = { [weak self] in
+            self?.leaveChat()
+            self?.onToggleMap?()
+        }
         toolbar.feedbackButton.onClick = { [weak self] in self?.openFeedback(fromButton: true) }
         toolbar.feedbackButton.onHover = { [weak self] in self?.showFeedbackTip($0) }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
@@ -513,7 +522,7 @@ final class CanvasView: NSView {
 
     /// Under the element, or as near as it still shows whole.
     private func placeElementTools() {
-        let view = modal == nil && enlarged == nil ? elementViews.first(where: \.isFocused) : nil
+        let view = modal == nil && enlarged == nil && chatPage == nil ? elementViews.first(where: \.isFocused) : nil
         let tools = view?.toolsBelow
         if tools !== elementTools {
             elementTools?.removeFromSuperview()
@@ -575,7 +584,7 @@ final class CanvasView: NSView {
 
     /// Nothing on the canvas has to be there for this: also in the first use, and with an element enlarged.
     var canOpenFeedback: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && window?.attachedSheet == nil
     }
 
     func openFeedback(fromButton: Bool) {
@@ -662,8 +671,8 @@ final class CanvasView: NSView {
     var isOpeningData = false { didSet { updateChromeVisibility() } }
 
     private func updateChromeVisibility() {
-        let showCanvasChrome = !isOpeningData && enlarged == nil
-        let hidesRail = !showCanvasChrome || isNarrow
+        let hasDesk = !isOpeningData && enlarged == nil, showCanvasChrome = hasDesk && chatPage == nil
+        let hidesRail = !hasDesk || isNarrow
         if toolbar.isHidden != hidesRail { needsDisplay = true }
         toolbar.isHidden = hidesRail
         if hidesRail || modal != nil { showFeedbackTip(false) }
@@ -673,7 +682,13 @@ final class CanvasView: NSView {
         worktreeBar.isHidden = !showCanvasChrome || !hasWorktrees
         spacesButton.isHidden = toolbar.isHidden
         searchButton.isHidden = toolbar.isHidden
-        createButton.isHidden = !showCanvasChrome
+        // In a narrow window the top is of the chat.
+        createButton.isHidden = chatPage == nil ? !hasDesk : hidesRail
+        framesLayer.isHidden = chatPage != nil
+        previewLayer.isHidden = chatPage != nil
+        loading?.isHidden = chatPage != nil
+        // Each one shows and hides by itself, and knows nothing of a chat over it.
+        for view in [arrange.bar, arrange.overlay, wiring.overlay] as [NSView] { view.alphaValue = chatPage == nil ? 1 : 0 }
         areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
         wiresLayer.isHidden = areasLayer.isHidden
         groupsLayer.isHidden = areasLayer.isHidden
@@ -683,6 +698,7 @@ final class CanvasView: NSView {
         emptyCanvasView.isHidden = !showCanvasChrome || !elementViews.isEmpty || !areaViews.isEmpty || isToolActive
             || dialog?.allowsProjectSwitch == true || welcomeView != nil
         showWelcome(isHidden: !showCanvasChrome)
+        placeChatPage()
         placeFocusOutline()
     }
 
@@ -779,7 +795,7 @@ final class CanvasView: NSView {
         takeLostKeyboard()
         contentChanged()
         elementViews.forEach { $0.findPointer() }
-        if hadKeyboard, !hasCard { onUncover?() }
+        if hadKeyboard, !hasCard { uncover() }
         restoreWelcomeFocus()
     }
 
@@ -795,8 +811,53 @@ final class CanvasView: NSView {
     func leaveSidebar() {
         guard sidebarHasKeyboard else { return }
         window?.makeFirstResponder(self)
-        if !hasCard { onUncover?() }
+        if !hasCard { uncover() }
         restoreWelcomeFocus()
+    }
+
+    // MARK: Chat
+
+    /// Puts a chat in the place of the canvas, or brings the canvas back as it was.
+    func show(chatPage replacement: ChatPageView?) {
+        guard replacement !== chatPage else { return }
+        ignoresSecondClick = true
+        if chatPage == nil {
+            cancelGestures()
+            cancelArranging()
+            deactivateTool()
+            show(mapPanel: nil)
+        }
+        chatPage?.removeFromSuperview()
+        chatPage = replacement
+        if let replacement {
+            replacement.onFieldMoved = { [weak self] in self?.placePanelAndNotice() }
+            chatLayer.addSubview(replacement)
+        }
+        updateChromeVisibility()
+        cancelGesturesOfGoneCards()
+        if let replacement {
+            placeChatPage()
+            replacement.layoutSubtreeIfNeeded()
+            if !hasCard { replacement.takeKeyboard() }
+        } else {
+            takeLostKeyboard()
+            if !hasCard { onUncover?() }
+            restoreWelcomeFocus()
+        }
+        placePanelAndNotice()
+        contentChanged()
+        elementViews.forEach { $0.findPointer() }
+        updateShowItems()
+    }
+
+    private func placeChatPage() { chatPage?.place(in: bounds, desk: openDesk, isNarrow: isNarrow) }
+
+    /// What the person asked for is on the canvas.
+    private func leaveChat() { if chatPage != nil { onLeaveChat?() } }
+
+    /// Nothing is over the chat or the elements any more, and whichever of them is there has the keyboard back.
+    private func uncover() {
+        if let chatPage { chatPage.takeKeyboard() } else { onUncover?() }
     }
 
     // MARK: Camera
@@ -826,7 +887,7 @@ final class CanvasView: NSView {
     }
 
     /// Behind something the person has to leave first. The menu still works then, and nothing it does may reach the elements.
-    var isCovered: Bool { hasCard || window?.attachedSheet != nil }
+    var isCovered: Bool { holdsElements || window?.attachedSheet != nil }
 
     /// In the middle of something that a question would cancel: moving, resizing, selecting or joining elements, drawing one,
     /// selecting text, or going to another project.
@@ -849,7 +910,7 @@ final class CanvasView: NSView {
         if case .drawing = press { return false }
         // The panel leaves most of the canvas in view.
         return !isOpeningData && !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
-            && window?.attachedSheet == nil
+            && chatPage == nil && window?.attachedSheet == nil
     }
 
     /// Zoom and fit, also from the menu.
@@ -863,26 +924,27 @@ final class CanvasView: NSView {
     /// Whether there is another canvas to go to, which is so as soon as the data is open.
     var hasProjects = false
     var canSwitchProject: Bool {
-        hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading == nil && window?.attachedSheet == nil
+        hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading?.isHidden != false && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
-        hasWorktrees && !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
-            && window?.attachedSheet == nil
+        hasWorktrees && !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
+            && chatPage == nil && window?.attachedSheet == nil
     }
+    var canShowChat: Bool { !isOpeningData && modal == nil && openingView == nil && window?.attachedSheet == nil }
     var canOpenSearchPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenMapPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenAgentConnectionPanel: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && enlarged == nil
             && window?.attachedSheet == nil
     }
     var visibleNoticeButton: ActionButton? {
-        guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
+        guard modal == nil, loading?.isHidden != false, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
               sidePanel == nil, createMenu == nil, window?.attachedSheet == nil else { return nil }
         return notice?.button ?? dueReminder?.doneButton
     }
@@ -899,6 +961,8 @@ final class CanvasView: NSView {
         let cards: [NSView?] = [
             modalCard, openingView, searchPanel, workspacePanel, worktreePanel, sidePanel, createMenu, mapPanel,
             isSidebarShown ? sidebar : nil, isWelcomeShown ? welcomeView : nil,
+            // It has all of the window, and the others are over it.
+            chatPage,
         ]
         return cards.compactMap { $0 }
     }
@@ -1017,7 +1081,7 @@ final class CanvasView: NSView {
         pendingShowItems = nil
         let itemFrames = elementViews.map(\.frame) + areaViews.filter(\.isEmpty).map(\.areaFrame) + groupNodes.map(\.frame)
         let count = itemFrames.count
-        let isAway = enlarged == nil && count > 0
+        let isAway = enlarged == nil && chatPage == nil && count > 0
             && !itemFrames.contains { camera.shows($0, in: desk) }
         let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
         if isAway, showItems?.label.text == text { return }
@@ -1057,9 +1121,12 @@ final class CanvasView: NSView {
     /// Something on the canvas has to leave before the elements get the keyboard. A sheet is another window, with a keyboard
     /// of its own.
     var hasCard: Bool {
-        modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
+        modal != nil || loading?.isHidden == false || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
             || sidePanel != nil || createMenu != nil || openingView != nil
     }
+
+    /// The same, or a chat is where they were.
+    var holdsElements: Bool { hasCard || chatPage != nil }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for an element; once there is
     /// none, whoever had the keyboard asks for it back.
@@ -1068,13 +1135,14 @@ final class CanvasView: NSView {
         if hadCard { ignoresSecondClick = true }
         change()
         cancelGesturesOfGoneCards()
-        if hasCard, elementViews.contains(where: \.isFocused) || sidebarHasKeyboard || welcomeHasKeyboard {
+        if hasCard, elementViews.contains(where: \.isFocused) || sidebarHasKeyboard || welcomeHasKeyboard
+            || chatPage?.hasKeyboard == true {
             window?.makeFirstResponder(self)
         }
         takeLostKeyboard()
         restoreWelcomeFocus()
         contentChanged()
-        if hadCard, !hasCard { onUncover?() }
+        if hadCard, !hasCard { uncover() }
     }
 
     private func restoreWelcomeFocus() {
@@ -1159,7 +1227,7 @@ final class CanvasView: NSView {
 
     /// While the canvas has the keyboard and is on one of those buttons, or has nothing of its own to go to.
     private func takesControlKey(_ event: NSEvent) -> Bool {
-        guard window?.firstResponder === self, !hasCard, mapPanel == nil, enlarged == nil, !isToolActive, !isOpeningData,
+        guard window?.firstResponder === self, !holdsElements, mapPanel == nil, enlarged == nil, !isToolActive, !isOpeningData,
               window?.attachedSheet == nil, event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         else { return false }
         let isBack = event.modifierFlags.contains(.shift)
@@ -1190,6 +1258,7 @@ final class CanvasView: NSView {
 
     private func toggleCreateMenu() {
         if isToolActive { return deactivateTool() }
+        leaveChat()
         guard createMenu == nil else { return show(createMenu: false) }
         if takesCommands, !isChangingWorkspace { show(createMenu: true) }
     }
@@ -1344,7 +1413,7 @@ final class CanvasView: NSView {
         } else {
             cancelGesturesOfGoneCards()
             placePanelAndNotice()
-            if wasOpen, !hasCard, !isKeyboardInElement { onUncover?() }
+            if wasOpen, !hasCard, !isKeyboardInElement { uncover() }
             restoreWelcomeFocus()
         }
         takeLostKeyboard()
@@ -1401,6 +1470,8 @@ final class CanvasView: NSView {
             show(mapPanel: nil)
             show(sidePanel: nil)
             replacement.frame = desk
+            // A chat tells by itself how the service is.
+            replacement.isHidden = chatPage != nil
             loadingLayer.addSubview(replacement)
         }
     }
@@ -1457,7 +1528,7 @@ final class CanvasView: NSView {
             emptyCanvasView.noticeTop = (notice?.frame.minY).map { $0 - desk.minY }
         }
         arrange.placeBar()
-        let bar = arrange.bar.isHidden ? nil : arrange.bar.frame
+        let bar = arrange.bar.isHidden || chatPage != nil ? nil : arrange.bar.frame
         guard let notice else {
             if let bar, let map = mapPanel?.frame(fitting: bounds), bar.intersects(map) {
                 mapEnd = bar.minY - Metrics.Notice.abovePanel
@@ -1467,7 +1538,8 @@ final class CanvasView: NSView {
         // In the middle of the desk, and counted from the end of the window. A narrow one gives it all its width.
         let place = openDesk, area = isNarrow ? bounds : CGRect(x: place.minX, y: 0, width: place.width, height: bounds.height)
         let usual = isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset
-        notice.place(in: area, bottomInset: bar.map { bounds.maxY - $0.minY + Metrics.SelectionBar.noticeGap } ?? usual)
+        let above = chatPage?.fieldInset ?? bar.map { bounds.maxY - $0.minY + Metrics.SelectionBar.noticeGap }
+        notice.place(in: area, bottomInset: above ?? usual)
         if let welcome = welcomeFrame(), notice.frame.intersects(welcome) {
             notice.place(in: area, bottomInset: Metrics.Welcome.margin)
             if notice.frame.intersects(welcome) { welcomeEnd = notice.frame.minY }
@@ -1492,6 +1564,7 @@ final class CanvasView: NSView {
         guard let replacement else {
             syncDialogHighlight()
             takeLostKeyboard()
+            if let chatPage, !hasCard, window?.firstResponder === self { chatPage.takeKeyboard() }
             restoreWelcomeFocus()
             contentChanged()
             // The question kept the pointer to itself, wherever it went.
@@ -1517,7 +1590,7 @@ final class CanvasView: NSView {
     private func syncDialogHighlight() {
         let dialog = modal as? DialogView
         // An enlarged element fills the window alone, so the normal modal veil covers it without extra highlight or outline.
-        let target = enlarged == nil ? dialog?.terminal.flatMap(frameView) : nil
+        let target = enlarged == nil && chatPage == nil ? dialog?.terminal.flatMap(frameView) : nil
         highlight(frame: target)
         backdropLayer.isHidden = highlightedFrame == nil
         modal?.drawsOverlay = highlightedFrame == nil
@@ -1682,7 +1755,7 @@ final class CanvasView: NSView {
                 press = .cancelled
                 return true
             }
-            guard modal == nil, loading == nil else { return false }
+            guard modal == nil, loading?.isHidden != false else { return false }
             if let openingView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
@@ -1758,6 +1831,13 @@ final class CanvasView: NSView {
                 press = .cancelled
                 return true
             }
+            if let chatPage {
+                // Without a target it is the title bar. Inside the conversation, AppKit takes the press there.
+                guard let target = view(at: point), target !== self,
+                      point.y < desk.minY || target is Clickable && !target.isDescendant(of: chatPage) else { return false }
+                forward(event, to: target)
+                return true
+            }
             if isOpeningData { return false }
             if let welcomeView, view(at: point)?.isDescendant(of: welcomeView) == true { return false }
             if isControl(point) {
@@ -1814,7 +1894,7 @@ final class CanvasView: NSView {
                 return false
             }
         case (.rightMouseDown, _):
-            guard modal == nil, loading == nil, openingView == nil, searchPanel == nil else { return false }
+            guard modal == nil, loading?.isHidden != false, openingView == nil, searchPanel == nil else { return false }
             if let list: WorkspaceListHostView = workspacePanel ?? (isSidebarShown && !hasCard ? sidebar : nil),
                list.frame.contains(point) {
                 list.model.hideFocusRing()
@@ -1897,7 +1977,7 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
-            let isForElement = isKeyboardInElement
+            let isForElement = isKeyboardInElement || (chatPage?.hasKeyboard == true && !hasCard)
             let isAnswer = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
             let isComposing = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
             // One rule for held keys: a key that acted outside an element never reaches an element, and a held
@@ -1915,28 +1995,28 @@ final class CanvasView: NSView {
                 let isInPanel = modal == nil && (searchPanel != nil || workspacePanel != nil || sidebarHasKeyboard)
                 tookSpace = event.charactersIgnoringModifiers == " " && !isInPanel && !(window?.firstResponder is NSTextInputClient)
             }
-            if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
+            if let panel = searchPanel, modal == nil, openingView == nil, loading?.isHidden != false, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = workspacePanel, modal == nil, openingView == nil, loading == nil, takesPanelKey(event, in: panel) {
+            if let panel = workspacePanel, modal == nil, openingView == nil, loading?.isHidden != false, takesPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = worktreePanel, modal == nil, openingView == nil, loading == nil, takesWorktreePanelKey(event, in: panel) {
+            if let panel = worktreePanel, modal == nil, openingView == nil, loading?.isHidden != false, takesWorktreePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = sidePanel, modal == nil, openingView == nil, loading == nil,
+            if let panel = sidePanel, modal == nil, openingView == nil, loading?.isHidden != false,
                takesSidePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let menu = createMenu, modal == nil, openingView == nil, loading == nil, takesCreateMenuKey(event, in: menu) {
+            if let menu = createMenu, modal == nil, openingView == nil, loading?.isHidden != false, takesCreateMenuKey(event, in: menu) {
                 tookKey = true
                 return true
             }
-            if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
+            if let welcome = welcomeView, modal == nil, openingView == nil, loading?.isHidden != false,
                searchPanel == nil, workspacePanel == nil, worktreePanel == nil, sidePanel == nil,
                mapPanel == nil, createMenu == nil, window?.attachedSheet == nil, welcomeHasKeyboard,
                takesWelcomeKey(event, in: welcome) {
@@ -2234,7 +2314,7 @@ final class CanvasView: NSView {
             return true
         }
         guard event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else { return false }
-        if isWelcomeShown, loading == nil, window?.attachedSheet == nil, !isKeyboardInElement {
+        if isWelcomeShown, loading?.isHidden != false, window?.attachedSheet == nil, !isKeyboardInElement {
             onDismissWelcome?()
             return true
         }
@@ -2497,6 +2577,10 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
+        if let chatPage, !hasCard {
+            let found = view(at: point)
+            if found?.isDescendant(of: chatPage) == true { return chatPage.cursor(over: found, at: point) }
+        }
         if isToolActive, desk.contains(point), !isControl(point) {
             return isPreparing(at: point) ? .arrow : Cursors.drawing
         }
@@ -2607,6 +2691,7 @@ final class CanvasView: NSView {
         mapPanel?.apply(newTheme)
         welcomeView?.apply(newTheme)
         openingView?.apply(newTheme)
+        chatPage?.apply(newTheme)
         notice?.apply(newTheme)
         dueReminder?.apply(newTheme)
         loading?.apply(newTheme)
@@ -2618,7 +2703,7 @@ final class CanvasView: NSView {
     override func accessibilityChildren() -> [Any]? {
         if let modal { return [modal] }
         if let openingView { return [openingView] }
-        if let loading { return [loading] }
+        if let loading, !loading.isHidden { return [loading] }
         if let searchPanel { return [searchPanel] }
         if let createMenu { return [createMenu, createButton] }
         if let panel: NSView = workspacePanel ?? worktreePanel ?? sidePanel ?? mapPanel {
@@ -2637,6 +2722,12 @@ final class CanvasView: NSView {
             if let notice { children.append(notice) }
             if let dueReminder { children.append(dueReminder) }
             return children
+        }
+        if let chatPage {
+            let around: [NSView?] = [
+                createButton, spacesButton, searchButton, toolbar, isSidebarShown ? sidebar : nil, chatPage, notice, dueReminder,
+            ]
+            return around.compactMap { $0 }.filter { !$0.isHidden }
         }
         // The layers say nothing of their own. What is in them does, as the sidebar.
         return super.accessibilityChildren().map { NSAccessibility.unignoredChildren(from: $0) }
@@ -2685,6 +2776,7 @@ final class CanvasView: NSView {
         createMenu?.place(around: createButton.frame)
         placeHeader()
         sidebar?.place(in: bounds)
+        placeChatPage()
         placeShowItems()
         openingView?.place(in: bounds)
         placePanelAndNotice()
@@ -2727,7 +2819,8 @@ final class CanvasView: NSView {
 
     /// When the view with the keyboard leaves, AppKit gives it to the window, which does nothing with the keys.
     private func takeLostKeyboard() {
-        if let window, window.firstResponder === window { window.makeFirstResponder(self) }
+        guard let window, window.firstResponder === window else { return }
+        if let chatPage, !hasCard { chatPage.takeKeyboard() } else { window.makeFirstResponder(self) }
     }
 
     /// Clicking the empty canvas takes the keyboard away from the element.
@@ -2739,6 +2832,11 @@ final class CanvasView: NSView {
 
     /// Without a focused element, most keys have nowhere to go, and the Mac does not need to beep.
     override func keyDown(with event: NSEvent) {
+        // What is typed is for the chat, whatever had the keyboard before. What it does not want ends here.
+        if let chatPage, !hasCard, window?.firstResponder === self {
+            chatPage.take(event)
+            return
+        }
         // The buttons of the sidebar also leave here what they do not want.
         if takesCommands, !sidebarHasKeyboard, !isKeyboardInElement, let key = CanvasKey(event) { onKey?(key) }
     }

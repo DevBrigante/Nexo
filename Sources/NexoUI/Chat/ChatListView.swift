@@ -5,6 +5,8 @@ final class ChatListView: NSView {
     var onAction: ((ChatScreenAction) -> Void)?
     /// A menu or a list is over it, and nothing under it can be said to be seen.
     var isObscured = false { didSet { if isObscured != oldValue { tellVisible() } } }
+    /// There is more before the first row, and it is asked for before the person gets there.
+    var hasOlder = false
     let scrollView = NSScrollView()
     private let content: ChatListContent
     private var context: ChatContext
@@ -178,6 +180,7 @@ final class ChatListView: NSView {
         isPlacing = false
         placeEdit()
         tellVisible()
+        if hasOlder, top < Metrics.Chat.overscan { onAction?(.loadOlder) }
     }
 
     private static let passes = 12

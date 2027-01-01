@@ -906,7 +906,7 @@ actor ChatSession {
 
     /// Why the message cannot be sent, whatever the CLI is doing.
     private func refusal(of new: ChatDraft) -> ChatDTO.Refusal? {
-        guard new.text.contains(where: { !$0.isWhitespace }) else { return .invalid }
+        guard new.text.contains(where: { !$0.isWhitespace }) || !new.attachments.isEmpty else { return .invalid }
         return new.text.utf8.count <= ChatLimits.messageBytes ? nil : .tooLarge
     }
 
