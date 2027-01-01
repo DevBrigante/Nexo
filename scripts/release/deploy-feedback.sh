@@ -38,31 +38,40 @@ terminal_settings=
 session_active=no
 login_completed=no
 
+dir_has_entries() {
+    [ -d "$1" ] || return 1
+    [ -n "$(ls -A "$1" 2>/dev/null)" ]
+}
+
 no_wrangler_config() {
-    [ ! -e "$work/xdg/.wrangler/config/default.toml" ] \
-        && [ ! -e "$HOME/Library/Preferences/.wrangler/config/default.toml" ] \
-        && [ ! -e "$HOME/.config/.wrangler/config/default.toml" ] \
-        && [ ! -e "$HOME/.wrangler/config/default.toml" ]
+    ! dir_has_entries "$work/xdg/.wrangler/config" \
+        && ! dir_has_entries "$HOME/Library/Preferences/.wrangler/config" \
+        && ! dir_has_entries "$HOME/.config/.wrangler/config" \
+        && [ ! -e "$HOME/.wrangler" ] \
+        && [ ! -L "$HOME/.wrangler" ]
 }
 
 # Ends the Cloudflare session and confirms no Wrangler config file remains on this Mac.
 end_cloudflare_session() {
     [ "$session_active" = yes ] && [ -n "$work" ] || return 0
-    session_active=no
     local logout_ok=no
-    if run_wrangler logout </dev/null >/dev/null 2>&1; then
+    # Redirect inside a subshell so an interrupt here cannot leave clean_up writing to /dev/null.
+    if ( run_wrangler logout </dev/null >/dev/null 2>&1 ); then
         logout_ok=yes
     fi
     if [ "$logout_ok" = yes ] && ! logged_in && no_wrangler_config; then
+        session_active=no
         say "Sessão da Cloudflare encerrada neste Mac."
         return 0
     fi
     if [ "$login_completed" = no ] && ! logged_in && no_wrangler_config; then
+        session_active=no
         say "Nenhuma sessão da Cloudflare ficou aberta neste Mac."
         return 0
     fi
+    session_active=no
     printf '\nATENÇÃO: não consegui confirmar o encerramento da sessão da Cloudflare.\n' >&2
-    printf 'O que fazer: rode npx --yes wrangler@4 logout e revogue o acesso em https://dash.cloudflare.com/profile/api-tokens.\n' >&2
+    printf 'O que fazer: no painel da Cloudflare (https://dash.cloudflare.com), abra My Profile > Access Management > Connected Applications e revogue o acesso do Wrangler.\n' >&2
     return 1
 }
 
@@ -108,6 +117,16 @@ entry="$root/workers/feedback/src/index.js"
 [ -f "$template" ] && [ -f "$entry" ] ||
     stop "não achei o código do Worker nesta pasta." "rode: git pull --ff-only. Se não funcionar, avise o líder do Nexo."
 
+# Refuse to proceed if a pre-existing Wrangler directory or session would bypass or outlive isolation.
+if [ -e "$HOME/.wrangler" ] || [ -L "$HOME/.wrangler" ]; then
+    stop "a pasta antiga ~/.wrangler existe e impede o login isolado." \
+        "rode npx --yes wrangler@4 logout, remova ~/.wrangler se não precisar dela e rode este script de novo."
+fi
+if dir_has_entries "$HOME/Library/Preferences/.wrangler/config" || dir_has_entries "$HOME/.config/.wrangler/config"; then
+    stop "há uma sessão da Cloudflare já guardada neste Mac." \
+        "rode npx --yes wrangler@4 logout para encerrar a sessão antiga e depois rode este script de novo."
+fi
+
 mkdir -p "$state"
 [ -d "$state" ] && [ ! -L "$state" ] && [ -O "$state" ] || stop "$state não é uma pasta comum sua." "avise o líder do Nexo."
 chmod 0700 "$state"
@@ -120,8 +139,10 @@ mkdir -p "$work/xdg" && chmod 0700 "$work/xdg"
 
 # Nothing that would write what is sent in a log, and what wrangler keeps goes away with our folder.
 unset WRANGLER_LOG WRANGLER_OUTPUT_FILE_DIRECTORY WRANGLER_OUTPUT_FILE_PATH CLOUDFLARE_ENV NODE_DEBUG \
-    CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL
+    CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL CLOUDFLARE_AUTH_USE_KEYRING \
+    CF_API_TOKEN CF_API_KEY CF_EMAIL
 export XDG_CONFIG_HOME="$work/xdg"
+export CLOUDFLARE_AUTH_USE_KEYRING=false
 export WRANGLER_SEND_METRICS=false WRANGLER_SEND_ERROR_REPORTS=false WRANGLER_LOG_SANITIZE=true
 export WRANGLER_LOG_PATH="$work/logs" WRANGLER_CACHE_DIR="$work/cache"
 

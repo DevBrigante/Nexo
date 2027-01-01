@@ -53,6 +53,12 @@ const event = {
     WRANGLER_CACHE_DIR: process.env.WRANGLER_CACHE_DIR ?? null,
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? null,
     CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN ?? null,
+    CLOUDFLARE_API_KEY: process.env.CLOUDFLARE_API_KEY ?? null,
+    CLOUDFLARE_EMAIL: process.env.CLOUDFLARE_EMAIL ?? null,
+    CF_API_TOKEN: process.env.CF_API_TOKEN ?? null,
+    CF_API_KEY: process.env.CF_API_KEY ?? null,
+    CF_EMAIL: process.env.CF_EMAIL ?? null,
+    CLOUDFLARE_AUTH_USE_KEYRING: process.env.CLOUDFLARE_AUTH_USE_KEYRING ?? null,
   },
   envHasPhrase: state.watchPhrase ? Object.values(process.env).some((v) => String(v).includes(state.watchPhrase)) : false,
   workFiles: readWorkFiles(process.cwd()),
@@ -83,12 +89,24 @@ if (args[0] === 'login') {
 }
 
 if (args[0] === 'logout') {
+  if (state.blockOnFirstLogoutFile && !state.firstLogoutBlocked) {
+    state.firstLogoutBlocked = true;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    fs.writeFileSync(state.blockOnFirstLogoutFile, 'ready');
+    setInterval(() => {}, 1000);
+    return;
+  }
   if (state.failLogout) {
     process.stderr.write('simulated logout failure\\n');
     process.exit(1);
   }
   const cfg = wranglerConfigPath();
   if (fs.existsSync(cfg)) fs.rmSync(cfg, { force: true });
+  if (state.leaveEncryptedConfig) {
+    const enc = path.join(path.dirname(cfg), 'default.enc');
+    fs.mkdirSync(path.dirname(enc), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(enc, 'encrypted-fixture\\n', { mode: 0o600 });
+  }
   state.authenticated = false;
   fs.writeFileSync(stateFile, JSON.stringify(state));
   process.stdout.write('Successfully logged out.\\n');
@@ -96,6 +114,10 @@ if (args[0] === 'logout') {
 }
 
 if (args[0] === 'kv' && args[1] === 'namespace' && args[2] === 'list') {
+  if (state.failKvList) {
+    process.stderr.write('simulated kv list failure\\n');
+    process.exit(1);
+  }
   if (state.kvListPrefix) process.stdout.write(state.kvListPrefix);
   process.stdout.write(JSON.stringify(state.namespaces, null, 2) + '\\n');
   process.exit(0);
@@ -207,10 +229,13 @@ function createHarness({
   curlResponses = [{ status: 201, body: '{"ok":true}' }],
   watchPhrase = FAKE_PHRASE,
   cfPhrase = FAKE_CF_PHRASE,
+  failKvList = false,
   failDeploy = false,
   failSecretPut = null,
   failLogout = false,
+  leaveEncryptedConfig = false,
   blockOnDeploy = false,
+  blockOnFirstLogout = false,
   useNpxOnly = false,
 } = {}) {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexo-deploy-test-'));
@@ -224,6 +249,7 @@ function createHarness({
   fs.mkdirSync(harnessDir, { mode: 0o700 });
 
   const blockOnDeployFile = blockOnDeploy ? path.join(harnessDir, 'deploy-ready') : null;
+  const blockOnFirstLogoutFile = blockOnFirstLogout ? path.join(harnessDir, 'logout-ready') : null;
   const state = {
     authenticated,
     namespaces,
@@ -233,10 +259,14 @@ function createHarness({
     curlResponses,
     watchPhrase,
     cfPhrase,
+    failKvList,
     failDeploy,
     failSecretPut,
     failLogout,
+    leaveEncryptedConfig,
     blockOnDeployFile,
+    blockOnFirstLogoutFile,
+    firstLogoutBlocked: false,
   };
   fs.writeFileSync(path.join(harnessDir, 'state.json'), JSON.stringify(state));
   fs.writeFileSync(path.join(harnessDir, 'events.jsonl'), '');
@@ -249,7 +279,7 @@ function createHarness({
     writeExecutable(path.join(harnessDir, 'wrangler-impl.js'), FAKE_WRANGLER_BODY);
     writeExecutable(path.join(binDir, 'npx'), FAKE_NPX_BODY);
     // Build a minimal PATH that definitely does not contain any system `wrangler`.
-    for (const tool of ['node', 'openssl', 'mkdir', 'chmod', 'mktemp', 'mv', 'rm', 'cat', 'dirname', 'stty']) {
+    for (const tool of ['node', 'openssl', 'mkdir', 'chmod', 'mktemp', 'mv', 'rm', 'cat', 'dirname', 'stty', 'ls']) {
       const resolved = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
       if (resolved) fs.symlinkSync(resolved, path.join(binDir, tool));
     }
@@ -287,14 +317,24 @@ function createHarness({
     fs.rmSync(baseDir, { recursive: true, force: true });
   }
 
-  return { run, cleanup, savedUrlPath, tmpDir, homeDir, binDir, harnessDir, blockOnDeployFile };
+  return { run, cleanup, savedUrlPath, tmpDir, homeDir, binDir, harnessDir, blockOnDeployFile, blockOnFirstLogoutFile };
 }
 
 test('creates a new KV namespace, deploys, sends 3 secrets via stdin without leaking, tests HTTP 201 and saves 0600 URL', () => {
   const originalToml = fs.readFileSync(repoWranglerToml, 'utf8');
   const harness = createHarness({ authenticated: false, namespaces: [] });
   try {
-    const result = harness.run([FAKE_REPO]);
+    const result = harness.run([FAKE_REPO], {
+      extraEnv: {
+        CLOUDFLARE_API_TOKEN: 'inherited-cf-fixture',
+        CLOUDFLARE_API_KEY: 'inherited-cf-key-fixture',
+        CLOUDFLARE_EMAIL: 'inherited-cf-address',
+        CF_API_TOKEN: 'inherited-legacy-cf-fixture',
+        CF_API_KEY: 'inherited-legacy-key-fixture',
+        CF_EMAIL: 'legacy-cf-address',
+        CLOUDFLARE_AUTH_USE_KEYRING: 'true',
+      },
+    });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.leftoverTemp, [], 'temporary directory must be removed on exit');
     assert.equal(fs.readFileSync(repoWranglerToml, 'utf8'), originalToml, 'repository wrangler.toml must remain untouched');
@@ -318,15 +358,22 @@ test('creates a new KV namespace, deploys, sends 3 secrets via stdin without lea
       ],
     );
 
-    // Wrangler session uses an isolated XDG_CONFIG_HOME inside $work and is logged out cleanly.
+    // Wrangler session uses an isolated XDG_CONFIG_HOME inside $work, clears inherited CF vars and disables keyring.
     const loginEvent = wranglerEvents[1];
     assert.equal(loginEvent.env.XDG_CONFIG_HOME, path.join(loginEvent.cwd, 'xdg'));
     assert.equal(loginEvent.env.CLOUDFLARE_API_TOKEN, null);
+    assert.equal(loginEvent.env.CLOUDFLARE_API_KEY, null);
+    assert.equal(loginEvent.env.CLOUDFLARE_EMAIL, null);
+    assert.equal(loginEvent.env.CF_API_TOKEN, null);
+    assert.equal(loginEvent.env.CF_API_KEY, null);
+    assert.equal(loginEvent.env.CF_EMAIL, null);
+    assert.equal(loginEvent.env.CLOUDFLARE_AUTH_USE_KEYRING, 'false');
     assert.match(result.stdout, /Sessão da Cloudflare encerrada neste Mac\./);
     assert.equal(result.stdout.includes(FAKE_CF_PHRASE), false, 'Cloudflare phrase must never appear in stdout');
     assert.equal(result.stderr.includes(FAKE_CF_PHRASE), false, 'Cloudflare phrase must never appear in stderr');
     assert.equal(fs.existsSync(path.join(harness.homeDir, '.config/.wrangler')), false);
     assert.equal(fs.existsSync(path.join(harness.homeDir, 'Library/Preferences/.wrangler')), false);
+    assert.equal(fs.existsSync(path.join(harness.homeDir, '.wrangler')), false);
 
     // Deploy writes to WRANGLER_OUTPUT_FILE_PATH, and secret puts do not inherit it.
     const deployEvent = wranglerEvents[6];
@@ -617,8 +664,9 @@ test('build-release.sh and deploy-feedback.sh pass bash syntax check and enforce
   }
 });
 
-test('logs out of Cloudflare and cleans up on deploy failure, secret put failure and curl failure', () => {
+test('logs out of Cloudflare via trap on KV, deploy, secret put and curl failures', () => {
   for (const scenario of [
+    { name: 'kv list failure', options: { authenticated: false, failKvList: true } },
     { name: 'deploy failure', options: { authenticated: false, failDeploy: true } },
     { name: 'secret put failure', options: { authenticated: false, failSecretPut: 'GITHUB_TOKEN' } },
     {
@@ -651,11 +699,78 @@ test('logs out of Cloudflare and cleans up on deploy failure, secret put failure
   }
 });
 
-test('logs out of Cloudflare and cleans up on SIGINT interruption', async () => {
+test('logs out of Cloudflare and cleans up on SIGINT, SIGTERM and SIGHUP interruptions', async () => {
+  for (const { signal, expectedCode } of [
+    { signal: 'SIGINT', expectedCode: 130 },
+    { signal: 'SIGTERM', expectedCode: 143 },
+    { signal: 'SIGHUP', expectedCode: 129 },
+  ]) {
+    const harness = createHarness({
+      authenticated: false,
+      namespaces: [{ id: '0123456789abcdef0123456789abcdef', title: 'feedback-rate-limit' }],
+      blockOnDeploy: true,
+    });
+    let child = null;
+    try {
+      child = spawn('/bin/bash', [deployScript, FAKE_REPO], {
+        cwd: root,
+        detached: true,
+        env: {
+          ...process.env,
+          HOME: harness.homeDir,
+          TMPDIR: harness.tmpDir,
+          PATH: `${harness.binDir}:${process.env.PATH}`,
+          FAKE_HARNESS_DIR: harness.harnessDir,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.stdin.end(`${FAKE_PHRASE}\n`);
+
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(harness.blockOnDeployFile)) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for deploy to start (${signal})`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      process.kill(-child.pid, signal);
+      const code = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`timed out waiting for exit after ${signal}`)), 10_000);
+        child.on('close', (exitCode) => {
+          clearTimeout(timer);
+          resolve(exitCode);
+        });
+      });
+      assert.equal(code, expectedCode, `${signal} must exit with ${expectedCode}`);
+      assert.deepEqual(fs.readdirSync(harness.tmpDir), [], `temp dir must be removed on ${signal}`);
+      const rawEvents = fs.readFileSync(path.join(harness.harnessDir, 'events.jsonl'), 'utf8').trim();
+      const events = rawEvents ? rawEvents.split('\n').map((line) => JSON.parse(line)) : [];
+      assert.equal(
+        events.some((e) => e.tool === 'wrangler' && e.argv[0] === 'logout'),
+        true,
+        `${signal} must trigger wrangler logout`,
+      );
+      assert.match(stdout, /Sessão da Cloudflare encerrada neste Mac\./);
+      assert.equal(stdout.includes(FAKE_PHRASE), false);
+      assert.equal(stderr.includes(FAKE_PHRASE), false);
+      assert.equal(stdout.includes(FAKE_CF_PHRASE), false);
+      assert.equal(stderr.includes(FAKE_CF_PHRASE), false);
+    } finally {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      }
+      harness.cleanup();
+    }
+  }
+});
+
+test('retries wrangler logout in clean_up if SIGINT arrives during the mid-script logout', async () => {
   const harness = createHarness({
     authenticated: false,
     namespaces: [{ id: '0123456789abcdef0123456789abcdef', title: 'feedback-rate-limit' }],
-    blockOnDeploy: true,
+    blockOnFirstLogout: true,
   });
   let child = null;
   try {
@@ -678,33 +793,25 @@ test('logs out of Cloudflare and cleans up on SIGINT interruption', async () => 
     child.stdin.end(`${FAKE_PHRASE}\n`);
 
     const deadline = Date.now() + 10_000;
-    while (!fs.existsSync(harness.blockOnDeployFile)) {
-      if (Date.now() > deadline) throw new Error('timed out waiting for deploy to start');
+    while (!fs.existsSync(harness.blockOnFirstLogoutFile)) {
+      if (Date.now() > deadline) throw new Error('timed out waiting for first logout');
       await new Promise((r) => setTimeout(r, 25));
     }
-    // Terminal Control+C signals the whole process group (bash and the foreground wrangler child).
     process.kill(-child.pid, 'SIGINT');
     const code = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('timed out waiting for script to exit after SIGINT')), 10_000);
-      child.on('exit', (exitCode, signal) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for exit after SIGINT during logout')), 10_000);
+      child.on('close', (exitCode) => {
         clearTimeout(timer);
-        resolve(exitCode ?? (signal ? 128 : 1));
+        resolve(exitCode);
       });
     });
-    assert.notEqual(code, 0);
-    assert.deepEqual(fs.readdirSync(harness.tmpDir), [], 'temp dir must be removed on SIGINT');
+    assert.equal(code, 130);
+    assert.deepEqual(fs.readdirSync(harness.tmpDir), [], 'temp dir must be removed');
     const rawEvents = fs.readFileSync(path.join(harness.harnessDir, 'events.jsonl'), 'utf8').trim();
     const events = rawEvents ? rawEvents.split('\n').map((line) => JSON.parse(line)) : [];
-    assert.equal(
-      events.some((e) => e.tool === 'wrangler' && e.argv[0] === 'logout'),
-      true,
-      'SIGINT must trigger wrangler logout',
-    );
+    const logouts = events.filter((e) => e.tool === 'wrangler' && e.argv[0] === 'logout');
+    assert.equal(logouts.length, 2, 'clean_up must retry wrangler logout when mid-script logout is interrupted');
     assert.match(stdout, /Sessão da Cloudflare encerrada neste Mac\./);
-    assert.equal(stdout.includes(FAKE_PHRASE), false);
-    assert.equal(stderr.includes(FAKE_PHRASE), false);
-    assert.equal(stdout.includes(FAKE_CF_PHRASE), false);
-    assert.equal(stderr.includes(FAKE_CF_PHRASE), false);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
@@ -713,19 +820,67 @@ test('logs out of Cloudflare and cleans up on SIGINT interruption', async () => 
   }
 });
 
-test('warns explicitly when wrangler logout fails to confirm session termination', () => {
-  const harness = createHarness({
-    authenticated: false,
-    namespaces: [{ id: '0123456789abcdef0123456789abcdef', title: 'feedback-rate-limit' }],
-    failLogout: true,
-  });
-  try {
-    const result = harness.run([FAKE_REPO]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /ATENÇÃO: não consegui confirmar o encerramento da sessão da Cloudflare\./);
-    assert.match(result.stderr, /dash\.cloudflare\.com\/profile\/api-tokens/);
-    assert.deepEqual(result.leftoverTemp, []);
-  } finally {
-    harness.cleanup();
+test('refuses to start when a pre-existing Wrangler session or legacy ~/.wrangler folder exists', () => {
+  for (const scenario of [
+    {
+      name: 'macOS Preferences default.toml',
+      setup: (home) => {
+        const dir = path.join(home, 'Library/Preferences/.wrangler/config');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'default.toml'), 'oauth = "existing"\n');
+      },
+      pattern: /sessão da Cloudflare já guardada neste Mac/,
+    },
+    {
+      name: 'XDG default.enc',
+      setup: (home) => {
+        const dir = path.join(home, '.config/.wrangler/config');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'default.enc'), 'encrypted\n');
+      },
+      pattern: /sessão da Cloudflare já guardada neste Mac/,
+    },
+    {
+      name: 'legacy ~/.wrangler folder',
+      setup: (home) => {
+        fs.mkdirSync(path.join(home, '.wrangler'), { recursive: true });
+      },
+      pattern: /pasta antiga ~\/\.wrangler existe/,
+    },
+  ]) {
+    const harness = createHarness({ authenticated: false });
+    try {
+      scenario.setup(harness.homeDir);
+      const result = harness.run([FAKE_REPO]);
+      assert.notEqual(result.status, 0, `${scenario.name} must stop before login`);
+      assert.match(result.stderr, scenario.pattern);
+      assert.equal(result.events.length, 0, `${scenario.name} must not invoke wrangler`);
+      assert.deepEqual(result.leftoverTemp, []);
+    } finally {
+      harness.cleanup();
+    }
+  }
+});
+
+test('warns with Connected Applications guidance when logout fails or leaves encrypted config', () => {
+  for (const scenario of [
+    { name: 'logout failure', options: { failLogout: true } },
+    { name: 'leftover default.enc', options: { leaveEncryptedConfig: true } },
+  ]) {
+    const harness = createHarness({
+      authenticated: false,
+      namespaces: [{ id: '0123456789abcdef0123456789abcdef', title: 'feedback-rate-limit' }],
+      ...scenario.options,
+    });
+    try {
+      const result = harness.run([FAKE_REPO]);
+      assert.equal(result.status, 0, `${scenario.name}: ${result.stderr}`);
+      assert.match(result.stderr, /ATENÇÃO: não consegui confirmar o encerramento da sessão da Cloudflare\./);
+      assert.match(result.stderr, /Connected Applications/);
+      assert.equal(result.stderr.includes('api-tokens'), false, 'must not point to api-tokens for OAuth logout');
+      assert.deepEqual(result.leftoverTemp, []);
+    } finally {
+      harness.cleanup();
+    }
   }
 });
