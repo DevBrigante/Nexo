@@ -69,6 +69,7 @@ final class ChatController {
     private static let earlyLimit = 8192
     private var earlyOverflowed = false
     private var failure: String?
+    private var accountsFailure: String?
     private var isLoadingOlder = false
 
     // The field.
@@ -133,6 +134,7 @@ final class ChatController {
         isAskingToCompact = false
         isChoosing = false
         isLoadingOlder = false
+        accountsFailure = nil
         sending?.isInFlight = false
         if link == .connected {
             attach(isWhole: false)
@@ -145,6 +147,7 @@ final class ChatController {
     func reload() {
         guard link == .connected, !isAttaching else { return }
         failure = nil
+        accountsFailure = nil
         attach(isWhole: false)
         loadOffers()
         publish()
@@ -666,12 +669,23 @@ final class ChatController {
     private func loadOffers() {
         let session = session
         Task { [weak self, ask] in
-            guard let self, let reply = try? await ask(.accounts(nil)), isCurrent(session) else { return }
-            guard case .accounts(let accounts) = reply else {
-                failure = "Não foi possível ler as contas do Chat. Tente novamente."
+            guard let self, isCurrent(session) else { return }
+            let reply: ChatReply
+            do {
+                reply = try await ask(.accounts(nil))
+            } catch {
+                guard isCurrent(session) else { return }
+                accountsFailure = "Não foi possível ler as contas do Chat. Tente novamente."
                 publish()
                 return
             }
+            guard isCurrent(session) else { return }
+            guard case .accounts(let accounts) = reply else {
+                accountsFailure = "Não foi possível ler as contas do Chat. Tente novamente."
+                publish()
+                return
+            }
+            accountsFailure = nil
             offers.accounts = accounts
             publish()
             let desired = self.replica?.selection.desired?.accountID
@@ -797,6 +811,7 @@ final class ChatController {
     private var unavailable: String? {
         if let problem = link.problem { return problem }
         if let failure { return failure }
+        if let accountsFailure { return accountsFailure }
         guard let replica else { return "Abrindo o chat…" }
         if replica.isStorageFailing { return "O Nexo não consegue salvar este chat. Libere espaço no Mac para enviar." }
         guard let account = replica.selection.desired?.accountID else {

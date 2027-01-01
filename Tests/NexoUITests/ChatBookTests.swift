@@ -168,4 +168,19 @@ struct ChatBookTests {
         try await Task.sleep(for: .milliseconds(20))
         #expect(book.library.list(of: project).map(\.title) == ["Filtros salvos"])
     }
+
+    @Test func `a list interrupted by a connection change can be read again`() async throws {
+        let book = try await book()
+        func projectReads() -> Int {
+            service.count { if case .list(let listed, _) = $0 { listed == project } else { false } }
+        }
+        let before = projectReads()
+        service.hold { if case .list(let project, _) = $0 { project == self.project } else { false } }
+        book.refresh()
+        try await until { projectReads() == before + 1 }
+        book.linkChanged(to: .connecting)
+        book.linkChanged(to: .connected)
+        try await until { projectReads() == before + 2 }
+        service.release()
+    }
 }

@@ -363,7 +363,11 @@ import Testing
         #expect(await scene.until { scene.runtime.clis.last?.lines.last?.contains(#""data":"AQID""#) == true })
 
         // An image is itself a message; it must not need a second, artificial sentence.
-        guard case .sent = try await scene.ask(.send(chat, .init(attachments: [copy]))) else { return #expect(Bool(false)) }
+        let imageOnly = try await scene.chat()
+        let imageOnlyCopy = try await attach(imageOnly)
+        guard case .sent = try await scene.ask(.send(imageOnly, .init(text: "", attachments: [imageOnlyCopy]))) else {
+            return #expect(Bool(false))
+        }
     }
 
     @Test func `a copy that is gone stops the message`() async throws {

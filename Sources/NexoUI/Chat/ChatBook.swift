@@ -60,6 +60,8 @@ final class ChatBook {
         guard link != self.link else { return }
         self.link = link
         reading = [:]
+        readTasks.values.forEach { $0.cancel() }
+        readTasks.removeAll()
         open?.linkChanged(to: link)
         if link == .connected, isInUse { refresh() }
     }

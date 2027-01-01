@@ -1453,7 +1453,7 @@ final class WorkspaceController {
     }
 
     private var canShowForm: Bool {
-        dataAccess != nil && questions.canAsk && !isPicking && canvasView.modal == nil && canvasView.loading == nil
+        dataAccess != nil && questions.canAsk && !isPicking && canvasView.modal == nil && canvasView.loading?.isHidden != false
             && canvasView.openingView == nil && canvasView.window?.attachedSheet == nil
     }
 
@@ -1650,7 +1650,7 @@ final class WorkspaceController {
     }
 
     private func pick(message: String, prompt: String, isLocation: Bool = false) async -> String? {
-        guard !isPicking, canvasView.modal == nil, canvasView.loading == nil, canvasView.openingView == nil else { return nil }
+        guard !isPicking, canvasView.modal == nil, canvasView.loading?.isHidden != false, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
         if isLocation {
@@ -2185,8 +2185,10 @@ final class WorkspaceController {
             saveFiles: { isInsisting in
                 self.files.hold()
                 guard self.dataAccess != nil else { return .none }
-                guard await self.chats?.saveDraft(within: Self.draftLimit) ?? true else { return .chatNotSaved }
-                return await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
+                let chatSaved = await self.chats?.saveDraft(within: Self.draftLimit) ?? true
+                let filesResult = await self.files.save(within: isInsisting ? self.environment.timeout : Self.fileLimit)
+                guard chatSaved else { return .chatNotSaved }
+                return filesResult
             }
         )
         guard await flow.run() else {

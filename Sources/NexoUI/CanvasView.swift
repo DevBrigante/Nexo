@@ -584,7 +584,7 @@ final class CanvasView: NSView {
 
     /// Nothing on the canvas has to be there for this: also in the first use, and with an element enlarged.
     var canOpenFeedback: Bool {
-        !isOpeningData && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
+        !isOpeningData && modal == nil && openingView == nil && loading?.isHidden != false && window?.attachedSheet == nil
     }
 
     func openFeedback(fromButton: Bool) {
@@ -1894,7 +1894,7 @@ final class CanvasView: NSView {
                 return false
             }
         case (.rightMouseDown, _):
-            guard modal == nil, loading == nil, openingView == nil, searchPanel == nil else { return false }
+            guard modal == nil, loading?.isHidden != false, openingView == nil, searchPanel == nil else { return false }
             if let list: WorkspaceListHostView = workspacePanel ?? (isSidebarShown && !hasCard ? sidebar : nil),
                list.frame.contains(point) {
                 list.model.hideFocusRing()
@@ -1995,28 +1995,28 @@ final class CanvasView: NSView {
                 let isInPanel = modal == nil && (searchPanel != nil || workspacePanel != nil || sidebarHasKeyboard)
                 tookSpace = event.charactersIgnoringModifiers == " " && !isInPanel && !(window?.firstResponder is NSTextInputClient)
             }
-            if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
+            if let panel = searchPanel, modal == nil, openingView == nil, loading?.isHidden != false, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = workspacePanel, modal == nil, openingView == nil, loading == nil, takesPanelKey(event, in: panel) {
+            if let panel = workspacePanel, modal == nil, openingView == nil, loading?.isHidden != false, takesPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = worktreePanel, modal == nil, openingView == nil, loading == nil, takesWorktreePanelKey(event, in: panel) {
+            if let panel = worktreePanel, modal == nil, openingView == nil, loading?.isHidden != false, takesWorktreePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = sidePanel, modal == nil, openingView == nil, loading == nil,
+            if let panel = sidePanel, modal == nil, openingView == nil, loading?.isHidden != false,
                takesSidePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let menu = createMenu, modal == nil, openingView == nil, loading == nil, takesCreateMenuKey(event, in: menu) {
+            if let menu = createMenu, modal == nil, openingView == nil, loading?.isHidden != false, takesCreateMenuKey(event, in: menu) {
                 tookKey = true
                 return true
             }
-            if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
+            if let welcome = welcomeView, modal == nil, openingView == nil, loading?.isHidden != false,
                searchPanel == nil, workspacePanel == nil, worktreePanel == nil, sidePanel == nil,
                mapPanel == nil, createMenu == nil, window?.attachedSheet == nil, welcomeHasKeyboard,
                takesWelcomeKey(event, in: welcome) {
@@ -2314,7 +2314,7 @@ final class CanvasView: NSView {
             return true
         }
         guard event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else { return false }
-        if isWelcomeShown, loading == nil, window?.attachedSheet == nil, !isKeyboardInElement {
+        if isWelcomeShown, loading?.isHidden != false, window?.attachedSheet == nil, !isKeyboardInElement {
             onDismissWelcome?()
             return true
         }

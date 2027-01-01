@@ -156,4 +156,18 @@ import Testing
         let huge = Data(count: ChatAttachmentContent.maximumBytes + 1)
         #expect(throws: ChatError.limitExceeded) { try sent(true, .init(mediaType: "image/png", file: image.file, data: huge)) }
     }
+
+    @Test func `an attachment may be sent without text`() throws {
+        let image = ChatAttachmentContent(mediaType: "image/png", file: URL(filePath: "/nexo/a.png"), data: Data([1, 2, 3]))
+        var adapter = adapter(.claudeCode, .none, images: true)
+        _ = try adapter.apply(.applySelection(ChatSelection()))
+        var exchange = try adapter.apply(.open(cwd: sampleFolder, sessionID: claudeSession, resume: true))
+        for payload in ["{}", #"{"applied":{"permissionMode":"default","model":"sample-model","effort":null}}"#] {
+            let request = try object(try #require(exchange.writes.first)), id = try #require(request["request_id"] as? String)
+            exchange = try adapter.read(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(payload)}}"#)
+        }
+        let sent = try adapter.apply(.send(turn: ChatTurn(chatID: sampleChat, userMessageID: UUID()), text: "", attachments: [image]))
+        let message = try #require((try object(try #require(sent.writes.first))["message"] as? WireObject)?["content"] as? [WireObject])
+        #expect(message.count == 1 && message[0]["type"] as? String == "image")
+    }
 }

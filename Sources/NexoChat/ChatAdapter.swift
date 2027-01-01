@@ -360,7 +360,7 @@ public struct ChatAdapter: Sendable {
         guard phase == .ready || waitingForClaudeInit, pending == nil, active == nil, compaction == nil,
               let session = nativeSessionID ?? (waitingForClaudeInit ? opening?.expectedID : nil),
               turn.chatID == chatID, turn.state == .submitted, !usedTurns.contains(turn.id),
-              !usedUserMessages.contains(turn.userMessageID), !text.isEmpty, !text.utf8.contains(0) else {
+              !usedUserMessages.contains(turn.userMessageID), !text.utf8.contains(0), !text.isEmpty || !attachments.isEmpty else {
             throw ChatError.invalidAction
         }
         guard !configurationRequired || confirmedSelection != nil else { throw ChatError.invalidAction }
@@ -372,29 +372,32 @@ public struct ChatAdapter: Sendable {
               attachments.allSatisfy({ ChatAttachmentContent.imageTypes.contains($0.mediaType) }) else { throw ChatError.unsupported }
         guard attachments.count <= ChatLimits.attachmentsPerMessage,
               attachments.reduce(0, { $0 + $1.data.count }) <= ChatAttachmentContent.maximumBytes else { throw ChatError.limitExceeded }
-        let content = ["type": "text", "text": text]
+        var content: [WireObject] = []
+        if !text.isEmpty { content.append(["type": "text", "text": text]) }
         switch provider {
         case .claudeCode:
             try write([
                 "type": "user", "uuid": messageID, "session_id": session, "parent_tool_use_id": NSNull(),
-                "message": ["role": "user", "content": [content] + attachments.map { image in
+                "message": ["role": "user", "content": content + attachments.map { image in
                     ["type": "image", "source": ["type": "base64", "media_type": image.mediaType, "data": image.data.base64EncodedString()]]
                 } as [WireObject]] as WireObject,
             ], into: &exchange)
         case .codex:
-            var input: WireObject = content
-            input["text_elements"] = [String]()
             var params: WireObject = [
                 "threadId": session, "clientUserMessageId": messageID,
-                "input": [input] + attachments.map { ["type": "localImage", "path": $0.file.path] },
+                "input": content.map { text in
+                    var input = text
+                    input["text_elements"] = [String]()
+                    return input
+                } + attachments.map { ["type": "localImage", "path": $0.file.path] },
             ]
             if let confirmedSelection, let workingDirectory {
                 for (key, value) in codexTurnSettings(confirmedSelection, cwd: workingDirectory) { params[key] = value }
             }
             try request(.send, "turn/start", params, into: &exchange)
         case .antigravity:
-            let images = attachments.map { ["type": "image", "mimeType": $0.mediaType, "data": $0.data.base64EncodedString()] }
-            try request(.send, "session/prompt", ["sessionId": session, "prompt": [content] + images], into: &exchange)
+            let images: [WireObject] = attachments.map { ["type": "image", "mimeType": $0.mediaType, "data": $0.data.base64EncodedString()] }
+            try request(.send, "session/prompt", ["sessionId": session, "prompt": content + images], into: &exchange)
         }
         if provider == .claudeCode { lastClaudeTurnID = turn.id }
         children.pruneClosedChildren()
