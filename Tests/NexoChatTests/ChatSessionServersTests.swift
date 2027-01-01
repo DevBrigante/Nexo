@@ -167,7 +167,10 @@ import Testing
             exchange = try adapter.read(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(payload)}}"#)
         }
         let sent = try adapter.apply(.send(turn: ChatTurn(chatID: sampleChat, userMessageID: UUID()), text: "", attachments: [image]))
-        let message = try #require((try object(try #require(sent.writes.first))["message"] as? WireObject)?["content"] as? [WireObject])
-        #expect(message.count == 1 && message[0]["type"] as? String == "image")
+        let line = try #require(sent.writes.first)
+        let payload = try object(line)
+        let message = try #require(payload["message"] as? WireObject)
+        let content = try #require(message["content"] as? [WireObject])
+        #expect(content.count == 1 && content[0]["type"] as? String == "image")
     }
 }
